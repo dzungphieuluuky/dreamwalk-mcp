@@ -17,6 +17,8 @@
     "clean": "pnpm clean:bundle && pnpm clean:turbo && pnpm clean:node_modules",
     "clean:install": "pnpm clean:node_modules && pnpm install --frozen-lockfile",
     "type-check": "turbo type-check",
+    "typecheck": "tsc -p tsconfig.base.json && pnpm type-check",
+    "test": "vitest run",
     "base-build": "pnpm clean:bundle && turbo build",
     "build": "pnpm set-global-env && pnpm base-build",
     "build:firefox": "pnpm set-global-env CLI_CEB_FIREFOX=true && pnpm base-build",
@@ -43,6 +45,10 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@cfworker/json-schema": "4.1.1",
+    "@playwright/test": "^1.51.1",
+    "jsdom": "^26.1.0",
+    "vitest": "^3.2.6",
     "@eslint/compat": "^1.4.1",
     "@eslint/eslintrc": "^3.3.7",
     "@eslint/js": "^9.39.5",

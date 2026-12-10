@@ -25,6 +25,7 @@
       "cache": false
     },
     "type-check": {
+      "dependsOn": ["ready", "^ready"],
       "cache": false
     },
     "lint": {

@@ -1,0 +1,6 @@
+{
+  "name": "@extension/core-automation",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module"
+}
