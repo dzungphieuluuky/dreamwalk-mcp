@@ -1,3 +1,4 @@
+import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
 import { bridgeActive } from '../../../../../../apps/extension/src/content/xml-runner';
 import { CONFIG } from '../core/config';
 import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
@@ -593,7 +594,7 @@ const injectStreamingStyles = (() => {
         100% { transform: rotate(360deg) translate3d(0,0,0); }
       }
     `;
-    document.head.appendChild(style);
+    cardStyle('streaming',style.textContent);
   };
 })();
 

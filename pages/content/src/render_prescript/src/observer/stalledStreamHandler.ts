@@ -1,3 +1,4 @@
+import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
 import { CONFIG } from '../core/config';
 import { streamingLastUpdated, checkStreamingUpdates } from './streamObserver';
 import { renderedFunctionBlocks, renderFunctionCall } from '../renderer/index';
@@ -449,5 +450,5 @@ const addStalledStreamStyles = (): void => {
             background-color: #f57c00;
         }
     `;
-  document.head.appendChild(styles);
+  cardStyle('stalled',styles.textContent);
 };

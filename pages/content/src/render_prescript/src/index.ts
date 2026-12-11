@@ -1,3 +1,4 @@
+import { cardStyle, startLegacyViews } from '../../../../../packages/ui-cards/src/legacy-card-view';
 import type { FunctionCallRendererConfig } from './core/config';
 import { CONFIG } from './core/config';
 import { styles } from './renderer/styles';
@@ -34,9 +35,8 @@ let stylesInjected = false;
 const injectStyles = () => {
   if (stylesInjected) return;
   if (typeof document === 'undefined') return; // Guard against non-browser env
-  const styleElement = document.createElement('style');
-  styleElement.textContent = styles;
-  document.head.appendChild(styleElement);
+  cardStyle('base', styles);
+  startLegacyViews();
   stylesInjected = true;
 };
 

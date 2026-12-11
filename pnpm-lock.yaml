@@ -300,6 +300,8 @@ importers:
 
   packages/tsconfig: {}
 
+  packages/ui-cards: {}
+
   packages/ui:
     dependencies:
       '@extension/shared':

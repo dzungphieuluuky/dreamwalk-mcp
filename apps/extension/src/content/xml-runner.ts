@@ -1,5 +1,8 @@
+import { manualCards } from './manual-cards';
+import { createToolCard, type ToolCardElement } from '../../../../packages/ui-cards/src/tool-card-element';
+import { routeResult } from '../../../../packages/ui-cards/src/result-router';
 import { GeminiAdapter, geminiTurnHost as host, GEMINI_SELECTORS } from '../../../../packages/host-adapters/src/gemini-adapter';
-import { TurnController, resultMarker } from '../../../../packages/core-automation/src/turn-controller';
+import { TurnController } from '../../../../packages/core-automation/src/turn-controller';
 import { PromptBuilder, type ManifestEntry } from '../../../../packages/core-parser/src/prompt-builder';
 import { DriftDetector } from '../../../../packages/core-parser/src/drift-detector';
 
@@ -22,7 +25,8 @@ export function startXmlRunner(){
     if(generation!==epoch)return;
     const mode=config.mcpBridgeMode;
     bridgeActive=mode==='native'||mode==='loopback';
-    if(!bridgeActive || location.hostname!=='gemini.google.com')return;
+    if(!bridgeActive)return;
+    if(location.hostname!=='gemini.google.com'){stop=manualCards((name,args)=>bridge('call',name,args));return;}
     const prefs=()=> (window as Window & {__mcpAutomationState?:Record<string,unknown>}).__mcpAutomationState || {};
     const drift=new DriftDetector();
     let entries:ManifestEntry[]=[];
@@ -30,20 +34,39 @@ export function startXmlRunner(){
     const policies=new Map<string,{readOnlyHint?:boolean;destructiveHint?:boolean}>();
     const trust=Array.isArray(config.mcpTrustedBridges) && config.mcpTrustedBridges.includes(mode);
     const allowed=Array.isArray(config.mcpAllowedTools)? config.mcpAllowedTools:[];
+    const results=new Map<string,unknown>();
+    const cards=new Map<string,ToolCardElement>();
     const controller=new TurnController(adapter,{
       autoExecute:()=>prefs().autoExecute===true,
       autoSubmit:()=>prefs().autoInsert===true && prefs().autoSubmit===true,
       executeDelayMs:()=>Number(prefs().autoExecuteDelay||0)*1000,
       submitDelayMs:()=>Number(prefs().autoSubmitDelay||0)*1000,
       policy:c=>({...policies.get(c.toolName),trusted:trust,allowlisted:allowed.includes(mode+':'+c.toolName)}),
-      execute:call=>bridge('call',call.toolName,call.args),
+      execute:async call=>{
+        const outcome=await bridge('call',call.toolName,call.args);
+        results.set(call.id,outcome.result);return outcome;
+      },
       deliver:async(call,result)=>{
         if(prefs().autoInsert!==true)return false;
-        const marker=resultMarker(call.id);
-        return adapter.insertResultText(drift.nextResult(marker+'\n'+JSON.stringify(result)));
+        return routeResult(adapter,call,result,drift.nextResult(''));
       },
     });
     liveController=controller;
+    function paint(id:string){
+      const state=controller.state;
+      const call=state && [...state.calls.values()].find(c=>c.id===id);
+      if(!call)return;
+      const anchor=adapter.mountCardAnchor(call.turnId,call.callIndexInTurn);
+      if(!anchor)return;
+      let card=cards.get(id);
+      if(!card){card=createToolCard();cards.set(id,card);}
+      if(card.parentNode!==anchor)anchor.append(card);
+      card.update(call,results.get(id),()=>controller.approve(call.id),()=>controller.cancel(call.id));
+    }
+    controller.trace.subscribe(event=>{
+      if(event.kind==='call')paint((event.detail as {id:string}).id);
+    });
+
     let pending: { previous:Set<string>; count:number; path:string; draft:string; user:boolean } | undefined;
     let path=location.pathname;
     let automatic=false;
@@ -62,6 +85,7 @@ export function startXmlRunner(){
         const user=pending.user;pending=undefined;controller.begin(id,user);
       }
       if(id && id===controller.state?.turnId){
+        for(const call of controller.state.calls.values())if(!cards.get(call.id)?.isConnected)paint(call.id);
         if(!adapter.isTurnStreaming(id))drift.observeFinal(adapter.getTurnRawText(id));
         controller.refresh();
       }
@@ -93,7 +117,7 @@ export function startXmlRunner(){
       arm(true);
     };
     document.addEventListener('click',onSend,true); document.addEventListener('keydown',onSend,true);
-    stop=()=>{pending=undefined;observe.disconnect();controller.destroy();liveController=undefined;
+    stop=()=>{pending=undefined;observe.disconnect();controller.destroy();liveController=undefined;for(const card of cards.values())card.remove();
       document.removeEventListener('click',onSend,true);document.removeEventListener('keydown',onSend,true);};
     try {
       const result=await bridge('list');

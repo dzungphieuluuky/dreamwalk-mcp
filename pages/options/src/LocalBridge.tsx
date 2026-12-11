@@ -5,6 +5,8 @@ export function LocalBridge() {
   const [mode, setMode] = useState('off');
   const [note, setNote] = useState('');
   const [trusted,setTrusted]=useState<string[]>([]);
+  const [allowed,setAllowed]=useState<string[]>([]);
+  useEffect(()=>{void chrome.storage.local.get("mcpAllowedTools").then(v=>setAllowed(Array.isArray(v.mcpAllowedTools)?v.mcpAllowedTools:[]));},[]);
   useEffect(()=>{void chrome.storage.local.get("mcpTrustedBridges").then(v=>setTrusted(Array.isArray(v.mcpTrustedBridges)?v.mcpTrustedBridges:[]));},[]);
   useEffect(() => { void chrome.storage.local.get('mcpBridgeMode').then(data => setMode(typeof data.mcpBridgeMode === 'string' ? data.mcpBridgeMode : 'off')); }, []);
   async function select(value: string) {
@@ -29,6 +31,13 @@ export function LocalBridge() {
         setNote('Token copied. Set token in native.json to pair the loopback proxy.');
       } catch (error) { setNote(String(error)); }
     }}>Copy pairing token</button>}
+    {mode !== "off" && <label>Always approve these tools on this bridge (one name per line)
+      <textarea key={mode+allowed.join(",")} className={inputClass} defaultValue={allowed.filter(v=>v.startsWith(mode+":")).map(v=>v.slice(mode.length+1)).join("\n")} onBlur={async e=>{
+        const names=e.target.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean);
+        const next=[...allowed.filter(v=>!v.startsWith(mode+":")),...names.map(n=>mode+":"+n)];
+        await chrome.storage.local.set({mcpAllowedTools:next});setAllowed(next);
+      }}/>
+    </label>}
     {note && <p role="status">{note}</p>}
   </Card>;
 }
