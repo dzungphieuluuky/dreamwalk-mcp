@@ -55,6 +55,7 @@ const manifest = {
   ],
 
   permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms'],
+  optional_permissions: ['nativeMessaging'],
   optional_host_permissions: ['<all_urls>'],
   options_page: 'options/index.html',
   commands: {

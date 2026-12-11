@@ -1,0 +1,7 @@
+{
+  "name": "ai.mcpsuperassistant.bridge",
+  "description": "MCP SuperAssistant stdio bridge",
+  "path": "/absolute/path/to/mcp-native-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://YOUR_EXTENSION_ID/"]
+}

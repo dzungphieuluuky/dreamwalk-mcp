@@ -145,6 +145,8 @@ importers:
         specifier: ^3.2.6
         version: 3.2.7(@types/node@22.20.5)(jiti@2.7.0)(jsdom@26.1.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
 
+  apps/native-host: {}
+
   chrome-extension:
     dependencies:
       '@cfworker/json-schema':
@@ -204,6 +206,8 @@ importers:
         version: 9.6.2(loader-utils@3.3.1)(typescript@5.9.3)(webpack@5.98.0(esbuild@0.25.12)(postcss@8.5.33))
 
   packages/core-automation: {}
+
+  packages/core-protocol: {}
 
   packages/dev-utils:
     devDependencies:

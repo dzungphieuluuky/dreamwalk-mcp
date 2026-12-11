@@ -1,3 +1,4 @@
+import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import 'webextension-polyfill';
 import { exampleThemeStorage } from '@extension/storage';
 import { RemoteConfigManager } from './remote-config-manager';
@@ -666,6 +667,10 @@ let grantWindowId: number | undefined;
 // --- Enhanced Message Handling ---
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === "mcp:protocol") {
+    void bridgeRequest(message, sender).then(value => sendResponse({ ok: true, value }), error => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
   // Enhanced logging for debugging
   logger.debug('[Background] Received message:', {
     type: message.type || message.command,

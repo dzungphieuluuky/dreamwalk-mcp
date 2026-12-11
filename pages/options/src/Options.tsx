@@ -1,3 +1,4 @@
+import { LocalBridge } from './LocalBridge';
 import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStorage } from '@extension/shared';
 import {
@@ -157,6 +158,7 @@ const OptionsInner = () => {
           </div>
           <SavedTag show={saved} />
         </header>
+        <LocalBridge />
 
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card
