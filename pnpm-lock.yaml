@@ -207,6 +207,8 @@ importers:
 
   packages/core-automation: {}
 
+  packages/core-parser: {}
+
   packages/core-protocol: {}
 
   packages/dev-utils:
