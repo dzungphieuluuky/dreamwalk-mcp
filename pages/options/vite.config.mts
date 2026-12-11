@@ -15,7 +15,7 @@ export default withPageConfig({
   build: {
     outDir: resolve(rootDir, '..', '..', 'dist', 'options'),
     rollupOptions: {
-      input: resolve(rootDir, 'index.html'),
+      input: [resolve(rootDir, 'index.html'),resolve(rootDir, 'trace.html')],
     },
   },
   css: {

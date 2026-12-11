@@ -1,3 +1,4 @@
+import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import 'webextension-polyfill';
 import { exampleThemeStorage } from '@extension/storage';
@@ -666,7 +667,12 @@ let grantWindowId: number | undefined;
 
 // --- Enhanced Message Handling ---
 
+installTraceInspector();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === "mcp:trace") {
+    if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === "string") traces.append(sender.tab.id,message.event);
+    sendResponse({ok:true}); return false;
+  }
   if (message.type === "mcp:protocol") {
     void bridgeRequest(message, sender).then(value => sendResponse({ ok: true, value }), error => sendResponse({ ok: false, error: String(error) }));
     return true;

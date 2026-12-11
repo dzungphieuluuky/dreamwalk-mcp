@@ -85,3 +85,57 @@ test('a trusted composer edit aborts the delayed send',async({page})=>{
   expect(await page.evaluate('window.clicks')).toBe(0);
   await expect(page.locator('.ql-editor')).toContainText('manual edit');
 });
+
+test('trace inspector identifies an unsettled call and submits the selected draft on request',async({page})=>{
+  const compiled=await build({stdin:{resolveDir:process.cwd(),contents:`
+    import {createElement} from 'react';
+    import {createRoot} from 'react-dom/client';
+    import {TraceInspector} from './apps/extension/src/sidepanel/TraceInspector';
+    import {TraceStore} from './apps/extension/src/background/trace-store';
+    export function mount(controller){
+      const store=new TraceStore();
+      controller.trace.subscribe(event=>store.append(1,event));
+      createRoot(document.querySelector('#panel')).render(createElement(TraceInspector,{source:{
+        subscribe(receive){receive(store.snapshot());return store.subscribe(()=>receive(store.snapshot()));},
+        act(tab,id,action){if(controller.state.turnId===id && action==='submit') controller.submitNow();}
+      }}));
+    }`},jsx:'automatic',bundle:true,format:'iife',globalName:'panelApp',write:false});
+  await page.route('https://gemini.google.com/**',route=>route.fulfill({body:'',contentType:'text/html'}));await page.goto('https://gemini.google.com/app/test');
+  await page.setContent('<div id="panel"></div><user-query>hello</user-query><div class="ql-editor" contenteditable="true">draft</div><button class="send-button">Send</button>');
+  await page.addScriptTag({content:bundle});
+  await page.addScriptTag({content:compiled.outputFiles[0]!.text});
+  await page.evaluate(`{
+    const adapter=new fixture.GeminiAdapter();
+    const c=new fixture.TurnController(adapter,{policy:()=>({trusted:false}),autoExecute:()=>true,autoSubmit:()=>true,execute:async()=>{throw Error('requires approval')}});
+    panelApp.mount(c);
+    const turn=document.createElement('model-response');turn.setAttribute('aria-busy','false');
+    turn.innerHTML='<div class="markdown"></div>';turn.firstChild.textContent='<mcp_call id="1" tool="read"><args>{}</args></mcp_call>';
+    document.querySelector('user-query').after(turn);c.begin(adapter.getActiveTurnId(),true);
+    document.querySelector('.send-button').onclick=()=>window.sent=document.querySelector('.ql-editor').textContent;
+  }`);
+  await expect(page.locator('select option')).toHaveCount(2);
+  await page.getByRole('combobox').selectOption({index:1});
+  await expect(page.getByText(/Blocking gates:/)).toContainText('unsettled_calls');
+  await page.getByRole('button',{name:'Submit Now'}).click();
+  expect(await page.evaluate('window.sent')).toBe('draft');
+});
+
+test('Gemini confirms image and oversized text attachments before marking the reply',async({page})=>{
+  const compiled=await build({entryPoints:['packages/ui-cards/src/result-router.ts'],bundle:true,format:'iife',globalName:'router',write:false});
+  await page.route('https://gemini.google.com/**',route=>route.fulfill({contentType:'text/html',body:'<user-query>Test</user-query><model-response data-response-id="media"></model-response><input type="file"><div class="ql-editor" contenteditable="true"></div>'}));
+  await page.goto('https://gemini.google.com/app/media');
+  await page.addScriptTag({content:bundle});
+  await page.addScriptTag({content:compiled.outputFiles[0]!.text});
+  const result=await page.evaluate(`(async()=>{
+    const types=[];document.querySelector('input').onchange=e=>{
+      const file=e.target.files[0];types.push([file.type,file.size]);const preview=document.createElement('div');
+      preview.className='file-preview';preview.textContent=file.name;document.body.append(preview);
+    };
+    const ok=await router.routeResult(new fixture.GeminiAdapter(),{id:'media:0:a',turnId:'media'},
+      {content:[{type:'image',data:'iVBORw0KGgo=',mimeType:'image/png'},{type:'text',text:'x'.repeat(12288)}]});
+    return {ok,types,length:document.querySelector('.ql-editor').textContent.length};
+  })()`) as {ok:boolean;types:unknown[];length:number};
+  expect(result.ok).toBe(true);
+  expect(result.types).toEqual([['image/png',8],['text/plain;charset=utf-8',12288]]);
+  expect(result.length).toBeLessThan(256);
+});

@@ -18,13 +18,14 @@ export class ProtocolError extends Error {
   constructor(message: string, readonly code?: number) { super(message); }
 }
 
+export type RpcTrace = (kind:'request'|'response',message:unknown)=>void;
 export class McpClient {
   private sequence = 0;
   private version: Version = MODERN;
   private connected = false;
-  constructor(readonly server: string, private readonly transport: Transport) {}
+  constructor(readonly server: string, private readonly transport: Transport, private readonly trace?: RpcTrace) {}
 
-  private async request(method: string, params: Record<string, unknown> = {}) {
+  private async request(method: string, params: Record<string, unknown> = {}, trace = this.trace) {
     const id = ++this.sequence;
     const message: RpcRequest = { jsonrpc: '2.0', id, method, params };
     if (this.version === MODERN) {
@@ -33,7 +34,9 @@ export class McpClient {
         'io.modelcontextprotocol/clientCapabilities': {},
       } };
     }
+    trace?.('request',message);
     const reply = await this.transport.exchange(message, this.version);
+    trace?.('response',reply);
     if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id) throw new ProtocolError('Mismatched JSON-RPC response');
     if (isRecord(reply.error)) throw new ProtocolError(String(reply.error.message), Number(reply.error.code));
     if (!isRecord(reply.result)) throw new ProtocolError('Missing result object');
@@ -78,9 +81,9 @@ export class McpClient {
     return { catalog: new ToolCatalog(this.server, tools), warnings };
   }
 
-  async callTool(name: string, args: Record<string, unknown>) {
+  async callTool(name: string, args: Record<string, unknown>, trace = this.trace) {
     if (!this.connected) throw new ProtocolError('Connect before executing tools');
-    const result = await this.request('tools/call', { name, arguments: args });
+    const result = await this.request('tools/call', { name, arguments: args },trace);
     if (!Array.isArray(result.content)) throw new ProtocolError('Missing tool result content');
     return { result, isToolError: result.isError === true };
   }

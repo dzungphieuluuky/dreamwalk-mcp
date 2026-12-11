@@ -54,6 +54,8 @@ const StatusDot = ({ state }: { state: boolean | null }) => (
 );
 
 const OptionsInner = () => {
+  const [windowId,setWindowId]=useState<number>();
+  useEffect(()=>{void chrome.windows.getCurrent().then(current=>setWindowId(current.id));},[]);
   const settings = useStorage(browserBridgeStorage);
   const telemetrySettings = useStorage(telemetryStorage);
   const { saved, flash } = useSavedFlash();
@@ -159,6 +161,7 @@ const OptionsInner = () => {
           <SavedTag show={saved} />
         </header>
         <LocalBridge />
+        <button className={buttonClass} onClick={()=>{if(chrome.sidePanel && windowId!==undefined)void chrome.sidePanel.open({windowId}).catch(()=>chrome.tabs.create({url:chrome.runtime.getURL("options/trace.html")}));else void chrome.tabs.create({url:chrome.runtime.getURL("options/trace.html")});}}>Open Trace</button>
 
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card

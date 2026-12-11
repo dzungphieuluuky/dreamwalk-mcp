@@ -8,8 +8,8 @@ import { DriftDetector } from '../../../../packages/core-parser/src/drift-detect
 
 export let bridgeActive = false;
 export let liveController: TurnController | undefined;
-export async function bridge(op:string, name?:string,args?:Record<string,unknown>) {
-  const reply=await chrome.runtime.sendMessage({type:'mcp:protocol',op,name,args});
+export async function bridge(op:string, name?:string,args?:Record<string,unknown>,turnId?:string) {
+  const reply=await chrome.runtime.sendMessage({type:'mcp:protocol',op,name,args,turnId});
   if(!reply?.ok)throw Error(reply?.error || 'MCP bridge unavailable');
   return reply.value;
 }
@@ -31,6 +31,8 @@ export function startXmlRunner(){
     const drift=new DriftDetector();
     let entries:ManifestEntry[]=[];
     let listed=false;
+    let discoveryPending=true;
+    let resumeSend:(()=>void)|undefined;
     const policies=new Map<string,{readOnlyHint?:boolean;destructiveHint?:boolean}>();
     const trust=Array.isArray(config.mcpTrustedBridges) && config.mcpTrustedBridges.includes(mode);
     const allowed=Array.isArray(config.mcpAllowedTools)? config.mcpAllowedTools:[];
@@ -43,7 +45,7 @@ export function startXmlRunner(){
       submitDelayMs:()=>Number(prefs().autoSubmitDelay||0)*1000,
       policy:c=>({...policies.get(c.toolName),trusted:trust,allowlisted:allowed.includes(mode+':'+c.toolName)}),
       execute:async call=>{
-        const outcome=await bridge('call',call.toolName,call.args);
+        const outcome=await bridge('call',call.toolName,call.args,call.turnId);
         results.set(call.id,outcome.result);return outcome;
       },
       deliver:async(call,result)=>{
@@ -64,6 +66,7 @@ export function startXmlRunner(){
       card.update(call,results.get(id),()=>controller.approve(call.id),()=>controller.cancel(call.id));
     }
     controller.trace.subscribe(event=>{
+      void chrome.runtime.sendMessage({type:'mcp:trace',event}).catch(()=>{});
       if(event.kind==='call')paint((event.detail as {id:string}).id);
     });
 
@@ -109,11 +112,23 @@ export function startXmlRunner(){
       if(!event.target.closest(event.type==='click'?GEMINI_SELECTORS.send:GEMINI_SELECTORS.editor))return;
       const editor=host.composer();
       if(!editor || !adapter.isSendButtonEnabled())return;
-      if(listed && host.promptCount()===0 && !editor.querySelector('[data-mcp-instructions]')){
+      const inject=()=>{
+        if(!listed || host.promptCount()!==0 || editor.querySelector('[data-mcp-instructions]'))return;
         const p=document.createElement('p');p.dataset.mcpInstructions='true';
         p.textContent=new PromptBuilder().firstTurn('',0,true,entries);editor.prepend(p);
         editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:p.textContent}));
+      };
+      if(discoveryPending && host.promptCount()===0){
+        event.preventDefault();event.stopImmediatePropagation();
+        const draft=host.draftText(),origin=location.pathname;
+        resumeSend=()=>{
+          if(generation!==epoch || origin!==location.pathname || editor!==host.composer() ||
+             draft!==host.draftText() || host.promptCount()!==0 || !adapter.isSendButtonEnabled())return;
+          inject();arm(true);void originalClick();
+        };
+        return;
       }
+      inject();
       arm(true);
     };
     document.addEventListener('click',onSend,true); document.addEventListener('keydown',onSend,true);
@@ -121,15 +136,24 @@ export function startXmlRunner(){
       document.removeEventListener('click',onSend,true);document.removeEventListener('keydown',onSend,true);};
     try {
       const result=await bridge('list');
-      entries=result.manifest; listed=true;
+      entries=result.manifest; listed=true;discoveryPending=false;resumeSend?.();resumeSend=undefined;
       await Promise.all(entries.map(async entry=>{
         const tool=await bridge('describe',entry.toolName);
         policies.set(entry.toolName,tool.annotations||{});
       }));
       if(generation===epoch)controller.refresh();
-    } catch(error){controller.trace.emit('connection','error',String(error));}
+    } catch(error){discoveryPending=false;resumeSend=undefined;controller.trace.emit('connection','error',String(error));}
   }
+  chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+    if(msg.type!=='mcp:turn-control'||sender.id!==chrome.runtime.id)return;
+    const controller=liveController;
+    if(!controller || msg.turnId!==controller.state?.turnId){reply({ok:false});return;}
+    if(msg.action==='abort'){controller.interrupt();reply({ok:true});return;}
+    if(msg.action==='submit'){void controller.submitNow().then(ok=>reply({ok}));return true;}
+    return false;
+  });
   void configure();
+
   chrome.storage.onChanged.addListener((changes,area)=>{
     if(area==='local' && ['mcpBridgeMode','mcpTrustedBridges','mcpAllowedTools'].some(key=>key in changes))void configure();
   });

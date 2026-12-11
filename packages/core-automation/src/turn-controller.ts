@@ -21,7 +21,7 @@ function stableHash(text: string) {
 export const resultMarker = (id: CallIdentity) => '[mcp-result ' + encodeURIComponent(id) + ']';
 type Handle = ReturnType<typeof setTimeout>;
 interface Run {
-  state: TurnState; raw?: string; quiet?: Handle; submit?: Handle; deadline?: Handle;
+  state: TurnState; parsedStates?: string; raw?: string; quiet?: Handle; submit?: Handle; deadline?: Handle;
   delays: Map<CallIdentity,Handle>; invalid: boolean; busy: boolean; gates: string;
 }
 export interface ControllerOptions {
@@ -69,6 +69,8 @@ export class TurnController {
       clearTimeout(r.quiet); this.cancelDelay(r);
       this.trace.emit(s.turnId,'snapshot',raw);
       const calls = parseTurnCalls(raw);
+      const parsedStates = JSON.stringify(calls.map(({tool,status})=>({tool,status})));
+      if (parsedStates !== r.parsedStates) { r.parsedStates = parsedStates; this.trace.emit(s.turnId,'parser',JSON.parse(parsedStates)); }
       r.invalid = calls.some(call => call.status !== 'complete');
       const present = new Set<CallIdentity>();
       calls.forEach((parsed,index) => {
@@ -120,8 +122,10 @@ export class TurnController {
     try {
       const outcome = await this.options.execute(c);
       if (!this.active(r) || c.status === 'cancelled') return;
+      try {
       c.insertedInComposer = this.options.deliver ? await this.options.deliver(c,outcome.result) :
-        await this.adapter.insertResultText(resultMarker(c.id) + '\n' + JSON.stringify(outcome.result));
+          await this.adapter.insertResultText(resultMarker(c.id) + '\n' + JSON.stringify(outcome.result));
+      } catch (error) { this.trace.emit(c.turnId,'insertion_error',String(error)); }
       if (!this.active(r) || (c.status as string) === 'cancelled') return;
       this.breaker.settled(canonical([c.toolName,c.args]),outcome.isToolError);
       this.change(c,outcome.isToolError ? 'settled_tool_error' : 'settled_ok');
@@ -141,6 +145,7 @@ export class TurnController {
     const s = r.state, calls = [...s.calls.values()];
     const blocked = [
       s.isStreaming && 'streaming', !s.quiescenceConfirmed && 'quiescence', r.invalid && 'incomplete_call',
+      calls.some(c => c.status === 'awaiting_approval') && 'awaiting_approval',
       (!calls.length || calls.some(c => !['settled_ok','settled_tool_error'].includes(c.status))) && 'unsettled_calls',
       calls.some(c => !c.insertedInComposer || !this.adapter.composerContainsMarker(resultMarker(c.id))) && 'missing_marker',
       !this.adapter.isSendButtonEnabled() && 'send_disabled', s.userInterrupted && 'user_interrupted',
