@@ -18,7 +18,7 @@
     "clean:install": "pnpm clean:node_modules && pnpm install --frozen-lockfile",
     "type-check": "turbo type-check",
     "typecheck": "tsc -p tsconfig.base.json && pnpm type-check",
-    "test": "vitest run",
+    "test": "vitest run && playwright test",
     "base-build": "pnpm clean:bundle && turbo build",
     "build": "pnpm set-global-env && pnpm base-build",
     "build:firefox": "pnpm set-global-env CLI_CEB_FIREFOX=true && pnpm base-build",

@@ -6,6 +6,7 @@
  */
 
 import './tailwind-input.css';
+import { startXmlRunner } from '../../../apps/extension/src/content/xml-runner';
 import { logMessage } from '@src/utils/helpers';
 import { mcpClient } from './core/mcp-client';
 import { eventBus } from './events/event-bus';
@@ -509,3 +510,5 @@ if (currentAdapterReg && currentAdapterReg.instance) {
 } else {
   logger.debug('[Content Script] No active adapter found to expose to window object.');
 }
+
+startXmlRunner();

@@ -1,0 +1,112 @@
+import { GeminiAdapter, geminiTurnHost as host, GEMINI_SELECTORS } from '../../../../packages/host-adapters/src/gemini-adapter';
+import { TurnController, resultMarker } from '../../../../packages/core-automation/src/turn-controller';
+import { PromptBuilder, type ManifestEntry } from '../../../../packages/core-parser/src/prompt-builder';
+import { DriftDetector } from '../../../../packages/core-parser/src/drift-detector';
+
+export let bridgeActive = false;
+export let liveController: TurnController | undefined;
+export async function bridge(op:string, name?:string,args?:Record<string,unknown>) {
+  const reply=await chrome.runtime.sendMessage({type:'mcp:protocol',op,name,args});
+  if(!reply?.ok)throw Error(reply?.error || 'MCP bridge unavailable');
+  return reply.value;
+}
+
+export function startXmlRunner(){
+  bridgeActive = true;
+  const adapter=new GeminiAdapter();
+  let stop=()=>{};
+  let epoch=0;
+  async function configure(){
+    const generation=++epoch;stop();
+    const config=await chrome.storage.local.get(['mcpBridgeMode','mcpTrustedBridges','mcpAllowedTools']);
+    if(generation!==epoch)return;
+    const mode=config.mcpBridgeMode;
+    bridgeActive=mode==='native'||mode==='loopback';
+    if(!bridgeActive || location.hostname!=='gemini.google.com')return;
+    const prefs=()=> (window as Window & {__mcpAutomationState?:Record<string,unknown>}).__mcpAutomationState || {};
+    const drift=new DriftDetector();
+    let entries:ManifestEntry[]=[];
+    let listed=false;
+    const policies=new Map<string,{readOnlyHint?:boolean;destructiveHint?:boolean}>();
+    const trust=Array.isArray(config.mcpTrustedBridges) && config.mcpTrustedBridges.includes(mode);
+    const allowed=Array.isArray(config.mcpAllowedTools)? config.mcpAllowedTools:[];
+    const controller=new TurnController(adapter,{
+      autoExecute:()=>prefs().autoExecute===true,
+      autoSubmit:()=>prefs().autoInsert===true && prefs().autoSubmit===true,
+      executeDelayMs:()=>Number(prefs().autoExecuteDelay||0)*1000,
+      submitDelayMs:()=>Number(prefs().autoSubmitDelay||0)*1000,
+      policy:c=>({...policies.get(c.toolName),trusted:trust,allowlisted:allowed.includes(mode+':'+c.toolName)}),
+      execute:call=>bridge('call',call.toolName,call.args),
+      deliver:async(call,result)=>{
+        if(prefs().autoInsert!==true)return false;
+        const marker=resultMarker(call.id);
+        return adapter.insertResultText(drift.nextResult(marker+'\n'+JSON.stringify(result)));
+      },
+    });
+    liveController=controller;
+    let pending: { previous:Set<string>; count:number; path:string; draft:string; user:boolean } | undefined;
+    let path=location.pathname;
+    let automatic=false;
+    const arm=(user:boolean,retry=false)=>{
+      controller.abort();
+      pending={previous:new Set(adapter.getAllMountedTurnIds()), count:host.promptCount()+Number(!retry),path:location.pathname,draft:host.draftText(),user};
+    };
+    const scan=()=>{
+      if(path!==location.pathname){
+        const promotion=path==='/app' && /^\/app\/[^/]+$/.test(location.pathname) && pending?.count===1 && host.latestPromptContains(pending.draft);
+        path=location.pathname;
+        if(!promotion){pending=undefined;controller.interrupt();return;}
+      }
+      const id=adapter.getActiveTurnId();
+      if(pending && id && pending.count===host.promptCount() && !pending.previous.has(id)){
+        const user=pending.user;pending=undefined;controller.begin(id,user);
+      }
+      if(id && id===controller.state?.turnId){
+        if(!adapter.isTurnStreaming(id))drift.observeFinal(adapter.getTurnRawText(id));
+        controller.refresh();
+      }
+    };
+    const observe=new MutationObserver(scan);
+    observe.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true,
+      attributeFilter:['class','disabled','aria-disabled','aria-busy','aria-label']});
+    const originalClick=adapter.clickSendButton.bind(adapter);
+    adapter.clickSendButton=async()=>{
+      if(!adapter.isSendButtonEnabled())return false;
+      // Retain the old generation until the controller has claimed its submission.
+      pending={previous:new Set(adapter.getAllMountedTurnIds()),count:host.promptCount()+1,path,draft:host.draftText(),user:false};
+      automatic=true;
+      try{return await originalClick();}finally{automatic=false;}
+    };
+    const onSend=(event:Event)=>{
+      if(!event.isTrusted || automatic || !(event.target instanceof Element))return;
+      if(event instanceof KeyboardEvent && (event.key!=='Enter'||event.shiftKey||event.isComposing))return;
+      if(event.type==='click' && event.target.closest(GEMINI_SELECTORS.stop)){pending=undefined;controller.interrupt();return;}
+      if(event.type==='click' && event.target.closest(GEMINI_SELECTORS.retry)){arm(true,true);return;}
+      if(!event.target.closest(event.type==='click'?GEMINI_SELECTORS.send:GEMINI_SELECTORS.editor))return;
+      const editor=host.composer();
+      if(!editor || !adapter.isSendButtonEnabled())return;
+      if(listed && host.promptCount()===0 && !editor.querySelector('[data-mcp-instructions]')){
+        const p=document.createElement('p');p.dataset.mcpInstructions='true';
+        p.textContent=new PromptBuilder().firstTurn('',0,true,entries);editor.prepend(p);
+        editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:p.textContent}));
+      }
+      arm(true);
+    };
+    document.addEventListener('click',onSend,true); document.addEventListener('keydown',onSend,true);
+    stop=()=>{pending=undefined;observe.disconnect();controller.destroy();liveController=undefined;
+      document.removeEventListener('click',onSend,true);document.removeEventListener('keydown',onSend,true);};
+    try {
+      const result=await bridge('list');
+      entries=result.manifest; listed=true;
+      await Promise.all(entries.map(async entry=>{
+        const tool=await bridge('describe',entry.toolName);
+        policies.set(entry.toolName,tool.annotations||{});
+      }));
+      if(generation===epoch)controller.refresh();
+    } catch(error){controller.trace.emit('connection','error',String(error));}
+  }
+  void configure();
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local' && ['mcpBridgeMode','mcpTrustedBridges','mcpAllowedTools'].some(key=>key in changes))void configure();
+  });
+}
