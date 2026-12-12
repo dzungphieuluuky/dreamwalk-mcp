@@ -59,8 +59,8 @@ ${CALL_FORMAT}
 
 BROWSER TOOL INDEX (schemas fetched on demand)
 ${index}
-- get_tool_schema — fetch a tool's exact input schema before calling if unsure of parameters.
-- tool_lookup — search these tools by keyword when you don't know the name.
+- tool_lookup — ranked search returning signatures-ready matches; call from signatures when enough.
+- get_tool_schema — full schema when a signature is not enough. Fetch before calling if unsure of parameters.
 
 Example — fetch the schema, then call:
 \`\`\`jsonl
@@ -123,9 +123,10 @@ TOOL INDEX (names + one-line purpose only — schemas are fetched on demand)
 ${index}
 
 DISCOVERY (progressive — do this instead of guessing arguments)
-- get_tool_schema: fetch the exact input schema for one or more tools BEFORE
-  calling them if you are unsure of parameter names/types.
-- tool_lookup: search the index by keyword when you don't know a tool's name.
+- tool_lookup: ranked search; returns compact signatures for the top matches
+  — often enough to call directly in the same turn.
+- get_tool_schema: full schema only when a signature is not enough (nested
+  objects, enums, defaults).
 These two run instantly and locally; use them freely.
 
 Example — look up a schema, then call the tool:

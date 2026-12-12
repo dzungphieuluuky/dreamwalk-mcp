@@ -14,14 +14,150 @@ export const GET_TOOL_SCHEMA = 'get_tool_schema';
 export const TOOL_LOOKUP = 'tool_lookup';
 export const META_TOOLS = new Set<string>([GET_TOOL_SCHEMA, TOOL_LOOKUP]);
 
+type JsonProp = {
+  type?: string;
+  description?: string;
+  enum?: unknown[];
+  items?: { type?: string };
+  properties?: Record<string, JsonProp>;
+};
+
+type ToolLike = {
+  name: string;
+  description?: string;
+  input_schema?: unknown;
+  serverName?: string;
+  server?: string;
+};
+
+const STOPWORDS: Record<string, true> = {
+  the: true, a: true, an: true, to: true, for: true, of: true, in: true, on: true, with: true,
+  and: true, or: true, is: true, are: true, by: true, from: true, your: true, my: true,
+  this: true, that: true, into: true, use: true, using: true, used: true,
+};
+
+function schemaProps(tool: ToolLike): Array<[string, JsonProp]> {
+  const schema = tool.input_schema;
+  if (typeof schema !== 'object' || schema === null || !('properties' in schema)) return [];
+  const props = schema.properties;
+  if (typeof props !== 'object' || props === null) return [];
+  return Object.entries(props).filter(
+    (e): e is [string, JsonProp] => typeof e[1] === 'object' && e[1] !== null,
+  );
+}
+
+function schemaRequired(tool: ToolLike): Set<string> {
+  const schema = tool.input_schema;
+  const required =
+    typeof schema === 'object' && schema !== null && 'required' in schema ? schema.required : undefined;
+  return new Set(Array.isArray(required) ? required.filter((r): r is string => typeof r === 'string') : []);
+}
+
+function stem(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (/(s|x|z|ch|sh)es$/.test(word)) return word.slice(0, -2);
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+export function tokenizeSearchText(text: string): string[] {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(t => t.length > 1 && !(t in STOPWORDS))
+    .map(stem);
+}
+
+function paramTokens(tool: ToolLike): string[] {
+  const out: string[] = [];
+  for (const [key, value] of schemaProps(tool)) {
+    out.push(...tokenizeSearchText(key));
+    if (value.description) out.push(...tokenizeSearchText(value.description));
+    if (value.properties) out.push(...Object.keys(value.properties).flatMap(tokenizeSearchText));
+  }
+  return out;
+}
+
+const FIELD_WEIGHTS = { name: 3, desc: 1, params: 0.6, server: 0.6 } as const;
+const K1 = 1.2;
+const B = 0.75;
+
+/** BM25F-lite: field-weighted BM25 with IDF over the current toolset. */
+export function rankTools<T extends ToolLike>(tools: T[], query: string, limit = 8): Array<{ tool: T; score: number }> {
+  const terms = [...new Set(tokenizeSearchText(query))];
+  if (!terms.length || !tools.length) return [];
+  const fields = tools.map(tool => ({
+    name: tokenizeSearchText(tool.name),
+    desc: tokenizeSearchText(tool.description ?? ''),
+    params: paramTokens(tool),
+    server: tokenizeSearchText(tool.serverName ?? tool.server ?? ''),
+  }));
+  const avgLen = (get: (f: (typeof fields)[number]) => string[]) =>
+    fields.reduce((sum, f) => sum + get(f).length, 0) / fields.length || 1;
+  const avgs = { name: avgLen(f => f.name), desc: avgLen(f => f.desc), params: avgLen(f => f.params), server: avgLen(f => f.server) };
+  const df = new Map<string, number>();
+  for (const f of fields) {
+    for (const term of new Set([...f.name, ...f.desc, ...f.params, ...f.server])) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+    }
+  }
+  const idf = (term: string) => Math.log(1 + (tools.length - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5));
+  const tf = (tokens: string[], term: string, avg: number) => {
+    const count = tokens.filter(t => t === term).length;
+    return count ? (count * (K1 + 1)) / (count + K1 * (1 - B + (B * tokens.length) / avg)) : 0;
+  };
+  return tools
+    .map((tool, i) => {
+      const f = fields[i];
+      const score = terms.reduce(
+        (sum, term) =>
+          sum +
+          idf(term) *
+            (FIELD_WEIGHTS.name * tf(f.name, term, avgs.name) +
+              FIELD_WEIGHTS.desc * tf(f.desc, term, avgs.desc) +
+              FIELD_WEIGHTS.params * tf(f.params, term, avgs.params) +
+              FIELD_WEIGHTS.server * tf(f.server, term, avgs.server)),
+        0,
+      );
+      return { tool, score };
+    })
+    .filter(r => r.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+function typeOf(prop: JsonProp): string {
+  if (prop?.type === 'array') return `${prop.items?.type ?? 'any'}[]`;
+  if (prop?.properties) {
+    const keys = Object.keys(prop.properties);
+    return `object{${keys.slice(0, 6).join(', ')}${keys.length > 6 ? ', …' : ''}}`;
+  }
+  return prop?.type ?? 'any';
+}
+
+/** Compact one-line signature: `name(p: string*, q?: number — desc)`. */
+export function formatToolSignature(tool: ToolLike): string {
+  const required = schemaRequired(tool);
+  const parts = schemaProps(tool).map(([key, value]) => {
+    const enumPart = Array.isArray(value?.enum)
+      ? ` (${value.enum.slice(0, 5).join('|')}${value.enum.length > 5 ? '…' : ''})`
+      : '';
+    const descPart = value?.description ? ` — ${String(value.description).slice(0, 60)}` : '';
+    return `${key}: ${typeOf(value)}${required.has(key) ? '*' : '?'}${enumPart}${descPart}`;
+  });
+  return `${tool.name}(${parts.join(', ') || 'no params'})`.slice(0, 320);
+}
+
 export function runMetaTool(name: string, args: Record<string, unknown>) {
-  const tools = useToolStore.getState().availableTools;
+  const tools = useToolStore.getState().availableTools as ToolLike[];
 
   if (name === GET_TOOL_SCHEMA) {
-    const names: string[] = Array.isArray((args as any).names)
-      ? ((args as any).names as string[])
-      : (args as any).name
-        ? [(args as any).name as string]
+    const names: string[] = Array.isArray(args.names)
+      ? args.names.filter((n): n is string => typeof n === 'string')
+      : typeof args.name === 'string'
+        ? [args.name]
         : [];
     const found = names
       .map(n => tools.find(t => t.name === n))
@@ -29,16 +165,24 @@ export function runMetaTool(name: string, args: Record<string, unknown>) {
       .map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
     const missing = names.filter(n => !tools.some(t => t.name === n));
     const text = found.length
-      ? JSON.stringify(found, null, 2) + (missing.length ? `\n\nUnknown tools: ${missing.join(', ')}` : '')
+      ? JSON.stringify(found) + (missing.length ? `\n\nUnknown tools: ${missing.join(', ')}` : '')
       : `No matching tools. Unknown: ${names.join(', ')}. Use ${TOOL_LOOKUP} to search.`;
     return { content: [{ type: 'text', text }] };
   }
 
-  // tool_lookup: fuzzy name/description search → returns the index (name + one-liner), no schema
-  const q = String((args as any).query || '').toLowerCase();
-  const hits = tools
-    .filter(t => t.name.toLowerCase().includes(q) || (t.description || '').toLowerCase().includes(q))
-    .slice(0, 25)
-    .map(t => `- ${t.name} — ${(t.description || '').slice(0, 120)}`);
-  return { content: [{ type: 'text', text: hits.length ? hits.join('\n') : `No tools match "${q}".` }] };
+  // tool_lookup: ranked search; signatures for the top hits collapse the
+  // lookup -> get_tool_schema two-turn pattern into one turn.
+  const q = typeof args.query === 'string' ? args.query : '';
+  const hits = rankTools(tools, q, 8);
+  if (!hits.length) return { content: [{ type: 'text', text: `No tools match "${q}".` }] };
+  const lines = hits.map(({ tool }) => `- ${tool.name} — ${(tool.description || '').slice(0, 120)}`);
+  const signatures = hits.slice(0, 3).map(({ tool }) => `- ${formatToolSignature(tool)}`);
+  const text = [
+    `Top matches for "${q}" (ranked):`,
+    ...lines,
+    '',
+    'Signatures for the top matches (full schema via get_tool_schema):',
+    ...signatures,
+  ].join('\n');
+  return { content: [{ type: 'text', text }] };
 }
