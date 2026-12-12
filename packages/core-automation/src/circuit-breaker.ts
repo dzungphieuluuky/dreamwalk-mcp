@@ -8,6 +8,6 @@ export class CircuitBreaker {
     if (failed && signature === this.lastFailure) this.repeatedFailure = true;
     this.lastFailure = failed ? signature : undefined;
   }
-  submitted() { this.submissions++; }
+  submitted() { this.submissions++; this.lastFailure = undefined; this.repeatedFailure = false; }
   get blocked() { return this.submissions >= this.limit || this.repeatedFailure; }
 }

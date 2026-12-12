@@ -1,3 +1,4 @@
+import { uploadToInput } from './result-attachments';
 import type { HostAdapter } from './types';
 import { ComposerQueue } from './composer-queue';
 // Gemini-specific DOM signals. Unknown markup leaves the turn available for manual use.
@@ -137,22 +138,26 @@ export class GeminiAdapter implements HostAdapter {
   }
   async attachFile(file:File) {
     const input=document.querySelector<HTMLInputElement>(GEMINI_SELECTORS.upload);if(!input)return false;
-    const id=this.getActiveTurnId(),path=location.pathname;
-    const visibleFile=()=>Array.from(document.querySelectorAll(GEMINI_SELECTORS.attachment)).some(n=>n.textContent?.includes(file.name));
-    if(visibleFile())return false;
-    return new Promise<boolean>(resolve=>{
-      const finish=(ok:boolean)=>{observer.disconnect();clearTimeout(deadline);resolve(ok);};
-      const observer=new MutationObserver(()=>{
-        if(path!==location.pathname || id!==this.getActiveTurnId())finish(false);
-        else if(visibleFile())finish(true);
-      });
-      const deadline=setTimeout(()=>finish(false),15000);
-      observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});
-      try { const files=new DataTransfer();files.items.add(file);input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true})); }
-      catch {finish(false);}
-    });
+    // Fail-open (original semantics): a dispatched upload counts as attached.
+    // Preview-confirmation markup is host-renamed too often to block on.
+    uploadToInput(input, file);
+    return true;
   }
-  composerContainsMarker(marker:string){return geminiTurnHost.composer()?.textContent?.includes(marker)===true;}
+  private resultFiles = new Map<string, string[]>();
+  private resultTurn: string | null = null;
+  trackResultFiles(marker: string, files: string[]) {
+    const turn = this.getActiveTurnId();
+    if (turn !== this.resultTurn) this.resultFiles.clear();
+    this.resultTurn = turn;
+    this.resultFiles.set(marker, files);
+  }
+  composerContainsMarker(marker: string) {
+    const files = this.resultFiles.get(marker);
+    // Fail-open: tracked files were dispatched successfully (attachFile);
+    // do not re-prove delivery against preview markup.
+    if (files) return this.resultTurn === this.getActiveTurnId();
+    return geminiTurnHost.composer()?.textContent?.includes(marker) === true;
+  }
   isSendButtonEnabled(){return !!geminiTurnHost.sendButton();}
   async clickSendButton(){const button=geminiTurnHost.sendButton();if(!button)return false;button.click();return true;}
   onUserComposerEdit(cb:()=>void){

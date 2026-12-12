@@ -1,3 +1,4 @@
+import { stableHash } from '../../core-rust/src';
 import { parseTurnCalls } from '../../core-parser/src/xml-stream-parser';
 import type { HostAdapter } from '../../host-adapters/src/types';
 import type { CallIdentity, ToolCallRecord, TurnState } from './contracts';
@@ -12,11 +13,6 @@ function canonical(value: unknown): string {
       .map(([key,val]) => JSON.stringify(key) + ':' + canonical(val)).join(',') + '}';
   }
   return JSON.stringify(value);
-}
-function stableHash(text: string) {
-  let hash = 0xcbf29ce484222325n;
-  for (const byte of new TextEncoder().encode(text)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
-  return hash.toString(16).padStart(16, "0");
 }
 export const resultMarker = (id: CallIdentity) => '[mcp-result ' + encodeURIComponent(id) + ']';
 type Handle = ReturnType<typeof setTimeout>;
@@ -91,9 +87,6 @@ export class TurnController {
       },200);
     }
     if (s.isHistorical || s.submitState === 'submitted') return;
-    if (s.calls.size && !r.deadline && s.submitState !== 'aborted_to_manual') {
-      r.deadline = setTimeout(() => this.abort(), this.options.timeoutMs ?? 60000);
-    }
     if (!s.userInterrupted && s.submitState !== 'aborted_to_manual') {
       for (const call of s.calls.values()) {
         if (call.status !== 'ready' && call.status !== 'awaiting_approval') continue;
@@ -111,6 +104,17 @@ export class TurnController {
       }
     }
     this.checkSubmit(r);
+    // Fail-open hard cap (original semantics): arm only once idle (not
+    // streaming/busy/delayed — a live stream may still emit calls); at the
+    // cap, submit a delivered result instead of abandoning the turn.
+    if (s.isStreaming || r.busy || r.delays.size || s.submitState !== 'idle') {
+      clearTimeout(r.deadline);
+      r.deadline = undefined;
+    } else if (s.calls.size && !r.deadline) {
+      r.deadline = setTimeout(() => {
+        if (this.active(r)) this.deadlineSubmit(r);
+      }, this.options.timeoutMs ?? 60000);
+    }
   }
   approve(id: CallIdentity) {
     const r = this.run, c = r?.state.calls.get(id);
@@ -121,7 +125,7 @@ export class TurnController {
     const start = Date.now();
     try {
       const outcome = await this.options.execute(c);
-      if (!this.active(r) || c.status === 'cancelled') return;
+      if (!this.active(r) || c.status === 'cancelled' || r.state.userInterrupted) return;
       try {
       c.insertedInComposer = this.options.deliver ? await this.options.deliver(c,outcome.result) :
           await this.adapter.insertResultText(resultMarker(c.id) + '\n' + JSON.stringify(outcome.result));
@@ -164,6 +168,16 @@ export class TurnController {
         },pause);
       }
     } else void this.send(r);
+  }
+  private deadlineSubmit(r: Run) {
+    const s = r.state;
+    if (s.submitState !== 'idle' || s.userInterrupted || !this.options.autoSubmit()) { this.abort(); return; }
+    const calls = [...s.calls.values()];
+    const delivered = calls.length > 0 && calls.every(c =>
+      ['settled_ok', 'settled_tool_error'].includes(c.status) && c.insertedInComposer);
+    if (!delivered) { this.abort(); return; }
+    this.trace.emit(s.turnId, 'deadline_submit', calls.map(c => c.id));
+    void this.send(r);
   }
   private async send(r: Run) {
     if (!this.active(r) || r.state.submitState === 'submitted') return false;

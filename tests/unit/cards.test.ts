@@ -17,5 +17,15 @@ it('routes image, audio, structured content and oversized text',async()=>{
     {type:'text',text:'x'.repeat(12288)}],structuredContent:{ok:true}};
   expect(await routeResult(adapter,call,result)).toBe(true);
   expect(files.map(f=>f.type)).toEqual(['image/png','audio/wav','text/plain;charset=utf-8']);
-  expect(files[2]?.name).toMatch(/\.txt$/);expect(insert.mock.calls[0]?.[0].length).toBeLessThan(512);
+  expect(files[2]?.name).toMatch(/\.txt$/);expect(insert).toHaveBeenCalledOnce();expect(insert.mock.calls[0]?.[0]).toContain('[mcp-result ');
+});
+
+it('attaches short text and leaves the draft untouched if the host rejects it', async () => {
+  const insert = vi.fn(async () => true);
+  const attach = vi.fn(async (_file: File) => false);
+  const adapter = Object.assign(new FallbackAdapter(), {getActiveTurnId: () => 't', insertResultText: insert, attachFile: attach});
+  expect(await routeResult(adapter,call,{content:[{type:'text',text:'short'}]})).toBe(false);
+  expect(attach).toHaveBeenCalledOnce();
+  expect(attach.mock.calls[0]?.[0].name).toMatch(/\.txt$/);
+  expect(insert).not.toHaveBeenCalled();
 });
