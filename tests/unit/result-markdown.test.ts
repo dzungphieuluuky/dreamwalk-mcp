@@ -38,6 +38,8 @@ describe('toResultMarkdown', () => {
     expect(md).toContain('| Shell | /bin/bash |');
     expect(md).toContain('| Status | finished |');
     expect(md).toContain('## Summary\n\n- Tests: 10 passed, 0 failed, 0 ignored (finished in 17.92s)');
+    expect(md).toContain('[10 passing tests collapsed]\ntest result: ok. 10 passed');
+    expect(md).not.toContain('\n..........\n');
     expect(md).toContain('## Output\n\n```text\n   Compiling gen-burn v0.1.0');
     expect(md).toContain('## Git status\n\n```text\n## main...upstream/main [ahead 38]');
     expect(md).toContain('    Finished `test` profile');
@@ -50,6 +52,54 @@ describe('toResultMarkdown', () => {
   it('strips ANSI escapes and falls back to a plain fenced body', () => {
     const md = toResultMarkdown('\u001b[31mboom\u001b[0m\n\n\n\nplain');
     expect(md).toBe('# Tool result\n\n```text\nboom\n\nplain\n```\n');
+  });
+
+  it('collapses passing cargo tests but keeps failures verbatim', () => {
+    const md = toResultMarkdown([
+      'running 3 tests',
+      'test a ... ok',
+      'test b ... ok',
+      'test c ... FAILED',
+      '---- c stdout ----',
+      'assertion failed: left == right',
+      'test result: FAILED. 2 passed; 1 failed; 0 ignored; finished in 0.01s',
+    ].join('\n'));
+    expect(md).toContain('[2 passing tests collapsed]\ntest result: FAILED.');
+    expect(md).toContain('test c ... FAILED');
+    expect(md).toContain('assertion failed: left == right');
+    expect(md).not.toContain('test a ... ok');
+    expect(md).toContain('- Tests: 2 passed, 1 failed, 0 ignored (finished in 0.01s)');
+  });
+
+  it('collapses pytest passed lines only when the summary banner is present', () => {
+    const md = toResultMarkdown([
+      'tests/test_a.py::test_ok PASSED [ 50%]',
+      'tests/test_a.py::test_also PASSED [100%]',
+      '======================== 2 passed in 0.12s ========================',
+    ].join('\n'));
+    expect(md).toContain('[2 passing tests collapsed]');
+    expect(md).not.toContain('PASSED [');
+    expect(md).toContain('- Tests: 2 passed in 0.12s');
+    const unguarded = toResultMarkdown('tests/test_a.py::test_ok PASSED [100%]');
+    expect(unguarded).toContain('PASSED [100%]');
+  });
+
+  it('collapses jest checks and go pass lines under their summary markers', () => {
+    const jestMd = toResultMarkdown(['✓ renders (12 ms)', '✓ clicks (3 ms)', 'Tests:       2 passed, 2 total'].join('\n'));
+    expect(jestMd).toContain('[2 passing tests collapsed]');
+    expect(jestMd).toContain('- Tests: 2 passed, 2 total');
+    expect(jestMd).not.toContain('✓ renders');
+    const goMd = toResultMarkdown(['=== RUN TestA', '--- PASS: TestA (0.00s)', '=== RUN TestB', '--- PASS: TestB (0.01s)', 'ok\tpkg/example\t0.012s'].join('\n'));
+    expect(goMd).toContain('[2 passing tests collapsed]');
+    expect(goMd).not.toContain('=== RUN');
+    expect(goMd).toContain('ok\tpkg/example');
+  });
+
+  it('flood gate resolves progress frames and folds duplicate lines', () => {
+    const md = toResultMarkdown('Building 10%\rBuilding 20%\rBuilding 100%\nsame line\nsame line\nsame line\ndone');
+    expect(md).toContain('Building 100%');
+    expect(md).not.toContain('Building 10%');
+    expect(md).toContain('same line ×3');
   });
 
   it('widens the fence when the body already contains backticks', () => {

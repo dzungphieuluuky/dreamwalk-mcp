@@ -11,13 +11,79 @@ const ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 function cleanLines(text: string): string {
   return text
-    .replace(/\r\n?/g, '\n')
+    .replace(/\r\n/g, '\n')
     .replace(ANSI_RE, '')
     .split('\n')
-    .map(line => line.replace(/[ \t]+$/, ''))
+    // Terminal progress rewrites one line via \r — keep only the final frame.
+    .map(line => line.slice(line.lastIndexOf('\r') + 1).replace(/[ \t]+$/, ''))
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+// Flood gate: fold runs of identical consecutive lines to `line ×N`.
+function floodGate(body: string): string {
+  const out: string[] = [];
+  let prev: string | null = null;
+  let run = 0;
+  const emit = () => {
+    if (prev !== null) out.push(run > 1 ? `${prev} ×${run}` : prev);
+  };
+  for (const line of body.split('\n')) {
+    if (line.trim() && line === prev) {
+      run++;
+    } else {
+      emit();
+      prev = line;
+      run = 1;
+    }
+  }
+  emit();
+  return out.join('\n');
+}
+
+const CARGO_SUMMARY = /^test result:/m;
+const PYTEST_SUMMARY = /^=+ .*?\d+ (?:passed|failed|error).*?=+\s*$/m;
+const JEST_SUMMARY = /^(?:Test Suites|Tests):\s/m;
+const GO_SUMMARY = /^(?:ok|FAIL)\t/m;
+
+// Failure-only test compaction: collapse passing-test lines to a count,
+// keep failures, tracebacks and the summary verbatim. Each runner's rules
+// fire only when its authoritative summary marker is present (content-sniffed,
+// post-hoc) — unmarked output passes through unchanged.
+function compactTests(body: string): string {
+  const cargo = CARGO_SUMMARY.test(body);
+  const pytest = PYTEST_SUMMARY.test(body);
+  const jest = JEST_SUMMARY.test(body);
+  const go = GO_SUMMARY.test(body);
+  if (!cargo && !pytest && !jest && !go) return body;
+  let passed = 0;
+  const out: string[] = [];
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (cargo && /^\.+$/.test(trimmed)) {
+      passed += trimmed.length;
+    } else if (cargo && /^\s*test\s+\S+.*\.\.\.\s+ok\s*$/.test(line)) {
+      passed++;
+    } else if (pytest && /^\S+::\S+.*\bPASSED\b/.test(line)) {
+      passed++;
+    } else if (jest && (/^\s*(?:✓|✔|√)\s/.test(line) || /^\s*PASS\s+\S+\.(?:test|spec)\.\w+/.test(line))) {
+      passed++;
+    } else if (go && /^--- PASS:/.test(line)) {
+      passed++;
+    } else if (go && /^=== (?:RUN|PAUSE|CONT)\s/.test(line)) {
+      // Boilerplate around the kept --- PASS/FAIL lines; drop uncounted.
+    } else {
+      out.push(line);
+    }
+  }
+  if (passed > 0) {
+    const marker = `[${passed} passing tests collapsed]`;
+    const idx = out.findIndex(line => CARGO_SUMMARY.test(line) || PYTEST_SUMMARY.test(line) || JEST_SUMMARY.test(line) || GO_SUMMARY.test(line));
+    if (idx < 0) out.push(marker);
+    else out.splice(idx, 0, marker);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
 function fenceFor(body: string): string {
@@ -38,7 +104,12 @@ function titleCaseHeading(raw: string): string {
 
 function testSummary(main: string): string | null {
   const result = /^test result:\s*(.+)$/m.exec(main)?.[1]?.trim();
-  if (!result) return null;
+  if (!result) {
+    const pytest = /^=+ (.+?) =+\s*$/m.exec(main)?.[1]?.trim();
+    if (pytest) return `Tests: ${pytest}`;
+    const jest = /^Tests:\s*(.+)$/m.exec(main)?.[1]?.trim();
+    return jest ? `Tests: ${jest}` : null;
+  }
   const count = (label: string) => {
     const nums = result.split(label)[0]?.match(/\d+/g);
     return nums?.[nums.length - 1];
@@ -105,6 +176,7 @@ export function toResultMarkdown(raw: string): string {
   if (meta.length) {
     blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
+  for (const section of sections) section.body = compactTests(floodGate(section.body));
   const summary = testSummary(sections[0].body);
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
