@@ -18,6 +18,7 @@ import { useUserPreferences } from '../hooks/useStores';
 import { useCurrentAdapter } from '../hooks/useAdapter';
 import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
+import { toResultMarkdown } from './result-markdown';
 
 // Store references for accessing state outside React components
 
@@ -388,9 +389,11 @@ export class AutomationService {
         logger.debug('[AutomationService] Auto attaching text result as file');
         
         try {
-          const file = new File([detail.result], `mcp-${detail.callId ?? 'result'}.txt`, {
-            type: 'text/plain;charset=utf-8',
-          });
+          const file = new File(
+            [toResultMarkdown(detail.result)],
+            `mcp-${(detail.callId ?? 'result').replace(/[^a-zA-Z0-9_-]/g, '_')}.md`,
+            { type: 'text/markdown;charset=utf-8' },
+          );
           const success = await attachFile(file);
           
           if (success) {
