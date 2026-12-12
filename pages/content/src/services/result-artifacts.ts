@@ -40,15 +40,16 @@ export function lineIndex(text: string): LineIndexEntry[] {
 }
 
 /** Footer appended to a truncated delivered copy telling the model how to fetch the rest. */
-export function fetchHintMarkdown(callId: string, fileName: string, fullText: string): string {
+export function fetchHintMarkdown(callId: string, fileName: string, fullText: string, truncated = true): string {
   const totalLines = fullText.split('\n').length;
   const sections = lineIndex(fullText)
     .slice(0, 8)
     .map((e) => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
     .join('; ');
   const sectionPart = sections ? ` Sections: ${sections}.` : '';
+  const lead = truncated ? 'Truncated copy — full text stored' : 'Complete text stored';
   return (
-    `\n---\n\n_Truncated copy — full text stored (${totalLines} lines, ${fullText.length} chars).${sectionPart} ` +
+    `\n---\n\n_${lead} (${totalLines} lines, ${fullText.length} chars).${sectionPart} ` +
     `Fetch more with \`get_tool_result_range(call_id="${callId}", start_line=N, end_line=M)\` (max ${MAX_RANGE_LINES} lines per call). ` +
     `File: ${fileName}._\n`
   );

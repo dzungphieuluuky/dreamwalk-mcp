@@ -20,6 +20,7 @@ import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
 import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { fetchHintMarkdown, resultArtifacts } from './result-artifacts';
+import { ResultDeltaTracker } from './result-delta';
 import { withResultTrailer } from './result-trailer';
 
 // Store references for accessing state outside React components
@@ -107,6 +108,7 @@ export class AutomationService {
   private submitDeferStart = 0;
   private trailerDiagnosesSent = new Set<string>();
   private resultDedup = new ResultDedup();
+  private resultDelta = new ResultDeltaTracker();
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -401,10 +403,18 @@ export class AutomationService {
           const stub = this.resultDedup.stubFor(detail.callId ?? 'result', fileName, markdown);
           let body = stub ?? markdown;
           if (!stub) {
-            const full = toResultMarkdown(detail.result, { applyCaps: false });
-            if (full.length > markdown.length) {
+            const delta = this.resultDelta.deltaFor(detail.callId ?? 'result', fileName, markdown);
+            this.resultDelta.record(detail.callId ?? 'result', fileName, markdown);
+            if (delta) {
+              const full = toResultMarkdown(detail.result, { applyCaps: false });
               resultArtifacts.register(detail.callId ?? 'result', fileName, full);
-              body = `${markdown}${fetchHintMarkdown(detail.callId ?? 'result', fileName, full)}`;
+              body = `${delta.markdown}${fetchHintMarkdown(detail.callId ?? 'result', fileName, full, false)}`;
+            } else {
+              const full = toResultMarkdown(detail.result, { applyCaps: false });
+              if (full.length > markdown.length) {
+                resultArtifacts.register(detail.callId ?? 'result', fileName, full);
+                body = `${markdown}${fetchHintMarkdown(detail.callId ?? 'result', fileName, full)}`;
+              }
             }
           }
           const file = new File([body], fileName, { type: 'text/markdown;charset=utf-8' });
