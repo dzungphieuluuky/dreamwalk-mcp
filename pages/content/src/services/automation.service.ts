@@ -19,6 +19,7 @@ import { useCurrentAdapter } from '../hooks/useAdapter';
 import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
 import { toResultMarkdown } from './result-markdown';
+import { withResultTrailer } from './result-trailer';
 
 // Store references for accessing state outside React components
 
@@ -76,6 +77,7 @@ export interface ToolExecutionCompleteDetail {
   fileName?: string;
   confirmationText?: string;
   skipAutoInsertCheck?: boolean;
+  diagnosis?: string;
   callId?: string;
   functionName?: string;
 }
@@ -102,6 +104,7 @@ export class AutomationService {
   // We submit ONCE after the whole batch settles instead of once per result.
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
+  private trailerDiagnosesSent = new Set<string>();
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -358,7 +361,9 @@ export class AutomationService {
               // Small delay to ensure file attachment is processed
               setTimeout(async () => {
                 try {
-                  await insertText(detail.confirmationText!, { source: 'tool-result' });
+                  await insertText(withResultTrailer(detail.confirmationText!, this.trailerDiagnosis(detail)), {
+                    source: 'tool-result',
+                  });
                 } catch (error) {
                   logger.error('[AutomationService] Error inserting confirmation text:', error);
                 }
@@ -402,7 +407,9 @@ export class AutomationService {
               const confirmationText = `File attached successfully: ${file.name}`;
               setTimeout(async () => {
                 try {
-                  await insertText(confirmationText, { source: 'tool-result' });
+                  await insertText(withResultTrailer(confirmationText, this.trailerDiagnosis(detail)), {
+                    source: 'tool-result',
+                  });
                 } catch (error) {
                   logger.error('[AutomationService] Error inserting confirmation text:', error);
                 }
@@ -508,7 +515,15 @@ export class AutomationService {
    * Handle Auto Submit functionality
    * Submits the current form after auto insertion
    */
+  private trailerDiagnosis(detail: ToolExecutionCompleteDetail): string | undefined {
+    const diagnosis = detail.diagnosis?.trim();
+    if (!diagnosis || this.trailerDiagnosesSent.has(diagnosis)) return undefined;
+    this.trailerDiagnosesSent.add(diagnosis);
+    return diagnosis;
+  }
+
   private async handleAutoSubmit(detail: ToolExecutionCompleteDetail): Promise<boolean> {
+    this.trailerDiagnosesSent.clear();
     const preferences = await storeRefs.getUserPreferences?.();
     const delay = preferences?.autoSubmitDelay || 0;
 

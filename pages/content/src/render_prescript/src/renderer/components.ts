@@ -1,13 +1,17 @@
+import { automationBatch } from '../../../services/automation-batch';
+import { finishGeminiCall, startedGeminiCall, ownsGeminiCall } from '../../../services/gemini-automation';
+import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { safelySetContent, scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
 import { checkAndDisplayFunctionHistory, createHistoryPanel, updateHistoryPanel } from './functionHistory';
-import { extractJSONParameters, stripLanguageTags, extractCleanContent } from '../parser/jsonFunctionParser';
+import { extractJSONFunctionInfo, extractJSONParameters, extractCleanContent } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Add type declarations for the global adapter and mcpClient access
 
 const logger = createLogger('AdapterAccess');
+export const executeActions = new WeakMap<HTMLButtonElement, () => Promise<void>>();
 
 declare global {
   interface Window {
@@ -309,24 +313,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       logger.debug('[Execute Button] Extracted JSON parameters:', parameters);
     }
 
-    // Extract call_id from JSON
-    const lines = rawContent.split('\n');
-    let extractedCallId: string | null = null;
-    for (const line of lines) {
-      try {
-        const trimmed = stripLanguageTags(line);
-        if (!trimmed) continue;
-
-        const parsed = JSON.parse(trimmed);
-        if (parsed.type === 'function_call_start' && parsed.call_id) {
-          extractedCallId = parsed.call_id.toString();
-          break;
-        }
-      } catch (e) {
-        // Skip invalid lines
-      }
-    }
-    callId = extractedCallId || `call-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    callId = extractJSONFunctionInfo(rawContent).callId || 'call-' + crypto.randomUUID();
   } else {
     // XML format
     parameters = extractFunctionParameters(rawContent);
@@ -394,7 +381,11 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   const buttonText = executeButton.querySelector('span')!;
 
   // Optimized click handler with better performance and mcpClient integration
-  executeButton.onclick = async () => {
+  const execute = async () => {
+    if (executeButton.disabled) return;
+    const batch = automationBatch();
+    batch.pending++;
+    startedGeminiCall(resultsPanel);
     // Batch button state changes
     executeButton.disabled = true;
     buttonText.style.display = 'none';
@@ -470,7 +461,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
         resetButtonState();
         setStatus('success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0);
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current);
 
         // Store execution and update history efficiently
         const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature);
@@ -498,19 +489,13 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         setStatus('error');
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
 
+        if (ownsGeminiCall(resultsPanel) || !batch.current) return;
         // Return the failure to the model too, as its own tool-result chip, so a
         // partially-failing multi-call batch still reports every call's outcome.
         // (Pre-flight failures above — no mcpClient / not ready — deliberately do not.)
-        scheduleWork(() => {
-          document.dispatchEvent(
-            new CustomEvent('mcp:tool-execution-complete', {
-              detail: {
-                result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
-                skipAutoInsertCheck: false,
-              },
-            }),
-          );
-        });
+        document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId, result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` },
+        }));
       }
 
     } catch (error: any) {
@@ -528,8 +513,12 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         `Unexpected error: ${errorMessage}`,
         performance.now() - t0,
       );
+    } finally {
+      batch.pending--;
     }
   };
+  executeActions.set(executeButton, execute);
+  executeButton.onclick = execute;
 
   // Batch DOM operations
   fragment.appendChild(executeButton);
@@ -556,24 +545,7 @@ const extractFunctionName = (rawContent: string): string | null => {
   // Check for JSON format first
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call_start');
 
-  if (isJSON) {
-    // Extract from JSON format
-    const lines = rawContent.split('\n');
-    for (const line of lines) {
-      try {
-        const trimmed = stripLanguageTags(line);
-        if (!trimmed) continue;
-
-        const parsed = JSON.parse(trimmed);
-        if (parsed.type === 'function_call_start' && parsed.name) {
-          return parsed.name;
-        }
-      } catch (e) {
-        // Skip invalid JSON lines
-      }
-    }
-    return null;
-  }
+  if (isJSON) return extractJSONFunctionInfo(rawContent).functionName;
 
   // XML format
   const invokeMatch = rawContent.match(/<invoke name="([^"]+)"(?:\s+call_id="([^"]+)")?>/);
@@ -1001,6 +973,7 @@ export const displayResult = (
   success: boolean,
   result: any,
   durationMs?: number,
+  deliver = true,
 ): void => {
   // Cache attributes for performance
   const callId = resultsPanel.getAttribute('data-call-id') || '';
@@ -1416,103 +1389,20 @@ export const displayResult = (
     fragment.appendChild(buttonContainer);
     resultsPanel.parentNode?.insertBefore(fragment, resultsPanel.nextSibling);
 
-    // Handle auto-attachment for large results
-    if (
-      rawResultText.length > MAX_INSERT_LENGTH &&
-      adapter && adapterSupportsCapability('file-attachment') &&
-      WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK.includes(websiteName)
-    ) {
-      logger.debug(`Auto-attaching file: Result length (${rawResultText.length}) exceeds ${MAX_INSERT_LENGTH}`);
-
-      // Create efficient fake button for auto-attachment
-      const fakeElements = {
-        button: createOptimizedElement('button', {
-          className: 'insert-result-button',
-          styles: { display: 'none' },
-        }) as HTMLButtonElement,
-      };
-
-      attachResultAsFile(adapter, functionName, callId, rawResultText, fakeElements.button, null, true) // Set to true to prevent double attachment
-        .then(async ({ success, message }) => {
-          if (success && message) {
-            logger.debug(`Auto-attached file successfully: ${message}`);
-
-            // Insert the auto-attachment confirmation text
-            if (typeof adapter.insertText === 'function') {
-              try {
-                await adapter.insertText(message);
-                logger.debug('Auto-attachment confirmation text inserted successfully');
-              } catch (insertError) {
-                logger.warn('Failed to insert auto-attachment confirmation text:', insertError);
-                // Fallback to legacy method if available
-                if (typeof adapter.insertTextIntoInput === 'function') {
-                  try {
-                    // Dispatch event for legacy insertion
-                    scheduleWork(() => {
-                      document.dispatchEvent(
-                        new CustomEvent('mcp:tool-execution-complete', {
-                          detail: {
-                            result: message,
-                            isFileAttachment: false,
-                            fileName: '',
-                            skipAutoInsertCheck: true,
-                          },
-                        }),
-                      );
-                    });
-                  } catch (legacyError) {
-                    logger.warn('Legacy insertion for auto-attachment also failed:', legacyError);
-                  }
-                }
-              }
-            } else if (typeof adapter.insertTextIntoInput === 'function') {
-              // Use legacy method directly
-              try {
-                scheduleWork(() => {
-                  document.dispatchEvent(
-                    new CustomEvent('mcp:tool-execution-complete', {
-                      detail: {
-                        result: message,
-                        isFileAttachment: false,
-                        fileName: '',
-                        skipAutoInsertCheck: true,
-                      },
-                    }),
-                  );
-                });
-              } catch (legacyError) {
-                logger.warn('Legacy insertion for auto-attachment failed:', legacyError);
-              }
-            }
-          } else {
-            logger.error('Failed to auto-attach file.');
-            // Fallback to manual attach button
-            setTimeout(() => attachButton.click(), 100);
-          }
-
-          // Cleanup fake elements
-          ElementPool.release(fakeElements.button);
-        })
-        .catch(err => {
-          logger.error('Error auto-attaching file:', err);
-          ElementPool.release(fakeElements.button);
-        });
-    } else {
-      // Dispatch event for normal-sized results
-      const wrappedResult = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
-
-      // Dispatch event - delays are handled by automation service
-      scheduleWork(() => {
-        document.dispatchEvent(
-          new CustomEvent('mcp:tool-execution-complete', {
-            detail: {
-              result: wrappedResult,
-              skipAutoInsertCheck: false
-            },
-          }),
-        );
-      });
+    const wrappedResult = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
+    if (finishGeminiCall(resultsPanel, wrappedResult) || !deliver) return;
+    const turnElement = resultsPanel.closest(
+      'model-response, [data-role="assistant"], [data-message-author-role="assistant"]',
+    );
+    let diagnosis: string | undefined;
+    if (turnElement) {
+      const clone = turnElement.cloneNode(true) as Element;
+      clone.querySelectorAll('.function-block').forEach(block => block.remove());
+      diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
     }
+    document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
+      detail: { callId, result: wrappedResult, diagnosis },
+    }));
   } else {
     // Optimized error result handling
     const errorMessage = processErrorMessage(result);
@@ -1525,5 +1415,6 @@ export const displayResult = (
 
     resultsPanel.appendChild(makeSummaryHeader(false, errorMessage, errorMessage.length, inline));
     resultsPanel.appendChild(resultContent);
+    finishGeminiCall(resultsPanel, `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`);
   }
 };
