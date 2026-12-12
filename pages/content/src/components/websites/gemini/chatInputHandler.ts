@@ -13,12 +13,13 @@ const logger = createLogger('GeminiChatInputHandler');
 
 const SELECTORS = {
   CHAT_INPUT: 'div.ql-editor.textarea.new-input-ui p',
-  SUBMIT_BUTTON: 'button.mat-mdc-icon-button.send-button',
+  SUBMIT_BUTTON:
+    'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send" i]',
   FILE_UPLOAD_BUTTON: 'button[aria-label="Add files"]',
   FILE_INPUT: 'input[type="file"]',
   MAIN_PANEL: '.chat-web',
   DROP_ZONE: 'div[xapfileselectordropzone], .text-input-field, .input-area, .ql-editor',
-  FILE_PREVIEW: '.file-preview, .xap-filed-upload-preview',
+  FILE_PREVIEW: 'uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .file-preview, .xap-filed-upload-preview',
 };
 
 /**

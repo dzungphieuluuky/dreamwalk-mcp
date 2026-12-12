@@ -33,12 +33,12 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   // Legacy selectors as fallbacks (will be removed once config system is stable)
   private readonly fallbackSelectors = {
     CHAT_INPUT: 'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
-    SUBMIT_BUTTON: 'button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"]',
+    SUBMIT_BUTTON: 'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"]',
     FILE_UPLOAD_BUTTON: 'button[aria-label="Add files"], button[aria-label*="attach"]',
     FILE_INPUT: 'input[type="file"]',
     MAIN_PANEL: '.chat-web, .main-content, .conversation-container',
     DROP_ZONE: 'div[xapfileselectordropzone], .text-input-field, .input-area, .ql-editor, .chat-input-container',
-    FILE_PREVIEW: '.file-preview, .xap-filed-upload-preview, .attachment-preview',
+    FILE_PREVIEW: 'uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .file-preview, .xap-filed-upload-preview, .attachment-preview',
     BUTTON_INSERTION_CONTAINER: '.leading-actions-wrapper, .input-area .actions, .chat-input-actions',
     FALLBACK_INSERTION: '.input-area, .chat-input-container, .conversation-input'
   };

@@ -5,13 +5,15 @@ export const GEMINI_SELECTORS = {
   editor: '.ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"]',
   response: 'model-response, [data-role="assistant"]',
   prompt: 'user-query, [data-role="user"]',
-  stop: 'button.stop-button, button.send-button.stop, button[data-test-id="stop-button"], button[aria-label="Stop" i], button[aria-label*="Stop response" i], button[aria-label*="Stop generating" i]',
-  send: 'button.send-button, button[aria-label^="Send" i], button[data-testid="send-button"]',
+  // Lumi UI: send/stop is one node whose mat-icon swaps arrow_upward <-> stop.
+  // Icon hooks are locale-proof; aria-labels are localised and class names churn.
+  stop: 'button:has(mat-icon[fonticon="stop"]), button:has(mat-icon[data-mat-icon-name="stop"]), button.stop-button, button.send-button.stop, button[data-test-id="stop-button"], button[aria-label="Stop" i], button[aria-label*="Stop response" i], button[aria-label*="Stop generating" i]',
+  send: 'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.send-button, button[aria-label^="Send" i], button[data-testid="send-button"], button[data-test-id="send-button"]',
   retry: 'button[aria-label*="Regenerate" i], button[aria-label*="Retry" i]',
   body: '.model-response-text, .markdown',
   actions: 'message-actions button:enabled, .response-footer button:enabled, button[aria-label*="Good response" i], button[aria-label*="Copy response" i]',
   busy: '[aria-busy="true"]', idle: '[aria-busy="false"]',
-  upload: 'input[type=file]', attachment: '.file-preview, .attachment-preview, .file-chip',
+  upload: 'input[type=file]', attachment: 'uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .file-preview, .attachment-preview, .file-chip',
 };
 const {editor, response, prompt, stop, send, retry} = GEMINI_SELECTORS;
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();

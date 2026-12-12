@@ -9,12 +9,12 @@ export const GEMINI_DEFAULT_CONFIG: AdapterConfig = {
   selectors: {
     // Core selectors - essential for basic functionality
     chatInput: 'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
-    submitButton: 'button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"]',
+    submitButton: 'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"]',
     fileUploadButton: 'button[aria-label="Add files"], button[aria-label*="attach"]',
     fileInput: 'input[type="file"]',
     mainPanel: '.chat-web, .main-content, .conversation-container',
     dropZone: 'div[xapfileselectordropzone], .text-input-field, .input-area, .ql-editor, .chat-input-container',
-    filePreview: '.file-preview, .xap-filed-upload-preview, .attachment-preview',
+    filePreview: 'uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .file-preview, .xap-filed-upload-preview, .attachment-preview',
     buttonInsertionContainer: '.leading-actions-wrapper, .input-area .actions, .chat-input-actions',
     fallbackInsertion: '.input-area, .chat-input-container, .conversation-input',
     
