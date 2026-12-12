@@ -18,7 +18,7 @@ import { useUserPreferences } from '../hooks/useStores';
 import { useCurrentAdapter } from '../hooks/useAdapter';
 import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
-import { toResultMarkdown } from './result-markdown';
+import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { withResultTrailer } from './result-trailer';
 
 // Store references for accessing state outside React components
@@ -105,6 +105,7 @@ export class AutomationService {
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
   private trailerDiagnosesSent = new Set<string>();
+  private resultDedup = new ResultDedup();
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -394,11 +395,10 @@ export class AutomationService {
         logger.debug('[AutomationService] Auto attaching text result as file');
         
         try {
-          const file = new File(
-            [toResultMarkdown(detail.result)],
-            `mcp-${(detail.callId ?? 'result').replace(/[^a-zA-Z0-9_-]/g, '_')}.md`,
-            { type: 'text/markdown;charset=utf-8' },
-          );
+          const fileName = `mcp-${(detail.callId ?? 'result').replace(/[^a-zA-Z0-9_-]/g, '_')}.md`;
+          const markdown = toResultMarkdown(detail.result);
+          const stub = this.resultDedup.stubFor(detail.callId ?? 'result', fileName, markdown);
+          const file = new File([stub ?? markdown], fileName, { type: 'text/markdown;charset=utf-8' });
           const success = await attachFile(file);
           
           if (success) {

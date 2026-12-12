@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { toResultMarkdown } from '../../pages/content/src/services/result-markdown';
+import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
 
 const EXAMPLE = `---
 <function_result call_id="104">
@@ -124,5 +124,46 @@ describe('toResultMarkdown', () => {
     const md = toResultMarkdown('before\n```\ncode\n```\nafter');
     expect(md).toContain('````text\nbefore');
     expect(md).toContain('````\n');
+  });
+});
+
+describe('ResultDedup', () => {
+  const body = toResultMarkdown(Array.from({ length: 30 }, (_, i) => `output line ${i + 1}`).join('\n'));
+
+  it('first delivery passes through, exact repeat becomes a stub', () => {
+    const dedup = new ResultDedup();
+    expect(dedup.stubFor('1', 'mcp-1.md', body)).toBeNull();
+    const stub = dedup.stubFor('2', 'mcp-2.md', body);
+    expect(stub).toContain('Duplicate of `mcp-1.md`');
+    expect(stub).toContain('call_id 1');
+    expect(stub!.length).toBeLessThan(body.length);
+  });
+
+  it('distinct bodies are never stubbed', () => {
+    const dedup = new ResultDedup();
+    expect(dedup.stubFor('1', 'mcp-1.md', body)).toBeNull();
+    expect(dedup.stubFor('2', 'mcp-2.md', toResultMarkdown('different output'))).toBeNull();
+  });
+
+  it('error results are exempt from stubbing', () => {
+    const dedup = new ResultDedup();
+    const errorBody = toResultMarkdown('ERROR: boom');
+    expect(dedup.stubFor('1', 'mcp-1.md', errorBody)).toBeNull();
+    expect(dedup.stubFor('2', 'mcp-2.md', errorBody)).toBeNull();
+  });
+
+  it('same file name re-delivery is not stubbed as its own duplicate', () => {
+    const dedup = new ResultDedup();
+    expect(dedup.stubFor('1', 'mcp-1.md', body)).toBeNull();
+    expect(dedup.stubFor('1', 'mcp-1.md', body)).toBeNull();
+  });
+
+  it('evicts oldest entries past the cap', () => {
+    const dedup = new ResultDedup();
+    expect(dedup.stubFor('0', 'mcp-0.md', body)).toBeNull();
+    for (let i = 1; i <= 70; i++) {
+      expect(dedup.stubFor(String(i), `mcp-${i}.md`, toResultMarkdown(`body ${i}`))).toBeNull();
+    }
+    expect(dedup.stubFor('99', 'mcp-99.md', body)).toBeNull();
   });
 });

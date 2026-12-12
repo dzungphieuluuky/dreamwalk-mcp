@@ -217,3 +217,52 @@ export function toResultMarkdown(raw: string): string {
   });
   return `${blocks.join('\n\n')}\n`;
 }
+
+// Exact-duplicate stub: when the same post-processed result text is delivered
+// again in a chat, attach a stub referencing the first delivery instead of the
+// full body. Equality is exact (hash only buckets candidates); error results
+// are exempt — a repeated error is diagnostic signal, not waste.
+const MAX_SEEN_RESULTS = 64;
+
+function fnvBucket(body: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < body.length; i++) {
+    hash ^= body.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${body.length}:${(hash >>> 0).toString(16)}`;
+}
+
+interface SeenResult {
+  callId: string;
+  fileName: string;
+  body: string;
+}
+
+export class ResultDedup {
+  private seen = new Map<string, SeenResult[]>();
+
+  /** Returns stub markdown when `body` duplicates an earlier delivery, else
+   * records it and returns null. */
+  stubFor(callId: string, fileName: string, body: string): string | null {
+    if (/(^|\n)ERROR:/.test(body)) return null;
+    const bucket = fnvBucket(body);
+    const prior = (this.seen.get(bucket) ?? []).find((entry) => entry.body === body);
+    if (prior) {
+      if (prior.fileName === fileName) return null;
+      return (
+        `# Tool result\n\nDuplicate of \`${prior.fileName}\` (call_id ${prior.callId}) — ` +
+        `identical content delivered earlier in this chat; refer to that attachment.\n`
+      );
+    }
+    const entries = this.seen.get(bucket) ?? [];
+    entries.push({ callId, fileName, body });
+    this.seen.set(bucket, entries);
+    while (this.seen.size > MAX_SEEN_RESULTS) {
+      const oldest = this.seen.keys().next().value;
+      if (oldest === undefined) break;
+      this.seen.delete(oldest);
+    }
+    return null;
+  }
+}
