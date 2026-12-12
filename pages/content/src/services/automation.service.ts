@@ -1,22 +1,29 @@
+import { submissionStep, CANCELLED, EXPIRED, RESET, type SubmissionState } from '../../../../packages/core-rust/src';
+import { resultFile } from '../../../../packages/host-adapters/src/result-attachments';
+import { attachResult } from './auto-attach';
+import { onGemini } from './gemini-automation';
 /**
  * Automation Service for MCP SuperAssistant
- * 
- * This service handles the automation features (auto insert, auto submit, auto execute)
+ *
+ * This service handles the automation features (auto attach, auto submit, auto execute)
  * that were previously part of the legacy adapter system. It integrates with the new
  * Zustand architecture and plugin-based adapter system.
- * 
+ *
  * Features:
- * - Auto Insert: Automatically insert function execution results into the current page
- * - Auto Submit: Automatically submit forms after auto-insertion
- * - Auto Execute: Log when tool execution is completed (extensible for future features)
- * 
+ * - Auto Attach: Upload each tool result as a file
+ * - Auto Submit: Automatically submit forms after upload confirmation
+ *
  * The service listens for 'mcp:tool-execution-complete' events and performs actions
  * based on the current automation state from the user preferences store.
  */
 
-import { useUserPreferences } from '../hooks/useStores';
-import { useCurrentAdapter } from '../hooks/useAdapter';
-import { eventBus } from '../events/event-bus';
+import {
+  automationBatch,
+  cancelAutomation,
+  composerReady,
+  watchUserActions,
+  type AutomationBatch,
+} from './automation-batch';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Store references for accessing state outside React components
@@ -46,18 +53,14 @@ async function initializeStoreAccess() {
       const { useAdapterStore } = await import('../stores/adapter.store');
       const adapterState = useAdapterStore.getState();
       const activeAdapterRegistration = adapterState.getActiveAdapter();
-      
+
       const plugin = activeAdapterRegistration?.plugin;
-      
+
       return {
         plugin,
         // Bind methods to maintain proper 'this' context
-        insertText: plugin?.insertText ? plugin.insertText.bind(plugin) : null,
-        attachFile: plugin?.attachFile ? plugin.attachFile.bind(plugin) : null,
         submitForm: plugin?.submitForm ? plugin.submitForm.bind(plugin) : null,
-        isReady: !!plugin && 
-                activeAdapterRegistration.status === 'active' && 
-                !adapterState.lastAdapterError
+        isReady: !!plugin && activeAdapterRegistration.status === 'active' && !adapterState.lastAdapterError,
       };
     };
 
@@ -97,12 +100,8 @@ export class AutomationService {
   private static instance: AutomationService | null = null;
   private isInitialized = false;
   private eventListener: ((event: Event) => void) | null = null;
-  // Coalesced auto-submit: one message can produce N tool results (multi-call).
-  // We submit ONCE after the whole batch settles instead of once per result.
-  private pendingSubmitTimer: number | null = null;
-  private submitDeferStart = 0;
+  private unwatch?: () => void;
 
-  // Private constructor for singleton pattern
   private constructor() {}
 
   /**
@@ -133,8 +132,7 @@ export class AutomationService {
     // Set up event listener for tool execution completion
     this.setupToolExecutionListener();
 
-    // Listen for MCP state changes to update automation availability
-    this.setupMCPStateListener();
+    if (!onGemini) this.unwatch = watchUserActions();
 
     // Expose initial automation state to window for render_prescript access
     await this.exposeAutomationStateToWindow();
@@ -160,6 +158,7 @@ export class AutomationService {
       this.eventListener = null;
     }
 
+    this.unwatch?.();
     this.isInitialized = false;
     logger.debug('[AutomationService] Automation service cleaned up');
   }
@@ -183,67 +182,106 @@ export class AutomationService {
     logger.debug('[AutomationService] Tool execution event listener registered');
   }
 
-  /**
-   * Set up listener for MCP state changes
-   */
-  private setupMCPStateListener(): void {
-    // Listen for MCP connection state changes via the event bus
-    eventBus.on('connection:status-changed', ({ status }) => {
-      logger.debug('[AutomationService] MCP connection status changed:', status);
-      // Could add logic here to disable automation when MCP is disconnected
-    });
+  private handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
+    const detail = event.detail;
+    if (!detail || detail.skipAutoInsertCheck) return Promise.resolve();
+    // Reserve the write before the first await. A prior submit timer may already be due.
+    const batch = automationBatch();
+    if (batch.interrupted) return Promise.resolve();
+    batch.pending++;
+    batch.revision++;
+    clearTimeout(batch.timer);
+    batch.writes = batch.writes
+      .then(async () => {
+        const settings = await this.getAutomationState();
+        if (!batch.current || !settings?.autoInsert) return;
+        if (settings.autoInsertDelay) await this.wait(settings.autoInsertDelay * 1000);
+        const state = await this.waitForAdapter(batch);
+        if (!state || !batch.current) return;
+        const latest = await this.getAutomationState();
+        if (!latest?.autoInsert || !batch.current || batch.interrupted) return;
+        batch.adapter = state.plugin;
+        const file = detail.file ?? (detail.result && resultFile(detail.result, detail.callId));
+        if (!file) throw Error('Missing tool result');
+        if (
+          !(await attachResult(
+            state.plugin,
+            file,
+            () => batch.current && !batch.interrupted && !batch.failed,
+            undefined,
+            onGemini,
+          ))
+        ) {
+          throw Error('File attachment failed or was not confirmed');
+        }
+        batch.files.push(file.name);
+        if (latest.autoSubmit) this.scheduleSubmit(batch, latest.autoSubmitDelay);
+      })
+      .catch(error => {
+        batch.failed = true;
+        logger.error('Automatic delivery stopped. Check the draft before sending.', error);
+      })
+      .finally(() => {
+        batch.pending--;
+      });
+    return batch.writes;
   }
 
-  /**
-   * Main handler for tool execution completion events
-   */
-  private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
-    if (!event.detail) {
-      logger.warn('[AutomationService] Tool execution complete event received without detail');
-      return;
+  private wait(ms: number) {
+    return new Promise<void>(resolve => window.setTimeout(resolve, ms));
+  }
+
+  private async waitForAdapter(batch: AutomationBatch) {
+    // Retry only readiness checks. Repeating an insert or send can duplicate it.
+    const deadline = Date.now() + 15000;
+    while (batch.current && !batch.interrupted && Date.now() < deadline) {
+      const state = await storeRefs.getCurrentAdapterState?.();
+      if (state?.isReady && state.plugin && (!state.plugin.getChipAnchors || state.plugin.getChipAnchors())) {
+        if (batch.adapter && state.plugin !== batch.adapter) throw Error('Active adapter changed');
+        return state;
+      }
+      await this.wait(250);
     }
+    if (batch.current && !batch.interrupted) throw Error('Composer unavailable');
+  }
 
-    const detail = event.detail;
-    logger.debug('[AutomationService] Tool execution complete event received:', detail);
-
-    try {
-      // Get current automation state from user preferences
-      const automationState = await this.getAutomationState();
-      
-      if (!automationState) {
-        logger.debug('[AutomationService] Could not get automation state, skipping automation');
-        return;
-      }
-
-      // Update automation state on window for render_prescript access
-      await this.exposeAutomationStateToWindow();
-
-      logger.debug('[AutomationService] Current automation state:', automationState);
-
-      // Handle Auto Execute (always run if enabled, independent of other actions)
-      if (automationState.autoExecute) {
-        this.handleAutoExecute(detail);
-      }
-
-      // Handle Auto Insert and Auto Submit logic
-      // Skip auto-insert if skipAutoInsertCheck is true (for manual actions)
-      const shouldAutoInsert = automationState.autoInsert && !detail.skipAutoInsertCheck;
-      
-      if (shouldAutoInsert) {
-        const insertSuccess = await this.handleAutoInsert(detail);
-        
-        // Only proceed with auto submit if auto insert was successful
-        // and auto submit is enabled. Coalesce so a multi-call batch submits once.
-        if (insertSuccess && automationState.autoSubmit) {
-          this.scheduleCoalescedSubmit(detail, automationState.autoSubmitDelay);
-        }
-      } else {
-        logger.debug('[AutomationService] Auto Insert disabled, skipping insert and submit actions');
-      }
-
-    } catch (error) {
-      logger.error('[AutomationService] Error handling tool execution complete:', error);
-    }
+  private scheduleSubmit(batch: AutomationBatch, delay: number) {
+    clearTimeout(batch.timer);
+    const revision = batch.revision;
+    const current = () => batch.current && !batch.interrupted && !batch.failed && revision === batch.revision;
+    const timer: SubmissionState = {};
+    const schedule = (ms: number) => {
+      batch.timer = window.setTimeout(() => {
+        check().catch(error => {
+          batch.failed = true;
+          logger.error('Automatic submission stopped. Check the draft before sending.', error);
+        });
+      }, ms);
+    };
+    const check = async () => {
+      if (!current()) return;
+      const settings = await this.getAutomationState();
+      const state = await storeRefs.getCurrentAdapterState?.();
+      if (!current() || !settings || !state || state.plugin !== batch.adapter) return;
+      const busy = batch.busy;
+      const remaining = submissionStep(timer, {
+        enabled: settings.autoSubmit && settings.autoInsert,
+        interrupted: !!document.querySelector('#mcp-input-chips-host')?.shadowRoot?.querySelector('.chip'),
+        busy,
+        complete: batch.files.length > 0,
+        ready: !busy && state.isReady && composerReady(state.plugin, batch.files),
+        delayMs: delay * 1000,
+      });
+      if (remaining === CANCELLED) return;
+      // Fail-open hard cap (original semantics): submit anyway once the wait
+      // expires instead of abandoning a delivered result in the composer.
+      if (remaining === RESET) return schedule(250);
+      if (remaining > 0) return schedule(Math.min(250, remaining));
+      // Claim the batch before invoking the adapter, even if the host later rejects the click.
+      cancelAutomation();
+      if (!(await state.submitForm?.())) throw Error('Host rejected submission');
+    };
+    schedule(1000);
   }
 
   /**
@@ -258,7 +296,7 @@ export class AutomationService {
       }
 
       const preferences = await storeRefs.getUserPreferences();
-      
+
       // Extract automation settings from preferences
       return {
         autoInsert: preferences.autoInsert || false,
@@ -272,277 +310,6 @@ export class AutomationService {
     } catch (error) {
       logger.error('[AutomationService] Error getting automation state:', error);
       return null;
-    }
-  }
-
-  /**
-   * Handle Auto Execute functionality
-   * Currently just logs the execution, but extensible for future features
-   */
-  private async handleAutoExecute(detail: ToolExecutionCompleteDetail): Promise<void> {
-    const preferences = await storeRefs.getUserPreferences?.();
-    const delay = preferences?.autoExecuteDelay || 0;
-
-    if (delay > 0) {
-      logger.debug(`Auto Execute: Waiting ${delay} seconds before execution`);
-      await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    }
-
-    logger.debug('[AutomationService] Auto Execute: Tool execution completed', {
-      functionName: detail.functionName,
-      callId: detail.callId,
-      hasResult: !!detail.result,
-      isFileAttachment: detail.isFileAttachment,
-      fileName: detail.fileName,
-      appliedDelay: delay
-    });
-
-    // Emit event for potential future integrations
-    // eventBus.emit('automation:execute-completed', {
-    //   detail,
-    //   timestamp: Date.now()
-    // });
-  }
-
-  /**
-   * Handle Auto Insert functionality
-   * Inserts text or attaches files based on the execution result
-   */
-  private async handleAutoInsert(detail: ToolExecutionCompleteDetail): Promise<boolean> {
-    const preferences = await storeRefs.getUserPreferences?.();
-    const delay = preferences?.autoInsertDelay || 0;
-
-    if (delay > 0) {
-      logger.debug(`Auto Insert: Waiting ${delay} seconds before insertion`);
-      await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    }
-
-    logger.debug('[AutomationService] Handling auto insert', { appliedDelay: delay });
-
-    // Additional safety check: Don't auto-insert if skipAutoInsertCheck is true
-    if (detail.skipAutoInsertCheck) {
-      logger.debug('[AutomationService] Skipping auto insert due to skipAutoInsertCheck flag');
-      return false;
-    }
-
-    try {
-      // Get current adapter from the adapter hook
-      if (!storeRefs.getCurrentAdapterState) {
-        logger.error('[AutomationService] Adapter store access not initialized');
-        return false;
-      }
-
-      const { plugin: activePlugin, insertText, attachFile, isReady } = await storeRefs.getCurrentAdapterState();
-
-      if (!isReady || !activePlugin) {
-        logger.warn('[AutomationService] No active adapter available for auto insert');
-        return false;
-      }
-
-      logger.debug('[AutomationService] Using adapter for auto insert:', activePlugin.name);
-
-      // Handle file attachment
-      if (detail.isFileAttachment && detail.file && attachFile) {
-        logger.debug('[AutomationService] Auto inserting file:', detail.file.name);
-        
-        try {
-          const success = await attachFile(detail.file);
-          
-          if (success) {
-            logger.debug('[AutomationService] File attached successfully via auto insert');
-            
-            // Optionally insert confirmation text if provided
-            if (detail.confirmationText && insertText) {
-              logger.debug('[AutomationService] Inserting file confirmation text');
-              // Small delay to ensure file attachment is processed
-              setTimeout(async () => {
-                try {
-                  await insertText(detail.confirmationText!, { source: 'tool-result' });
-                } catch (error) {
-                  logger.error('[AutomationService] Error inserting confirmation text:', error);
-                }
-              }, 100);
-            }
-            
-            return true;
-          } else {
-            logger.warn('[AutomationService] File attachment failed');
-            return false;
-          }
-        } catch (attachError) {
-          logger.error('[AutomationService] Error calling attachFile method:', attachError);
-          logger.error('[AutomationService] attachFile context info:', {
-            hasAttachFile: !!attachFile,
-            attachFileType: typeof attachFile,
-            activePluginName: activePlugin?.name,
-            fileName: detail.file?.name
-          });
-          return false;
-        }
-      }
-      
-      // Handle text insertion
-      else if (detail.result && insertText) {
-        logger.debug('[AutomationService] Auto inserting text result');
-        
-        try {
-          const success = await insertText(detail.result, { source: 'tool-result' });
-          
-          if (success) {
-            logger.debug('[AutomationService] Text inserted successfully via auto insert');
-            return true;
-          } else {
-            logger.warn('[AutomationService] Text insertion failed');
-            return false;
-          }
-        } catch (insertError) {
-          logger.error('[AutomationService] Error calling insertText method:', insertError);
-          logger.error('[AutomationService] insertText context info:', {
-            hasInsertText: !!insertText,
-            insertTextType: typeof insertText,
-            activePluginName: activePlugin?.name
-          });
-          return false;
-        }
-      }
-      
-      // No valid insertion method found
-      else {
-        logger.warn('[AutomationService] No valid insertion method found for auto insert', {
-          hasResult: !!detail.result,
-          isFileAttachment: detail.isFileAttachment,
-          hasFile: !!detail.file,
-          hasInsertText: !!insertText,
-          hasAttachFile: !!attachFile
-        });
-        return false;
-      }
-
-    } catch (error) {
-      logger.error('[AutomationService] Error during auto insert:', error);
-      return false;
-    }
-  }
-
-  /**
-   * Coalesce auto-submit across a batch of tool results. Each result resets a
-   * quiet-period timer; the submit fires only once nothing is still running,
-   * queued, or streaming — so a message with several function calls produces a
-   * single reply containing every <function_result> block.
-   */
-  private scheduleCoalescedSubmit(detail: ToolExecutionCompleteDetail, autoSubmitDelay: number): void {
-    if (this.pendingSubmitTimer !== null) {
-      clearTimeout(this.pendingSubmitTimer);
-      this.pendingSubmitTimer = null;
-    } else {
-      // First result of a new batch — start the hard-cap clock.
-      this.submitDeferStart = Date.now();
-    }
-
-    const baseDelay = 1000 + (autoSubmitDelay || 0) * 1000;
-
-    const check = () => {
-      const running = !!document.querySelector('.function-block.exec-running');
-      const pending = ((window as any).__mcpExecPending || 0) > 0;
-      const streaming = !!document.querySelector('.function-block.function-loading');
-
-      // Expected-vs-done: a card is "done" once its result body is rendered.
-      // Only count a panel toward "expected" if its block actually ENTERED execution
-      // (exec-running/success/error or still function-loading). A deduped, never-run
-      // card renders a panel that stays empty forever and carries none of those
-      // classes — excluding it stops that stale panel poisoning the gate and holding
-      // the submit hostage until the 60s cap. A just-finished card (exec-success set
-      // before its body inserts) is still counted-not-done, so no-skip is preserved;
-      // historical cards carry both class + body and cancel out.
-      const panels = document.querySelectorAll('.function-results-panel[data-call-id]');
-      let expected = 0;
-      let done = 0;
-      panels.forEach(p => {
-        const hasBody = !!p.querySelector('.function-result-success, .function-result-error');
-        const block = p.closest('.function-block');
-        const active = !!block && (
-          block.classList.contains('exec-running') ||
-          block.classList.contains('exec-success') ||
-          block.classList.contains('exec-error') ||
-          block.classList.contains('function-loading')
-        );
-        if (hasBody) done++;
-        if (active || hasBody) expected++; // || hasBody keeps done <= expected invariant
-      });
-      const resultsPending = done < expected;
-
-      // ponytail: hard cap so a stuck spinner / un-run manual card can't hold the reply hostage
-      const deferredTooLong = Date.now() - this.submitDeferStart > 60000;
-
-      if ((running || pending || streaming || resultsPending) && !deferredTooLong) {
-        this.pendingSubmitTimer = window.setTimeout(check, 500);
-        return;
-      }
-
-      this.pendingSubmitTimer = null;
-      void this.handleAutoSubmit(detail);
-    };
-
-    this.pendingSubmitTimer = window.setTimeout(check, baseDelay);
-  }
-
-  /**
-   * Handle Auto Submit functionality
-   * Submits the current form after auto insertion
-   */
-  private async handleAutoSubmit(detail: ToolExecutionCompleteDetail): Promise<boolean> {
-    const preferences = await storeRefs.getUserPreferences?.();
-    const delay = preferences?.autoSubmitDelay || 0;
-
-    if (delay > 0) {
-      logger.debug(`Auto Submit: Waiting ${delay} seconds before submission`);
-      await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    }
-
-    logger.debug('[AutomationService] Handling auto submit', { appliedDelay: delay });
-
-    try {
-      // Get current adapter from the adapter hook
-      if (!storeRefs.getCurrentAdapterState) {
-        logger.error('[AutomationService] Adapter store access not initialized');
-        return false;
-      }
-
-      const { plugin: activePlugin, submitForm, isReady } = await storeRefs.getCurrentAdapterState();
-
-      if (!isReady || !activePlugin || !submitForm) {
-        logger.warn('[AutomationService] No active adapter or submit capability available for auto submit');
-        return false;
-      }
-
-      logger.debug('[AutomationService] Using adapter for auto submit:', activePlugin.name);
-
-      // Add a small delay to ensure any prior insertion/attachment has settled in the UI
-      await new Promise(resolve => setTimeout(resolve, 800));
-
-      try {
-        const success = await submitForm();
-        
-        if (success) {
-          logger.debug('[AutomationService] Form submitted successfully via auto submit');
-          return true;
-        } else {
-          logger.warn('[AutomationService] Form submission failed');
-          return false;
-        }
-      } catch (submitError) {
-        logger.error('[AutomationService] Error calling submitForm method:', submitError);
-        logger.error('[AutomationService] submitForm context info:', {
-          hasSubmitForm: !!submitForm,
-          submitFormType: typeof submitForm,
-          activePluginName: activePlugin?.name
-        });
-        return false;
-      }
-
-    } catch (error) {
-      logger.error('[AutomationService] Error during auto submit:', error);
-      return false;
     }
   }
 
@@ -617,14 +384,14 @@ if (typeof window !== 'undefined' && process.env.NODE_ENV === 'development') {
       return automationService.triggerTestAutomation({
         result: text,
         isFileAttachment: false,
-        skipAutoInsertCheck: false
+        skipAutoInsertCheck: false,
       });
     },
     testAutoSubmit: async () => {
       return automationService.triggerTestAutomation({
         result: 'Test result for auto submit',
         isFileAttachment: false,
-        skipAutoInsertCheck: true // Force insert so submit can run
+        skipAutoInsertCheck: true, // Force insert so submit can run
       });
     },
     testFileAttachment: async (fileName: string = 'test.txt', content: string = 'Test file content') => {
@@ -634,10 +401,10 @@ if (typeof window !== 'undefined' && process.env.NODE_ENV === 'development') {
         file,
         fileName,
         confirmationText: `File ${fileName} attached successfully`,
-        skipAutoInsertCheck: false
+        skipAutoInsertCheck: false,
       });
-    }
+    },
   };
-  
+
   logger.debug('[AutomationService] Debug utilities exposed on window.__automationService');
 }
