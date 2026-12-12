@@ -62,7 +62,7 @@
     "cross-env": "^7.0.3",
     "deepmerge": "^4.3.1",
     "esbuild": "^0.25.12",
-    "eslint": "^9.39.5",
+    "eslint": "^10.16.0",
     "eslint-config-airbnb-typescript": "18.0.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-import-resolver-typescript": "4.3.4",
