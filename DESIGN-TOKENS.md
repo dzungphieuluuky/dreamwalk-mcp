@@ -1,9 +1,11 @@
 # MCP SuperAssistant — Visual Token Spec (warm-neutral, ink accent)
 
-Status: **decided, not implemented.** No code in this change. Source research: 4 subagent
-reports (GitHub peers, design systems, host-token survey, tokens/a11y) — key provenances
-inline below. When implementation starts, this file is the contract; deviations need a
-new decision recorded here.
+Status: **implemented (phase 1)** — `tokens.css` created and wired; tool cards,
+popover, sidebar migrated. Deviations from the original plan are recorded in §7.1.
+Screenshot matrix (§8.2) and CJK spot-check (§8.5) still pending. Source research:
+4 subagent reports (GitHub peers, design systems, host-token survey, tokens/a11y) —
+key provenances inline below. This file is the contract; deviations need a new
+decision recorded here.
 
 ## 1. Locked decisions
 
@@ -177,7 +179,30 @@ Sidebar (`sidebar.css` + Tailwind utilities): colours move behind the same
 `--ma-*` names via Tailwind theme mapping at implementation; layout/spacing
 classes unchanged.
 
-## 8. Acceptance criteria (implementation phase — not now)
+### 7.1 Implementation notes (phase 1, as built)
+
+- **Popover is light DOM, not Shadow DOM.** Its sheet injects into
+  `document.head`, so it defines the `--ma-*` set on `:root` itself and forks
+  dark via `:root[data-ma-theme="dark"]`, synced from the existing
+  host-luminance detector in `useInjectStyles(isDarkMode)`. `var()` uses in
+  that file carry light-hex fallbacks so first paint before injection is safe.
+- **Sidebar `slate-*`/`neutral-*` utilities were not rewritten** to semantic
+  classes (~380 occurrences). Instead the existing force-remap generators in
+  `pages/content/src/utils/shadowDom.ts` were re-pointed at warm values and
+  extended with `neutral-*` rules — same visible result, no class churn.
+  Semantic-class migration remains a future cleanup.
+- **Excluded from the legacy purge:** host-adapter inline styles that mimic
+  host chrome (`deepseek.adapter.ts`, `gemini.adapter.ts`) and the
+  unreferenced legacy `render_prescript/prescript.js`.
+- **Verified at implementation:** content-script `tsc --noEmit` clean;
+  `tests/unit/cards.test.ts` 3/3; Vite production builds of content script
+  and options pass with tokens present in output CSS; legacy-hex grep clean
+  in migrated files; token-drift check across the three copies clean for
+  colour values (whitespace/subset differences only).
+- **Still pending:** §8.1 checker-tool contrast re-verification, §8.2
+  screenshot matrix, §8.5 CJK spot-check.
+
+## 8. Acceptance criteria
 
 1. Every text pair in §4–§5 re-verified ≥4.5:1 with a contrast checker tool
    (this spec's ratios are hand-computed ±0.2).

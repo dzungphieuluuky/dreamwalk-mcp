@@ -573,8 +573,8 @@ const injectStreamingStyles = (() => {
         display: inline-block;
         width: 14px;
         height: 14px;
-        border: 2px solid rgba(26, 115, 232, 0.3);
-        border-top: 2px solid #1a73e8;
+        border: 2px solid rgba(9, 105, 218, 0.3);
+        border-top: 2px solid var(--ma-info-solid);
         border-radius: 50%;
         animation: spinner-spin 1s linear infinite;
         flex-shrink: 0;
@@ -585,8 +585,8 @@ const injectStreamingStyles = (() => {
       }
       
       .function-block.theme-dark .spinner {
-        border: 2px solid rgba(138, 180, 248, 0.3);
-        border-top: 2px solid #8ab4f8;
+        border: 2px solid rgba(68, 147, 248, 0.3);
+        border-top: 2px solid var(--ma-info-solid);
       }
       
       @keyframes spinner-spin {

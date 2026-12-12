@@ -36,8 +36,36 @@ const useThemeDetector = () => {
   return isDarkMode;
 };
 
-// CSS for the component using the provided color scheme
+// CSS for the component using the provided color scheme.
+// This sheet is injected into document.head (light DOM), so it must define the
+// --ma-* tokens itself. Dark fork: :root[data-ma-theme="dark"], synced from the
+// host-luminance detector in useInjectStyles below. DESIGN-TOKENS.md.
 const styles = `
+:root {
+  --ma-bg: #ffffff; --ma-bg-subtle: #f5f5f3; --ma-card: #ffffff; --ma-popover: #ffffff;
+  --ma-muted: #f5f5f3; --ma-surface-hover: #f0efeb; --ma-surface-active: #ecebe6; --ma-disabled: #ecebe6;
+  --ma-foreground: #1c1c1a; --ma-muted-foreground: #6b6a63;
+  --ma-primary: #1c1c1a; --ma-primary-foreground: #ffffff;
+  --ma-border: #e4e3dd; --ma-border-strong: #c9c8c0; --ma-control-border: #93928a; --ma-ring: #0969da;
+  --ma-success-foreground: #0e700e; --ma-success-subtle: #e9f5ee; --ma-success-solid: #1f883d; --ma-success-border: #1f883d;
+  --ma-error-foreground: #b10e1c; --ma-error-subtle: #fdecea; --ma-error-solid: #d1242f; --ma-error-border: #d1242f;
+  --ma-warning-foreground: #8a3707; --ma-warning-subtle: #fff4d6; --ma-warning-solid: #b54708; --ma-warning-border: #b54708;
+  --ma-info-foreground: #0969da; --ma-info-subtle: #e8f0fe; --ma-info-solid: #0969da; --ma-info-border: #0969da;
+  --ma-shadow-float: 0 8px 24px rgb(28 28 26 / 0.12);
+  --ma-font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+:root[data-ma-theme="dark"] {
+  --ma-bg: #1c1c1b; --ma-bg-subtle: #232322; --ma-card: #262625; --ma-popover: #2f2f2e;
+  --ma-muted: #262625; --ma-surface-hover: #2d2d2b; --ma-surface-active: #333331; --ma-disabled: #2d2d2b;
+  --ma-foreground: #ececea; --ma-muted-foreground: #a3a29b;
+  --ma-primary: #ececea; --ma-primary-foreground: #1c1c1b;
+  --ma-border: #333331; --ma-border-strong: #3f3f3c; --ma-control-border: #83827b; --ma-ring: #4493f8;
+  --ma-success-foreground: #3dd68c; --ma-success-subtle: #132d21; --ma-success-solid: #3fb950; --ma-success-border: #3fb950;
+  --ma-error-foreground: #ff9592; --ma-error-subtle: #3b1219; --ma-error-solid: #f85149; --ma-error-border: #f85149;
+  --ma-warning-foreground: #f5b722; --ma-warning-subtle: #33270a; --ma-warning-solid: #d29922; --ma-warning-border: #d29922;
+  --ma-info-foreground: #70b8ff; --ma-info-subtle: #0d2847; --ma-info-solid: #4493f8; --ma-info-border: #4493f8;
+  --ma-shadow-float: 0 8px 24px rgb(0 0 0 / 0.45);
+}
 .mcp-popover-container {
   position: relative;
   display: inline-block;
@@ -51,44 +79,44 @@ const styles = `
   justify-content: center;
   padding: 4px 8px;
   border-radius: 10px;
-  background-color: #e8f0fe;
-  border: 1px solid #dadce0;
+  background-color: var(--ma-info-subtle, #e8f0fe);
+  border: 1px solid var(--ma-border-strong, #dadce0);
   cursor: pointer;
   transition: all 0.2s ease;
-  color: #202124;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
+  color: var(--ma-foreground, #202124);
+  font-family: var(--ma-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif);
   font-size: 14px;
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(60,64,67,0.08);
+  box-shadow: 0 1px 3px rgba(28, 28, 26, 0.08);
   letter-spacing: 0.3px;
   white-space: nowrap;
 }
 
 .mcp-main-button:hover {
-  background-color: #aecbfa;
-  box-shadow: 0 2px 4px rgba(60,64,67,0.12);
+  background-color: var(--ma-surface-active, #aecbfa);
+  box-shadow: 0 2px 4px rgba(28, 28, 26, 0.12);
 }
 
 .mcp-main-button:active {
   transform: translateY(1px);
-  box-shadow: 0 0 1px rgba(60,64,67,0.08);
+  box-shadow: 0 0 1px rgba(28, 28, 26, 0.08);
 }
 
 .mcp-main-button.inactive {
-  background-color: #f5f7f9;
-  border-color: #dadce0;
-  color: #5f6368;
+  background-color: var(--ma-muted, #f5f7f9);
+  border-color: var(--ma-border-strong, #dadce0);
+  color: var(--ma-muted-foreground, #5f6368);
 }
 
 .mcp-popover {
   width: 650px;
-  background-color: #ffffff;
+  background-color: var(--ma-card, #ffffff);
   border-radius: 12px;
-  box-shadow: 0 4px 20px rgba(60,64,67,0.10), 0 2px 8px rgba(60,64,67,0.06);
+  box-shadow: 0 4px 20px rgba(28, 28, 26, 0.10), 0 2px 8px rgba(28, 28, 26, 0.06);
   padding: 0;
   z-index: 1000;
-  border: 1px solid #dadce0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif;
+  border: 1px solid var(--ma-border-strong, #dadce0);
+  font-family: var(--ma-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif);
   overflow: visible;
   max-height: 90vh;
   position: relative;
@@ -107,7 +135,7 @@ const styles = `
   cursor: pointer;
   background: transparent;
   border: none;
-  color: #5f6368;
+  color: var(--ma-muted-foreground, #5f6368);
   font-size: 18px;
   font-weight: 500;
   z-index: 1002;
@@ -115,8 +143,8 @@ const styles = `
 }
 
 .mcp-close-button:hover {
-  background-color: #e8f0fe;
-  color: #1a73e8;
+  background-color: var(--ma-info-subtle, #e8f0fe);
+  color: var(--ma-info-foreground);
 }
 
 .mcp-close-button:active {
@@ -132,9 +160,9 @@ const styles = `
   transform: translateX(-50%) rotate(45deg);
   width: 14px;
   height: 14px;
-  background-color: #ffffff;
-  border-right: 1px solid #dadce0;
-  border-bottom: 1px solid #dadce0;
+  background-color: var(--ma-card, #ffffff);
+  border-right: 1px solid var(--ma-border-strong, #dadce0);
+  border-bottom: 1px solid var(--ma-border-strong, #dadce0);
 }
 
 /* Arrow for popover positioned below the trigger */
@@ -146,9 +174,9 @@ const styles = `
   transform: translateX(-50%) rotate(-135deg);
   width: 14px;
   height: 14px;
-  background-color: #ffffff;
-  border-right: 1px solid #dadce0;
-  border-bottom: 1px solid #dadce0;
+  background-color: var(--ma-card, #ffffff);
+  border-right: 1px solid var(--ma-border-strong, #dadce0);
+  border-bottom: 1px solid var(--ma-border-strong, #dadce0);
 }
 
 .mcp-toggle-item {
@@ -156,15 +184,15 @@ const styles = `
   margin-bottom: 6px;
   padding: 8px 10px;
   cursor: pointer;
-  border-bottom: 1px solid #dadce0;
+  border-bottom: 1px solid var(--ma-border-strong, #dadce0);
   transition: background-color 0.15s ease;
   box-sizing: border-box;
   width: 100%;
-  background: #ffffff;
+  background: var(--ma-card, #ffffff);
 }
 
 .mcp-toggle-item:hover {
-  background-color: #e8f0fe;
+  background-color: var(--ma-info-subtle, #e8f0fe);
 }
 
 .mcp-toggle-item:last-child {
@@ -199,7 +227,7 @@ const styles = `
   left: 0;
   right: 0;
   bottom: 0;
-  background-color: #dadce0;
+  background-color: var(--ma-border-strong, #dadce0);
   transition: .3s;
   border-radius: 34px;
   box-sizing: border-box;
@@ -213,15 +241,15 @@ const styles = `
   width: 12px;
   left: 3px;
   bottom: 3px;
-  background-color: #ffffff;
+  background-color: var(--ma-card, #ffffff);
   transition: .3s;
   border-radius: 50%;
-  box-shadow: 0 1px 2px rgba(60,64,67,0.08);
+  box-shadow: 0 1px 2px rgba(28, 28, 26, 0.08);
   z-index: 1;
 }
 
 input:checked + .mcp-toggle-slider {
-  background-color: #1a73e8;
+  background-color: var(--ma-info-foreground);
 }
 
 input:checked + .mcp-toggle-slider:before {
@@ -230,7 +258,7 @@ input:checked + .mcp-toggle-slider:before {
 
 .mcp-toggle-label {
   font-size: 13px;
-  color: #202124;
+  color: var(--ma-foreground, #202124);
   font-weight: 500;
   letter-spacing: 0.2px;
   white-space: nowrap;
@@ -240,11 +268,11 @@ input:checked + .mcp-toggle-slider:before {
 .mcp-toggle-item.disabled {
   opacity: 0.65;
   cursor: not-allowed;
-  background-color: #f5f7f9;
+  background-color: var(--ma-muted, #f5f7f9);
 }
 
 .mcp-toggle-item.disabled .mcp-toggle-slider {
-  background-color: #dadce0;
+  background-color: var(--ma-border-strong, #dadce0);
   cursor: not-allowed;
   border-radius: 34px;
   overflow: hidden;
@@ -257,12 +285,12 @@ input:checked + .mcp-toggle-slider:before {
   border-radius: 8px;
   font-weight: 500;
   transition: all 0.2s ease;
-  box-shadow: 0 1px 2px rgba(60,64,67,0.05);
+  box-shadow: 0 1px 2px rgba(28, 28, 26, 0.05);
 }
 
 .mcp-instruction-btn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 2px 4px rgba(60,64,67,0.10);
+  box-shadow: 0 2px 4px rgba(28, 28, 26, 0.10);
 }
 
 .mcp-instruction-btn:active {
@@ -270,15 +298,15 @@ input:checked + .mcp-toggle-slider:before {
 }
 
 .mcp-instructions-container {
-  background-color: #f8f9fa;
-  border: 1px solid #eaecef;
+  background-color: var(--ma-muted, #f8f9fa);
+  border: 1px solid var(--ma-border, #eaecef);
   border-radius: 10px;
   padding: 16px;
   font-family: monospace;
   font-size: 13px;
   line-height: 1.5;
-  color: #3c4043;
-  box-shadow: inset 0 1px 2px rgba(60,64,67,0.03);
+  color: var(--ma-foreground, #3c4043);
+  box-shadow: inset 0 1px 2px rgb(28 28 26 / 0.03);
   width: 100%;
   box-sizing: border-box;
   overflow-wrap: break-word;
@@ -301,24 +329,24 @@ input:checked + .mcp-toggle-slider:before {
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  background-color: #dadce0;
+  background-color: var(--ma-border-strong, #dadce0);
   border-bottom-left-radius: 3px;
   border-bottom-right-radius: 3px;
   border: none;
 }
 
 .mcp-drag-handle:hover {
-  background-color: #e8f0fe;
+  background-color: var(--ma-info-subtle, #e8f0fe);
 }
 
 .mcp-drag-handle:hover .mcp-drag-handle-bar {
-  background-color: #1a73e8;
+  background-color: var(--ma-info-foreground);
 }
 
 .mcp-drag-handle-bar {
   width: 12px;
   height: 3px;
-  background-color: #5f6368;
+  background-color: var(--ma-muted-foreground, #5f6368);
   border-radius: 1.5px;
   margin: 0 1px;
   transition: background-color 0.2s ease;
@@ -326,111 +354,111 @@ input:checked + .mcp-toggle-slider:before {
 
 @media (prefers-color-scheme: dark) {
   .mcp-main-button {
-    background-color: #174ea6;
-    border-color: #8ab4f8;
-    color: #e8eaed;
+    background-color: var(--ma-info-subtle, #e8f0fe);
+    border-color: var(--ma-info-foreground);
+    color: var(--ma-foreground, #ececea);
   }
 
   .mcp-main-button:hover {
-    background-color: #8ab4f8;
-    color: #202124;
+    background-color: var(--ma-info-foreground);
+    color: var(--ma-primary-foreground);
   }
 
   .mcp-main-button.inactive {
-    background-color: #2d2d2d;
-    border-color: #444;
-    color: #9aa0a6;
+    background-color: var(--ma-card, #ffffff);
+    border-color: var(--ma-border-strong, #c9c8c0);
+    color: var(--ma-muted-foreground, #9aa0a6);
   }
 
   .mcp-popover {
-    background-color: #2d2d2d;
+    background-color: var(--ma-card, #ffffff);
     box-shadow: 0 4px 20px rgba(20,20,20,0.25), 0 2px 8px rgba(20,20,20,0.15);
-    border: 1px solid #444;
+    border: 1px solid var(--ma-border-strong, #c9c8c0);
     overflow: visible;
   }
 
   .mcp-popover.position-above::after,
   .mcp-popover.position-below::after {
-    background-color: #2d2d2d;
-    border-right: 1px solid #444;
-    border-bottom: 1px solid #444;
+    background-color: var(--ma-card, #ffffff);
+    border-right: 1px solid var(--ma-border-strong, #c9c8c0);
+    border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
   }
 
   .mcp-toggle-item {
     display: flex;
     justify-content: flex-start;
     align-items: center;
-    border-bottom: 1px solid #444;
-    background: #2d2d2d;
+    border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
+    background: var(--ma-card, #ffffff);
   }
 
   .mcp-toggle-item:hover {
-    background-color: #174ea6;
+    background-color: var(--ma-info-subtle, #e8f0fe);
   }
 
   .mcp-toggle-slider {
-    background-color: #444;
+    background-color: var(--ma-border-strong, #c9c8c0);
   }
 
   input:checked + .mcp-toggle-slider {
-    background-color: #8ab4f8;
+    background-color: var(--ma-info-foreground);
   }
 
   .mcp-toggle-label {
-    color: #e8eaed;
+    color: var(--ma-foreground, #ececea);
   }
 
   .mcp-toggle-item.disabled {
-    background-color: #282828;
+    background-color: var(--ma-bg-subtle, #f5f5f3);
   }
 
   .mcp-toggle-item.disabled .mcp-toggle-slider {
-    background-color: #444;
+    background-color: var(--ma-border-strong, #c9c8c0);
     border-radius: 34px;
     overflow: hidden;
   }
 
   .mcp-instructions-container {
-    background-color: #2d2d2d;
-    border: 1px solid #444;
-    color: #e8eaed;
+    background-color: var(--ma-card, #ffffff);
+    border: 1px solid var(--ma-border-strong, #c9c8c0);
+    color: var(--ma-foreground, #ececea);
     box-shadow: inset 0 1px 2px rgba(20,20,20,0.10);
   }
 
   .mcp-close-button {
-    color: #9aa0a6;
+    color: var(--ma-muted-foreground, #9aa0a6);
   }
 
   .mcp-close-button:hover {
-    background-color: #174ea6;
-    color: #8ab4f8;
+    background-color: var(--ma-info-subtle, #e8f0fe);
+    color: var(--ma-info-foreground);
   }
   
   .mcp-drag-handle {
-    background-color: #444;
+    background-color: var(--ma-border-strong, #c9c8c0);
     border: none;
   }
 
   .mcp-drag-handle-bar {
-    background-color: #9aa0a6;
+    background-color: var(--ma-muted-foreground, #9aa0a6);
   }
   
   .mcp-drag-handle:hover {
-    background-color: #174ea6;
+    background-color: var(--ma-info-subtle, #e8f0fe);
   }
 
   .mcp-drag-handle:hover .mcp-drag-handle-bar {
-    background-color: #8ab4f8;
+    background-color: var(--ma-info-foreground);
   }
 }
 
 /* Hover overlay styles */
 .mcp-hover-overlay {
   position: fixed !important;
-  background: #ffffff !important;
-  border: 1px solid #e1e5e9 !important;
+  background: var(--ma-card, #ffffff) !important;
+  border: 1px solid var(--ma-border, #e1e5e9) !important;
   border-radius: 10px !important;
-  box-shadow: 0 6px 20px rgba(60,64,67,0.12), 0 2px 8px rgba(60,64,67,0.06) !important;
+  box-shadow: 0 6px 20px rgba(28, 28, 26, 0.12), 0 2px 8px rgba(28, 28, 26, 0.06) !important;
   padding: 8px !important;
   display: flex !important;
   flex-direction: column !important;
@@ -469,8 +497,8 @@ input:checked + .mcp-toggle-slider:before {
   padding: 10px 12px !important;
   border-radius: 6px !important;
   border: none !important;
-  background: #f8f9fa !important;
-  color: #374151 !important;
+  background: var(--ma-muted, #f8f9fa) !important;
+  color: var(--ma-foreground, #374151) !important;
   font-size: 13px !important;
   font-weight: 500 !important;
   cursor: pointer !important;
@@ -479,7 +507,7 @@ input:checked + .mcp-toggle-slider:before {
   min-width: 110px !important;
   max-width: none !important;
   box-sizing: border-box !important;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji" !important;
+  font-family: var(--ma-font-sans, -apple-system, "Segoe UI", Roboto, sans-serif) !important;
   text-align: left !important;
   letter-spacing: -0.01em !important;
   white-space: nowrap !important;
@@ -487,33 +515,33 @@ input:checked + .mcp-toggle-slider:before {
 }
 
 .mcp-hover-button:hover {
-  background: #e3f2fd !important;
-  color: #1565c0 !important;
+  background: var(--ma-info-subtle, #e3f2fd) !important;
+  color: var(--ma-info-foreground, #1565c0) !important;
   transform: scale(1.02) !important;
-  box-shadow: 0 2px 8px rgba(21, 101, 192, 0.15) !important;
+  box-shadow: 0 2px 8px rgba(9, 105, 218, 0.15) !important;
 }
 
 .mcp-hover-button:active {
   transform: scale(0.98) !important;
-  box-shadow: 0 1px 3px rgba(21, 101, 192, 0.2) !important;
+  box-shadow: 0 1px 3px rgba(9, 105, 218, 0.2) !important;
 }
 
 @media (prefers-color-scheme: dark) {
   .mcp-hover-overlay {
-    background: #1f2937 !important;
-    border-color: #374151 !important;
+    background: var(--ma-popover) !important;
+    border-color: var(--ma-border) !important;
     box-shadow: 0 8px 25px rgba(0,0,0,0.3), 0 3px 10px rgba(0,0,0,0.2) !important;
   }
 
   .mcp-hover-button {
-    background: #374151 !important;
-    color: #d1d5db !important;
+    background: var(--ma-surface-hover) !important;
+    color: var(--ma-foreground) !important;
   }
 
   .mcp-hover-button:hover {
-    background: #1e3a8a !important;
-    color: #93c5fd !important;
-    box-shadow: 0 2px 8px rgba(147, 197, 253, 0.2) !important;
+    background: var(--ma-info-subtle) !important;
+    color: var(--ma-info-foreground) !important;
+    box-shadow: 0 2px 8px rgb(9 105 218 / 0.2) !important;
   }
 }
 
@@ -524,12 +552,12 @@ input:checked + .mcp-toggle-slider:before {
 }
 
 .mcp-tab-row:hover {
-  background-color: #e8f0fe;
+  background-color: var(--ma-info-subtle, #e8f0fe);
 }
 
 @media (prefers-color-scheme: dark) {
   .mcp-tab-row:hover {
-    background-color: #174ea6;
+    background-color: var(--ma-info-subtle, #e8f0fe);
   }
 }
 
@@ -539,40 +567,44 @@ input:checked + .mcp-toggle-slider:before {
   width: min(360px, calc(100vw - 16px)) !important;
   display: flex !important;
   flex-direction: column !important;
-  background: #ffffff !important;
-  border: 1px solid #dadce0 !important;
+  background: var(--ma-card, #ffffff) !important;
+  border: 1px solid var(--ma-border-strong, #dadce0) !important;
   border-radius: 12px !important;
   overflow: hidden !important;
-  box-shadow: 0 12px 32px rgba(60,64,67,0.16), 0 4px 12px rgba(60,64,67,0.08), 0 1px 3px rgba(60,64,67,0.06) !important;
+  box-shadow: 0 12px 32px rgba(28, 28, 26, 0.16), 0 4px 12px rgba(28, 28, 26, 0.08), 0 1px 3px rgba(28, 28, 26, 0.06) !important;
   z-index: 2147483646 !important;
   box-sizing: border-box !important;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif !important;
+  font-family: var(--ma-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif) !important;
 }
 .mcp-tab-flyout--down { animation: mcp-flyout-in-down 120ms cubic-bezier(0.2,0,0.2,1) !important; transform-origin: left top !important; }
 .mcp-tab-flyout--up   { animation: mcp-flyout-in-up   120ms cubic-bezier(0.2,0,0.2,1) !important; transform-origin: left bottom !important; }
 @keyframes mcp-flyout-in-down { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes mcp-flyout-in-up   { from { opacity: 0; transform: translateY(4px);  } to { opacity: 1; transform: translateY(0); } }
-.mcp-tab-flyout input[type="checkbox"] { accent-color: #1a73e8 !important; }
+.mcp-tab-flyout input[type="checkbox"] { accent-color: var(--ma-info-foreground) !important; }
 .mcp-tab-flyout .mcp-tab-list { scrollbar-width: thin; }
 @media (prefers-color-scheme: dark) {
   .mcp-tab-flyout {
-    background: #2d2d2d !important;
-    border-color: #444 !important;
+    background: var(--ma-card, #ffffff) !important;
+    border-color: var(--ma-border-strong, #c9c8c0) !important;
     box-shadow: 0 12px 32px rgba(0,0,0,0.45), 0 4px 12px rgba(0,0,0,0.30), 0 1px 3px rgba(0,0,0,0.25) !important;
   }
-  .mcp-tab-flyout input[type="checkbox"] { accent-color: #8ab4f8 !important; }
+  .mcp-tab-flyout input[type="checkbox"] { accent-color: var(--ma-info-foreground) !important; }
 }
 @media (prefers-reduced-motion: reduce) { .mcp-tab-flyout { animation: none !important; } }
 `;
-function useInjectStyles() {
+function useInjectStyles(isDarkMode: boolean) {
   useEffect(() => {
+    document.documentElement.dataset.maTheme = isDarkMode ? 'dark' : 'light';
     if (!document.getElementById('mcp-popover-styles')) {
       const styleEl = document.createElement('style');
       styleEl.id = 'mcp-popover-styles';
       styleEl.textContent = styles;
       document.head.appendChild(styleEl);
     }
-  }, []);
+    return () => {
+      delete document.documentElement.dataset.maTheme;
+    };
+  }, [isDarkMode]);
 }
 
 interface MCPPopoverProps {
@@ -612,17 +644,15 @@ interface ToggleItemProps {
 }
 
 const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, onChange }) => {
-  const isDarkMode = useThemeDetector();
-
-  // Color scheme for toggles
+  // Tokens fork light/dark in CSS (DESIGN-TOKENS.md) — no per-theme hex needed.
   const toggleTheme = {
-    itemBackground: isDarkMode ? '#2d2d2d' : '#ffffff',
-    itemBackgroundHover: isDarkMode ? '#174ea6' : '#e8f0fe',
-    itemBorderColor: isDarkMode ? '#444' : '#dadce0',
-    labelColor: isDarkMode ? '#e8eaed' : '#202124',
-    toggleBackground: isDarkMode ? '#444' : '#dadce0',
-    toggleBackgroundChecked: isDarkMode ? '#8ab4f8' : '#1a73e8',
-    toggleBackgroundDisabled: isDarkMode ? '#444' : '#dadce0',
+    itemBackground: 'var(--ma-card)',
+    itemBackgroundHover: 'var(--ma-surface-hover)',
+    itemBorderColor: 'var(--ma-border)',
+    labelColor: 'var(--ma-foreground)',
+    toggleBackground: 'var(--ma-control-border)',
+    toggleBackgroundChecked: 'var(--ma-primary)',
+    toggleBackgroundDisabled: 'var(--ma-disabled)',
   };
 
   return (
@@ -706,33 +736,25 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   }, [instructionsState.instructions, preferences]);
 
   // Color scheme for the popover
+  // Tokens fork light/dark in CSS (DESIGN-TOKENS.md) — no per-theme hex needed.
   const theme = {
-    // Background colors
-    mainBackground: isDarkMode ? '#2d2d2d' : '#ffffff',
-    secondaryBackground: isDarkMode ? '#2d2d2d' : '#f8f9fa',
-    buttonBackground: isDarkMode ? '#174ea6' : '#e8f0fe',
-    buttonBackgroundHover: isDarkMode ? '#8ab4f8' : '#aecbfa',
-    buttonBackgroundActive: isDarkMode ? '#8ab4f8' : '#1a73e8',
-    toggleBackground: isDarkMode ? '#444' : '#dadce0',
-    toggleBackgroundChecked: isDarkMode ? '#8ab4f8' : '#1a73e8',
-    toggleBackgroundDisabled: isDarkMode ? '#444' : '#dadce0',
-
-    // Text colors
-    primaryText: isDarkMode ? '#e8eaed' : '#202124',
-    secondaryText: isDarkMode ? '#9aa0a6' : '#5f6368',
-    disabledText: isDarkMode ? '#9aa0a6' : '#5f6368',
-
-    // Border colors
-    borderColor: isDarkMode ? '#444' : '#dadce0',
-    dividerColor: isDarkMode ? '#444' : '#dadce0',
-
-    // Shadow
-    boxShadow: isDarkMode
-      ? '0 6px 24px rgba(20,20,20,0.25), 0 2px 8px rgba(20,20,20,0.15)'
-      : '0 6px 24px rgba(60,64,67,0.10), 0 2px 8px rgba(60,64,67,0.06)',
-    innerShadow: isDarkMode ? 'inset 0 1px 2px rgba(20,20,20,0.10)' : 'inset 0 1px 2px rgba(60,64,67,0.03)',
+    mainBackground: 'var(--ma-popover)',
+    secondaryBackground: 'var(--ma-bg-subtle)',
+    buttonBackground: 'var(--ma-muted)',
+    buttonBackgroundHover: 'var(--ma-surface-hover)',
+    buttonBackgroundActive: 'var(--ma-surface-active)',
+    toggleBackground: 'var(--ma-control-border)',
+    toggleBackgroundChecked: 'var(--ma-primary)',
+    toggleBackgroundDisabled: 'var(--ma-disabled)',
+    primaryText: 'var(--ma-foreground)',
+    secondaryText: 'var(--ma-muted-foreground)',
+    disabledText: 'var(--ma-muted-foreground)',
+    borderColor: 'var(--ma-border)',
+    dividerColor: 'var(--ma-border)',
+    boxShadow: 'var(--ma-shadow-float)',
+    innerShadow: 'inset 0 1px 2px rgb(28 28 26 / 0.06)',
   };
-  useInjectStyles();
+  useInjectStyles(isDarkMode);
   const [state, setState] = useState<MCPToggleState>(() => {
     // Initialize state with current MCP state from store
     const initialState = toggleStateManager.getState();

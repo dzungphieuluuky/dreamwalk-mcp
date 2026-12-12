@@ -178,19 +178,19 @@
 
 .sidebar::-webkit-scrollbar-thumb {
   border-radius: 3px;
-  background-color: rgba(203, 213, 225, 0.4);
+  background-color: rgb(147 146 138 / 0.45);
 }
 
 .dark .sidebar::-webkit-scrollbar-thumb {
-  background-color: rgba(71, 85, 105, 0.4);
+  background-color: rgb(131 130 123 / 0.45);
 }
 
 .sidebar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(148, 163, 184, 0.6);
+  background-color: rgb(147 146 138 / 0.7);
 }
 
 .dark .sidebar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(100, 116, 139, 0.6);
+  background-color: rgb(131 130 123 / 0.7);
 }
 
 /* Spring animation for expanding content */
@@ -215,14 +215,14 @@
 /* Focus styles */
 .sidebar button:focus-visible,
 .sidebar input:focus-visible {
-  outline: 2px solid #4f46e5;
+  outline: 2px solid var(--ma-ring);
   outline-offset: 2px;
   transition: outline-color 0.3s cubic-bezier(0.25, 1.0, 0.5, 1);
 }
 
 .dark .sidebar button:focus-visible,
 .dark .sidebar input:focus-visible {
-  outline-color: #6366f1;
+  outline-color: var(--ma-ring);
 }
 
 /* Utility for preventing layout shifts during transitions */
@@ -493,7 +493,7 @@
 
 .sidebar-resize-handle:hover,
 .sidebar-resize-handle.dragging {
-  background-color: rgba(99, 102, 241, 0.5);
+  background-color: rgb(9 105 218 / 0.5);
 }
 
 /* Card styles */
@@ -552,9 +552,9 @@
   height: 80px;
   border-radius: 8px;
   background: linear-gradient(90deg, 
-    rgba(229, 231, 235, 0.3) 0%, 
-    rgba(243, 244, 246, 0.4) 50%, 
-    rgba(229, 231, 235, 0.3) 100%);
+    rgba(228, 227, 221, 0.35) 0%, 
+    rgba(240, 239, 235, 0.45) 50%, 
+    rgba(228, 227, 221, 0.35) 100%);
   background-size: 200% 100%;
   animation: shimmer 1.5s infinite;
   will-change: background-position;
@@ -562,9 +562,9 @@
 
 .dark .placeholder-card {
   background: linear-gradient(90deg, 
-    rgba(55, 65, 81, 0.3) 0%, 
-    rgba(75, 85, 99, 0.4) 50%, 
-    rgba(55, 65, 81, 0.3) 100%);
+    rgba(51, 51, 49, 0.35) 0%, 
+    rgba(63, 63, 60, 0.45) 50%, 
+    rgba(51, 51, 49, 0.35) 100%);
   background-size: 200% 100%;
 }
 
@@ -595,4 +595,15 @@
 
 .fade-in {
   animation: fadeIn 0.2s ease-out;
+}
+
+/* Reduced motion: stop spin/shimmer/expand animation (DESIGN-TOKENS.md §4) */
+@media (prefers-reduced-motion: reduce) {
+  .sidebar *,
+  .sidebar *::before,
+  .sidebar *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

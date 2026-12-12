@@ -1,3 +1,5 @@
+@import "../../../packages/ui/lib/tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -5,7 +7,5 @@
 html,
 body {
   margin: 0;
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif,
-    'Apple Color Emoji', 'Segoe UI Emoji';
+  font-family: var(--ma-font-sans);
 }

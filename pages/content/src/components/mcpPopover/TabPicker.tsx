@@ -37,18 +37,11 @@ interface TabPickerProps {
 const GLOBE_SVG =
   'data:image/svg+xml;utf8,' +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9aa0a6" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a3a29b" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
   );
 
-// Readable text (#fff / #202124) for a solid button background — handles both the
-// dark (#8ab4f8, light) and light (#1a73e8, dark) accent so the label never washes out.
-const contrastText = (hex: string): string => {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return '#ffffff';
-  const n = parseInt(m[1], 16);
-  const lum = 0.2126 * (n >> 16) + 0.7152 * ((n >> 8) & 0xff) + 0.0722 * (n & 0xff);
-  return lum > 140 ? '#202124' : '#ffffff';
-};
+// Flyout primary button uses ink tokens directly (DESIGN-TOKENS.md): --ma-primary
+// background with --ma-primary-foreground text, forked by the popover dataset.
 
 const domainOf = (url: string): string => {
   try {
@@ -398,8 +391,8 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
             fontWeight: flyout ? 600 : 500,
             borderRadius: 8,
             border: flyout ? 'none' : `1px solid ${theme.borderColor}`,
-            background: flyout ? theme.buttonBackgroundActive ?? theme.buttonBackground : theme.buttonBackground,
-            color: flyout ? contrastText(theme.buttonBackgroundActive ?? theme.buttonBackground) : theme.primaryText,
+            background: flyout ? 'var(--ma-primary)' : theme.buttonBackground,
+            color: flyout ? 'var(--ma-primary-foreground)' : theme.primaryText,
             cursor: selected.size === 0 || !hasAllUrls || attaching ? 'not-allowed' : 'pointer',
             opacity: selected.size === 0 || !hasAllUrls || attaching ? 0.6 : 1,
           }}

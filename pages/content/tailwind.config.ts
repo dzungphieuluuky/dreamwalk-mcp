@@ -1,6 +1,8 @@
 import type { Config } from 'tailwindcss';
+import baseConfig from '@extension/tailwindcss-config';
 
 export default {
+  ...baseConfig,
   content: ['./src/**/*.{js,jsx,ts,tsx}'],
   important: true, // Use !important for all utilities to ensure they override Shadow DOM styles
   corePlugins: {
@@ -8,8 +10,7 @@ export default {
   },
   theme: {
     extend: {
-      // Add any custom theme extensions here
-      // This keeps the default Tailwind theme and adds your customizations
+      ...baseConfig.theme.extend,
     },
   },
   // plugins: [

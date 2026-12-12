@@ -183,16 +183,17 @@ export const applyLightMode = (shadowRoot: ShadowRoot): void => {
 function generateDarkThemeVariables(): string {
   return `
     :host {
-      --bg-primary: #0f172a;
-      --bg-secondary: #1e293b;
-      --bg-tertiary: #293548;
-      --text-primary: #f8fafc;
-      --text-secondary: #94a3b8;
-      --text-tertiary: #cbd5e1;
-      --border-primary: #334155;
-      --border-secondary: #475569;
-      --hover-bg: #334155;
-      --hover-bg-light: #3f4f6e;
+      /* Warm-neutral tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
+      --bg-primary: #1c1c1b;
+      --bg-secondary: #262625;
+      --bg-tertiary: #2f2f2e;
+      --text-primary: #ececea;
+      --text-secondary: #a3a29b;
+      --text-tertiary: #d8d7d2;
+      --border-primary: #333331;
+      --border-secondary: #3f3f3c;
+      --hover-bg: #2d2d2b;
+      --hover-bg-light: #333331;
       --shadow-color: rgba(0, 0, 0, 0.3);
     }
     
@@ -260,6 +261,34 @@ function generateDarkThemeVariables(): string {
       background-color: var(--bg-secondary) !important;
       border-color: var(--border-primary) !important;
     }
+
+    /* neutral-* utilities follow the same remap as slate-* */
+    :host(.dark) .bg-neutral-900, :host(.dark) [class*="bg-neutral-900"],
+    :host(.dark) .bg-neutral-950, :host(.dark) [class*="bg-neutral-950"] {
+      background-color: var(--bg-primary) !important;
+    }
+    :host(.dark) .bg-neutral-800, :host(.dark) [class*="bg-neutral-800"] {
+      background-color: var(--bg-secondary) !important;
+    }
+    :host(.dark) .bg-neutral-700, :host(.dark) [class*="bg-neutral-700"] {
+      background-color: var(--bg-tertiary) !important;
+    }
+    :host(.dark) .text-neutral-100, :host(.dark) [class*="text-neutral-100"],
+    :host(.dark) .text-neutral-50, :host(.dark) [class*="text-neutral-50"] {
+      color: var(--text-primary) !important;
+    }
+    :host(.dark) .text-neutral-300, :host(.dark) [class*="text-neutral-300"],
+    :host(.dark) .text-neutral-200, :host(.dark) [class*="text-neutral-200"] {
+      color: var(--text-tertiary) !important;
+    }
+    :host(.dark) .text-neutral-400, :host(.dark) [class*="text-neutral-400"],
+    :host(.dark) .text-neutral-500, :host(.dark) [class*="text-neutral-500"] {
+      color: var(--text-secondary) !important;
+    }
+    :host(.dark) .border-neutral-700, :host(.dark) [class*="border-neutral-700"],
+    :host(.dark) .border-neutral-800, :host(.dark) [class*="border-neutral-800"] {
+      border-color: var(--border-primary) !important;
+    }
     
   `;
 }
@@ -271,15 +300,16 @@ function generateDarkThemeVariables(): string {
 function generateLightThemeVariables(): string {
   return `
     :host {
+      /* Warm-neutral tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
       --bg-primary: #ffffff;
-      --bg-secondary: #f8fafc;
-      --bg-tertiary: #f1f5f9;
-      --text-primary: #0f172a;
-      --text-secondary: #334155;
-      --text-tertiary: #64748b;
-      --border-primary: #e2e8f0;
-      --border-secondary: #cbd5e1;
-      --hover-bg: #e2e8f0;
+      --bg-secondary: #f5f5f3;
+      --bg-tertiary: #f0efeb;
+      --text-primary: #1c1c1a;
+      --text-secondary: #45433e;
+      --text-tertiary: #6b6a63;
+      --border-primary: #e4e3dd;
+      --border-secondary: #c9c8c0;
+      --hover-bg: #f0efeb;
       --shadow-color: rgba(0, 0, 0, 0.1);
     }
     
@@ -340,6 +370,32 @@ function generateLightThemeVariables(): string {
     
     :host(.light) .input-area {
       background-color: var(--bg-primary) !important;
+      border-color: var(--border-secondary) !important;
+    }
+
+    /* neutral-* utilities follow the same remap as slate-* */
+    :host(.light) .bg-neutral-50, :host(.light) [class*="bg-neutral-50"] {
+      background-color: var(--bg-secondary) !important;
+    }
+    :host(.light) .bg-neutral-100, :host(.light) [class*="bg-neutral-100"] {
+      background-color: var(--bg-tertiary) !important;
+    }
+    :host(.light) .text-neutral-900, :host(.light) [class*="text-neutral-900"],
+    :host(.light) .text-neutral-800, :host(.light) [class*="text-neutral-800"] {
+      color: var(--text-primary) !important;
+    }
+    :host(.light) .text-neutral-700, :host(.light) [class*="text-neutral-700"],
+    :host(.light) .text-neutral-600, :host(.light) [class*="text-neutral-600"] {
+      color: var(--text-secondary) !important;
+    }
+    :host(.light) .text-neutral-500, :host(.light) [class*="text-neutral-500"],
+    :host(.light) .text-neutral-400, :host(.light) [class*="text-neutral-400"] {
+      color: var(--text-tertiary) !important;
+    }
+    :host(.light) .border-neutral-200, :host(.light) [class*="border-neutral-200"] {
+      border-color: var(--border-primary) !important;
+    }
+    :host(.light) .border-neutral-300, :host(.light) [class*="border-neutral-300"] {
       border-color: var(--border-secondary) !important;
     }
   `;
