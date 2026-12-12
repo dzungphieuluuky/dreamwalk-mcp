@@ -344,7 +344,10 @@ export function finishGeminiCall(panel: Element, result: string): boolean {
     });
   return true;
 }
-if (onGemini) {
+// Reverted to the original pipeline (30bb204): the legacy AutomationService
+// owns Gemini auto-submit. This owned path stays inert (never armed), so
+// register/finish helpers no-op and delivery uses the generic event path.
+if (false) {
   document.addEventListener(
     'click',
     e => {
