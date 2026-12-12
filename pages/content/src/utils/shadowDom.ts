@@ -183,17 +183,17 @@ export const applyLightMode = (shadowRoot: ShadowRoot): void => {
 function generateDarkThemeVariables(): string {
   return `
     :host {
-      /* Warm-neutral tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
-      --bg-primary: #1c1c1b;
-      --bg-secondary: #262625;
-      --bg-tertiary: #2f2f2e;
-      --text-primary: #ececea;
-      --text-secondary: #a3a29b;
-      --text-tertiary: #d8d7d2;
-      --border-primary: #333331;
-      --border-secondary: #3f3f3c;
-      --hover-bg: #2d2d2b;
-      --hover-bg-light: #333331;
+      /* Vercel Geist tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
+      --bg-primary: #000000;
+      --bg-secondary: #0a0a0a;
+      --bg-tertiary: #111111;
+      --text-primary: #ededed;
+      --text-secondary: #a1a1a1;
+      --text-tertiary: #d9d9d9;
+      --border-primary: #2e2e2e;
+      --border-secondary: #454545;
+      --hover-bg: #1f1f1f;
+      --hover-bg-light: #292929;
       --shadow-color: rgba(0, 0, 0, 0.3);
     }
     
@@ -300,16 +300,16 @@ function generateDarkThemeVariables(): string {
 function generateLightThemeVariables(): string {
   return `
     :host {
-      /* Warm-neutral tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
+      /* Vercel Geist tokens (DESIGN-TOKENS.md) — sync values with packages/ui/lib/tokens.css */
       --bg-primary: #ffffff;
-      --bg-secondary: #f5f5f3;
-      --bg-tertiary: #f0efeb;
-      --text-primary: #1c1c1a;
-      --text-secondary: #45433e;
-      --text-tertiary: #6b6a63;
-      --border-primary: #e4e3dd;
-      --border-secondary: #c9c8c0;
-      --hover-bg: #f0efeb;
+      --bg-secondary: #fafafa;
+      --bg-tertiary: #f2f2f2;
+      --text-primary: #171717;
+      --text-secondary: #4d4d4d;
+      --text-tertiary: #666666;
+      --border-primary: #ebebeb;
+      --border-secondary: #c9c9c9;
+      --hover-bg: #f2f2f2;
       --shadow-color: rgba(0, 0, 0, 0.1);
     }
     

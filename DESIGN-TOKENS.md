@@ -1,4 +1,4 @@
-# MCP SuperAssistant — Visual Token Spec (warm-neutral, ink accent)
+# MCP SuperAssistant — Visual Token Spec (Vercel Geist, ink accent)
 
 Status: **implemented (phase 1)** — `tokens.css` created and wired; tool cards,
 popover, sidebar migrated. Deviations from the original plan are recorded in §7.1.
@@ -9,10 +9,12 @@ decision recorded here.
 
 ## 1. Locked decisions
 
-1. **Palette family:** warm-neutral (between Claude/Grok warm greys and ChatGPT/GitHub
-   cool greys), derived from the verified host denominator: light canvases
-   `#ffffff`–`#faf9f5`, dark canvases `#101013`–`#212121`, 1px hairline borders,
-   8–16px card radii, humanist sans falling back to Inter/system.
+1. **Palette family:** Vercel Geist (user-directed switch from the original
+   warm-neutral). Geist `--ds-*` steps mapped by role: backgrounds 100/200,
+   gray-100/200/300 fills, gray-400/500 borders, gray-900 secondary text,
+   gray-1000 primary text; status fg = 900 step, solid = 700, tint = 100.
+   Cool-neutral grays trade the warm host blend for Geist's black/white
+   precision; panels sit on host canvases via hairline borders, as Geist does.
 2. **Accent:** neutral ink (foreground colour inverted). No brand hue anywhere.
    Blue appears only as focus ring / info-running status.
 3. **Fixed palette first:** one shared token set for all 14 hosts. No per-host
@@ -62,33 +64,35 @@ only re-points it at the token forks above.
 
 ## 4. Core tokens
 
-Values: warm-neutral denominator (host survey) with status/ring values swapped to
-AA-passing donors (§5). Contrast column = computed this session (WCAG relative
-luminance, Python); re-verify with a checker tool at implementation (§8).
+Values: Geist `--ds-*` steps (vercel.com/geist/colors) converted HSL→sRGB.
+Contrast = computed (WCAG relative luminance, Python): all text pairs ≥4.5:1,
+control borders ≥3:1 (gray-700 `#8f8f8f` light chosen over Geist gray-600
+`#a8a8a8` at 2.35:1 to keep the non-text floor; dark uses gray-600 `#878787`).
+Warning solid `#ffb224` is 1.8:1 on white as a graphic — Geist-faithful, and
+safe only because status always pairs dot + icon + word.
 
 | Token | Light | Dark | Notes |
 |---|---|---|---|
-| `--ma-bg` | `#ffffff` | `#1c1c1b` | Owned-page canvas |
-| `--ma-bg-subtle` | `#f5f5f3` | `#232322` | Sidebar shell; inset regions step |
-| `--ma-card` | `#ffffff` | `#262625` | Tool cards, panels. Dark: one lightness step above typical host canvas (`#171717`–`#212121`) |
-| `--ma-popover` | `#ffffff` | `#2f2f2e` | MCP popover, menus |
-| `--ma-muted` | `#f5f5f3` | `#262625` | Inset/code/payload backgrounds |
-| `--ma-surface-hover` | `#f0efeb` | `#2d2d2b` | Hover for rows/buttons |
-| `--ma-surface-active` | `#ecebe6` | `#333331` | Pressed/selected |
-| `--ma-foreground` | `#1c1c1a` | `#ececea` | 17.1:1 / 12.8–14.4:1 on card ✓ |
-| `--ma-muted-foreground` | `#6b6a63` | `#a3a29b` | 5.4:1 on white, 5.0:1 on subtle; 6.7:1 / 5.9:1 dark ✓ (small text OK) |
-| `--ma-primary` | `#1c1c1a` | `#ececea` | Ink fill: Run/primary buttons, toggles on |
-| `--ma-primary-foreground` | `#ffffff` | `#1c1c1b` | 17.1:1 / 14.4:1 ✓ |
-| `--ma-border` | `#e4e3dd` | `#333331` | Decorative separator (opaque, not alpha) |
-| `--ma-border-strong` | `#c9c8c0` | `#3f3f3c` | Card boundary; reinforced by surface step + shadow. Below 3:1 like every host's own borders — decorative, never the sole indicator of an interactive control |
-| `--ma-control-border` | `#93928a` | `#83827b` | Inputs, buttons: 3.13:1 / 3.93:1 vs card (WCAG non-text ≥3:1 ✓) |
-| `--ma-ring` | `#0969da` | `#4493f8` | Focus ring only: 5.2:1 / 4.9:1 ✓ |
-| `--ma-disabled` | `#ecebe6` surface | `#2d2d2b` surface | Surface only. Disabled *text* uses `--ma-muted-foreground` — no low-contrast text token |
+| `--ma-bg` | `#ffffff` | `#0a0a0a` | Geist background-100 |
+| `--ma-bg-subtle` | `#fafafa` | `#000000` | Geist background-200; sidebar shell |
+| `--ma-card` | `#ffffff` | `#1a1a1a` | Geist gray-100 dark; hairline border carries it on host canvas |
+| `--ma-popover` | `#ffffff` | `#1f1f1f` | Geist gray-200 dark |
+| `--ma-muted` | `#fafafa` | `#111111` | Inset/code/payload backgrounds |
+| `--ma-surface-hover` | `#f2f2f2` | `#1f1f1f` | Geist gray-100/200 |
+| `--ma-surface-active` | `#ebebeb` | `#292929` | Geist gray-200/300 |
+| `--ma-foreground` | `#171717` | `#ededed` | Geist gray-1000: 17.9:1 / 14.9:1 ✓ |
+| `--ma-muted-foreground` | `#4d4d4d` | `#a1a1a1` | Geist gray-900: 8.1:1 / 6.7:1 ✓ small text OK |
+| `--ma-primary` | `#171717` | `#ededed` | Geist primary button ink (black/white inverted) |
+| `--ma-primary-foreground` | `#ffffff` | `#000000` | 17.9:1 both modes ✓ |
+| `--ma-border` | `#ebebeb` | `#2e2e2e` | Geist gray-400, decorative separator (opaque) |
+| `--ma-border-strong` | `#c9c9c9` | `#454545` | Geist gray-500; card boundary, never sole interactive indicator |
+| `--ma-control-border` | `#8f8f8f` | `#878787` | Geist gray-700/600: 3.23:1 / 4.84:1 vs card (WCAG non-text ≥3:1 ✓) |
+| `--ma-ring` | `#0072f5` | `#0072f5` | Geist blue-700 focus only: 4.5:1 / 3.9:1 ✓ |
+| `--ma-disabled` | `#f2f2f2` surface | `#1a1a1a` surface | Surface only; disabled text uses `--ma-muted-foreground` |
 
-Provenance: neutrals = host-denominator derivation; ring/info = Primer accent
-family (`#0969da`/`#4493f8`, verified live Primer CSS); ink-primary pattern =
-Browser MCP monochrome tokens ([repo](https://github.com/BrowserMCP/mcp/blob/main/apps/extension/src/entrypoints/popup/style.css),
-7,479★, Apache-2.0).
+Provenance: Geist `--ds-*` scales (https://vercel.com/geist/colors) — step
+semantics 100 default bg / 200 hover / 300 active / 400 border / 900 text /
+1000 primary text; hex converted from the live HSL triplets.
 
 ### Radius
 
@@ -114,8 +118,8 @@ Browser MCP monochrome tokens ([repo](https://github.com/BrowserMCP/mcp/blob/mai
 |---|---|
 | `--ma-space-*` | `4 / 6 / 8 / 12 / 16` px scale |
 | `--ma-control-h` | `28px` small, `32px` default; status chip `20px`; interactive rows ≥28px touch height |
-| `--ma-shadow-card` | Light: `0 1px 2px rgb(28 28 26 / 0.06)`; Dark: `none` (lightness step carries it) |
-| `--ma-shadow-float` | Light: `0 8px 24px rgb(28 28 26 / 0.12)`; Dark: `0 8px 24px rgb(0 0 0 / 0.45)` — popover/sidebar overlay only |
+| `--ma-shadow-card` | Light: `0 2px 2px rgb(0 0 0 / 0.04)` (Geist shadow-small); Dark: `none` |
+| `--ma-shadow-float` | Light: `0 16px 24px -8px rgb(0 0 0 / 0.08)`; Dark: `0 16px 24px -8px rgb(0 0 0 / 0.45)` — popover/sidebar overlay only |
 | `--ma-motion-fast` | `150ms` ease (hover/press) |
 | `--ma-motion-expand` | `200ms` ease (chevron/disclosure) |
 
@@ -133,19 +137,17 @@ the *subtle* background (worst case) and against card white/dark.
 
 | Status | Token stem | Light fg / subtle / solid | Dark fg / subtle / solid | AA (fg on subtle) |
 |---|---|---|---|---|
-| Success | `--ma-success-*` | `#0e700e` / `#e9f5ee` / `#1f883d` | `#3dd68c` / `#132d21` / `#3fb950` | 5.6:1 ✓ / 7.9:1 ✓ |
-| Error | `--ma-error-*` | `#b10e1c` / `#fdecea` / `#d1242f` | `#ff9592` / `#3b1219` / `#f85149` | 6.2:1 ✓ / 7.8:1 ✓ |
-| Warning | `--ma-warning-*` | `#8a3707` / `#fff4d6` / `#b54708` | `#f5b722` / `#33270a` / `#d29922` | 7.3:1 ✓ / 8.1:1 ✓ |
-| Running/info | `--ma-info-*` | `#0969da` / `#e8f0fe` / `#0969da` | `#70b8ff` / `#0d2847` / `#4493f8` | 4.5:1 ✓ / 7.1:1 ✓ |
-| Disconnected | (uses muted) | fg = `--ma-muted-foreground`, dot `#8f8e87` | fg = `--ma-muted-foreground`, dot `#83827b` | Text ✓; dot graphic-only |
+| Success | `--ma-success-*` | `#297a3a` / `#effbef` / `#45a557` | `#62c073` / `#0b2212` / `#45a557` | 5.0:1 ✓ / 7.4:1 ✓ |
+| Error | `--ma-error-*` | `#cb2a2f` / `#fff0f0` / `#da2f35` | `#ff6166` / `#2a1314` / `#da2f35` | 4.9:1 ✓ / 6.0:1 ✓ |
+| Warning | `--ma-warning-*` | `#a35200` / `#fff6e5` / `#ffb224` | `#ff990a` / `#291800` / `#ffb224` | 5.2:1 ✓ / 8.0:1 ✓ |
+| Running/info | `--ma-info-*` | `#0068d6` / `#f0f7ff` / `#0072f5` | `#52a8ff` / `#0f1c2e` / `#0072f5` | ≥4.5:1 ✓ / 6.9:1 ✓ |
+| Disconnected | (uses muted) | fg = `--ma-muted-foreground`, dot `#8f8f8f` | fg = `--ma-muted-foreground`, dot `#878787` | Text ✓; dot graphic-only |
 
 Each stem expands to `-foreground`, `-subtle`, `-solid`, `-border` (solid at
-full opacity for 1px chip borders). Donors: Fluent 2 light foregrounds
-(`#0e700e`, `#8a3707`, `#b10e1c` — Radix light step-11 fails AA on tints:
-green/blue ~4.3:1, amber ~4.2:1), Radix dark step-11s, Primer solids
-(`#1f883d`, `#d1242f`, `#d29922` — all ≥4.5:1 vs card even as graphics),
-MCP Inspector's connected/connecting/disconnected semantics + dark-lift rule
-([theme](https://github.com/modelcontextprotocol/inspector/blob/main/clients/web/src/theme/theme.ts)).
+full opacity for 1px chip borders). Geist step semantics: 900 = text shade,
+700 = solid/dot, 100 = tint — the AA-passing combination per scale. Warning
+solid amber-700 is deliberately Geist-faithful despite low standalone
+contrast; status is never color alone (dot + icon + word, §5 pairing rule).
 
 ## 6. Per-surface application
 
@@ -188,7 +190,7 @@ classes unchanged.
   that file carry light-hex fallbacks so first paint before injection is safe.
 - **Sidebar `slate-*`/`neutral-*` utilities were not rewritten** to semantic
   classes (~380 occurrences). Instead the existing force-remap generators in
-  `pages/content/src/utils/shadowDom.ts` were re-pointed at warm values and
+  `pages/content/src/utils/shadowDom.ts` were re-pointed at Geist values and
   extended with `neutral-*` rules — same visible result, no class churn.
   Semantic-class migration remains a future cleanup.
 - **Excluded from the legacy purge:** host-adapter inline styles that mimic

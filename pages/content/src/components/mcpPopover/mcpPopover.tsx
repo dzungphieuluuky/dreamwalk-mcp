@@ -42,29 +42,29 @@ const useThemeDetector = () => {
 // host-luminance detector in useInjectStyles below. DESIGN-TOKENS.md.
 const styles = `
 :root {
-  --ma-bg: #ffffff; --ma-bg-subtle: #f5f5f3; --ma-card: #ffffff; --ma-popover: #ffffff;
-  --ma-muted: #f5f5f3; --ma-surface-hover: #f0efeb; --ma-surface-active: #ecebe6; --ma-disabled: #ecebe6;
-  --ma-foreground: #1c1c1a; --ma-muted-foreground: #6b6a63;
-  --ma-primary: #1c1c1a; --ma-primary-foreground: #ffffff;
-  --ma-border: #e4e3dd; --ma-border-strong: #c9c8c0; --ma-control-border: #93928a; --ma-ring: #0969da;
-  --ma-success-foreground: #0e700e; --ma-success-subtle: #e9f5ee; --ma-success-solid: #1f883d; --ma-success-border: #1f883d;
-  --ma-error-foreground: #b10e1c; --ma-error-subtle: #fdecea; --ma-error-solid: #d1242f; --ma-error-border: #d1242f;
-  --ma-warning-foreground: #8a3707; --ma-warning-subtle: #fff4d6; --ma-warning-solid: #b54708; --ma-warning-border: #b54708;
-  --ma-info-foreground: #0969da; --ma-info-subtle: #e8f0fe; --ma-info-solid: #0969da; --ma-info-border: #0969da;
-  --ma-shadow-float: 0 8px 24px rgb(28 28 26 / 0.12);
+  --ma-bg: #ffffff; --ma-bg-subtle: #fafafa; --ma-card: #ffffff; --ma-popover: #ffffff;
+  --ma-muted: #fafafa; --ma-surface-hover: #f2f2f2; --ma-surface-active: #ebebeb; --ma-disabled: #f2f2f2;
+  --ma-foreground: #171717; --ma-muted-foreground: #4d4d4d;
+  --ma-primary: #171717; --ma-primary-foreground: #ffffff;
+  --ma-border: #ebebeb; --ma-border-strong: #c9c9c9; --ma-control-border: #8f8f8f; --ma-ring: #0072f5;
+  --ma-success-foreground: #297a3a; --ma-success-subtle: #effbef; --ma-success-solid: #45a557; --ma-success-border: #45a557;
+  --ma-error-foreground: #cb2a2f; --ma-error-subtle: #fff0f0; --ma-error-solid: #da2f35; --ma-error-border: #da2f35;
+  --ma-warning-foreground: #a35200; --ma-warning-subtle: #fff6e5; --ma-warning-solid: #ffb224; --ma-warning-border: #ffb224;
+  --ma-info-foreground: #0068d6; --ma-info-subtle: #f0f7ff; --ma-info-solid: #0072f5; --ma-info-border: #0072f5;
+  --ma-shadow-float: 0 16px 24px -8px rgb(0 0 0 / 0.08);
   --ma-font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
 }
 :root[data-ma-theme="dark"] {
-  --ma-bg: #1c1c1b; --ma-bg-subtle: #232322; --ma-card: #262625; --ma-popover: #2f2f2e;
-  --ma-muted: #262625; --ma-surface-hover: #2d2d2b; --ma-surface-active: #333331; --ma-disabled: #2d2d2b;
-  --ma-foreground: #ececea; --ma-muted-foreground: #a3a29b;
-  --ma-primary: #ececea; --ma-primary-foreground: #1c1c1b;
-  --ma-border: #333331; --ma-border-strong: #3f3f3c; --ma-control-border: #83827b; --ma-ring: #4493f8;
-  --ma-success-foreground: #3dd68c; --ma-success-subtle: #132d21; --ma-success-solid: #3fb950; --ma-success-border: #3fb950;
-  --ma-error-foreground: #ff9592; --ma-error-subtle: #3b1219; --ma-error-solid: #f85149; --ma-error-border: #f85149;
-  --ma-warning-foreground: #f5b722; --ma-warning-subtle: #33270a; --ma-warning-solid: #d29922; --ma-warning-border: #d29922;
-  --ma-info-foreground: #70b8ff; --ma-info-subtle: #0d2847; --ma-info-solid: #4493f8; --ma-info-border: #4493f8;
-  --ma-shadow-float: 0 8px 24px rgb(0 0 0 / 0.45);
+  --ma-bg: #0a0a0a; --ma-bg-subtle: #000000; --ma-card: #1a1a1a; --ma-popover: #1f1f1f;
+  --ma-muted: #111111; --ma-surface-hover: #1f1f1f; --ma-surface-active: #292929; --ma-disabled: #1a1a1a;
+  --ma-foreground: #ededed; --ma-muted-foreground: #a1a1a1;
+  --ma-primary: #ededed; --ma-primary-foreground: #000000;
+  --ma-border: #2e2e2e; --ma-border-strong: #454545; --ma-control-border: #878787; --ma-ring: #0072f5;
+  --ma-success-foreground: #62c073; --ma-success-subtle: #0b2212; --ma-success-solid: #45a557; --ma-success-border: #45a557;
+  --ma-error-foreground: #ff6166; --ma-error-subtle: #2a1314; --ma-error-solid: #da2f35; --ma-error-border: #da2f35;
+  --ma-warning-foreground: #ff990a; --ma-warning-subtle: #291800; --ma-warning-solid: #ffb224; --ma-warning-border: #ffb224;
+  --ma-info-foreground: #52a8ff; --ma-info-subtle: #0f1c2e; --ma-info-solid: #0072f5; --ma-info-border: #0072f5;
+  --ma-shadow-float: 0 16px 24px -8px rgb(0 0 0 / 0.45);
 }
 .mcp-popover-container {
   position: relative;
