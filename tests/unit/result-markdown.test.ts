@@ -102,6 +102,24 @@ describe('toResultMarkdown', () => {
     expect(md).toContain('same line ×3');
   });
 
+  it('middle-elides oversized success bodies inside the char budget', () => {
+    const body = Array.from({ length: 6000 }, (_, i) => `line-${String(i + 1).padStart(5, '0')}`).join('\n');
+    const md = toResultMarkdown(body);
+    expect(body.length).toBeGreaterThan(49000);
+    expect(md.length).toBeLessThan(52000);
+    expect(md).toContain('line-00001');
+    expect(md).toContain('line-06000');
+    expect(md).toContain('chars truncated');
+    expect(md).not.toContain('line-03000');
+  });
+
+  it('caps error bodies to a head+tail excerpt', () => {
+    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
+    expect(md).toContain('ERROR: boom');
+    expect(md).toContain('chars removed');
+    expect(md.length).toBeLessThan(12000);
+  });
+
   it('widens the fence when the body already contains backticks', () => {
     const md = toResultMarkdown('before\n```\ncode\n```\nafter');
     expect(md).toContain('````text\nbefore');

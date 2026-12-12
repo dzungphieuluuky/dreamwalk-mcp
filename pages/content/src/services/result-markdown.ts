@@ -128,6 +128,34 @@ function testSummary(main: string): string | null {
   return `Tests: ${summary}${took ? ` (finished in ${took})` : ''}`;
 }
 
+// Tiered per-result caps (harness consensus: Codex 10k tok middle-elide,
+// Claude Code 25k tok / 50k chars persist, errors head+tail excerpt).
+// Success bodies middle-elide at a 49k-char budget (50k doc cap minus
+// wrapper allowance); error bodies keep 5k head + 5k tail. The elision
+// marker counts inside the budget.
+const SUCCESS_BODY_BUDGET = 49_000;
+const ERROR_HEAD_CHARS = 5_000;
+const ERROR_TAIL_CHARS = 5_000;
+
+function elideMiddle(body: string, budget: number): string {
+  if (body.length <= budget) return body;
+  const markerFor = (removed: number) => `\n… ${removed} chars truncated …\n`;
+  const headLen = Math.ceil(budget / 2);
+  let tailLen = budget - headLen - markerFor(body.length).length;
+  let removed = body.length - headLen - tailLen;
+  tailLen = budget - headLen - markerFor(removed).length;
+  removed = body.length - headLen - tailLen;
+  return body.slice(0, headLen) + markerFor(removed) + body.slice(body.length - tailLen);
+}
+
+function capSectionBody(body: string, errorTier: boolean): string {
+  if (!errorTier) return elideMiddle(body, SUCCESS_BODY_BUDGET);
+  const kept = ERROR_HEAD_CHARS + ERROR_TAIL_CHARS;
+  if (body.length <= kept + 64) return body;
+  const removed = body.length - kept;
+  return `${body.slice(0, ERROR_HEAD_CHARS)}\n… ${removed} chars removed …\n${body.slice(body.length - ERROR_TAIL_CHARS)}`;
+}
+
 export function toResultMarkdown(raw: string): string {
   let text = cleanLines(raw);
   if (text.startsWith('---\n')) text = text.slice(4).trimStart();
@@ -177,13 +205,15 @@ export function toResultMarkdown(raw: string): string {
     blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
   for (const section of sections) section.body = compactTests(floodGate(section.body));
+  const isErrorDoc = /^ERROR:/.test(sections[0].body);
   const summary = testSummary(sections[0].body);
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
     if (!section.body) return;
-    const fence = fenceFor(section.body);
+    const capped = capSectionBody(section.body, isErrorDoc && index === 0);
+    const fence = fenceFor(capped);
     const heading = section.title ?? (sections.length > 1 ? 'Output' : null);
-    blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${section.body}\n${fence}`);
+    blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${capped}\n${fence}`);
   });
   return `${blocks.join('\n\n')}\n`;
 }
