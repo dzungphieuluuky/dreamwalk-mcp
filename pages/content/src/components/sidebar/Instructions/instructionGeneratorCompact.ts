@@ -61,6 +61,7 @@ BROWSER TOOL INDEX (schemas fetched on demand)
 ${index}
 - tool_lookup — ranked search returning signatures-ready matches; call from signatures when enough.
 - get_tool_schema — full schema when a signature is not enough. Fetch before calling if unsure of parameters.
+- get_tool_result_range — fetch lines of a stored full tool result when its attached copy says "Truncated copy" (call_id + start_line/end_line, max 200 lines).
 
 Example — fetch the schema, then call:
 \`\`\`jsonl
@@ -127,7 +128,9 @@ DISCOVERY (progressive — do this instead of guessing arguments)
   — often enough to call directly in the same turn.
 - get_tool_schema: full schema only when a signature is not enough (nested
   objects, enums, defaults).
-These two run instantly and locally; use them freely.
+- get_tool_result_range: fetch lines of a stored full tool result when its
+  attached copy says "Truncated copy" (call_id + start_line/end_line).
+These run instantly and locally; use them freely.
 
 Example — look up a schema, then call the tool:
 \`\`\`jsonl
@@ -151,7 +154,7 @@ Example — search when you don't know the name:
 \`\`\`
 
 RULES
-1. Only call tools listed in the index (plus get_tool_schema / tool_lookup).
+1. Only call tools listed in the index (plus get_tool_schema / tool_lookup / get_tool_result_range).
 2. Include every required parameter; use a value the user gave verbatim.
 3. If required info is missing, ask the user instead of calling.
 4. If a call returns an error with an "Expected input_schema", fix your

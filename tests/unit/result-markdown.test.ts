@@ -113,6 +113,14 @@ describe('toResultMarkdown', () => {
     expect(md).not.toContain('line-03000');
   });
 
+  it('applyCaps:false keeps oversized bodies complete for storage', () => {
+    const body = Array.from({ length: 6000 }, (_, i) => `line-${String(i + 1).padStart(5, '0')}`).join('\n');
+    const full = toResultMarkdown(body, { applyCaps: false });
+    expect(full).toContain('line-03000');
+    expect(full).not.toContain('chars truncated');
+    expect(full.length).toBeGreaterThan(toResultMarkdown(body).length);
+  });
+
   it('caps error bodies to a head+tail excerpt', () => {
     const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
     expect(md).toContain('ERROR: boom');

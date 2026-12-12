@@ -1,6 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { formatToolSignature, rankTools, runMetaTool } from '../../pages/content/src/core/metaTools';
+import { resultArtifacts } from '../../pages/content/src/services/result-artifacts';
+
+describe('get_tool_result_range', () => {
+  const text = Array.from({ length: 300 }, (_, i) => `row ${i + 1}`).join('\n');
+
+  it('returns the requested range of a stored result', () => {
+    resultArtifacts.clear();
+    resultArtifacts.register('104', 'mcp-104.md', text);
+    const out = runMetaTool('get_tool_result_range', { call_id: '104', start_line: 10, end_line: 12 });
+    expect(out.content[0].text).toContain('lines 10-12 of 300');
+    expect(out.content[0].text).toContain('row 10');
+    expect(out.content[0].text).toContain('start_line=13');
+    resultArtifacts.clear();
+  });
+
+  it('reports unknown call_ids instead of fetching', () => {
+    resultArtifacts.clear();
+    const out = runMetaTool('get_tool_result_range', { call_id: 'nope' });
+    expect(out.content[0].text).toContain('No stored result for call_id "nope"');
+  });
+});
 
 const fakeTools = [
   {

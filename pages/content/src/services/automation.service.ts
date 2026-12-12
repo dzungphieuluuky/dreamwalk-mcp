@@ -19,6 +19,7 @@ import { useCurrentAdapter } from '../hooks/useAdapter';
 import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
 import { ResultDedup, toResultMarkdown } from './result-markdown';
+import { fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { withResultTrailer } from './result-trailer';
 
 // Store references for accessing state outside React components
@@ -398,7 +399,15 @@ export class AutomationService {
           const fileName = `mcp-${(detail.callId ?? 'result').replace(/[^a-zA-Z0-9_-]/g, '_')}.md`;
           const markdown = toResultMarkdown(detail.result);
           const stub = this.resultDedup.stubFor(detail.callId ?? 'result', fileName, markdown);
-          const file = new File([stub ?? markdown], fileName, { type: 'text/markdown;charset=utf-8' });
+          let body = stub ?? markdown;
+          if (!stub) {
+            const full = toResultMarkdown(detail.result, { applyCaps: false });
+            if (full.length > markdown.length) {
+              resultArtifacts.register(detail.callId ?? 'result', fileName, full);
+              body = `${markdown}${fetchHintMarkdown(detail.callId ?? 'result', fileName, full)}`;
+            }
+          }
+          const file = new File([body], fileName, { type: 'text/markdown;charset=utf-8' });
           const success = await attachFile(file);
           
           if (success) {

@@ -156,7 +156,8 @@ function capSectionBody(body: string, errorTier: boolean): string {
   return `${body.slice(0, ERROR_HEAD_CHARS)}\n… ${removed} chars removed …\n${body.slice(body.length - ERROR_TAIL_CHARS)}`;
 }
 
-export function toResultMarkdown(raw: string): string {
+export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean }): string {
+  const applyCaps = options?.applyCaps !== false;
   let text = cleanLines(raw);
   if (text.startsWith('---\n')) text = text.slice(4).trimStart();
 
@@ -210,7 +211,7 @@ export function toResultMarkdown(raw: string): string {
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
     if (!section.body) return;
-    const capped = capSectionBody(section.body, isErrorDoc && index === 0);
+    const capped = applyCaps ? capSectionBody(section.body, isErrorDoc && index === 0) : section.body;
     const fence = fenceFor(capped);
     const heading = section.title ?? (sections.length > 1 ? 'Output' : null);
     blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${capped}\n${fence}`);

@@ -1,4 +1,5 @@
 import { useToolStore } from '../stores/tool.store';
+import { resultArtifacts } from '../services/result-artifacts';
 
 /**
  * Meta-tools — client-side discovery helpers that never reach the background /
@@ -12,7 +13,8 @@ import { useToolStore } from '../stores/tool.store';
  */
 export const GET_TOOL_SCHEMA = 'get_tool_schema';
 export const TOOL_LOOKUP = 'tool_lookup';
-export const META_TOOLS = new Set<string>([GET_TOOL_SCHEMA, TOOL_LOOKUP]);
+export const GET_TOOL_RESULT_RANGE = 'get_tool_result_range';
+export const META_TOOLS = new Set<string>([GET_TOOL_SCHEMA, TOOL_LOOKUP, GET_TOOL_RESULT_RANGE]);
 
 type JsonProp = {
   type?: string;
@@ -150,7 +152,40 @@ export function formatToolSignature(tool: ToolLike): string {
   return `${tool.name}(${parts.join(', ') || 'no params'})`.slice(0, 320);
 }
 
+function toLineNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+  return undefined;
+}
+
 export function runMetaTool(name: string, args: Record<string, unknown>) {
+  if (name === GET_TOOL_RESULT_RANGE) {
+    const callId =
+      typeof args.call_id === 'string' ? args.call_id : typeof args.callId === 'string' ? args.callId : '';
+    const range = resultArtifacts.getRange(callId, toLineNumber(args.start_line), toLineNumber(args.end_line));
+    if (!range) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `No stored result for call_id "${callId}". Only the last 32 truncated results of this chat are kept; refer to the attached copy already delivered.`,
+          },
+        ],
+      };
+    }
+    const more = range.hasMoreAfter
+      ? `\n\nMore below: call get_tool_result_range again with start_line=${range.endLine + 1}.`
+      : '';
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Result ${range.fileName} (call_id ${range.callId}), lines ${range.startLine}-${range.endLine} of ${range.totalLines}:\n\n${range.text}${more}`,
+        },
+      ],
+    };
+  }
+
   const tools = useToolStore.getState().availableTools as ToolLike[];
 
   if (name === GET_TOOL_SCHEMA) {
