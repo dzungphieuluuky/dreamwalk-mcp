@@ -18,6 +18,22 @@ export const GEMINI_SELECTORS = {
 const {editor, response, prompt, stop, send, retry} = GEMINI_SELECTORS;
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
 const visible = (el: Element) => el.getClientRects().length > 0;
+// Rects alone count invisible Angular remnants (opacity/visibility/display).
+const reallyVisible = (el: Element) => {
+  if (!el.getClientRects().length) return false;
+  const cs = getComputedStyle(el);
+  return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+};
+const SEND_ICON = 'mat-icon[fonticon="arrow_upward"], mat-icon[data-mat-icon-name="arrow_upward"]';
+const STOP_ICON = 'mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]';
+// Scope send/stop searches to the composer (climb from the editor) so a
+// same-icon button elsewhere on the page never matches.
+const composerRoot = (): ParentNode | null => {
+  let el: Element | null = document.querySelector(editor);
+  if (!el) return null;
+  for (let i = 0; i < 6 && el.parentElement; i++) el = el.parentElement;
+  return el;
+};
 
 export const geminiTurnHost = {
   editor,
@@ -39,8 +55,11 @@ export const geminiTurnHost = {
     return turn && last.compareDocumentPosition(turn) & Node.DOCUMENT_POSITION_FOLLOWING ? turn : null;
   },
   isTurnStreaming(turn: Element): boolean | undefined {
+    // Idle composer shows the send glyph; the same node becomes Stop while
+    // generating. Invisible leftover stop remnants must not read as streaming.
+    if (composerRoot()?.querySelector(SEND_ICON)) return false;
     if (
-      Array.from(document.querySelectorAll(stop)).some(visible) ||
+      Array.from(document.querySelectorAll(stop)).some(reallyVisible) ||
       turn.matches(GEMINI_SELECTORS.busy) ||
       turn.querySelector(GEMINI_SELECTORS.busy)
     )
@@ -50,9 +69,24 @@ export const geminiTurnHost = {
     return undefined;
   },
   sendButton() {
+    // Lumi: .send-button matches the <gem-icon-button> host wrapper, not the
+    // inner clickable <button>; disabled state can live on either. Resolve
+    // from the send glyph and never return the stop state.
+    const usable = (button: HTMLButtonElement) => {
+      if (button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
+      if (button.matches(stop) || button.querySelector(STOP_ICON)) return false;
+      const host = button.closest('gem-icon-button');
+      return !host?.hasAttribute('disabled') && host?.getAttribute('aria-disabled') !== 'true';
+    };
+    for (const scope of [composerRoot(), document]) {
+      if (!scope) continue;
+      for (const icon of scope.querySelectorAll(SEND_ICON)) {
+        const button = icon.closest('button');
+        if (button instanceof HTMLButtonElement && usable(button) && reallyVisible(button)) return button;
+      }
+    }
     return Array.from(document.querySelectorAll<HTMLButtonElement>(send)).find(
-      button =>
-        visible(button) && !button.disabled && !button.matches(stop) && button.getAttribute('aria-disabled') !== 'true',
+      button => reallyVisible(button) && usable(button),
     );
   },
   composer: () => document.querySelector<HTMLElement>(editor),

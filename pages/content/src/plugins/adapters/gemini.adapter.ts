@@ -293,8 +293,14 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     }
 
     try {
-      // Check if the button is disabled
-      if (submitButton.disabled) {
+      // Check if the button is disabled (inner button or gem-icon-button host)
+      const hostEl = submitButton.closest('gem-icon-button');
+      if (
+        submitButton.disabled ||
+        submitButton.getAttribute('aria-disabled') === 'true' ||
+        hostEl?.hasAttribute('disabled') ||
+        submitButton.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
+      ) {
         this.context.logger.warn('Gemini submit button is disabled');
         this.emitExecutionFailed('submitForm', 'Submit button is disabled');
         return false;

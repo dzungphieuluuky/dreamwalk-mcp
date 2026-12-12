@@ -41,7 +41,11 @@ export function attachmentsReady(names: string[], container?: HTMLElement | null
   if (!names.length) return false;
   const roots = Array.from(document.querySelectorAll<HTMLElement>(previews));
   if (container && container !== document.body) roots.push(container);
-  const visible = (el: Element) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const visible = (el: Element) => {
+    if (!el.getClientRects().length) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  };
   const seen = new Set<string>();
   for (const root of roots) {
     if (!visible(root) || root.closest('.function-block')) continue;
