@@ -7,15 +7,13 @@
  * the turn-1 manifest (lost-in-the-middle). A diagnosed format failure, when
  * the renderer detected one, is inserted between confirmation and trailer.
  *
- * Canonical call format is antml raw-text parameters (Anthropic's own
- * tool-use convention): string values are literal text — no JSON escaping
- * layer to trap quotes/newlines/backslashes. JSON only for object/array
- * parameter values, marked type="json".
+ * Canonical call format is the original fenced jsonl block (the format the
+ * prescript parser has always read on every host).
  */
 export const RESULT_TRAILER =
-  'Next: answer from the result above, or write one antml block as plain text ' +
-  'to call the next tool — <function_calls><invoke name="NAME" call_id="1">' +
-  '<parameter name="key">value</parameter></invoke></function_calls> — ' +
+  'Next: answer from the result above, or write one fenced jsonl block as plain text ' +
+  'to call the next tool — {"type":"function_call_start","name":"NAME","call_id":1} ' +
+  '{"type":"parameter","key":"k","value":"v"} {"type":"function_call_end","call_id":1} — ' +
   'writing the block IS the action; do not fabricate a <function_result>.';
 
 export function withResultTrailer(confirmation: string, diagnosis?: string): string {

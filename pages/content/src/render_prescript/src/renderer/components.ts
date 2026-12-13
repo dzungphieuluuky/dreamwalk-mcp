@@ -1,8 +1,6 @@
 import { automationBatch } from '../../../services/automation-batch';
 import { finishGeminiCall, startedGeminiCall, ownsGeminiCall } from '../../../services/gemini-automation';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
-import { parseTurnCalls } from '../../../../../../packages/core-rust/src';
-import { jsonrepair } from 'jsonrepair';
 import { CONFIG } from '../core/config';
 import { safelySetContent, scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
@@ -302,16 +300,12 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
   // Detect format and extract function name and parameters
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call');
-  const mcpCall = parseMcpCall(rawContent);
-  const functionName = mcpCall?.tool ?? extractFunctionName(rawContent);
+  const functionName = extractFunctionName(rawContent);
 
   let parameters: Record<string, any>;
   let callId: string;
 
-  if (mcpCall) {
-    parameters = mcpCall.args;
-    callId = mcpCall.id;
-  } else if (isJSON) {
+  if (isJSON) {
     // Extract JSON parameters
     parameters = extractJSONParameters(rawContent);
 
@@ -565,21 +559,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
  * @param rawContent Raw XML or JSON content
  * @returns The function name or null if not found
  */
-/** Parse a complete `<mcp_call>` block; null unless status is complete. */
-function parseMcpCall(rawContent: string): { id: string; tool: string; args: Record<string, any> } | null {
-  if (!rawContent.includes('<mcp_call')) return null;
-  const call = parseTurnCalls(rawContent, { includeFenced: true })[0];
-  if (!call || call.status !== 'complete' || !call.args) return null;
-  return { id: call.id, tool: call.tool, args: call.args };
-}
-
 const extractFunctionName = (rawContent: string): string | null => {
-  const mcpCall = parseMcpCall(rawContent);
-  if (mcpCall) return mcpCall.tool;
-  if (rawContent.includes('<mcp_call')) {
-    const streaming = parseTurnCalls(rawContent, { includeFenced: true })[0];
-    if (streaming?.tool) return streaming.tool;
-  }
   // Check for JSON format first
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call_start');
 
@@ -589,21 +569,6 @@ const extractFunctionName = (rawContent: string): string | null => {
   const invokeMatch = rawContent.match(/<invoke name="([^"]+)"(?:\s+call_id="([^"]+)")?>/);
   return invokeMatch && invokeMatch[1] ? invokeMatch[1] : null;
 };
-
-/** Strict JSON first; on failure, jsonrepair (lenient LLM-output repair:
- * missing quotes/commas, literal control chars) then parse. Returns null
- * when even repair cannot produce a value — caller keeps the raw string. */
-function parseJsonWithRepair(value: string): unknown {
-  try {
-    return JSON.parse(value);
-  } catch {
-    try {
-      return JSON.parse(jsonrepair(value));
-    } catch {
-      return null;
-    }
-  }
-}
 
 /**
  * Optimized function parameter extraction with pre-compiled regex patterns.
@@ -638,15 +603,13 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
 
     // Optimized type parsing with pre-compiled regexes
     switch (type) {
-      case 'json': {
-        const parsed = parseJsonWithRepair(value);
-        if (parsed === null) {
-          logger.warn(`Failed to parse JSON for parameter '${name}'.`);
-        } else {
-          value = parsed;
+      case 'json':
+        try {
+          value = JSON.parse(value);
+        } catch (e) {
+          logger.warn(`Failed to parse JSON for parameter '${name}'.`, e);
         }
         break;
-      }
 
       case 'number':
         const num = parseFloat(value);
@@ -668,12 +631,12 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
           const trimmedValue = value.trim();
           if ((trimmedValue.startsWith('{') && trimmedValue.endsWith('}')) ||
             (trimmedValue.startsWith('[') && trimmedValue.endsWith(']'))) {
-            const parsed = parseJsonWithRepair(trimmedValue);
-            if (parsed === null) {
-              if (CONFIG.debug) logger.debug(`Failed to auto-parse JSON for parameter ${name}, keeping as string`);
-            } else {
-              value = parsed;
+            try {
+              value = JSON.parse(trimmedValue);
               if (CONFIG.debug) logger.debug(`Auto-parsed JSON for parameter ${name}:`, value);
+            } catch (e) {
+              // If JSON parsing fails, keep as string
+              if (CONFIG.debug) logger.debug(`Failed to auto-parse JSON for parameter ${name}, keeping as string`);
             }
           }
         }

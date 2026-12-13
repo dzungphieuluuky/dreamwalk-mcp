@@ -1,32 +1,24 @@
-import { parseTurnCalls } from './xml-stream-parser';
-
 const TEMPLATE =
-  '<function_calls><invoke name="NAME" call_id="1"><parameter name="key">value</parameter></invoke></function_calls>';
+  '{"type":"function_call_start","name":"NAME","call_id":1} {"type":"parameter","key":"k","value":"v"} {"type":"function_call_end","call_id":1}';
 
 /**
  * Classify a call-format failure in model text into one actionable line.
  * Pure/deterministic; returns null when the text shows no drift.
- * Canonical format is antml raw-text parameters; legacy <mcp_call>/JSONL
- * output gets steered there (both still parse, but antml string values
- * carry quotes/newlines/backslashes literally — no JSON escape layer).
+ * Canonical format is the original fenced jsonl block — the format the
+ * prescript parser has always read; other formats get steered there.
  */
 export function diagnoseDrift(text: string): string | null {
   if (/<mcp_call\b/.test(text)) {
-    const calls = parseTurnCalls(text);
-    if (calls.some(call => call.status === 'complete')) return null;
-    return `Format fix: <mcp_call> JSON args are escape-prone — send antml raw-text parameters instead: ${TEMPLATE}`;
-  }
-  if (/"type"\s*:\s*"function_call_start"/.test(text) && !/<invoke\b/.test(text)) {
-    return `Format fix: use the antml block instead of JSONL — ${TEMPLATE}`;
+    return `Format fix: <mcp_call> is not read here — send one fenced jsonl block instead: ${TEMPLATE}`;
   }
   if (/<invoke\b(?![^>]*\bname\s*=)/.test(text)) {
     return `Format fix: <invoke> is missing its name attribute — use: ${TEMPLATE}`;
   }
-  if (/<parameter\b(?![^>]*\bname\s*=)/.test(text)) {
-    return `Format fix: <parameter> is missing its name attribute — use: ${TEMPLATE}`;
+  if (/"function_call_start"/.test(text) && !/"function_call_end"/.test(text)) {
+    return `Format fix: jsonl call looks truncated (no function_call_end) — resend it complete: ${TEMPLATE}`;
   }
   if (/<invoke\b/.test(text) && !/<\/invoke>/.test(text)) {
-    return `Format fix: call block looks truncated (no </invoke>) — resend it complete: ${TEMPLATE}`;
+    return `Format fix: antml call looks truncated (no </invoke>) — send one fenced jsonl block instead: ${TEMPLATE}`;
   }
   return null;
 }

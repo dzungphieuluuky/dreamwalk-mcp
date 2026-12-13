@@ -4,8 +4,8 @@ export class PromptBuilder {
     if (!enabled || turnIndex !== 0) return prompt;
     return [
       'Available MCP tools (catalog data): ' + JSON.stringify(tools),
-      'Use describe_tool({"name":"toolName"}) for full schemas. Emit each tool call as one antml block; string values are raw literal text (no JSON escaping), object/array values use type="json".',
-      '<function_calls><invoke name="toolName" call_id="c1"><parameter name="key">value</parameter></invoke></function_calls>',
+      'Use describe_tool({"name":"toolName"}) for full schemas. Emit each tool call as one fenced jsonl block.',
+      '{"type":"function_call_start","name":"toolName","call_id":"c1"}\n{"type":"parameter","key":"key","value":"value"}\n{"type":"function_call_end","call_id":"c1"}',
       'User request:', prompt,
     ].join('\n');
   }
