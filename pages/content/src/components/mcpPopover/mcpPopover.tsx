@@ -888,7 +888,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   };
 
   const handleAutoInsert = (checked: boolean) => {
-    logger.debug(`Auto Insert toggle changed to: ${checked}`);
+    logger.debug(`Auto Attach toggle changed to: ${checked}`);
     
     // Update user preferences store
     updatePreferences({ autoInsert: checked });
@@ -1460,7 +1460,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
             <ToggleItem id="mcp-toggle" label="MCP" checked={state.mcpEnabled} disabled={false} onChange={handleMCP} />
             <ToggleItem
               id="auto-insert-toggle"
-              label="Auto Insert"
+              label="Auto Attach"
               checked={state.autoInsert}
               disabled={autoInsertDisabled}
               onChange={handleAutoInsert}

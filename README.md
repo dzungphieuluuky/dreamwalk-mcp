@@ -92,11 +92,11 @@ The Model Context Protocol (MCP) is an open standard developed by Anthropic that
 - **Instruction chips**: The MCP instructions sit in a small chip in the chat bar instead of filling your message; your own text stays readable in the sent message
 - **Flicker-free rendering**: Cards replace the raw tool-call text before the page paints, so reloading a chat shows no raw JSON
 - **Tool Execution**: Execute MCP tools with a single click
-- **Tool Result Integration**: Seamlessly insert tool execution results back into the AI conversation
+- **Auto Attach** uploads each tool result or error as a separate text file. You can still insert results manually from the tool card.
 - **Tab & page context**: Attach open tabs or capture the current page into the chat (optional; asks for browser access in a small window first)
 - **Browser tools** (optional): Let the AI read and, if you allow it, control your tabs, with a block list for sensitive sites
 - **Auto-Execute Mode**: Automatically execute detected tools
-- **Auto-Submit Mode**: Automatically submit chat input after result insertion
+- **Auto Submit** sends the files together once the chat shows all attachments and enables Send.
 - **Push Content Mode**: Option to push page content instead of overlaying
 - **Preferences Persistence**: Remembers sidebar position, size, and settings
 - **Dark/Light Mode Support**: Adapts to the AI platform's theme
@@ -109,7 +109,7 @@ flowchart TD
     D -->|Forward| E[Actual MCP Server]
     E -->|Return Results| D
     D -->|Return Results| C
-    C -->|Insert| F[Add Results Back to Chat]
+    C -->|Attach| F[Add Results Back to Chat]
 ```
 
 ### Connecting to Local Proxy Server
@@ -193,7 +193,7 @@ Example Workflow:
 6. Once the instructions prompt is added, Now you can ask it to read files or any related MCP tool operations.
 7. When AI wants to use any tool it will show a compact tool call card with the tool name; open it with the chevron to see the parameters.
 8. User can manually execute the tool call by clicking on the "RUN" button on the tool call card, or if Auto-Execute mode is enabled, it will execute automatically.
-9. Automation can be achieved by enabling Auto-Execute and Auto-Submit modes, by clicking on the 'MCP' button and configuring the Auto modes.
+9. Open the MCP menu and enable **Auto Attach** to upload tool results as files. The former Auto Insert toggle and delay settings carry over. Enable **Auto Submit** to send automatically. If the site rejects an upload or requires a message alongside files, review the attachments and send manually.
 
 
 ## Tips & Tricks
@@ -265,6 +265,21 @@ In such cases, use better models which are meant for tool calling or have better
 
 - Node.js 22.12+
 - pnpm 9.15.1 (`corepack enable`)
+
+### Rust and WebAssembly
+
+The content script uses the Rust core in `packages/core-rust` to scan XML and JSON, group streamed calls, hash call identities, and evaluate approval and submission rules. TypeScript handles DOM events, native JSON decoding, the chat adapters, and file uploads.
+
+The extension bundles the generated WebAssembly module locally. The standard build reuses `src/wasm.generated.ts` while the Rust sources match its checksum. To change the Rust core, install stable Rust with rustup, then run the following commands from the repository root.
+
+```bash
+rustup target add wasm32-unknown-unknown
+pnpm test:rust
+pnpm build:rust
+pnpm test
+```
+
+Run `node scripts/benchmark-rust.mjs` to compare parsing and hashing against Git revision `4e1d8a5`. The benchmark accepts another pre-port revision as its first argument. After a Chrome production build, run `node scripts/smoke-rust.mjs` with Playwright Chromium installed to check the unpacked extension on a local fixture with a strict page security policy.
 
 ### Setup
 

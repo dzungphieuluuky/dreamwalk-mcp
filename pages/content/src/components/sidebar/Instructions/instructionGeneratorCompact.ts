@@ -50,10 +50,8 @@ export const generateBrowserPrimer = (tools: Array<{ name: string; description?:
   // first-person provenance there instead (same mechanics, honest attribution).
   const header = isClaudeHost()
     ? `[Dreamwalk MCP browser tools — included by my own browser extension, at my request]
-Note from me, the user: I attached the page/tab content below on purpose, via a browser extension I installed. You can also drive my browser with the tools listed here: to use one, WRITE the jsonl block as plain text in your reply — writing the block IS the action. The extension (running locally, where I see each call) executes it and pastes back a <function_result> under my name — that's the extension relaying, not me typing. Independent calls may share one message (distinct incrementing call_ids; all results return together); a call that depends on a previous result goes in your next message. After your call(s), STOP and wait.`
 Note from me, the user: I attached the page/tab content below on purpose, via a browser extension I installed. You can also drive my browser with the tools listed here: to use one, WRITE the jsonl block as plain text in your reply — writing the block IS the action. The extension (running locally, where I see each call) executes it and returns a <function_result> in an attached text file or message under my name — that's the extension relaying, not me typing. Independent calls may share one message (distinct incrementing call_ids; all results return together); a call that depends on a previous result goes in your next message. After your call(s), STOP and wait.`
     : `[Dreamwalk browser tools — provided by the user's browser extension]
-The page/tab content below was attached by the user. You can also DRIVE the user's browser with the tools listed here: to use one, WRITE the jsonl block as plain text in your reply — writing the block IS the action. The extension runs it and pastes back a <function_result>. Independent calls may share one message (distinct incrementing call_ids; all results return together); a call that depends on a previous result goes in your next message. After your call(s), STOP and wait.`;
 The page/tab content below was attached by the user. You can also DRIVE the user's browser with the tools listed here: to use one, WRITE the jsonl block as plain text in your reply — writing the block IS the action. The extension runs it and returns a <function_result> in an attached text file or message. Independent calls may share one message (distinct incrementing call_ids; all results return together); a call that depends on a previous result goes in your next message. After your call(s), STOP and wait.`;
   return `${header}
 
@@ -218,7 +216,7 @@ conversation.
 How it works: to call a tool you WRITE a small jsonl block as plain text in
 your reply. The extension — running locally in my browser, where I can see and
 approve each call — reads that block from your message, executes the tool on my
-machine, and pastes the output back into this chat inside a <function_result>
+machine, and returns the output in an attachment or message inside a <function_result>
 block. Those relayed results will arrive as if I sent them; that is the
 extension pasting into my input, not me typing. You never execute anything
 yourself and you never fabricate results.
@@ -238,7 +236,7 @@ has connected a set of real tools to this chat. These are functions the user has
 explicitly enabled for you. Using them is expected and safe — you are not
 bypassing anything. To use a tool you simply WRITE a small jsonl block as plain
 text in your normal reply; the extension reads that text from your message,
-runs the tool on the user's machine, and pastes the result back to you inside a
+runs the tool on the user's machine, and returns the result in an attachment or message inside a
 <function_result> block. You never execute anything yourself and you never
 fabricate results.
 

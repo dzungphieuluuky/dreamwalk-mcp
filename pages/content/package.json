@@ -12,6 +12,7 @@
     "clean:node_modules": "pnpm dlx rimraf node_modules",
     "clean:turbo": "rimraf .turbo",
     "clean": "pnpm clean:turbo && pnpm clean:node_modules",
+    "ready": "node ../../scripts/build-rust.mjs --if-stale",
     "build": "vite build",
     "dev": "vite build --mode development",
     "lint": "eslint .",

@@ -92,9 +92,9 @@ const Settings: React.FC = () => {
         <div className="flex items-center justify-between py-1">
           <div>
             <label htmlFor="auto-insert-delay" className="block text-sm text-slate-700 dark:text-slate-300">
-              Auto insert
+              Auto attach
             </label>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Delay before inserting content</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Delay before attaching each tool result</p>
           </div>
           <input
             id="auto-insert-delay"
