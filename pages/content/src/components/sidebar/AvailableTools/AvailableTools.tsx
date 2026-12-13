@@ -59,6 +59,7 @@ const ToolItem: React.FC<ToolItemProps> = ({ tool, isEnabled, expanded, onToggle
         />
         <input
           type="checkbox"
+          aria-label={`Enable ${displayName}`}
           checked={isEnabled}
           onChange={e => {
             e.stopPropagation();
@@ -292,10 +293,11 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
             />
             <input
               type="text"
+              aria-label="Search tools"
               placeholder="Search tools..."
               value={searchTerm}
               onChange={handleSearchChange}
-              className="w-full h-8 pl-8 pr-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+              className="w-full h-8 pl-8 pr-2 text-sm rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
             />
           </div>
           <button

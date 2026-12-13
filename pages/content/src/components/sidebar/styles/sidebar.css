@@ -214,14 +214,24 @@
 
 /* Focus styles */
 .sidebar button:focus-visible,
-.sidebar input:focus-visible {
+.sidebar input:focus-visible,
+.sidebar a:focus-visible,
+.sidebar select:focus-visible,
+.sidebar textarea:focus-visible,
+.sidebar [role="switch"]:focus-visible,
+.sidebar [tabindex]:focus-visible {
   outline: 2px solid var(--ma-ring);
   outline-offset: 2px;
   transition: outline-color 0.3s cubic-bezier(0.25, 1.0, 0.5, 1);
 }
 
 .dark .sidebar button:focus-visible,
-.dark .sidebar input:focus-visible {
+.dark .sidebar input:focus-visible,
+.dark .sidebar a:focus-visible,
+.dark .sidebar select:focus-visible,
+.dark .sidebar textarea:focus-visible,
+.dark .sidebar [role="switch"]:focus-visible,
+.dark .sidebar [tabindex]:focus-visible {
   outline-color: var(--ma-ring);
 }
 
