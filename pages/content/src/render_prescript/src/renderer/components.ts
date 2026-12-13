@@ -380,6 +380,20 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   // Cache DOM references for performance
   const buttonText = executeButton.querySelector('span')!;
 
+  // Persistent polite live region (outside resultsPanel, which resets its
+  // innerHTML per run): announces terminal execute outcomes to AT only.
+  const liveRegion = createOptimizedElement('div', {
+    attributes: { role: 'status', 'aria-atomic': 'true' },
+    styles: {
+      position: 'absolute',
+      width: '1px',
+      height: '1px',
+      overflow: 'hidden',
+      clip: 'rect(0 0 0 0)',
+      whiteSpace: 'nowrap',
+    },
+  }) as HTMLDivElement;
+
   // Optimized click handler with better performance and mcpClient integration
   const execute = async () => {
     if (executeButton.disabled) return;
@@ -392,6 +406,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
     const fnBlock = blockDiv.closest('.function-block') as HTMLElement | null;
     const setStatus = (s: 'running' | 'success' | 'error') => {
+      if (s !== 'running') {
+        liveRegion.textContent = `${functionName} ${s === 'success' ? 'finished' : 'failed'}`;
+      }
       if (!fnBlock) return;
       fnBlock.classList.remove('exec-running', 'exec-success', 'exec-error');
       fnBlock.classList.add(`exec-${s}`);
@@ -522,6 +539,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
   // Batch DOM operations
   fragment.appendChild(executeButton);
+  fragment.appendChild(liveRegion);
   blockDiv.appendChild(fragment);
 
   // Efficiently determine target parent

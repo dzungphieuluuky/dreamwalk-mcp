@@ -59,7 +59,6 @@ declare global {
 }
 
 // Constants
-const STREAMING_DEBOUNCE_MS = 16; // ~60fps for smooth updates
 const MAX_AUTO_EXECUTE_ATTEMPTS = 3;
 const CACHE_TTL = 1000; // 1 second cache TTL
 
@@ -129,7 +128,10 @@ interface ScrollHandler {
 const contentParsingCache = new WeakMap<HTMLElement, ContentCache>();
 const elementQueryCache = new WeakMap<HTMLElement, CachedElements>();
 const pendingDOMUpdates = new Map<string, (() => void)[]>();
-const streamingDebouncers = new Map<string, number>();
+// rAF-coalesced streaming param ops: latest op per paramId, one frame flush
+// (replaces per-param setTimeout+rAF timers that reset on every token).
+const streamingPendingOps = new Map<string, () => void>();
+let streamingRafScheduled = false;
 const activeTimeouts = new Map<string, number>();
 
 // RAF scheduling
@@ -345,20 +347,16 @@ const PerformanceUtils = {
   },
 
   batchStreamingUpdate: (paramId: string, operation: () => void): void => {
-    const existing = streamingDebouncers.get(paramId);
-    if (existing) {
-      clearTimeout(existing);
+    streamingPendingOps.set(paramId, operation);
+    if (!streamingRafScheduled) {
+      streamingRafScheduled = true;
+      requestAnimationFrame(() => {
+        streamingRafScheduled = false;
+        const ops = Array.from(streamingPendingOps.values());
+        streamingPendingOps.clear();
+        ops.forEach(op => op());
+      });
     }
-
-    streamingDebouncers.set(
-      paramId,
-      window.setTimeout(() => {
-        requestAnimationFrame(() => {
-          operation();
-          streamingDebouncers.delete(paramId);
-        });
-      }, STREAMING_DEBOUNCE_MS),
-    );
   },
 
   cleanupTimeout: (key: string): void => {
@@ -434,10 +432,7 @@ const ScrollUtils = {
           const diff = targetScroll - currentScroll;
 
           if (diff > 10) {
-            paramValueElement.scrollTo({
-              top: targetScroll,
-              behavior: 'smooth',
-            });
+            paramValueElement.scrollTo({ top: targetScroll, behavior: 'auto' });
           } else if (diff > 0) {
             paramValueElement.scrollTop = targetScroll;
           }
@@ -455,10 +450,7 @@ const ScrollUtils = {
           const diff = targetScroll - currentScroll;
 
           if (diff > 10) {
-            preElement.scrollTo({
-              top: targetScroll,
-              behavior: 'smooth',
-            });
+            preElement.scrollTo({ top: targetScroll, behavior: 'auto' });
           } else if (diff > 0) {
             preElement.scrollTop = targetScroll;
           }
@@ -469,15 +461,9 @@ const ScrollUtils = {
 
   // Enhanced scroll function specifically for streaming content
   performStreamingScroll: (paramValueElement: HTMLElement): void => {
-    // Reset user scroll tracking during active streaming
-    (paramValueElement as any)._userHasScrolled = false;
-    const preElement = paramValueElement.querySelector('pre');
-    if (preElement) {
-      (preElement as any)._userHasScrolled = false;
-    }
-    
-    // Force scroll to bottom for streaming content
-    ScrollUtils.performOptimizedScroll(paramValueElement, true);
+    // Tail-follow only while the user hasn't scrolled away (previously this
+    // reset _userHasScrolled on every token, hijacking user scroll-up).
+    ScrollUtils.performOptimizedScroll(paramValueElement, false);
   },
 };
 
@@ -1947,7 +1933,9 @@ export const createOrUpdateParamElement = (
     return;
   }
 
-  paramValueElement.setAttribute('data-current-value', displayValue);
+  // Full-string attributes only on final values — rewriting them per token
+  // copies the entire growing value into attributes every frame.
+  if (!isStreaming) paramValueElement.setAttribute('data-current-value', displayValue);
 
   // Handle streaming vs static content
   if (isStreaming || paramValueElement.hasAttribute('data-streaming')) {
@@ -1972,7 +1960,7 @@ export const createOrUpdateParamElement = (
     }
   }
 
-  paramValueElement.setAttribute('data-param-value', JSON.stringify(value));
+  if (!isStreaming) paramValueElement.setAttribute('data-param-value', JSON.stringify(value));
   ParamElementUtils.handleStreamingState(paramNameElement, paramValueElement, paramId, isStreaming);
   
   // Handle auto-expansion for streaming content

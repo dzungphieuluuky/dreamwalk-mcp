@@ -165,6 +165,10 @@ const baseStyles = `
     transition: box-shadow var(--transition-normal), border-color var(--transition-normal);
     transform: translate3d(0, 0, 0);
     contain: layout style;
+    /* Skip layout/paint for offscreen historical cards in long threads;
+       size remembered after first render. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
     box-sizing: border-box;
     overflow: hidden;
     width: 100%;
@@ -208,10 +212,9 @@ const baseStyles = `
     line-height: 1.4;
     padding: 12px;
     margin-bottom: 0;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
     cursor: pointer;
     border-radius: var(--border-radius-md) var(--border-radius-md) 0 0;
-    will-change: transform, opacity, background-color;
     transform: translate3d(0, 0, 0);
     backface-visibility: hidden;
     box-sizing: border-box;
@@ -227,7 +230,6 @@ const baseStyles = `
     min-width: 0; /* Allow text truncation */
     max-width: 100%;
     overflow: hidden;
-    will-change: transform;
     transform: translate3d(0, 0, 0);
   }
   
@@ -239,7 +241,6 @@ const baseStyles = `
     flex-shrink: 0;
     max-width: 40%;
     overflow: hidden;
-    will-change: transform;
     transform: translate3d(0, 0, 0);
   }
   
@@ -265,7 +266,7 @@ const baseStyles = `
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
     opacity: 0.8;
     will-change: transform, opacity, box-shadow;
     min-width: 28px;
@@ -589,8 +590,7 @@ const baseStyles = `
     animation: subtle-pulse 2s infinite ease-in-out;
     will-change: border-color, transform;
     transform: translate3d(0,0,0);
-    scroll-behavior: smooth !important;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     position: relative;
   }
   
@@ -851,11 +851,11 @@ const baseStyles = `
       rgba(9, 105, 218, 0.02) 0%, 
       rgba(9, 105, 218, 0.01) 100%);
     border-left: 3px solid rgba(9, 105, 218, 0.3);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1), transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   }
   
   .function-block.function-complete {
-    transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background-color 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.4s cubic-bezier(0.4, 0, 0.2, 1);
   }
   
   .function-block.auto-expanded {
@@ -917,7 +917,7 @@ const baseStyles = `
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
     box-shadow: 0 1px 3px rgba(0,0,0,0.12);
     display: flex;
     align-items: center;
@@ -1013,7 +1013,7 @@ const baseStyles = `
     contain: layout style;
     transform: translate3d(0,0,0);
     will-change: transform, opacity;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
   }
   
   .function-results-panel:hover,
@@ -1091,7 +1091,7 @@ const baseStyles = `
     contain: layout style;
     will-change: transform;
     transform: translate3d(0, 0, 0);
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
   }
   
   .language-tag:hover {
@@ -1283,7 +1283,7 @@ const baseStyles = `
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
-    transition: all var(--transition-normal);
+    transition: background-color var(--transition-normal), opacity var(--transition-normal), transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal);
     box-shadow: 0 1px 3px rgba(0,0,0,0.12);
     display: flex;
     align-items: center;
@@ -1711,10 +1711,24 @@ const baseStyles = `
   .function-block.system-message-container .function-name-text,
   .function-block.function-result-container .function-name-text { font-family: inherit; font-size: 12.5px; }
   .function-block.system-message-container .expand-button,
-  .function-block.function-result-container .expand-button { min-width: 22px; height: 22px; }
+  .function-block.function-result-container .expand-button { min-width: 24px; height: 24px; }
   .function-block .system-message-content,
   .function-block .function-result-content { max-height: 320px; font-size: 12px !important; }
   .system-message-user-text { white-space: pre-wrap; word-break: break-word; }
+
+  /* Visible focus inside host pages (host CSS may strip it in light DOM) */
+  .function-block :focus-visible {
+    outline: 2px solid var(--ma-ring, #0072f5);
+    outline-offset: 2px;
+  }
+
+  /* Completed cards are frozen: no perpetual animations or composited layers */
+  .function-block.function-complete *,
+  .function-block.exec-success *,
+  .function-block.exec-error * {
+    animation: none !important;
+    will-change: auto !important;
+  }
 
   /* Reduced motion: stop pulse/spinner/streaming animation (DESIGN-TOKENS.md §4) */
   @media (prefers-reduced-motion: reduce) {
