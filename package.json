@@ -12,6 +12,7 @@
   "type": "module",
   "scripts": {
     "clean:bundle": "rimraf dist && turbo clean:bundle",
+    "check:bundle": "node scripts/check-bundle-size.mjs",
     "clean:node_modules": "pnpm dlx rimraf node_modules && pnpm dlx turbo clean:node_modules",
     "clean:turbo": "rimraf .turbo && turbo clean:turbo",
     "clean": "pnpm clean:bundle && pnpm clean:turbo && pnpm clean:node_modules",
