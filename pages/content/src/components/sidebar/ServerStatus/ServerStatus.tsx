@@ -10,12 +10,33 @@ import { Icon, Button } from '../ui';
 import { cn } from '@src/lib/utils';
 import { Card, CardContent } from '@src/components/ui/card';
 import { createLogger } from '@extension/shared/lib/logger';
+import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 
 
 const logger = createLogger('ServerStatus');
 
 interface ServerStatusProps {
   status: string;
+}
+
+/** Shared plain-language diagnosis card for a connection error string. */
+function DiagnosisDetails({ text, uri }: { text: string; uri?: string }) {
+  const d = classifyConnectionError(text, { uri });
+  return (
+    <div className="mt-1">
+      <p className="text-xs font-medium">{d.title}</p>
+      <p className="mt-0.5 text-[11px] opacity-90">{d.cause}</p>
+      <ol className="mt-1 ml-4 list-decimal space-y-0.5 text-[11px]">
+        {d.fixes.map(fix => (
+          <li key={fix}>{fix}</li>
+        ))}
+      </ol>
+      <details className="mt-1">
+        <summary className="cursor-pointer text-[11px] opacity-80">Raw error</summary>
+        <p className="text-[11px] break-words opacity-80">{d.raw}</p>
+      </details>
+    </div>
+  );
 }
 
 const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) => {
@@ -657,9 +678,9 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
         <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800/50">
           <p className="text-xs text-rose-700 dark:text-rose-300">{statusMessage}</p>
           {(backgroundConnectionError || lastErrorMessage) && (
-            <p className="mt-1 text-[11px] text-rose-600/80 dark:text-rose-400/80 break-words">
-              {backgroundConnectionError || lastErrorMessage}
-            </p>
+            <div className="text-rose-600/90 dark:text-rose-400/90">
+              <DiagnosisDetails text={backgroundConnectionError || lastErrorMessage} uri={serverUri} />
+            </div>
           )}
         </div>
       )}
@@ -867,7 +888,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                       {(backgroundConnectionError || lastErrorMessage) && (
                         <div className="mt-3 p-2 bg-amber-100 dark:bg-amber-800/50 rounded border border-amber-200 dark:border-amber-700">
                           <p className="font-medium text-xs mb-1">Last Error:</p>
-                          <p className="text-xs break-words">{backgroundConnectionError || lastErrorMessage}</p>
+                          <DiagnosisDetails text={backgroundConnectionError || lastErrorMessage} uri={serverUri} />
                         </div>
                       )}
                     </div>

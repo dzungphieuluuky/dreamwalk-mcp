@@ -208,29 +208,9 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     logMessage(`[InstructionManager] Instructions updated (${instructions.length} chars)`);
   }, [instructions]);
 
-  // Enhanced tool enablement change detection using a simpler approach
-  useEffect(() => {
-    let timeoutId: NodeJS.Timeout;
-    
-    // Create a function to check for changes and update instructions
-    const checkAndUpdateInstructions = () => {
-      if (tools.length > 0) {
-        const newInstructions = generateCurrentInstructions();
-        if (newInstructions !== instructions) {
-          logMessage('[InstructionManager] Detected tool enablement change, updating instructions');
-          setInstructions(newInstructions);
-          instructionsState.setInstructions(newInstructions);
-        }
-      }
-    };
-
-    // Set up a periodic check (every 500ms) to catch any missed updates
-    timeoutId = setInterval(checkAndUpdateInstructions, 500);
-
-    return () => {
-      clearInterval(timeoutId);
-    };
-  }, [tools.length, generateCurrentInstructions, instructions]);
+  // Tool-enablement changes are covered reactively by the
+  // currentInstructions memo + signature effects above; the former 500ms
+  // poll here was redundant (regenerated/comparing instructions 2x/second).
 
   // Update global state when local state changes - separate effect for reliability
   useEffect(() => {

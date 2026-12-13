@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { ITransportPlugin, PluginMetadata, PluginConfig } from '../../types/plugin.js';
 import { createLogger } from '@extension/shared/lib/logger';
+import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 
 
 const logger = createLogger('StreamableHttpPlugin');
@@ -51,21 +52,8 @@ export class StreamableHttpPlugin implements ITransportPlugin {
       logger.debug('[StreamableHttpPlugin] Streamable HTTP transport created successfully');
       return transport;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-
-      // Enhanced error messages for Streamable HTTP-specific issues
-      let enhancedError = errorMessage;
-      if (errorMessage.includes('404')) {
-        enhancedError = 'Streamable HTTP endpoint not found (404). Verify the server URL and endpoint path.';
-      } else if (errorMessage.includes('timeout')) {
-        enhancedError = 'Streamable HTTP connection timeout. The server may be slow or unreachable.';
-      } else if (errorMessage.includes('Failed to fetch')) {
-        enhancedError = 'Streamable HTTP connection failed. Check if the server is running and accessible.';
-      } else if (errorMessage.includes('protocol')) {
-        enhancedError = 'Streamable HTTP protocol error. The server may not support streamable HTTP.';
-      }
-
-      throw new Error(`StreamableHttpPlugin: ${enhancedError}`);
+      const diagnosis = classifyConnectionError(error, { uri, transport: 'streamable-http' });
+      throw new Error(`StreamableHttpPlugin: ${diagnosis.title}. ${diagnosis.cause}`);
     }
   }
 

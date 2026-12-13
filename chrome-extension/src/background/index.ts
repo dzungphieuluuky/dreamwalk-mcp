@@ -472,9 +472,10 @@ async function getFreshConnectionStatus(): Promise<boolean> {
   return Promise.race([checkHealth(), wait]);
 }
 
-// Set up a periodic connection check with enhanced recovery logic
-const PERIODIC_CHECK_INTERVAL = 15000; // real ping each time, so a stopped proxy shows within ~15s
-setInterval(async () => {
+// Periodic connection check with enhanced recovery logic. Runs from an
+// alarm, not setInterval — timers die with the ephemeral worker.
+const HEALTH_ALARM = 'mcp-health-check';
+const runPeriodicHealthCheck = async (): Promise<void> => {
   if (isConnecting) {
     return; // Skip if already connecting
   }
@@ -514,15 +515,20 @@ setInterval(async () => {
     
     tryConnectToServer(serverUrl, connectionType).catch(() => {});
   }
-}, PERIODIC_CHECK_INTERVAL);
 
-// Log active connections periodically
-setInterval(() => {
   const connectionCount = getConnectionCount();
   if (connectionCount > 0) {
     logger.debug(`Active MCP content script connections: ${connectionCount}`);
   }
-}, 60000);
+};
+
+chrome.alarms.get(HEALTH_ALARM).then(a => {
+  // Re-creating on every worker start would reset the period, so only create it once.
+  if (!a) void chrome.alarms.create(HEALTH_ALARM, { periodInMinutes: 0.5 });
+});
+chrome.alarms.onAlarm.addListener(a => {
+  if (a.name === HEALTH_ALARM) void runPeriodicHealthCheck();
+});
 
 // --- Error Handling ---
 // Listen for unhandled errors in the service worker
@@ -1166,6 +1172,8 @@ function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?:
       }
     });
   });
+  // Extension pages (options) listen on runtime messages instead of polling.
+  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
 }
 
 /**
@@ -1210,6 +1218,8 @@ async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
       }
     });
   });
+  // Extension pages (options) listen on runtime messages instead of polling.
+  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
 }
 
 /**
@@ -1238,6 +1248,8 @@ function broadcastConfigUpdateToContentScripts(config: { uri: string; connection
       }
     });
   });
+  // Extension pages (options) listen on runtime messages instead of polling.
+  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
 }
 
 /**

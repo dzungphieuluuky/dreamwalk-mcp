@@ -1,6 +1,7 @@
 import { LocalBridge } from './LocalBridge';
 import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStorage } from '@extension/shared';
+import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 import {
   AI_PLATFORMS,
   BROWSER_BRIDGE_DEFAULTS,
@@ -43,6 +44,25 @@ const ToggleRow = ({
     <Toggle label={label} checked={checked} disabled={disabled} onChange={onChange} />
   </div>
 );
+
+const McpDiagnosisCard = ({ error, uri, transport }: { error: string; uri: string; transport: string }) => {
+  const d = classifyConnectionError(error, { uri: uri.trim(), transport });
+  return (
+    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800/60 dark:bg-amber-900/20">
+      <p className="text-xs font-medium text-amber-700 dark:text-amber-300">{d.title}</p>
+      <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">{d.cause}</p>
+      <ol className="ml-4 mt-1 list-decimal space-y-0.5 text-xs text-amber-600 dark:text-amber-400">
+        {d.fixes.map(fix => (
+          <li key={fix}>{fix}</li>
+        ))}
+      </ol>
+      <details className="mt-1">
+        <summary className="cursor-pointer text-xs text-amber-600/80 dark:text-amber-400/80">Raw error</summary>
+        <p className="break-words text-xs text-amber-600/80 dark:text-amber-400/80">{d.raw}</p>
+      </details>
+    </div>
+  );
+};
 
 const StatusDot = ({ state }: { state: boolean | null }) => (
   <span
@@ -125,15 +145,23 @@ const OptionsInner = () => {
 
   useEffect(() => {
     let active = true;
-    const poll = () =>
+    const refresh = () =>
       getConnectionStatus()
         .then(s => active && setConnected(s.isConnected))
         .catch(() => active && setConnected(null));
-    poll();
-    const iv = setInterval(poll, 5000);
+    void refresh();
+    const onMessage = (msg: { type?: string; payload?: { isConnected?: boolean } }) => {
+      if (msg?.type === 'connection:status-changed') setConnected(Boolean(msg.payload?.isConnected));
+    };
+    chrome.runtime.onMessage.addListener(onMessage);
+    const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && (changes.mcpServerUrl || changes.mcpConnectionType)) void refresh();
+    };
+    chrome.storage.onChanged.addListener(onStorage);
     return () => {
       active = false;
-      clearInterval(iv);
+      chrome.runtime.onMessage.removeListener(onMessage);
+      chrome.storage.onChanged.removeListener(onStorage);
     };
   }, []);
 
@@ -280,8 +308,8 @@ const OptionsInner = () => {
               Save
             </button>
             <SavedTag show={mcpSaved} />
-            {mcpErr ? <span className={caution}>{mcpErr}</span> : null}
           </div>
+          {mcpErr ? <McpDiagnosisCard error={mcpErr} uri={uri} transport={ctype} /> : null}
         </Card>
 
         {/* 3. Page capture */}

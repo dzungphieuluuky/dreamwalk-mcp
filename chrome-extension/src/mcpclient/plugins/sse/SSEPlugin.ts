@@ -6,6 +6,7 @@ import { LoggingMessageNotificationSchema } from '@modelcontextprotocol/sdk/type
 import type { ITransportPlugin, PluginMetadata, PluginConfig } from '../../types/plugin.js';
 import type { SSEPluginConfig } from '../../types/config.js';
 import { createLogger } from '@extension/shared/lib/logger';
+import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 
 
 const logger = createLogger('SSEPlugin');
@@ -63,19 +64,8 @@ export class SSEPlugin implements ITransportPlugin {
       logger.debug('[SSEPlugin] SSE transport created successfully');
       return transport;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-
-      // Enhanced error messages for SSE-specific issues
-      let enhancedError = errorMessage;
-      if (errorMessage.includes('404')) {
-        enhancedError = 'SSE endpoint not found (404). Verify the server URL and SSE endpoint path.';
-      } else if (errorMessage.includes('timeout')) {
-        enhancedError = 'SSE connection timeout. The server may be slow or the endpoint may not support SSE.';
-      } else if (errorMessage.includes('Failed to fetch')) {
-        enhancedError = 'SSE connection failed. Check if the server is running and accessible.';
-      }
-
-      throw new Error(`SSE Plugin: ${enhancedError}`);
+      const diagnosis = classifyConnectionError(error, { uri, transport: 'sse' });
+      throw new Error(`SSE Plugin: ${diagnosis.title}. ${diagnosis.cause}`);
     }
   }
 

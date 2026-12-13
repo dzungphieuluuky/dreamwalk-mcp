@@ -41,8 +41,11 @@ import { createLogger } from '@extension/shared/lib/logger';
 const logger = createLogger('content_script');
 
 function setupSidebarRecovery(): void {
-  // Watch for the case where push mode is enabled but sidebar isn't visible
-  setInterval(() => { // lives as long as the page; no cleanup needed
+  // Watch for push mode enabled but sidebar invisible/missing. Event-driven
+  // (observer + visibility/focus) instead of a perpetual 1s poll that forced
+  // style recalc on heavy host SPAs.
+  let scheduled = false;
+  const check = (): void => {
     try {
       // Check if there's an active sidebar manager
       const sidebarManager = (window as any).activeSidebarManager;
@@ -87,7 +90,25 @@ function setupSidebarRecovery(): void {
     } catch (error) {
       logger.error('[SidebarRecovery] Error:', error);
     }
-  }, 1000); // Check every second
+  };
+  const schedule = (): void => {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(check);
+  };
+  const observer = new MutationObserver(schedule);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'style'],
+    childList: true,
+    subtree: false,
+  });
+  observer.observe(document.body, { childList: true, subtree: false });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) schedule();
+  });
+  window.addEventListener('focus', schedule);
+  schedule();
 
   logMessage('[SidebarRecovery] Sidebar recovery mechanism set up');
 }
