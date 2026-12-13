@@ -22,10 +22,21 @@ const CHIP_HOST_OVERRIDES: Record<string, { font?: string; radius?: string }> = 
 };
 
 // --- host color sampling (native theming) -------------------------------
-// ponytail: naive rgb(a) parser — getComputedStyle always returns rgb()/rgba(), never hex/hsl.
+let colorProbe: HTMLElement | null = null;
+/** rgb() fast path; any other CSS color format is normalized by the platform via a hidden probe element. */
 function parseColor(c: string): [number, number, number, number] | null {
   const m = c.match(/rgba?\(([^)]+)\)/);
-  if (!m) return null;
+  if (!m) {
+    if (!CSS.supports('color', c)) return null;
+    colorProbe ??= document.createElement('span');
+    if (!colorProbe.isConnected) {
+      colorProbe.style.display = 'none';
+      document.body?.appendChild(colorProbe);
+    }
+    colorProbe.style.color = '';
+    colorProbe.style.color = c;
+    return parseColor(getComputedStyle(colorProbe).color);
+  }
   const parts = m[1].split(',').map(s => parseFloat(s.trim()));
   if (parts.length < 3 || parts.some(n => Number.isNaN(n))) return null;
   return [parts[0], parts[1], parts[2], parts[3] ?? 1];

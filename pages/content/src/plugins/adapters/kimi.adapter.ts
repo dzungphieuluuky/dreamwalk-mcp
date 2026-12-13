@@ -557,12 +557,17 @@ export class KimiAdapter extends BaseAdapterPlugin {
 
     // Kimi turns a long paste (the flushed chip payload) into an uploading TXT attachment and keeps
     // the send button .disabled until the upload finishes (~1s), so a click right away is dropped.
-    // ponytail: 15s cap; past that the click below is attempted anyway.
+    // 15s cap; past that, fail instead of falling through to a click/Enter without the attachment.
     for (let waited = 0; waited < 15000; waited += 250) {
       const uploading = document.querySelector('.file-card-container.uploading');
       const sendDisabled = document.querySelector('.send-button-container.disabled');
       if (!uploading && !sendDisabled) break;
       await new Promise(r => setTimeout(r, 250));
+    }
+    if (document.querySelector('.file-card-container.uploading, .send-button-container.disabled')) {
+      this.context.logger.warn('Kimi upload still pending after 15s; refusing to submit without the attachment');
+      this.emitExecutionFailed('submitForm', 'Upload still pending after 15s');
+      return false;
     }
 
     this.context.logger.debug('Attempting to submit Kimi chat input');
