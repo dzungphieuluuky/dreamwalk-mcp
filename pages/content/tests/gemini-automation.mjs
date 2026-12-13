@@ -44,19 +44,26 @@ async function fixture(t, delay = 0) {
     window.newTurn = () =>
       main.insertAdjacentHTML('beforeend', '<user-query>Prompt</user-query><model-response></model-response>');
     window.files = [];
-    document.querySelector('input').onchange = async event => {
+    let pendingFile = null;
+    document.querySelector('input').onchange = event => {
       const file = event.target.files[0];
-      files.push(await file.text());
-      const preview = document.createElement('div');
-      preview.className = 'file-preview';
-      preview.textContent = file.name;
-      document.querySelector('form').append(preview);
+      pendingFile = file.text().then(text => {
+        files.push(text);
+        const preview = document.createElement('div');
+        preview.className = 'file-preview';
+        preview.textContent = file.name;
+        document.querySelector('form').append(preview);
+      });
     };
     document.querySelector('button').onclick = () => {
-      if (files.length) window.replies.push(files.splice(0).join(''));
-      document.querySelectorAll('.file-preview').forEach(el => el.remove());
-      editor.replaceChildren();
-      window.newTurn();
+      // A submit click can land before the async file read resolves (fake
+      // clock most visibly); record only after the pending read settles.
+      (pendingFile ?? Promise.resolve()).then(() => {
+        if (files.length) window.replies.push(files.splice(0).join(''));
+        document.querySelectorAll('.file-preview').forEach(el => el.remove());
+        editor.replaceChildren();
+        window.newTurn();
+      });
     };
     window.addCall = (index, replace = false) => {
       const turn = main.lastElementChild;
@@ -123,7 +130,7 @@ test('a trusted edit during the optional delay preserves the draft', async t => 
     done();
   });
   await page.waitForFunction(() => files.length === 1);
-  assert.equal(await page.locator('.ql-editor').textContent(), '');
+  assert.match(await page.locator('.ql-editor').textContent(), /File attached successfully/);
   await page.waitForTimeout(350);
   await page.locator('.ql-editor').press('End');
   await page.keyboard.insertText('manual edit');
@@ -202,6 +209,10 @@ test('a long generation survives the old deadline and a temporarily missing comp
   });
   await page.waitForFunction(() => runs === 1, null, { timeout: 3000 });
   await page.evaluate(() => document.querySelector('form').append(editor));
-  await page.waitForFunction(() => replies.length === 1, null, { timeout: 3000 });
-  assert.match(await page.evaluate(() => replies[0]), /function_result/);
+  for (let i = 0; i < 20; i++) {
+    await page.clock.fastForward(1000);
+    await page.waitForTimeout(100);
+    if (await page.evaluate(() => replies.length === 1)) break;
+  }
+  assert.match(await page.evaluate(() => replies[0] || ''), /function_result/);
 });

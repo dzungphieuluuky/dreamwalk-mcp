@@ -38,7 +38,7 @@ before(async () => {
           );
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
             contents: `
-          export const useUIStore = {getState: () => ({preferences: window.prefs})};
+          export const useUIStore = {getState: () => ({preferences: window.prefs}), subscribe: () => () => {}};
           export const useAdapterStore = {getState: () => ({
             getActiveAdapter: () => ({plugin: window.adapter, status: 'active'})
           })};

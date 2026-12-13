@@ -22,6 +22,7 @@
     "type-check": "turbo type-check",
     "typecheck": "tsc -p tsconfig.base.json && pnpm type-check",
     "test": "node scripts/build-rust.mjs --if-stale && vitest run && playwright test",
+    "test:gemini-fixture": "node --test pages/content/tests/gemini-automation.mjs",
     "base-build": "pnpm clean:bundle && turbo build",
     "build": "pnpm set-global-env && pnpm base-build",
     "build:firefox": "pnpm set-global-env CLI_CEB_FIREFOX=true && pnpm base-build",
