@@ -15,7 +15,8 @@ import { tokenLedger } from '../services/token-ledger';
 export const GET_TOOL_SCHEMA = 'get_tool_schema';
 export const TOOL_LOOKUP = 'tool_lookup';
 export const GET_TOOL_RESULT_RANGE = 'get_tool_result_range';
-export const META_TOOLS = new Set<string>([GET_TOOL_SCHEMA, TOOL_LOOKUP, GET_TOOL_RESULT_RANGE]);
+export const BATCH_CALL = 'batch_call';
+export const META_TOOLS = new Set<string>([GET_TOOL_SCHEMA, TOOL_LOOKUP, GET_TOOL_RESULT_RANGE, BATCH_CALL]);
 
 type JsonProp = {
   type?: string;
@@ -159,7 +160,78 @@ function toLineNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-export function runMetaTool(name: string, args: Record<string, unknown>) {
+const MAX_BATCH_CALLS = 16;
+
+function batchResultText(result: unknown): string {
+  if (typeof result === 'string') return result;
+  if (result && typeof result === 'object') {
+    if ('content' in result && Array.isArray(result.content)) {
+      const parts: string[] = [];
+      for (const item of result.content) {
+        if (!item || typeof item !== 'object') continue;
+        const type: unknown = 'type' in item ? item.type : undefined;
+        const text: unknown = 'text' in item ? item.text : undefined;
+        if (type === 'text' && typeof text === 'string') parts.push(text);
+      }
+      if (parts.length) return parts.join('\n');
+    }
+    if ('structuredContent' in result && result.structuredContent !== undefined) {
+      return JSON.stringify(result.structuredContent);
+    }
+  }
+  return JSON.stringify(result) ?? String(result);
+}
+
+/** Runs independent subcalls sequentially through the same callTool path (meta interception, connection guard, approval downstream all apply per subcall). */
+async function executeBatch(
+  args: Record<string, unknown>,
+  callTool: (name: string, args: Record<string, unknown>) => Promise<any>,
+) {
+  const calls = Array.isArray(args.calls) ? args.calls : [];
+  if (!calls.length || calls.length > MAX_BATCH_CALLS) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `batch_call requires a "calls" array of 1-${MAX_BATCH_CALLS} {name, arguments} items; got ${calls.length}.`,
+        },
+      ],
+    };
+  }
+  const sections: string[] = [];
+  let ok = 0;
+  for (let i = 0; i < calls.length; i++) {
+    const item = calls[i] as { name?: unknown; arguments?: unknown } | null;
+    const name = typeof item?.name === 'string' ? item.name : '';
+    if (!name || name === BATCH_CALL) {
+      sections.push(
+        `## ${i + 1}. ${name || '(unnamed)'} — ERROR\n${name === BATCH_CALL ? 'Nested batch_call is not allowed.' : 'Missing tool name.'}`,
+      );
+      continue;
+    }
+    const subArgs = (item?.arguments ?? {}) as Record<string, unknown>;
+    try {
+      const text = batchResultText(await callTool(name, subArgs));
+      ok++;
+      sections.push(`## ${i + 1}. ${name} — ok\n${text}`);
+    } catch (error) {
+      sections.push(`## ${i + 1}. ${name} — ERROR\n${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const text = `Batch of ${calls.length} calls (${ok} ok, ${calls.length - ok} failed):\n\n${sections.join('\n\n')}`;
+  tokenLedger.addChars(text.length);
+  return { content: [{ type: 'text', text }] };
+}
+
+export function runMetaTool(
+  name: string,
+  args: Record<string, unknown>,
+  callTool?: (name: string, args: Record<string, unknown>) => Promise<any>,
+): any {
+  if (name === BATCH_CALL) {
+    if (!callTool) return { content: [{ type: 'text', text: 'batch_call is unavailable in this context.' }] };
+    return executeBatch(args, callTool);
+  }
   if (name === GET_TOOL_RESULT_RANGE) {
     const callId =
       typeof args.call_id === 'string' ? args.call_id : typeof args.callId === 'string' ? args.callId : '';

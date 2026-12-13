@@ -109,3 +109,49 @@ describe('runMetaTool tool_lookup prefetch', () => {
     expect(JSON.parse(text)[0].name).toBe('jira_create_issue');
   });
 });
+
+describe('batch_call', () => {
+  it('executes subcalls sequentially and numbers results', async () => {
+    const order: string[] = [];
+    const callTool = async (name: string) => {
+      order.push(name);
+      return { content: [{ type: 'text', text: `${name} done` }] };
+    };
+    const out = await runMetaTool(
+      'batch_call',
+      { calls: [{ name: 'a_tool', arguments: {} }, { name: 'b_tool', arguments: { x: 1 } }] },
+      callTool,
+    );
+    expect(order).toEqual(['a_tool', 'b_tool']);
+    expect(out.content[0].text).toContain('Batch of 2 calls (2 ok, 0 failed)');
+    expect(out.content[0].text).toContain('## 1. a_tool — ok\na_tool done');
+    expect(out.content[0].text).toContain('## 2. b_tool — ok');
+  });
+
+  it('isolates subcall errors instead of aborting the batch', async () => {
+    const callTool = async (name: string) => {
+      if (name === 'bad') throw new Error('boom');
+      return { content: [{ type: 'text', text: 'fine' }] };
+    };
+    const out = await runMetaTool('batch_call', { calls: [{ name: 'bad' }, { name: 'good' }] }, callTool);
+    expect(out.content[0].text).toContain('(1 ok, 1 failed)');
+    expect(out.content[0].text).toContain('## 1. bad — ERROR\nboom');
+    expect(out.content[0].text).toContain('## 2. good — ok\nfine');
+  });
+
+  it('rejects nested batch_call and malformed calls arrays', async () => {
+    const callTool = async () => {
+      throw new Error('must not run');
+    };
+    const nested = await runMetaTool(
+      'batch_call',
+      { calls: [{ name: 'batch_call', arguments: { calls: [] } }] },
+      callTool,
+    );
+    expect(nested.content[0].text).toContain('Nested batch_call is not allowed');
+    const empty = await runMetaTool('batch_call', { calls: [] }, callTool);
+    expect(empty.content[0].text).toContain('requires a "calls" array of 1-16');
+    const noCalls = await runMetaTool('batch_call', {}, callTool);
+    expect(noCalls.content[0].text).toContain('requires a "calls" array of 1-16');
+  });
+});

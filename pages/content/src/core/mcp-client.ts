@@ -387,7 +387,7 @@ class McpClient {
     // reach the background/MCP proxy. Same result shape as a real tool call.
     if (META_TOOLS.has(toolName)) {
       logMessage(`[McpClient] Handling meta-tool locally: ${toolName}`);
-      return runMetaTool(toolName, args || {});
+      return runMetaTool(toolName, args || {}, (name, subArgs) => this.callTool(name, subArgs));
     }
 
     // Validate connection status before making the call.

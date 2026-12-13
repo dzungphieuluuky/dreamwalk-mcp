@@ -62,6 +62,7 @@ ${index}
 - tool_lookup — ranked search returning signatures-ready matches; call from signatures when enough.
 - get_tool_schema — full schema when a signature is not enough. Fetch before calling if unsure of parameters.
 - get_tool_result_range — fetch lines of a stored full tool result when its attached copy notes the full text is stored (call_id + start_line/end_line, max 200 lines).
+- batch_call — run several independent tools in one call ("calls" parameter: array of {"name", "arguments"}); results return together, numbered. Prefer it over separate calls when calls don't depend on each other.
 
 Example — fetch the schema, then call:
 \`\`\`jsonl
@@ -173,6 +174,8 @@ DISCOVERY (progressive — do this instead of guessing arguments)
   objects, enums, defaults).
 - get_tool_result_range: fetch lines of a stored full tool result when its
   attached copy notes the full text is stored (call_id + start_line/end_line).
+- batch_call: several independent tools in one call via a "calls" array of
+  {"name", "arguments"}; results return together, numbered.
 These run instantly and locally; use them freely.
 
 Example — look up a schema, then call the tool:

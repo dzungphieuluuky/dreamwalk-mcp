@@ -109,7 +109,7 @@ export function autoRun(name: string | null | undefined, execute?: boolean, disc
   return !!core().auto_run(
     execute === true,
     discovery === true,
-    name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range',
+    name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range' || name === 'batch_call',
   );
 }
 
