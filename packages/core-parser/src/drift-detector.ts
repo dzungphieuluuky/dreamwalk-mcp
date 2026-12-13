@@ -1,30 +1,32 @@
 import { parseTurnCalls } from './xml-stream-parser';
 
-const TEMPLATE = '<mcp_call id="1" tool="NAME"><args>{...}</args></mcp_call>';
+const TEMPLATE =
+  '<function_calls><invoke name="NAME" call_id="1"><parameter name="key">value</parameter></invoke></function_calls>';
 
 /**
  * Classify a call-format failure in model text into one actionable line.
  * Pure/deterministic; returns null when the text shows no drift.
+ * Canonical format is antml raw-text parameters; legacy <mcp_call>/JSONL
+ * output gets steered there (both still parse, but antml string values
+ * carry quotes/newlines/backslashes literally — no JSON escape layer).
  */
 export function diagnoseDrift(text: string): string | null {
-  if (/```[\s\S]*?<mcp_call\b[\s\S]*?```/.test(text) || /```[\s\S]*?"function_call_start"[\s\S]*?```/.test(text)) {
-    return `Format fix: your last call was fenced — send it unfenced as plain text: ${TEMPLATE}`;
+  if (/<mcp_call\b/.test(text)) {
+    const calls = parseTurnCalls(text);
+    if (calls.some(call => call.status === 'complete')) return null;
+    return `Format fix: <mcp_call> JSON args are escape-prone — send antml raw-text parameters instead: ${TEMPLATE}`;
   }
-  if (/<mcp_call\b(?![^>]*\bid\s*=)/.test(text)) {
-    return `Format fix: <mcp_call> is missing its id attribute — use: ${TEMPLATE}`;
+  if (/"type"\s*:\s*"function_call_start"/.test(text) && !/<invoke\b/.test(text)) {
+    return `Format fix: use the antml block instead of JSONL — ${TEMPLATE}`;
   }
-  const calls = parseTurnCalls(text);
-  if (calls.some(call => call.status === 'malformed')) {
-    return `Format fix: call args must be one JSON object inside <args> — use: ${TEMPLATE}`;
+  if (/<invoke\b(?![^>]*\bname\s*=)/.test(text)) {
+    return `Format fix: <invoke> is missing its name attribute — use: ${TEMPLATE}`;
   }
-  if (calls.some(call => call.status === 'streaming')) {
-    return `Format fix: call block looks truncated — resend it complete: ${TEMPLATE}`;
+  if (/<parameter\b(?![^>]*\bname\s*=)/.test(text)) {
+    return `Format fix: <parameter> is missing its name attribute — use: ${TEMPLATE}`;
   }
-  if (/"type"\s*:\s*"function_call_start"/.test(text) && !/<mcp_call\b/.test(text)) {
-    return `Format fix: JSONL function_call_start is not read here — use: ${TEMPLATE}`;
-  }
-  if (/<mcp_call\b/.test(text) && !calls.length) {
-    return `Format fix: call was not parseable — use: ${TEMPLATE}`;
+  if (/<invoke\b/.test(text) && !/<\/invoke>/.test(text)) {
+    return `Format fix: call block looks truncated (no </invoke>) — resend it complete: ${TEMPLATE}`;
   }
   return null;
 }

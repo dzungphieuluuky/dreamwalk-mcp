@@ -9,7 +9,7 @@ import { containsJSONFunctionCalls, extractJSONFunctionInfo } from './jsonFuncti
  * rendered on ChatGPT et al. Mutates `result` and returns true on a hit. */
 function detectMcpCall(content: string, result: FunctionInfo): boolean {
   if (!content.includes('<mcp_call')) return false;
-  const calls = parseTurnCalls(content);
+  const calls = parseTurnCalls(content, { includeFenced: true });
   if (!calls.length) return false;
   const first = calls[0];
   result.hasFunctionCalls = true;

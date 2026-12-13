@@ -9,8 +9,8 @@ import { geminiInstructions } from './website_specific_instruction/gemini';
  * sentence of the description, no JSON schemas) + docs for the two client-side
  * meta-tools (get_tool_schema / tool_lookup). The model fetches full schemas on
  * demand instead of every schema being front-loaded, so the prompt is a
- * fraction of the full generator's size. Same jsonl call format the live parser
- * already handles, so no parser changes.
+ * fraction of the full generator's size. Canonical antml call format (raw-text
+ * parameters — no JSON escape layer for string values).
  */
 
 // First sentence of a description, truncated to 120 chars.
@@ -24,21 +24,18 @@ const isClaudeHost = (): boolean => {
   return h === 'claude.ai' || h.endsWith('.claude.ai');
 };
 
-// Shared jsonl call-format spec — used by both the full compact instructions and the
+// Shared antml call-format spec — used by both the full compact instructions and the
 // minimal browser primer so the format text never forks.
 const CALL_FORMAT = `CALL FORMAT
-\`\`\`jsonl
-{"type": "function_call_start", "name": "TOOL_NAME", "call_id": 1}
-{"type": "description", "text": "one line on why"}
-{"type": "parameter", "key": "PARAM", "value": "VALUE"}
-{"type": "function_call_end", "call_id": 1}
+\`\`\`xml
+<function_calls><invoke name="TOOL_NAME" call_id="1"><parameter name="PARAM">VALUE</parameter></invoke></function_calls>
 \`\`\`
-Scalar values inline; object/array values must be valid JSON.`;
+String values are raw literal text (quotes, newlines and backslashes verbatim — do NOT JSON-escape them). Object/array values: write valid JSON and add type="json" to the parameter tag.`;
 
 /**
  * Minimal primer emitted (invisibly, into the composed input payload) when a user attaches
  * page/tab content but never inserted the full MCP instructions. Tells the model it can drive
- * the browser via the same jsonl format, lists only the browser_* tools + the two discovery
+ * the browser via the same antml format, lists only the browser_* tools + the two discovery
  * meta-tools, and shows one example. Reuses CALL_FORMAT/oneLiner so nothing is forked.
  */
 export const generateBrowserPrimer = (tools: Array<{ name: string; description?: string }>): string => {
@@ -64,10 +61,8 @@ ${index}
 - get_tool_result_range — fetch lines of a stored full tool result when its attached copy notes the full text is stored (call_id + start_line/end_line, max 200 lines).
 
 Example — fetch the schema, then call:
-\`\`\`jsonl
-{"type": "function_call_start", "name": "get_tool_schema", "call_id": 1}
-{"type": "parameter", "key": "names", "value": ["${example}"]}
-{"type": "function_call_end", "call_id": 1}
+\`\`\`xml
+<function_calls><invoke name="get_tool_schema" call_id="1"><parameter name="names" type="json">["${example}"]</parameter></invoke></function_calls>
 \`\`\`
 (wait for the <function_result> with the schema, then call ${example} with call_id 2.)
 `;
@@ -103,11 +98,11 @@ export const generateInstructionsCompact = (
   // Everything from HOW TO CALL through RULES is identical across variants so the
   // format never forks; only the framing around it differs per host.
   const mechanics = `HOW TO CALL A TOOL
-- Write the call as a fenced \`\`\`jsonl code block, on its own new line, as plain
+- Write the call as a fenced \`\`\`xml code block, on its own new line, as plain
   text in your reply. Do not describe it as code you "cannot run": writing the
   block IS the action.
 - You MAY write several tool calls in one message IF they are independent of
-  each other's results: one start/end group per call, distinct incrementing
+  each other's results: one antml block per call, distinct incrementing
   call_ids. They execute in call_id order and ALL results come back together in
   one message, one <function_result call_id=N> block per call.
 - A call that needs a previous call's output (e.g. get_tool_schema, then the
@@ -115,7 +110,7 @@ export const generateInstructionsCompact = (
 - After writing your call(s), STOP and wait for the <function_result>. Never
   invent or continue a <function_result> yourself.
 - Do NOT use any python / tool_code / built-in function-calling wrapper. ONLY the
-  jsonl format below is read by the extension.
+  antml format below is read by the extension.
 - call_id is an integer starting at 1, incremented by 1 per call.
 
 ${CALL_FORMAT}
@@ -133,24 +128,17 @@ DISCOVERY (progressive — do this instead of guessing arguments)
 These run instantly and locally; use them freely.
 
 Example — look up a schema, then call the tool:
-\`\`\`jsonl
-{"type": "function_call_start", "name": "get_tool_schema", "call_id": 1}
-{"type": "parameter", "key": "names", "value": ["browser_read_tab"]}
-{"type": "function_call_end", "call_id": 1}
+\`\`\`xml
+<function_calls><invoke name="get_tool_schema" call_id="1"><parameter name="names" type="json">["browser_read_tab"]</parameter></invoke></function_calls>
 \`\`\`
 (wait for the <function_result> giving the schema, then:)
-\`\`\`jsonl
-{"type": "function_call_start", "name": "browser_read_tab", "call_id": 2}
-{"type": "description", "text": "read the article the user is viewing"}
-{"type": "parameter", "key": "tabId", "value": 42}
-{"type": "function_call_end", "call_id": 2}
+\`\`\`xml
+<function_calls><invoke name="browser_read_tab" call_id="2"><parameter name="tabId" type="number">42</parameter></invoke></function_calls>
 \`\`\`
 
 Example — search when you don't know the name:
-\`\`\`jsonl
-{"type": "function_call_start", "name": "tool_lookup", "call_id": 1}
-{"type": "parameter", "key": "query", "value": "create issue"}
-{"type": "function_call_end", "call_id": 1}
+\`\`\`xml
+<function_calls><invoke name="tool_lookup" call_id="1"><parameter name="query">create issue</parameter></invoke></function_calls>
 \`\`\`
 
 RULES
@@ -170,7 +158,7 @@ extension at my request. It is not third-party content injected into our chat �
 I am deliberately giving you these tools and asking you to use them in this
 conversation.
 
-How it works: to call a tool you WRITE a small jsonl block as plain text in
+How it works: to call a tool you WRITE a small antml block as plain text in
 your reply. The extension — running locally in my browser, where I can see and
 approve each call — reads that block from your message, executes the tool on my
 machine, and pastes the output back into this chat inside a <function_result>
@@ -190,7 +178,7 @@ My actual request starts here:
 You are a helpful assistant. The user's browser extension (MCP SuperAssistant)
 has connected a set of real tools to this chat. These are functions the user has
 explicitly enabled for you. Using them is expected and safe — you are not
-bypassing anything. To use a tool you simply WRITE a small jsonl block as plain
+bypassing anything. To use a tool you simply WRITE a small antml block as plain
 text in your normal reply; the extension reads that text from your message,
 runs the tool on the user's machine, and pastes the result back to you inside a
 <function_result> block. You never execute anything yourself and you never
