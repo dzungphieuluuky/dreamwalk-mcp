@@ -7,6 +7,9 @@ import { NativeMessagingTransport, installationToken } from './native-transport'
 type BridgeMode = 'native' | 'loopback';
 let connection: Promise<Awaited<ReturnType<typeof open>>> | undefined;
 let native: NativeMessagingTransport | undefined;
+// Bumped on every mode switch: stale async completions from a previous
+// mode must not mutate the new mode's connection/native references.
+let generation = 0;
 async function open(mode: BridgeMode,trace:RpcTrace) {
   const transport = mode === 'native' ? (native = new NativeMessagingTransport()) :
     new StreamableHttpTransport('http://127.0.0.1:3006/mcp', installationToken);
@@ -16,7 +19,7 @@ async function open(mode: BridgeMode,trace:RpcTrace) {
   return { client, catalog, warnings };
 }
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.mcpBridgeMode) { native?.close(); native = undefined; connection = undefined; }
+  if (area === 'local' && changes.mcpBridgeMode) { generation++; native?.close(); native = undefined; connection = undefined; }
 });
 
 export async function bridgeRequest(message: { op: string; turnId?:string; name?: string; args?: Record<string, unknown> }, sender: chrome.runtime.MessageSender) {
@@ -28,7 +31,11 @@ export async function bridgeRequest(message: { op: string; turnId?:string; name?
   const { mcpBridgeMode: mode } = await chrome.storage.local.get('mcpBridgeMode');
   if (mode !== 'native' && mode !== 'loopback') throw new Error('Local bridge is disabled');
   const trace:RpcTrace=(kind,detail)=>{if(sender.tab?.id!==undefined)traces.append(sender.tab.id,{time:Date.now(),turnId:message.turnId||'connection',kind:'rpc_'+kind,detail});};
-  connection ??= open(mode,trace).catch(error => { native?.close(); native = undefined; connection = undefined; throw error; });
+  const modeGeneration = generation;
+  connection ??= open(mode,trace).catch(error => {
+    if (modeGeneration === generation) { native?.close(); native = undefined; connection = undefined; }
+    throw error;
+  });
   const { client, catalog, warnings } = await connection;
   switch (message.op) {
     case 'list': return { manifest: catalog.manifest(), warnings };

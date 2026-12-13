@@ -19,6 +19,24 @@ export class ProtocolError extends Error {
 }
 
 export type RpcTrace = (kind:'request'|'response',message:unknown)=>void;
+
+const REQUEST_TIMEOUT_MS = 300_000;
+
+/** Bound every exchange: a hanging transport must not poison the shared
+ * connection promise forever. Loser's late settlement is ignored by race. */
+async function exchangeWithTimeout(promise: Promise<unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new ProtocolError(`MCP request timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 export class McpClient {
   private sequence = 0;
   private version: Version = MODERN;
@@ -35,7 +53,7 @@ export class McpClient {
       } };
     }
     trace?.('request',message);
-    const reply = await this.transport.exchange(message, this.version);
+    const reply = await exchangeWithTimeout(this.transport.exchange(message, this.version));
     trace?.('response',reply);
     if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id) throw new ProtocolError('Mismatched JSON-RPC response');
     if (isRecord(reply.error)) throw new ProtocolError(String(reply.error.message), Number(reply.error.code));

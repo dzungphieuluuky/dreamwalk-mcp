@@ -3,6 +3,8 @@ import { isRecord } from './schema-sanitizer';
 
 export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 
+const REQUEST_TIMEOUT_MS = 300_000;
+
 async function readEventStream(response: Response, id: number) {
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
   if (!reader) throw new ProtocolError('Missing SSE response stream');
@@ -37,6 +39,9 @@ export class StreamableHttpTransport implements Transport {
   }
 
   async exchange(message: RpcRequest, version: Version) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
     const headers = new Headers({ Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' });
     if (isLoopback(this.url)) {
       const token = await this.getToken();
@@ -51,7 +56,7 @@ export class StreamableHttpTransport implements Transport {
     } else if (this.session) headers.set('Mcp-Session-Id', this.session);
 
     const response = await fetch(this.url, { method: 'POST', headers, body: JSON.stringify(message),
-      redirect: 'error', credentials: 'omit', cache: 'no-store' });
+      redirect: 'error', credentials: 'omit', cache: 'no-store', signal: controller.signal });
     if (!response.ok) {
       if (response.status === 400) {
         const body: unknown = await response.json().catch(() => null);
@@ -60,8 +65,20 @@ export class StreamableHttpTransport implements Transport {
       throw new ProtocolError('HTTP ' + response.status);
     }
     if (version === LEGACY && message.method === 'initialize') this.session = response.headers.get('Mcp-Session-Id') ?? undefined;
-    if (message.id === undefined) return;
+    if (message.id === undefined) {
+      // Notifications expect no reply body — cancel it so the connection is not held open.
+      await response.body?.cancel().catch(() => {});
+      return;
+    }
     if (response.headers.get('Content-Type')?.includes('text/event-stream')) return readEventStream(response, message.id);
     return response.json();
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        throw new ProtocolError(`MCP request timed out after ${REQUEST_TIMEOUT_MS}ms`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

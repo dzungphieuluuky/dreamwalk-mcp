@@ -1,17 +1,22 @@
 import type { RpcRequest, Transport } from '../../../../packages/core-protocol/src/client';
 
+const REQUEST_TIMEOUT_MS = 300_000;
+
 export class NativeMessagingTransport implements Transport {
   private readonly port = chrome.runtime.connectNative('ai.mcpsuperassistant.bridge');
-  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   constructor() {
     this.port.onMessage.addListener(msg => {
       if (!msg || typeof msg.id !== 'number') return;
-      this.pending.get(msg.id)?.resolve(msg);
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.resolve(msg);
       this.pending.delete(msg.id);
     });
     this.port.onDisconnect.addListener(() => {
       const error = new Error(chrome.runtime.lastError?.message || 'Native host disconnected');
-      for (const pending of this.pending.values()) pending.reject(error);
+      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
       this.pending.clear();
     });
   }
@@ -19,9 +24,12 @@ export class NativeMessagingTransport implements Transport {
     if (message.id === undefined) { this.port.postMessage(message); return; }
     const id = message.id;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`Native host request timed out after ${REQUEST_TIMEOUT_MS}ms`));
+      }, REQUEST_TIMEOUT_MS);
+      this.pending.set(id, { resolve, reject, timer });
       try { this.port.postMessage(message); }
-      catch (error) { this.pending.delete(id); reject(error); }
+      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
   }
   close() { this.port.disconnect(); }

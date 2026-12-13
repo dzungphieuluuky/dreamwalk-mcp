@@ -176,6 +176,15 @@ export class TurnController {
     const delivered = calls.length > 0 && calls.every(c =>
       ['settled_ok', 'settled_tool_error'].includes(c.status) && c.insertedInComposer);
     if (!delivered) { this.abort(); return; }
+    // State gates mirror checkSubmit (timing gates are subsumed: 60s idle
+    // implies quiescence, and all-settled excludes streaming/awaiting).
+    const blocked = [
+      r.invalid && 'incomplete_call',
+      calls.some(c => !this.adapter.composerContainsMarker(resultMarker(c.id))) && 'missing_marker',
+      !this.adapter.isSendButtonEnabled() && 'send_disabled',
+      this.breaker.blocked && 'circuit_breaker',
+    ].filter(Boolean);
+    if (blocked.length) { this.trace.emit(s.turnId, 'deadline_blocked', blocked); this.abort(); return; }
     this.trace.emit(s.turnId, 'deadline_submit', calls.map(c => c.id));
     void this.send(r);
   }
