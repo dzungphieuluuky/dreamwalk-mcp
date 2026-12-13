@@ -16,13 +16,13 @@ it('recognizes completion only at the final character across chunk boundaries', 
     expect(parseTurnCalls('~~~xml\n' + call + '\n~~~',{includeFenced:true})[0]?.status).toBe('complete');
   }
 });
-it('injects only on enabled first turns and emits a drift reminder once', () => {
+it('injects only on enabled first turns and emits a drift fix once', () => {
   const prompt = new PromptBuilder();
   expect(prompt.firstTurn('hello',0,true,[])).toContain('describe_tool');
   expect(prompt.firstTurn('hello',1,true,[])).toBe('hello');
   expect(prompt.firstTurn('hello',0,false,[])).toBe('hello');
   const drift = new DriftDetector();
   drift.observeFinal('<mcp_call tool="bad" id="1"><args>{</args></mcp_call>');
-  expect(drift.nextResult('result')).toContain('Format reminder');
+  expect(drift.nextResult('result')).toContain('Format fix:');
   expect(drift.nextResult('result')).toBe('result');
 });
