@@ -1,7 +1,7 @@
 
 <div align="center">
-   <!-- <img src="chrome-extension/public/icon-34.png" alt="MCP SuperAssistant Logo" width="100" height="100"> -->
-   <h1>MCP SuperAssistant Chrome Extension</h1>
+   <!-- <img src="chrome-extension/public/icon-34.png" alt="Dreamwalk MCP Logo" width="100" height="100"> -->
+   <h1>Dreamwalk MCP Chrome Extension</h1>
 </div>
 
 <p align="center">
@@ -12,15 +12,15 @@ Brings MCP to ChatGPT, Perplexity, Grok, Gemini, Google AI Studio, OpenRouter, K
    <a href="https://mcpsuperassistant.ai/" target="_blank"><strong>🌐 Visit Official Website</strong></a>
 </p>
 
-<!-- ![MCP SuperAssistant](chrome-extension/public/Cover3.jpg) -->
+<!-- ![Dreamwalk MCP](chrome-extension/public/Cover3.jpg) -->
 <div align="center">
- <img src="chrome-extension/public/Cover5.jpg" alt="MCP SuperAssistant Cover" width="800">
+ <img src="chrome-extension/public/Cover5.jpg" alt="Dreamwalk MCP Cover" width="800">
 </div>
 
 <div align="center">
    
-   ![Latest Release](https://img.shields.io/github/v/release/srbhptl39/MCP-SuperAssistant?style=flat-square&label=Latest%20Release&color=brightgreen)
-   ![GitHub Stars](https://img.shields.io/github/stars/srbhptl39/MCP-SuperAssistant?style=flat-square&label=Stars)
+   ![Latest Release](https://img.shields.io/github/v/release/dzungphieuluuky/dreamwalk-mcp?style=flat-square&label=Latest%20Release&color=brightgreen)
+   ![GitHub Stars](https://img.shields.io/github/stars/dzungphieuluuky/dreamwalk-mcp?style=flat-square&label=Stars)
    ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
    ![Chrome Users](https://img.shields.io/chrome-web-store/users/kngiafgkdnlkgmefdafaibkibegkcaef?style=flat-square&label=Chrome%20Users)
    ![Firefox Users](https://img.shields.io/amo/users/mcp-superassistant?style=flat-square&label=Firefox%20Users)
@@ -39,7 +39,7 @@ Brings MCP to ChatGPT, Perplexity, Grok, Gemini, Google AI Studio, OpenRouter, K
 
 ## Overview
 
-MCP SuperAssistant is a Chrome and Firefox extension that brings Model Context Protocol (MCP) tools to the AI chat sites you already use, such as ChatGPT, Claude, Gemini, Perplexity and Grok. Tool calls written by the AI show up as compact cards you can run with one click, and the results go back into the conversation.
+Dreamwalk MCP is a Chrome and Firefox extension that brings Model Context Protocol (MCP) tools to the AI chat sites you already use, such as ChatGPT, Claude, Gemini, Perplexity and Grok. Tool calls written by the AI show up as compact cards you can run with one click, and the results go back into the conversation.
 
 ## Currently Supported Platforms
 
@@ -63,21 +63,21 @@ MCP SuperAssistant is a Chrome and Firefox extension that brings Model Context P
 
 Kimi.com
 
-[![MCP SuperAssistant Demo](https://img.youtube.com/vi/jnBPh2jzunM/0.jpg)](https://www.youtube.com/watch?v=jnBPh2jzunM)
+[![Dreamwalk MCP Demo](https://img.youtube.com/vi/jnBPh2jzunM/0.jpg)](https://www.youtube.com/watch?v=jnBPh2jzunM)
 
 ChatGPT
 
-[![MCP SuperAssistant Demo](https://img.youtube.com/vi/PY0SKjtmy4E/0.jpg)](https://www.youtube.com/watch?v=PY0SKjtmy4E)
+[![Dreamwalk MCP Demo](https://img.youtube.com/vi/PY0SKjtmy4E/0.jpg)](https://www.youtube.com/watch?v=PY0SKjtmy4E)
 
-Watch the demo to see MCP SuperAssistant in action!
+Watch the demo to see Dreamwalk MCP in action!
 
-[MCP SuperAssistant Demo Playlist](https://www.youtube.com/playlist?list=PLOK1DBnkeaJFzxC4M-z7TU7_j04SShX_w)
+[Dreamwalk MCP Demo Playlist](https://www.youtube.com/playlist?list=PLOK1DBnkeaJFzxC4M-z7TU7_j04SShX_w)
 
 ## Setup Tutorial
 
 [![Setup Tutorial](https://img.youtube.com/vi/h9f_GX1Ef20/0.jpg)](https://www.youtube.com/watch?v=h9f_GX1Ef20&pp=ygUTbWNwIHN1cGVyIGFzc2lzdGFudA%3D%3D)
 
-**New to MCP SuperAssistant?** Watch this complete setup guide to get started in minutes!
+**New to Dreamwalk MCP?** Watch this complete setup guide to get started in minutes!
 
 [View Setup Tutorial](https://www.youtube.com/watch?v=h9f_GX1Ef20&pp=ygUTbWNwIHN1cGVyIGFzc2lzdGFudA%3D%3D)
 
@@ -116,7 +116,7 @@ flowchart TD
 
 To connect the Chrome extension to a local server for proxying connections:
 
-#### Run MCP SuperAssistant Proxy via npx:
+#### Run Dreamwalk MCP Proxy via npx:
 
 1. Create a `config.json` file with your MCP server details. For example, to use the [Desktop Commander](https://github.com/wonderwhy-er/DesktopCommanderMCP):
 
@@ -144,7 +144,7 @@ To connect the Chrome extension to a local server for proxying connections:
    Windows: %APPDATA%\Claude\claude_desktop_config.json
    ```
 
-2. Start the MCP SuperAssistant Proxy server using one of the following commands:
+2. Start the Dreamwalk MCP Proxy server using one of the following commands:
 
    ```bash
    npx -y @srbhptl39/mcp-superassistant-proxy@latest --config ./config.json --outputTransport sse
@@ -171,7 +171,7 @@ To connect the Chrome extension to a local server for proxying connections:
 #### Connection Steps:
 
 1. Start the proxy server using one of the commands above
-2. Open the MCP SuperAssistant sidebar in one of the supported AI platforms, this should show the sidebar UI
+2. Open the Dreamwalk MCP sidebar in one of the supported AI platforms, this should show the sidebar UI
 3. Click on the server status indicator (usually showing as "Disconnected")
 4. Enter the local server URL (default: `http://localhost:3006/sse`)
    URL format depends on the --outputTransport method used:
@@ -186,10 +186,10 @@ To connect the Chrome extension to a local server for proxying connections:
 ## Usage
 Example Workflow:
 1. Navigate to a supported AI platform example chatgpt.
-2. The MCP SuperAssistant sidebar will appear on the right side of the page
+2. The Dreamwalk MCP sidebar will appear on the right side of the page
 3. Configure your MCP Tools to enable and disable the tools you want to use.
 4. In the message prompt area, hover the 'MCP' button to see the available tools and their descriptions.
-5. MCP SuperAssistant requires to add an MCP working instructions prompt to the chat, to give details of its new capabilities and how to use the tools. Use the 'Insert' or attach button to add the instructions prompt. It appears as a small "MCP Instructions" chip in the chat bar and is sent along with your next message.
+5. Dreamwalk MCP requires to add an MCP working instructions prompt to the chat, to give details of its new capabilities and how to use the tools. Use the 'Insert' or attach button to add the instructions prompt. It appears as a small "MCP Instructions" chip in the chat bar and is sent along with your next message.
 6. Once the instructions prompt is added, Now you can ask it to read files or any related MCP tool operations.
 7. When AI wants to use any tool it will show a compact tool call card with the tool name; open it with the chevron to see the parameters.
 8. User can manually execute the tool call by clicking on the "RUN" button on the tool call card, or if Auto-Execute mode is enabled, it will execute automatically.
@@ -198,16 +198,16 @@ Example Workflow:
 
 ## Tips & Tricks
 
-1. **Turn off search mode** (chatgpt, perplexity) in AI chat interfaces for better tool call prompt experience and to prevent MCP SuperAssistant from getting derail.
+1. **Turn off search mode** (chatgpt, perplexity) in AI chat interfaces for better tool call prompt experience and to prevent Dreamwalk MCP from getting derail.
 2. **Turn on Reasoning mode** (chatgpt, perplexity, grok) in AI chat interfaces, which will help the AI to understand the context better and generate the correct tool calls.
 3. Use newer high-end models as they are better at understanding the context and generating the correct tool calls.
 4. Copy the MCP instructions prompt and paste it in the AI chat system prompt (Google AI Studio).
 5. Mention the specific tools you want to use in your conversation.
 6. Use the MCP Auto toggles to control the tool execution.
 
-## Common Issues with MCP SuperAssistant
+## Common Issues with Dreamwalk MCP
 
-This page covers the most common issues users encounter with MCP SuperAssistant and provides solutions to resolve them.
+This page covers the most common issues users encounter with Dreamwalk MCP and provides solutions to resolve them.
 
 ### 1. Extension Not Detecting Tool Calls
 
@@ -235,9 +235,9 @@ This page covers the most common issues users encounter with MCP SuperAssistant 
 
 - There are times model does not generate correct tool call format as requested, this makes the tool detection to fail.
 In such cases, use better models which are meant for tool calling or have better tool calling capabilities.
-- Use the custom instructions prompt, which can be found in the MCP SuperAssistant sidebar.
+- Use the custom instructions prompt, which can be found in the Dreamwalk MCP sidebar.
 - Ask explicitily to use the tools by mentioning them in the prompt.
-- This Below is an example of correct MCP function call format, which is rendered by MCP SuperAssistant extension:
+- This Below is an example of correct MCP function call format, which is rendered by Dreamwalk MCP extension:
 
 ```
 ```jsonl
@@ -252,7 +252,7 @@ In such cases, use better models which are meant for tool calling or have better
 ### Manual Installation (Development)
 
 #### Release Version
-1. Download the latest release from [Releases](https://github.com/srbhptl39/MCP-SuperAssistant/releases)
+1. Download the latest release from [Releases](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases)
 2. Unzip the downloaded file
 3. Navigate to `chrome://extensions/` in Chrome
 4. Enable "Developer mode"
@@ -292,7 +292,7 @@ Usage statistics are sent only when `CEB_POSTHOG_KEY` (PostHog) and/or `CEB_GA_M
 
 ## Privacy
 
-**Usage statistics.** MCP SuperAssistant sends anonymous usage statistics to PostHog (EU region) and/or Google Analytics 4, depending on the release. Each install has a random id that is not linked to you, your accounts or your device. We send: the extension version, browser and operating system; which supported AI site was used; daily counts of feature use (tool runs, auto-execute, browser tools, tab attach, page capture, input chips, sidebar); whether the local MCP proxy connected; and coded error types. We never send chat content, page content, URLs, page titles, tool names, tool arguments or results. PostHog events are sent with IP-based geolocation disabled. You can turn this off in the extension's options under "Usage statistics". Firefox users can also turn it off under Permissions and data in about:addons.
+**Usage statistics.** Dreamwalk MCP sends anonymous usage statistics to PostHog (EU region) and/or Google Analytics 4, depending on the release. Each install has a random id that is not linked to you, your accounts or your device. We send: the extension version, browser and operating system; which supported AI site was used; daily counts of feature use (tool runs, auto-execute, browser tools, tab attach, page capture, input chips, sidebar); whether the local MCP proxy connected; and coded error types. We never send chat content, page content, URLs, page titles, tool names, tool arguments or results. PostHog events are sent with IP-based geolocation disabled. You can turn this off in the extension's options under "Usage statistics". Firefox users can also turn it off under Permissions and data in about:addons.
 
 **Remote configuration.** The extension fetches feature flags and notices from Firebase Remote Config, which uses its own random installation id to do so.
 
@@ -342,4 +342,4 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=srbhptl39/MCP-SuperAssistant&type=Date)](https://www.star-history.com/#srbhptl39/MCP-SuperAssistant&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=dzungphieuluuky/dreamwalk-mcp&type=Date)](https://www.star-history.com/#dzungphieuluuky/dreamwalk-mcp&Date)

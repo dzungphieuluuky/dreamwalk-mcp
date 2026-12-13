@@ -20,7 +20,7 @@ const packageJson = JSON.parse(readFileSync('./package.json', 'utf8'));
 const manifest = {
   manifest_version: 3,
   default_locale: 'en',
-  name: 'MCP SuperAssistant',
+  name: 'Dreamwalk MCP',
   browser_specific_settings: {
     gecko: {
       id: 'admin@mcpsuperassistant.ai', // must match the published AMO listing
@@ -29,7 +29,7 @@ const manifest = {
     },
   },
   version: packageJson.version,
-  description: 'MCP SuperAssistant',
+  description: 'Dreamwalk MCP',
   host_permissions: [
     '*://*.perplexity.ai/*',
     '*://*.chat.openai.com/*',
