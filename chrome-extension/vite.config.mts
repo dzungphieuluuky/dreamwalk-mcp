@@ -11,9 +11,14 @@ const rootDir = resolve(import.meta.dirname);
 const srcDir = resolve(rootDir, 'src');
 
 const outDir = resolve(rootDir, '..', 'dist');
+// Only the declared public env surface may be inlined into the bundle —
+// never the whole .env (which can carry secrets).
+const PUBLIC_ENV_KEYS = ['CEB_EXAMPLE', 'CEB_DEV_LOCALE', 'CLI_CEB_DEV', 'CLI_CEB_FIREFOX', 'CEB_NODE_ENV'] as const;
+const publicEnv = Object.fromEntries(PUBLIC_ENV_KEYS.map(key => [key, env[key] ?? '']));
+
 export default defineConfig({
   define: {
-    'process.env': env,
+    'process.env': publicEnv,
   },
   envPrefix: ['VITE_', 'CEB_'],
   resolve: {

@@ -150,6 +150,9 @@ let connectedAt = 0;
 let pendingConnectReport = false; // sent with the tool list, once it is known
 let nextDropCause: DropCause | undefined;
 let lastProxyVersion = 'unknown';
+// In-flight tool executions by idempotency key: a retry/duplicate dispatch
+// of the same logical call awaits the same promise instead of re-executing.
+const inFlightToolCalls = new Map<string, Promise<any>>();
 
 function updateConnectionStatus(status: boolean): void {
   if (status && !isConnected) {
@@ -840,9 +843,19 @@ async function handleMcpMessage(
 
     switch (messageType) {
       case 'mcp:call-tool': {
-        const { toolName, args, adapterName } = payload as CallToolRequest & { adapterName?: string };
+        const { toolName, args, adapterName, idempotencyKey } = payload as CallToolRequest & {
+          adapterName?: string;
+          idempotencyKey?: string;
+        };
         if (!toolName) {
           throw new Error('Tool name is required');
+        }
+
+        const dedupeKey = idempotencyKey ? `${toolName}:${idempotencyKey}` : null;
+        const inFlight = dedupeKey ? inFlightToolCalls.get(dedupeKey) : undefined;
+        if (inFlight) {
+          result = await inFlight;
+          break;
         }
 
         // Virtual browser tools execute locally in the background, not over MCP.
@@ -850,6 +863,7 @@ async function handleMcpMessage(
         const where = sender.url ?? sender.tab?.url;
         const callStart = Date.now();
         const callCtx = () => ({ transport: connectionType, proxy_version: lastProxyVersion, duration: msBucket(Date.now() - callStart) });
+        const execution = (async (): Promise<any> => {
         try {
           if (isBrowserTool) {
             logger.debug(`Executing local browser tool: ${toolName}`);
@@ -873,6 +887,18 @@ async function handleMcpMessage(
         void telemetry
           .toolRun(isBrowserTool, toolOk, where)
           .then(() => (toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx())));
+        return result;
+        })();
+        if (dedupeKey) {
+          inFlightToolCalls.set(dedupeKey, execution);
+          try {
+            result = await execution;
+          } finally {
+            inFlightToolCalls.delete(dedupeKey);
+          }
+        } else {
+          result = await execution;
+        }
         break;
       }
 

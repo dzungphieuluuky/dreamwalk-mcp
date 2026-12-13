@@ -1,7 +1,7 @@
 import { autoRun } from '../../../../../../packages/core-rust/src';
 import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
 import { bridgeActive } from '../../../../../../apps/extension/src/content/xml-runner';
-import { CONFIG } from '../core/config';
+import { CONFIG, getUserTurnSelector } from '../core/config';
 import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
 import { safelySetContent } from '../utils/index';
 import {
@@ -25,18 +25,21 @@ import { telemetry } from '../../../utils/telemetry';
 const logger = createLogger('FunctionBlockRenderer');
 
 // Calls quoted in the user's own message (e.g. the examples inside injected instructions) must never
-// auto-run; only assistant output may. One selector per site's user-turn container.
-const USER_MESSAGE_SELECTOR = [
-  '[data-message-author-role="user"]', // ChatGPT (legacy) and others
-  '[data-content-search-unit-key$=":user"]', // ChatGPT (Nov 2026)
-  '[data-testid="user-message"]', // Claude, OpenRouter
-  '[data-message-bubble="right"]', // Perplexity
-  'user-query', // Gemini
-  '[data-turn-role="User"]', // AI Studio
-  '[class*="UserMessage__"]', // GitHub Copilot
-  '[class*="group/user"]', // Grok on X
-  'div._9663006', // DeepSeek (hashed class; no stable attribute exists)
-].join(', ');
+// auto-run; only assistant output may. Prefer the matched host config's user-turn
+// selectors (covers every registered host); legacy list is the fallback.
+const USER_MESSAGE_SELECTOR =
+  getUserTurnSelector() ??
+  [
+    '[data-message-author-role="user"]', // ChatGPT (legacy) and others
+    '[data-content-search-unit-key$=":user"]', // ChatGPT (Nov 2026)
+    '[data-testid="user-message"]', // Claude, OpenRouter
+    '[data-message-bubble="right"]', // Perplexity
+    'user-query', // Gemini
+    '[data-turn-role="User"]', // AI Studio
+    '[class*="UserMessage__"]', // GitHub Copilot
+    '[class*="group/user"]', // Grok on X
+    'div._9663006', // DeepSeek (hashed class; no stable attribute exists)
+  ].join(', ');
 const isInUserMessage = (el: Element): boolean => !!el.closest(USER_MESSAGE_SELECTOR);
 
 // Grok on X renders each code line as <span class="block"> with no newline characters, so textContent

@@ -25,6 +25,7 @@ export class McpClient extends EventEmitter<AllEvents> {
   private activePlugin: ITransportPlugin | null = null;
   private activeTransport: Transport | null = null;
   private isConnectedFlag: boolean = false;
+  private activeUri = '';
   private connectionPromise: Promise<void> | null = null;
   private inflightToolCalls = 0;
   /** Why the last health check failed (for telemetry): no reply in time, or the server could not be reached. */
@@ -94,8 +95,12 @@ export class McpClient extends EventEmitter<AllEvents> {
   }
 
   async connect(request: ConnectionRequest): Promise<void> {
-    // If same connection type and already connected, skip
-    if (this.isConnectedFlag && this.activePlugin?.metadata.transportType === request.type) {
+    // If same connection type AND same URI and already connected, skip
+    if (
+      this.isConnectedFlag &&
+      this.activePlugin?.metadata.transportType === request.type &&
+      this.activeUri === request.uri
+    ) {
       logger.debug(`Already connected via ${request.type}, skipping`);
       return;
     }
@@ -106,7 +111,11 @@ export class McpClient extends EventEmitter<AllEvents> {
       try {
         await this.connectionPromise;
         // Check if the completed connection is what we wanted
-        if (this.isConnectedFlag && this.activePlugin?.metadata.transportType === request.type) {
+        if (
+          this.isConnectedFlag &&
+          this.activePlugin?.metadata.transportType === request.type &&
+          this.activeUri === request.uri
+        ) {
           logger.debug('[McpClient] Existing connection matches request');
           return;
         }
@@ -117,8 +126,11 @@ export class McpClient extends EventEmitter<AllEvents> {
       }
     }
 
-    // Disconnect from current connection if switching types
-    if (this.isConnectedFlag && this.activePlugin?.metadata.transportType !== request.type) {
+    // Disconnect from current connection if switching types or servers
+    if (
+      this.isConnectedFlag &&
+      (this.activePlugin?.metadata.transportType !== request.type || this.activeUri !== request.uri)
+    ) {
       logger.debug(`Switching from ${this.activePlugin?.metadata.transportType} to ${request.type}`);
       await this.disconnect();
     }
@@ -217,6 +229,7 @@ export class McpClient extends EventEmitter<AllEvents> {
       this.activePlugin = plugin;
       this.activeTransport = transport;
       this.isConnectedFlag = true;
+      this.activeUri = uri;
 
       // Clear cache on new connection
       this.clearPrimitivesCache();
@@ -255,6 +268,7 @@ export class McpClient extends EventEmitter<AllEvents> {
       return;
     }
 
+    this.activeUri = '';
     const currentType = this.activePlugin?.metadata.transportType;
     logger.debug(`Disconnecting from ${currentType || 'unknown'}`);
 

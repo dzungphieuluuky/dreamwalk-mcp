@@ -13,6 +13,8 @@ import type { ConnectionStatus } from './types/stores';
 import { useConnectionStore } from './stores/connection.store';
 import { useUIStore } from './stores/ui.store';
 import { useConfigStore } from './stores/config.store';
+import { useToolStore } from './stores/tool.store';
+import { META_TOOLS } from './core/metaTools';
 import { useAdapterStore } from './stores/adapter.store';
 import { initializeLogger } from '@extension/shared/lib/logger';
 
@@ -392,6 +394,8 @@ function handleVersionUpdate(message: any, sendResponse: (response: any) => void
 
 // Listen for messages from the background script
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Only this extension's own pages may command the content script.
+  if (sender.id && sender.id !== chrome.runtime.id) return false;
   logMessage(`Message received in content script: ${JSON.stringify(message)}`); // Log all incoming messages
   
   // Use the new plugin system to get current adapter
@@ -419,6 +423,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // Handle MCP tool call requests from popup
     const { toolName, args } = message;
     if (toolName && args) {
+      // Honor the user's per-tool enablement (meta-tools always allowed).
+      const toolState = useToolStore.getState();
+      const knownTool = toolState.availableTools?.some(t => t.name === toolName);
+      if (knownTool && !toolState.enabledTools.has(toolName) && !META_TOOLS.has(toolName)) {
+        sendResponse({ success: false, error: `Tool ${toolName} is disabled` });
+        return true;
+      }
       mcpClient
         .callTool(toolName, args)
         .then(result => {

@@ -324,7 +324,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
     // Extract call_id from XML using pre-compiled regex
     const callIdMatch = INVOKE_REGEX.exec(rawContent);
-    callId = callIdMatch?.[2] || `call-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    callId = callIdMatch?.[2] || stableCallIdFallback(functionName ?? 'unknown', rawContent);
   }
 
   // If we couldn't extract a function name, don't add the button
@@ -474,7 +474,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
       // Call tool using the new mcpClient async API
       try {
-        const result = await mcpClient.callTool(functionName, parameters);
+        const result = await mcpClient.callTool(functionName, parameters, callId);
 
         resetButtonState();
         setStatus('success');
@@ -559,6 +559,19 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
  * @param rawContent Raw XML or JSON content
  * @returns The function name or null if not found
  */
+/** Deterministic fallback call_id for id-less invocations: same block
+ * content re-rendered mid-stream must keep ONE identity, or dedupe and
+ * idempotency keys change per render and executions duplicate. */
+export function stableCallIdFallback(functionName: string, rawContent: string): string {
+  const input = `${functionName}\0${rawContent}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `call-${(hash >>> 0).toString(16)}`;
+}
+
 const extractFunctionName = (rawContent: string): string | null => {
   // Check for JSON format first
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call_start');

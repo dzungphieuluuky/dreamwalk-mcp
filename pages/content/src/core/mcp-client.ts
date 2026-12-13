@@ -372,7 +372,7 @@ class McpClient {
   /**
    * Call a tool on the MCP server with enhanced error handling and validation
    */
-  async callTool(toolName: string, args: Record<string, unknown>): Promise<any> {
+  async callTool(toolName: string, args: Record<string, unknown>, callId?: string): Promise<any> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
     }
@@ -409,7 +409,9 @@ class McpClient {
       const result = await contextBridge.sendMessage(
         'background',
         'mcp:call-tool',
-        { toolName, args, adapterName }, // Pass adapter name to background
+        // idempotencyKey: bridge retries + duplicate dispatches of the same
+        // logical call collapse to one execution in the background.
+        { toolName, args, adapterName, idempotencyKey: callId ?? executionId },
         { timeout: 30_000 }
       );
 

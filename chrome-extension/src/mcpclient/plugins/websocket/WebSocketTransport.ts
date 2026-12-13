@@ -28,6 +28,7 @@ export class WebSocketTransport implements Transport {
   private options: WebSocketTransportOptions;
   private messageQueue: any[] = [];
   private isConnected: boolean = false;
+  private connectingPromise: Promise<void> | null = null;
   // Removed ping/pong timers - using MCP protocol connection management
   private eventListeners = new Map<string, Set<Function>>();
 
@@ -43,13 +44,20 @@ export class WebSocketTransport implements Transport {
     };
   }
 
-  async connect(): Promise<void> {
-    if (this.isConnected || (this.ws && this.ws.readyState === WebSocket.CONNECTING)) {
-      logger.debug('[WebSocketTransport] Already connected or connecting');
-      return;
-    }
+  connect(): Promise<void> {
+    if (this.isConnected) return Promise.resolve();
+    // Concurrent callers share the single in-flight attempt (previously the
+    // second caller resolved immediately while still CONNECTING). Non-async
+    // so callers literally receive the same promise object.
+    this.connectingPromise ??= this.openConnection().finally(() => {
+      this.connectingPromise = null;
+    });
+    return this.connectingPromise;
+  }
 
+  private openConnection(): Promise<void> {
     return new Promise((resolve, reject) => {
+      let opened = false;
       try {
         logger.debug(`Connecting to: ${this.url}`);
 
@@ -64,6 +72,7 @@ export class WebSocketTransport implements Transport {
         }, 10000); // 10 second timeout
 
         this.ws.onopen = () => {
+          opened = true;
           clearTimeout(connectionTimeout);
           logger.debug('[WebSocketTransport] Connected');
           this.isConnected = true;
@@ -74,6 +83,8 @@ export class WebSocketTransport implements Transport {
 
         this.ws.onclose = event => {
           clearTimeout(connectionTimeout);
+          // Close-before-open must settle the connect promise (previously hung forever).
+          if (!opened) reject(new Error(`WebSocket closed before open (code ${event.code})`));
           logger.debug(`Disconnected: ${event.code} ${event.reason}`);
           this.isConnected = false;
           this.stopPingPong();

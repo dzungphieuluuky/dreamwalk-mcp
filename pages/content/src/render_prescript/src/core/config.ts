@@ -262,5 +262,16 @@ export function getConfig(): FunctionCallRendererConfig {
  */
 export const CONFIG = getConfig();
 
+/** User-turn container selector for the current host (auto-execute guard). */
+export function getUserTurnSelector(): string | null {
+  const currentUrl = window.location.href;
+  for (const siteConfig of WEBSITE_CONFIGS) {
+    const { urlPattern, config: overrides } = siteConfig;
+    const matches = typeof urlPattern === 'string' ? currentUrl.includes(urlPattern) : urlPattern.test(currentUrl);
+    if (matches) return overrides.function_result_selector?.join(', ') ?? null;
+  }
+  return null;
+}
+
 // Re-export the config interface and utility functions
 export type { FunctionCallRendererConfig };
