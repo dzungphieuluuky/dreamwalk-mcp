@@ -18,7 +18,9 @@ export interface ExtractedSelection {
   selection: string;
 }
 
-/** Readability-style main-content extraction. Runs in the page. */
+/** Readability-style main-content extraction with structural Markdown output
+ * (headings, lists, tables, code fences preserved instead of flattened text).
+ * Runs in the page. */
 export function extractReadableContent(
   mode: 'article' | 'full_text',
   maxChars: number,
@@ -28,34 +30,207 @@ export function extractReadableContent(
   const clean = (root: Element): string => {
     const clone = root.cloneNode(true) as Element;
     clone.querySelectorAll(stripSelectors).forEach(n => n.remove());
-    if (includeLinks) {
-      // Inline surviving anchors as markdown [text](absolute-url). stripSelectors
-      // omits `a`, so nav/footer/aside menu links are already gone above.
-      const MAX_LINKS = 100;
-      const pageBase = location.href.split('#')[0];
-      const seen = new Set<string>();
-      let n = 0;
-      clone.querySelectorAll('a[href]').forEach(a => {
-        if (n >= MAX_LINKS) return;
-        const text = (a.textContent || '').replace(/\s+/g, ' ').trim();
-        if (!text) return; // image-only / empty
-        const raw = a.getAttribute('href') || '';
-        let abs: string;
-        try {
-          abs = new URL(raw, location.href).href;
-        } catch {
+
+    // Anchor rules (unchanged): http(s) only, no in-page anchors, text != url,
+    // deduped by href, capped. stripSelectors already removed nav/aside links.
+    const MAX_LINKS = 100;
+    const pageBase = location.href.split('#')[0];
+    const seenLinks = new Set<string>();
+    let linkCount = 0;
+    const absUrl = (raw: string): string | null => {
+      try {
+        const abs = new URL(raw, location.href).href;
+        return /^https?:/i.test(abs) ? abs : null;
+      } catch {
+        return null;
+      }
+    };
+    const isHidden = (el: Element): boolean => {
+      const style = (el.getAttribute('style') || '').replace(/\s+/g, '');
+      return (
+        el.getAttribute('aria-hidden') === 'true' ||
+        (el as HTMLElement).hidden === true ||
+        style.includes('display:none') ||
+        style.includes('visibility:hidden')
+      );
+    };
+    const collapse = (s: string): string => s.replace(/\s+/g, ' ');
+    const heldFence = (text: string): string => {
+      let maxRun = 0;
+      const re = /`+/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(text))) maxRun = Math.max(maxRun, m[0].length);
+      return '`'.repeat(Math.max(3, maxRun + 1));
+    };
+
+    function inlineNode(node: Node): string {
+      if (node.nodeType === 3) return collapse(node.textContent || '');
+      if (node.nodeType !== 1) return '';
+      const el = node as Element;
+      if (isHidden(el)) return '';
+      const tag = el.tagName;
+      if (tag === 'BR') return '\n';
+      if (tag === 'IMG') {
+        const alt = collapse(el.getAttribute('alt') || '').trim();
+        return alt ? `(image: ${alt})` : '';
+      }
+      const inner = inlineChildren(el);
+      if (tag === 'STRONG' || tag === 'B') {
+        const t = inner.trim();
+        return t ? `**${t}**` : '';
+      }
+      if (tag === 'EM' || tag === 'I') {
+        const t = inner.trim();
+        return t ? `*${t}*` : '';
+      }
+      if (tag === 'CODE') {
+        const t = collapse(inner).trim();
+        if (!t) return '';
+        return t.includes('`') ? `\`\` ${t} \`\`` : `\`${t}\``;
+      }
+      if (tag === 'A') {
+        const text = collapse(inner).trim();
+        if (!text) return '';
+        if (!includeLinks || linkCount >= MAX_LINKS) return ` ${text} `;
+        const abs = absUrl(el.getAttribute('href') || '');
+        if (!abs || abs.split('#')[0] === pageBase || text === abs || seenLinks.has(abs)) return ` ${text} `;
+        seenLinks.add(abs);
+        linkCount++;
+        return ` [${text}](${abs}) `;
+      }
+      return inner;
+    }
+    function inlineChildren(el: Element): string {
+      let out = '';
+      el.childNodes.forEach(n => {
+        out += inlineNode(n);
+      });
+      return out;
+    }
+
+    const BLOCK_TAGS = new Set([
+      'P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'FIGURE', 'FIGCAPTION', 'UL', 'OL', 'PRE',
+      'BLOCKQUOTE', 'TABLE', 'HR', 'DL', 'DT', 'DD', 'ADDRESS', 'LI',
+      'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+    ]);
+
+    function listMarkdown(el: Element, indent: number): string {
+      let out = '';
+      let idx = 1;
+      el.childNodes.forEach(child => {
+        if (child.nodeType !== 1) return;
+        const li = child as Element;
+        if (li.tagName !== 'LI' || isHidden(li)) return;
+        const marker = el.tagName === 'OL' ? `${idx++}.` : '-';
+        let first = '';
+        let nested = '';
+        li.childNodes.forEach(n => {
+          if (n.nodeType === 1 && ((n as Element).tagName === 'UL' || (n as Element).tagName === 'OL')) {
+            nested += listMarkdown(n as Element, indent + 2);
+          } else {
+            first += inlineNode(n);
+          }
+        });
+        const text = collapse(first).trim();
+        out += `${' '.repeat(indent)}${marker}${text ? ` ${text}` : ''}\n${nested}`;
+      });
+      return out;
+    }
+
+    function tableMarkdown(el: Element): string {
+      const rows: string[][] = [];
+      el.querySelectorAll('tr').forEach(tr => {
+        const cells: string[] = [];
+        tr.childNodes.forEach(c => {
+          if (c.nodeType === 1 && ((c as Element).tagName === 'TD' || (c as Element).tagName === 'TH')) {
+            cells.push(collapse(inlineChildren(c as Element)).trim().replace(/\|/g, '\\|'));
+          }
+        });
+        if (cells.length) rows.push(cells);
+      });
+      if (!rows.length) return '';
+      const cols = Math.max(...rows.map(r => r.length));
+      const pad = (r: string[]): string[] => [...r, ...Array(cols - r.length).fill('')];
+      const lines = [
+        `| ${pad(rows[0]).join(' | ')} |`,
+        `| ${Array(cols).fill('---').join(' | ')} |`,
+        ...rows.slice(1).map(r => `| ${pad(r).join(' | ')} |`),
+      ];
+      return `${lines.join('\n')}\n\n`;
+    }
+
+    function blocks(el: Element): string {
+      let out = '';
+      el.childNodes.forEach(child => {
+        if (child.nodeType === 3) {
+          const t = collapse(child.textContent || '').trim();
+          if (t) out += `${t}\n\n`;
           return;
         }
-        if (!/^https?:/i.test(abs)) return; // skip javascript:/mailto:/tel:
-        if (abs.split('#')[0] === pageBase) return; // skip in-page anchors
-        if (text === abs) return; // text already is the url
-        if (seen.has(abs)) return; // dedupe hrefs (keep first)
-        seen.add(abs);
-        n++;
-        a.replaceWith(document.createTextNode(` [${text}](${abs}) `));
+        if (child.nodeType !== 1) return;
+        const node = child as Element;
+        if (isHidden(node)) return;
+        const tag = node.tagName;
+        if (!BLOCK_TAGS.has(tag)) {
+          const t = collapse(inlineNode(node)).trim();
+          if (t) out += `${t}\n\n`;
+          return;
+        }
+        if (/^H[1-6]$/.test(tag)) {
+          const t = collapse(inlineChildren(node)).trim();
+          if (t) out += `${'#'.repeat(Number(tag[1]))} ${t}\n\n`;
+          return;
+        }
+        switch (tag) {
+          case 'UL':
+          case 'OL': {
+            const t = listMarkdown(node, 0);
+            if (t) out += `${t}\n`;
+            break;
+          }
+          case 'PRE': {
+            const code = node.querySelector('code');
+            const langMatch = /language-([\w-]+)/.exec(code?.getAttribute('class') || '');
+            const text = (code || node).textContent || '';
+            const fence = heldFence(text);
+            out += `${fence}${langMatch ? langMatch[1] : ''}\n${text.replace(/\n+$/, '')}\n${fence}\n\n`;
+            break;
+          }
+          case 'BLOCKQUOTE': {
+            const inner = blocks(node).trim();
+            if (inner) out += `${inner.split('\n').map(l => (l ? `> ${l}` : '>')).join('\n')}\n\n`;
+            break;
+          }
+          case 'TABLE':
+            out += tableMarkdown(node);
+            break;
+          case 'HR':
+            out += '---\n\n';
+            break;
+          case 'P':
+          case 'FIGCAPTION':
+          case 'DT':
+          case 'DD':
+          case 'ADDRESS': {
+            const t = collapse(inlineChildren(node)).trim();
+            if (t) out += `${t}\n\n`;
+            break;
+          }
+          default: {
+            const inner = blocks(node);
+            if (inner.trim()) {
+              out += inner.endsWith('\n\n') ? inner : `${inner}\n`;
+            } else {
+              const t = collapse(inlineChildren(node)).trim();
+              if (t) out += `${t}\n\n`;
+            }
+          }
+        }
       });
+      return out;
     }
-    return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+
+    return blocks(clone).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   };
 
   let root: Element = document.body;
