@@ -6,6 +6,7 @@
 
 // Define the interface for stored function execution data
 import { createLogger } from '@extension/shared/lib/logger';
+import { loadChromeJson, saveChromeJson } from '../../../stores/chromeStateStorage';
 
 const logger = createLogger('STORAGE_KEY');
 
@@ -39,26 +40,38 @@ const CLEANUP = {
 // Memoized blob so completed renders don't re-parse the whole thing every time.
 let memo: URLBasedFunctionHistory | null = null;
 
-const parseFromLocalStorage = (): URLBasedFunctionHistory => {
-  try {
-    const storedData = localStorage.getItem(STORAGE_KEY);
-    return storedData ? JSON.parse(storedData) : {};
-  } catch (error) {
-    logger.error('Failed to retrieve URL-based function history:', error);
-    return {};
-  }
-};
+// History persists in chrome.storage (extension-private): host-page scripts
+// could otherwise forge/clear dedupe records in localStorage. Sync readers
+// use the memo; hydration is async, fail-closed to empty until loaded, and
+// a write landing before hydration wins over the loaded snapshot.
+let hydratePromise: Promise<URLBasedFunctionHistory> | null = null;
+
+function hydrateExecutionHistory(): Promise<URLBasedFunctionHistory> {
+  hydratePromise ??= (async () => {
+    const loaded = await loadChromeJson<URLBasedFunctionHistory>(STORAGE_KEY);
+    // Merge under any writes that landed before hydration completed.
+    memo = { ...(loaded ?? {}), ...(memo ?? {}) };
+    return memo;
+  })();
+  return hydratePromise;
+}
+
+void hydrateExecutionHistory().catch(() => {});
 
 // Invalidate the memo when another tab writes the same key.
-if (typeof window !== 'undefined') {
-  window.addEventListener('storage', e => {
-    if (e.key === STORAGE_KEY) memo = null;
+if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[STORAGE_KEY]) {
+      memo = null;
+      hydratePromise = null;
+      void hydrateExecutionHistory().catch(() => {});
+    }
   });
 }
 
 // Single write path: persist + keep the memo in sync.
 const writeURLBasedStorage = (storage: URLBasedFunctionHistory): void => {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(storage));
+  saveChromeJson(STORAGE_KEY, storage);
   memo = storage;
 };
 
@@ -134,18 +147,11 @@ export const storeExecutedFunction = (
  * Exported so cleanup scheduling can call it directly.
  */
 export const pruneFunctionHistory = (): void => {
-  let storage: URLBasedFunctionHistory;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    storage = JSON.parse(raw);
-  } catch (error) {
-    // Corrupt blob — nuke it rather than let it wedge every future write.
-    logger.error('Function history unparseable, clearing:', error);
-    localStorage.removeItem(STORAGE_KEY);
-    memo = null;
+  if (memo === null) {
+    void hydrateExecutionHistory().catch(() => {});
     return;
   }
+  const storage = memo;
 
   let changed = false;
   const cutoff = Date.now() - CLEANUP.TTL_MS;
@@ -255,7 +261,7 @@ const generateExecutionKey = (functionName: string, callId: string, contentSigna
  *
  * @returns URL-based function history storage
  */
-const getURLBasedStorage = (): URLBasedFunctionHistory => (memo ??= parseFromLocalStorage());
+const getURLBasedStorage = (): URLBasedFunctionHistory => (memo ??= {});
 
 /**
  * Get all stored executed functions (legacy interface for backward compatibility)

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { chromeStateStorage } from './chromeStateStorage';
 import { devtools } from 'zustand/middleware'; // persist is now imported with createJSONStorage
 import { eventBus } from '../events';
 import type { UserPreferences, SidebarState, Notification, GlobalSettings } from '../types/stores';
@@ -281,7 +282,7 @@ export const useUIStore = create<UIState>()(
       }),
       {
         name: 'mcp-super-assistant-ui-store',
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => chromeStateStorage),
         partialize: (state) => ({
           // Persist sidebar state and user preferences
           sidebar: { 

@@ -5,11 +5,14 @@ import { logMessage } from '@src/utils/helpers';
 import Sidebar from './Sidebar';
 import type { UserPreferences } from '@src/types/stores';
 import { initialUserPreferences, useUIStore } from '@src/stores/ui.store';
+import { chromeStateStorage, peekPersistedState } from '@src/stores/chromeStateStorage';
+
+const UI_STORE_KEY = 'mcp-super-assistant-ui-store';
 
 // Helper function to get preferences from Zustand store
 const getZustandPreferences = (): UserPreferences => {
   try {
-    const zustandState = JSON.parse(localStorage.getItem('mcp-super-assistant-ui-store') || '{}');
+    const zustandState = JSON.parse(peekPersistedState(UI_STORE_KEY) || '{}');
     return { ...initialUserPreferences, ...zustandState.state?.preferences };
   } catch (error) {
     logMessage(`[SidebarManager] Error reading Zustand store: ${error}`);
@@ -210,7 +213,7 @@ export class SidebarManager extends BaseSidebarManager {
         }
 
         // Check MCP state and sidebar visibility preference separately
-        const zustandState = JSON.parse(localStorage.getItem('mcp-super-assistant-ui-store') || '{}');
+        const zustandState = JSON.parse(peekPersistedState(UI_STORE_KEY) || '{}');
         const mcpEnabled = zustandState.state?.mcpEnabled ?? true; // Default to enabled for first-time users
 
         // Check if sidebar visibility state exists in storage
@@ -560,12 +563,12 @@ export class SidebarManager extends BaseSidebarManager {
     } catch (error) {
       logMessage(`[SidebarManager] Error syncing Zustand visibility state: ${error}`);
       
-      // Fallback to direct localStorage manipulation if store access fails
+      // Fallback: write the persisted blob through the chrome-storage adapter
       try {
-        const zustandState = JSON.parse(localStorage.getItem('mcp-super-assistant-ui-store') || '{}');
+        const zustandState = JSON.parse(peekPersistedState(UI_STORE_KEY) || '{}');
         if (zustandState.state && zustandState.state.sidebar) {
           zustandState.state.sidebar.isVisible = isVisible;
-          localStorage.setItem('mcp-super-assistant-ui-store', JSON.stringify(zustandState));
+          void chromeStateStorage.setItem(UI_STORE_KEY, JSON.stringify(zustandState));
           logMessage(`[SidebarManager] Fallback: Synced Zustand visibility state to: ${isVisible}`);
         } else {
           logMessage('[SidebarManager] Could not find Zustand sidebar state to update');

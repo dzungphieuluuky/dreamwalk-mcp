@@ -7,6 +7,7 @@ import { Icon } from '../ui';
 import { cn } from '@src/lib/utils';
 import { createLogger } from '@extension/shared/lib/logger';
 import { META_TOOLS } from '@src/core/metaTools';
+import { loadChromeJson, saveChromeJson } from '@src/stores/chromeStateStorage';
 
 
 const logger = createLogger('AvailableTools');
@@ -34,14 +35,8 @@ interface ToolItemProps {
 
 const EXPANDED_GROUPS_KEY = 'mcpSuperAssistant.expandedToolGroups';
 
-const loadExpandedGroups = (): Set<string> => {
-  try {
-    const raw = localStorage.getItem(EXPANDED_GROUPS_KEY);
-    return raw ? new Set(JSON.parse(raw) as string[]) : new Set();
-  } catch {
-    return new Set();
-  }
-};
+// Expanded-group state loads async from chrome.storage (see effect below);
+// starts empty, never from host-page-writable localStorage.
 
 // Single tool row + expandable schema detail. Local to this file only.
 const ToolItem: React.FC<ToolItemProps> = ({ tool, isEnabled, expanded, onToggleExpand, onToggleEnabled }) => {
@@ -112,7 +107,19 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
 
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(loadExpandedGroups);
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    let active = true;
+    loadChromeJson<string[]>(EXPANDED_GROUPS_KEY)
+      .then(stored => {
+        if (active && stored) setExpandedGroups(new Set(stored));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [isLoaded, setIsLoaded] = useState(false);
 
   // Use tools from store if available, fallback to props
@@ -162,11 +169,7 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
     setExpandedGroups(prev => {
       const next = new Set(prev);
       next.has(groupName) ? next.delete(groupName) : next.add(groupName);
-      try {
-        localStorage.setItem(EXPANDED_GROUPS_KEY, JSON.stringify([...next]));
-      } catch {
-        /* ponytail: persistence is best-effort; session-only if storage blocked */
-      }
+      saveChromeJson(EXPANDED_GROUPS_KEY, [...next]);
       return next;
     });
   };

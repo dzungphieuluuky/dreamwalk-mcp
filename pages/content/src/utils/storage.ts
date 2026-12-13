@@ -1,3 +1,4 @@
+import { loadChromeJson, saveChromeJson } from '../stores/chromeStateStorage';
 import { logMessage } from './helpers';
 
 // Types
@@ -24,9 +25,8 @@ const STORAGE_KEY = 'mcp_sidebar_preferences';
 const TOOL_PERMISSIONS_KEY = 'mcp_tool_permissions';
 const TOOL_ENABLEMENT_KEY = 'mcp_tool_enablement';
 
-// Drop 'always' grants older than this; pruned once per page load.
+// Drop 'always' grants older than this; pruned on load.
 const TOOL_PERMISSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-let permissionsPruned = false;
 
 // Default preferences
 const DEFAULT_PREFERENCES: SidebarPreferences = {
@@ -94,70 +94,74 @@ export const saveSidebarPreferences = async (preferences: Partial<SidebarPrefere
   }
 };
 
+// Permissions persist in chrome.storage (extension-private). The sync API
+// reads an in-memory cache hydrated async on first use (fail-closed: empty
+// until loaded, and legacy localStorage grants migrate on first load).
+let permissionsCache: ToolPermission[] | null = null;
+let permissionsLoad: Promise<ToolPermission[]> | null = null;
+
+function loadToolPermissions(): Promise<ToolPermission[]> {
+  permissionsLoad ??= (async () => {
+    const stored = (await loadChromeJson<ToolPermission[]>(TOOL_PERMISSIONS_KEY)) ?? [];
+    const cutoff = Date.now() - TOOL_PERMISSION_TTL_MS;
+    permissionsCache = stored.filter(p => p.timestamp >= cutoff);
+    if (permissionsCache.length < stored.length) {
+      saveChromeJson(TOOL_PERMISSIONS_KEY, permissionsCache);
+    }
+    return permissionsCache;
+  })();
+  return permissionsLoad;
+}
+
 /**
- * Get tool permissions from localStorage
+ * Get tool permissions (chrome.storage-backed cache; see above).
  */
 export const getToolPermissions = (): ToolPermission[] => {
-  try {
-    const storedData = localStorage.getItem(TOOL_PERMISSIONS_KEY);
-    if (!storedData) {
-      return [];
-    }
-    const permissions = JSON.parse(storedData) as ToolPermission[];
-
-    // One-time TTL prune per page load: drop stale grants, persist if shrunk.
-    if (!permissionsPruned) {
-      permissionsPruned = true;
-      const cutoff = Date.now() - TOOL_PERMISSION_TTL_MS;
-      const fresh = permissions.filter(p => p.timestamp >= cutoff);
-      if (fresh.length < permissions.length) {
-        localStorage.setItem(TOOL_PERMISSIONS_KEY, JSON.stringify(fresh));
-        return fresh;
-      }
-    }
-
-    return permissions;
-  } catch (error) {
-    logMessage(
-      `[Storage] Error retrieving tool permissions: ${error instanceof Error ? error.message : String(error)}`,
-    );
+  if (permissionsCache === null) {
+    void loadToolPermissions().catch(() => {
+      permissionsCache = [];
+    });
     return [];
   }
+  return permissionsCache;
 };
 
 /**
- * Save a tool permission to localStorage
+ * Save a tool permission to chrome.storage.
  * Only 'always' permissions are stored, 'once' and 'never' are not stored
  */
 export const saveToolPermission = (permission: ToolPermission): void => {
   // Skip saving if permission is 'once' or 'never'
   if (permission.permission === 'once' || permission.permission === 'never') {
     logMessage(
-      `[Storage] Skipping save for ${permission.permission} permission for ${permission.serverName}.${permission.toolName} on ${permission.url}`,
+      `[Storage] Skipping save for ${permission.permission} permission for ${permission.serverName}.${permission.toolName} on URL: ${permission.url}`,
     );
     return;
   }
 
-  try {
-    const currentPermissions = getToolPermissions();
+  void (async () => {
+    try {
+      const currentPermissions = await loadToolPermissions();
 
-    // Remove any existing permission for this tool and URL
-    const filteredPermissions = currentPermissions.filter(
-      p => !(p.serverName === permission.serverName && p.toolName === permission.toolName && p.url === permission.url),
-    );
-
-    // Only add the new permission if it's 'always'
-    if (permission.permission === 'always') {
-      filteredPermissions.push(permission);
-      logMessage(
-        `[Storage] Saved 'always' permission for ${permission.serverName}.${permission.toolName} on URL: ${permission.url}`,
+      // Remove any existing permission for this tool and URL
+      const filteredPermissions = currentPermissions.filter(
+        p => !(p.serverName === permission.serverName && p.toolName === permission.toolName && p.url === permission.url),
       );
-    }
 
-    localStorage.setItem(TOOL_PERMISSIONS_KEY, JSON.stringify(filteredPermissions));
-  } catch (error) {
-    logMessage(`[Storage] Error saving tool permission: ${error instanceof Error ? error.message : String(error)}`);
-  }
+      // Only add the new permission if it's 'always'
+      if (permission.permission === 'always') {
+        filteredPermissions.push(permission);
+        logMessage(
+          `[Storage] Saved 'always' permission for ${permission.serverName}.${permission.toolName} on URL: ${permission.url}`,
+        );
+      }
+
+      permissionsCache = filteredPermissions;
+      saveChromeJson(TOOL_PERMISSIONS_KEY, filteredPermissions);
+    } catch (error) {
+      logMessage(`[Storage] Error saving tool permission: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  })();
 };
 
 /**
@@ -191,16 +195,19 @@ export const checkToolPermission = (serverName: string, toolName: string): 'alwa
  * Clear a specific tool permission
  */
 export const clearToolPermission = (serverName: string, toolName: string, url: string): void => {
-  try {
-    const permissions = getToolPermissions();
-    const updatedPermissions = permissions.filter(
-      p => !(p.serverName === serverName && p.toolName === toolName && p.url === url),
-    );
-    localStorage.setItem(TOOL_PERMISSIONS_KEY, JSON.stringify(updatedPermissions));
-    logMessage(`[Storage] Cleared permission for ${serverName}.${toolName} on URL: ${url}`);
-  } catch (error) {
-    logMessage(`[Storage] Error clearing tool permission: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  void (async () => {
+    try {
+      const permissions = await loadToolPermissions();
+      const updatedPermissions = permissions.filter(
+        p => !(p.serverName === serverName && p.toolName === toolName && p.url === url),
+      );
+      permissionsCache = updatedPermissions;
+      saveChromeJson(TOOL_PERMISSIONS_KEY, updatedPermissions);
+      logMessage(`[Storage] Cleared permission for ${serverName}.${toolName} on URL: ${url}`);
+    } catch (error) {
+      logMessage(`[Storage] Error clearing tool permission: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  })();
 };
 
 /**

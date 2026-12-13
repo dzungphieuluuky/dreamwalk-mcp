@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { devtools, persist, createJSONStorage } from 'zustand/middleware';
+import { chromeStateStorage } from './chromeStateStorage';
 
 export interface FeatureFlag {
   enabled: boolean;
@@ -324,7 +325,7 @@ export const useConfigStore = create<ConfigState>()(
       }),
       {
         name: 'config-store',
-        storage: createJSONStorage(() => localStorage),
+        storage: createJSONStorage(() => chromeStateStorage),
         partialize: (state) => ({
           featureFlags: state.featureFlags,
           userProperties: state.userProperties,

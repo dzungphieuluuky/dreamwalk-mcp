@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { devtools, persist, createJSONStorage } from 'zustand/middleware';
+import { chromeStateStorage } from './chromeStateStorage';
 import { eventBus, initializeEventBus } from '../events'; // Assuming initializeEventBus might be called here or in a main initializer
 import type { GlobalSettings } from '../types/stores';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -96,7 +97,7 @@ export const useAppStore = create<AppState>()(
       }),
       {
         name: 'mcp-super-assistant-app-store', // Unique name for localStorage
-        storage: createJSONStorage(() => localStorage), // Specify localStorage
+        storage: createJSONStorage(() => chromeStateStorage),
         partialize: (state) => ({
           // Only persist globalSettings and sidebarWidth from uiStore (example)
           globalSettings: state.globalSettings,

@@ -5,6 +5,7 @@ import { AutomationService } from '@src/services/automation.service';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
+import { loadChromeJson, saveChromeJson } from '@src/stores/chromeStateStorage';
 
 // Default delay values in seconds
 
@@ -38,16 +39,10 @@ const Settings: React.FC = () => {
     // Update user preferences store with the new delay
     updatePreferences({ [`${type}Delay`]: delay });
 
-    // Store in localStorage
-    try {
-      const storedDelays = JSON.parse(localStorage.getItem('mcpDelaySettings') || '{}');
-      localStorage.setItem('mcpDelaySettings', JSON.stringify({
-        ...storedDelays,
-        [`${type}Delay`]: delay
-      }));
-    } catch (error) {
-      logger.error('[Settings] Error storing delay settings:', error);
-    }
+    // Persist via chrome.storage (never host localStorage — page scripts could poison delays)
+    loadChromeJson<Record<string, number>>('mcpDelaySettings')
+      .then(storedDelays => saveChromeJson('mcpDelaySettings', { ...(storedDelays ?? {}), [`${type}Delay`]: delay }))
+      .catch(error => logger.error('[Settings] Error storing delay settings:', error));
 
     // Update automation state on window
     AutomationService.getInstance().updateAutomationStateOnWindow().catch(console.error);
@@ -55,22 +50,28 @@ const Settings: React.FC = () => {
 
   // Load stored delays on component mount, set default to 2 seconds if not set
   React.useEffect(() => {
-    try {
-      const storedDelays = JSON.parse(localStorage.getItem('mcpDelaySettings') || '{}');
-      // If no stored delays, use defaults
-      if (Object.keys(storedDelays).length === 0) {
-        updatePreferences(DEFAULT_DELAYS);
-        localStorage.setItem('mcpDelaySettings', JSON.stringify(DEFAULT_DELAYS));
-      } else {
-        // Use stored delays
-        updatePreferences(storedDelays);
+    let active = true;
+    void (async () => {
+      try {
+        const storedDelays = await loadChromeJson<Record<string, number>>('mcpDelaySettings');
+        if (!active) return;
+        if (!storedDelays || Object.keys(storedDelays).length === 0) {
+          updatePreferences(DEFAULT_DELAYS);
+          saveChromeJson('mcpDelaySettings', DEFAULT_DELAYS);
+        } else {
+          updatePreferences(storedDelays);
+        }
+      } catch (error) {
+        logger.error('[Settings] Error loading stored delay settings:', error);
+        if (active) {
+          updatePreferences(DEFAULT_DELAYS);
+          saveChromeJson('mcpDelaySettings', DEFAULT_DELAYS);
+        }
       }
-    } catch (error) {
-      logger.error('[Settings] Error loading stored delay settings:', error);
-      // Set defaults on error
-      updatePreferences(DEFAULT_DELAYS);
-      localStorage.setItem('mcpDelaySettings', JSON.stringify(DEFAULT_DELAYS));
-    }
+    })();
+    return () => {
+      active = false;
+    };
   }, [updatePreferences]);
 
   return (
