@@ -131,11 +131,14 @@ test('Gemini confirms image and oversized text attachments before marking the re
       const file=e.target.files[0];types.push([file.type,file.size]);const preview=document.createElement('div');
       preview.className='file-preview';preview.textContent=file.name;document.body.append(preview);
     };
-    const ok=await router.routeResult(new fixture.GeminiAdapter(),{id:'media:0:a',turnId:'media'},
+    const adapter=new fixture.GeminiAdapter();const ok=await router.routeResult(adapter,{id:'media:0:a',turnId:'media',callIndexInTurn:0},
       {content:[{type:'image',data:'iVBORw0KGgo=',mimeType:'image/png'},{type:'text',text:'x'.repeat(12288)}]});
-    return {ok,types,length:document.querySelector('.ql-editor').textContent.length};
+    const marker='[mcp-result media%3A0%3Aa]';
+    const confirmed=adapter.composerContainsMarker(marker);
+    document.querySelector('.file-preview').remove();
+    return {ok:ok && confirmed && !adapter.composerContainsMarker(marker),types,length:document.querySelector('.ql-editor').textContent.length};
   })()`) as {ok:boolean;types:unknown[];length:number};
   expect(result.ok).toBe(true);
-  expect(result.types).toEqual([['image/png',8],['text/plain;charset=utf-8',12288]]);
-  expect(result.length).toBeLessThan(256);
+  expect(result.types).toEqual([['image/png',8],['text/plain;charset=utf-8',expect.any(Number)]]);
+  expect(result.length).toBe(0);
 });

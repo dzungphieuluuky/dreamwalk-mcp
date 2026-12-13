@@ -59,3 +59,5 @@ pages/content/src/shared/firebase-config.ts
 pages/content/src/utils/migration-bridge.ts
 pages/content/src/utils/siteAdapter.ts
 pages/content/src/utils/themeDetector.ts
+
+/packages/core-rust/target/

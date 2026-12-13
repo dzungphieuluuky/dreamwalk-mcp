@@ -38,7 +38,7 @@ export function startXmlRunner(){
     const allowed=Array.isArray(config.mcpAllowedTools)? config.mcpAllowedTools:[];
     const results=new Map<string,unknown>();
     const cards=new Map<string,ToolCardElement>();
-    const controller=new TurnController(adapter,{
+    const controller: TurnController = new TurnController(adapter,{
       autoExecute:()=>prefs().autoExecute===true,
       autoSubmit:()=>prefs().autoInsert===true && prefs().autoSubmit===true,
       executeDelayMs:()=>Number(prefs().autoExecuteDelay||0)*1000,
@@ -50,6 +50,10 @@ export function startXmlRunner(){
       },
       deliver:async(call,result)=>{
         if(prefs().autoInsert!==true)return false;
+        const delay=Number(prefs().autoInsertDelay||0)*1000;
+        if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+        if(generation!==epoch || prefs().autoInsert!==true || controller.state?.userInterrupted ||
+          controller.state?.submitState==='aborted_to_manual' || controller.state?.calls.get(call.id)!==call)return false;
         return routeResult(adapter,call,result,drift.nextResult(''));
       },
     });
