@@ -31,9 +31,11 @@ const logger = createLogger('AutomationService');
 let storeRefs: {
   getUserPreferences: (() => Promise<any>) | null;
   getCurrentAdapterState: (() => Promise<any>) | null;
+  subscribeUserPreferences: ((listener: () => void) => () => void) | null;
 } = {
   getUserPreferences: null,
   getCurrentAdapterState: null,
+  subscribeUserPreferences: null,
 };
 
 // Initialize store access functions
@@ -45,6 +47,16 @@ async function initializeStoreAccess() {
       const { useUIStore } = await import('../stores/ui.store');
       return useUIStore.getState().preferences;
     };
+
+    const { useUIStore } = await import('../stores/ui.store');
+    let lastPreferences = useUIStore.getState().preferences;
+    storeRefs.subscribeUserPreferences = listener =>
+      useUIStore.subscribe(state => {
+        if (state.preferences !== lastPreferences) {
+          lastPreferences = state.preferences;
+          listener();
+        }
+      });
 
     storeRefs.getCurrentAdapterState = async () => {
       // Import dynamically to avoid circular dependencies
@@ -110,6 +122,7 @@ export class AutomationService {
   private trailerDiagnosesSent = new Set<string>();
   private resultDedup = new ResultDedup();
   private resultDelta = new ResultDeltaTracker();
+  private unsubscribePreferences: (() => void) | null = null;
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -148,6 +161,15 @@ export class AutomationService {
     // Expose initial automation state to window for render_prescript access
     await this.exposeAutomationStateToWindow();
 
+    // Re-expose on every preferences change. Hydration from chrome.storage
+    // is async: without this, the initial expose reads pre-hydration
+    // defaults (autoExecute=false) and nothing ever refreshes it.
+    this.unsubscribePreferences?.();
+    this.unsubscribePreferences =
+      storeRefs.subscribeUserPreferences?.(() => {
+        void this.exposeAutomationStateToWindow();
+      }) ?? null;
+
     this.isInitialized = true;
     logger.debug('[AutomationService] Automation service initialized successfully');
   }
@@ -157,6 +179,8 @@ export class AutomationService {
    * Removes event listeners and cleans up resources
    */
   public cleanup(): void {
+    this.unsubscribePreferences?.();
+    this.unsubscribePreferences = null;
     if (!this.isInitialized) {
       return;
     }
