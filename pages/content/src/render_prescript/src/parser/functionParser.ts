@@ -1,6 +1,26 @@
+import { parseTurnCalls } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { extractLanguageTag } from './languageParser';
 import { containsJSONFunctionCalls, extractJSONFunctionInfo } from './jsonFunctionParser';
+
+/** Detect the `<mcp_call id="…" tool="…"><args>JSON</args></mcp_call>` format,
+ * which the prescript renderer previously did not recognize at all (its only
+ * executor was the unwired TurnController/manual-cards path), so cards never
+ * rendered on ChatGPT et al. Mutates `result` and returns true on a hit. */
+function detectMcpCall(content: string, result: FunctionInfo): boolean {
+  if (!content.includes('<mcp_call')) return false;
+  const calls = parseTurnCalls(content);
+  if (!calls.length) return false;
+  const first = calls[0];
+  result.hasFunctionCalls = true;
+  result.detectedBlockType = 'mcp_call';
+  result.invokeName = first.tool;
+  result.hasInvoke = true;
+  result.hasParameters = first.status === 'complete';
+  result.hasClosingTags = first.status === 'complete';
+  result.isComplete = first.status === 'complete';
+  return true;
+}
 
 /**
  * Analyzes content to determine if it contains function calls
@@ -32,6 +52,9 @@ export const containsFunctionCalls = (block: HTMLElement): FunctionInfo => {
       description: description ?? undefined,
     };
   }
+
+  // Check for <mcp_call> format (native to our instructions/trailer)
+  if (detectMcpCall(content, result)) return result;
 
   // Check for XML function call content
   if (

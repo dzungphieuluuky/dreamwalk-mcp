@@ -1,6 +1,7 @@
 import { automationBatch } from '../../../services/automation-batch';
 import { finishGeminiCall, startedGeminiCall, ownsGeminiCall } from '../../../services/gemini-automation';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
+import { parseTurnCalls } from '../../../../../../packages/core-rust/src';
 import { CONFIG } from '../core/config';
 import { safelySetContent, scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
@@ -300,12 +301,16 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
   // Detect format and extract function name and parameters
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call');
-  const functionName = extractFunctionName(rawContent);
+  const mcpCall = parseMcpCall(rawContent);
+  const functionName = mcpCall?.tool ?? extractFunctionName(rawContent);
 
   let parameters: Record<string, any>;
   let callId: string;
 
-  if (isJSON) {
+  if (mcpCall) {
+    parameters = mcpCall.args;
+    callId = mcpCall.id;
+  } else if (isJSON) {
     // Extract JSON parameters
     parameters = extractJSONParameters(rawContent);
 
@@ -559,7 +564,21 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
  * @param rawContent Raw XML or JSON content
  * @returns The function name or null if not found
  */
+/** Parse a complete `<mcp_call>` block; null unless status is complete. */
+function parseMcpCall(rawContent: string): { id: string; tool: string; args: Record<string, any> } | null {
+  if (!rawContent.includes('<mcp_call')) return null;
+  const call = parseTurnCalls(rawContent)[0];
+  if (!call || call.status !== 'complete' || !call.args) return null;
+  return { id: call.id, tool: call.tool, args: call.args };
+}
+
 const extractFunctionName = (rawContent: string): string | null => {
+  const mcpCall = parseMcpCall(rawContent);
+  if (mcpCall) return mcpCall.tool;
+  if (rawContent.includes('<mcp_call')) {
+    const streaming = parseTurnCalls(rawContent)[0];
+    if (streaming?.tool) return streaming.tool;
+  }
   // Check for JSON format first
   const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call_start');
 

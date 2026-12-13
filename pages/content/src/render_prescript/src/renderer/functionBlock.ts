@@ -1585,14 +1585,25 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   const rawContent = getBlockText(block);
   const { tag, content } = extractLanguageTag(rawContent);
 
-  // Determine if JSON or XML format
+  // Determine if JSON, <mcp_call>, or XML format
   const isJSONFormat = functionInfo.detectedBlockType === 'json';
+  const isMcpCallFormat = functionInfo.detectedBlockType === 'mcp_call';
+  const mcpCall = isMcpCallFormat ? parseTurnCalls(rawContent)[0] : undefined;
+  let mcpCallArgs: Record<string, unknown> | null = null;
   let functionName: string;
   let callId: string;
   let partialParameters: Record<string, string>;
   let description: string | null = null;
 
-  if (isJSONFormat) {
+  if (isMcpCallFormat) {
+    functionName = mcpCall?.tool || 'function';
+    callId = mcpCall?.id || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    mcpCallArgs = mcpCall?.args ?? null;
+    partialParameters = {};
+    for (const [key, value] of Object.entries(mcpCallArgs ?? {})) {
+      partialParameters[key] = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    }
+  } else if (isJSONFormat) {
     const jsonInfo = extractJSONFunctionInfo(rawContent);
     functionName = jsonInfo.functionName || 'function';
     callId = jsonInfo.callId || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
@@ -1756,8 +1767,8 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   Object.entries(partialParameters).forEach(([paramName, extractedValue]) => {
     let isParamStreaming: boolean;
 
-    if (isJSONFormat) {
-      // For JSON: parameter is streaming if function_call_end hasn't arrived
+    if (isJSONFormat || isMcpCallFormat) {
+      // For JSON/<mcp_call>: parameters stream until the call is complete
       isParamStreaming = !functionInfo.isComplete;
     } else {
       // For XML: check if parameter closing tag exists
@@ -1775,7 +1786,9 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   // Handle completion and auto-execution
   let completeParameters: Record<string, any> | null = null;
   if (functionInfo.isComplete) {
-    if (isJSONFormat) {
+    if (mcpCallArgs) {
+      completeParameters = mcpCallArgs;
+    } else if (isJSONFormat) {
       completeParameters = extractJSONParameters(rawContent);
     } else {
       completeParameters = extractFunctionParameters(rawContent);
@@ -1827,7 +1840,9 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
 
     if (!blockDiv.querySelector('.execute-button')) {
       if (!completeParameters) {
-        if (isJSONFormat) {
+        if (mcpCallArgs) {
+          completeParameters = mcpCallArgs;
+        } else if (isJSONFormat) {
           completeParameters = extractJSONParameters(rawContent);
         } else {
           completeParameters = extractFunctionParameters(rawContent);
