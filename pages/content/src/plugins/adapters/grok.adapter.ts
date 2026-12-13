@@ -322,7 +322,7 @@ export class GrokAdapter extends BaseAdapterPlugin {
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
     // Selected for all of x.com (registry matches by hostname); never touch non-Grok pages such as the post composer.
     if (this.isSupported() !== true) return false;
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
 
     this.context.logger.debug('Attempting to submit Grok chat input');
 

@@ -1,3 +1,4 @@
+import { clickWhenReady } from '../../../services/automation-batch';
 /**
  * Chat Input Handler
  *
@@ -247,107 +248,7 @@ export const submitChatInput = (maxWaitTime = 5000): Promise<boolean> => {
       const submitButton = findSubmitButton();
 
       if (submitButton) {
-        logger.debug(`Found submit button (${submitButton.getAttribute('aria-label') || 'unknown'})`);
-
-        // Function to check if button is enabled and click it
-        const tryClickingButton = () => {
-          const button = findSubmitButton();
-          if (!button) {
-            logger.debug('Submit button no longer found');
-            resolve(false);
-            return;
-          }
-
-          // Check if the button is disabled
-          const isDisabled =
-            button.disabled ||
-            button.getAttribute('disabled') !== null ||
-            button.getAttribute('aria-disabled') === 'true' ||
-            button.classList.contains('disabled');
-
-          if (!isDisabled) {
-            logger.debug('Submit button is enabled, clicking it');
-            button.click();
-            resolve(true);
-          } else {
-            logger.debug('Submit button is disabled, waiting...');
-          }
-        };
-
-        // Set up a timer to periodically check if the button becomes enabled
-        let elapsedTime = 0;
-        const checkInterval = 200; // Check every 200ms
-
-        const intervalId = setInterval(() => {
-          elapsedTime += checkInterval;
-
-          tryClickingButton();
-
-          // If we've waited too long, try alternative methods
-          if (elapsedTime >= maxWaitTime) {
-            clearInterval(intervalId);
-            logger.debug(`Button remained disabled for ${maxWaitTime}ms, trying alternative methods`);
-
-            // Method 2: Simulate Enter key press
-            logger.debug('Simulating Enter key press as fallback');
-
-            // Focus the textarea first
-            chatInput.focus();
-
-            // Create and dispatch keydown event (Enter key)
-            const keydownEvent = new KeyboardEvent('keydown', {
-              key: 'Enter',
-              code: 'Enter',
-              keyCode: 13,
-              which: 13,
-              bubbles: true,
-              cancelable: true,
-            });
-
-            // Create and dispatch keypress event
-            const keypressEvent = new KeyboardEvent('keypress', {
-              key: 'Enter',
-              code: 'Enter',
-              keyCode: 13,
-              which: 13,
-              bubbles: true,
-              cancelable: true,
-            });
-
-            // Create and dispatch keyup event
-            const keyupEvent = new KeyboardEvent('keyup', {
-              key: 'Enter',
-              code: 'Enter',
-              keyCode: 13,
-              which: 13,
-              bubbles: true,
-              cancelable: true,
-            });
-
-            // Dispatch all events in sequence
-            chatInput.dispatchEvent(keydownEvent);
-            chatInput.dispatchEvent(keypressEvent);
-            chatInput.dispatchEvent(keyupEvent);
-
-            // Try to find and submit a form as a last resort
-            const form = chatInput.closest('form');
-            if (form) {
-              logger.debug('Found form element, submitting it');
-              form.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
-            }
-
-            logger.debug('Attempted all fallback methods to submit chat input');
-            resolve(true);
-          }
-        }, checkInterval);
-
-        // Initial check - maybe it's already enabled
-        tryClickingButton();
-
-        // If the button is already enabled and clicked, clear the interval
-        if (submitButton && !submitButton.disabled) {
-          clearInterval(intervalId);
-        }
+        resolve(clickWhenReady(findSubmitButton, chatInput, maxWaitTime).catch(() => false));
       } else {
         // If no button found, proceed with alternative methods immediately
         logger.debug('No submit button found, trying alternative methods');

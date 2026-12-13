@@ -553,7 +553,7 @@ export class KimiAdapter extends BaseAdapterPlugin {
   }
 
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
 
     // Kimi turns a long paste (the flushed chip payload) into an uploading TXT attachment and keeps
     // the send button .disabled until the upload finishes (~1s), so a click right away is dropped.

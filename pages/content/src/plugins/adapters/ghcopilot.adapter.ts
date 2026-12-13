@@ -264,14 +264,14 @@ export class GitHubCopilotAdapter extends BaseAdapterPlugin {
    * Enhanced with multiple selector fallbacks and better error handling
    */
   getChipAnchors(): ChipAnchors | null {
-    const input = document.querySelector<HTMLElement>('textarea[data-testid="chat-composer-input"], #copilot-chat-textarea');
+    const input = document.querySelector<HTMLElement>(this.selectors.CHAT_INPUT);
     const container = (input?.closest('form') ?? input?.parentElement) as HTMLElement | null | undefined;
     if (!input || !container) return null;
-    return { input, container, submitButtonSelector: 'button[data-testid="chat-composer-submit"]' };
+    return { input, container, submitButtonSelector: this.selectors.SUBMIT_BUTTON };
   }
 
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
     this.context.logger.debug('Attempting to submit GitHub Copilot chat input');
 
     let submitButton: HTMLButtonElement | null = null;

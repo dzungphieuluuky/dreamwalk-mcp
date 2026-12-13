@@ -1,3 +1,4 @@
+import { hostBusy } from './automation-batch';
 import type { AdapterPlugin, ChipAnchors } from '../plugins/plugin-types';
 import { createLogger } from '@extension/shared/lib/logger';
 import { useToolStore } from '../stores/tool.store';
@@ -54,6 +55,7 @@ function shift(rgb: [number, number, number, number], percent: number): string {
 export type ChipSource = 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
 
 interface Chip {
+  resultPath?: string;
   id: string;
   label: string;
   text: string;
@@ -248,7 +250,9 @@ class InputChipManager {
     if (options?.targetElement && options.targetElement !== anchors.input && !anchors.input.contains(options.targetElement)) {
       return false;
     }
+    this.discardStaleResults();
     this.chips.push({
+      resultPath: options?.source === 'tool-result' ? location.pathname : undefined,
       id: crypto.randomUUID(),
       label: options?.label ?? labelFor(options?.source, text),
       text,
@@ -262,9 +266,21 @@ class InputChipManager {
     return true;
   }
 
+  // The same adapter instance can survive a SPA conversation switch.
+  private discardStaleResults() {
+    const kept = this.chips.filter(chip => chip.resultPath === undefined || chip.resultPath === location.pathname);
+    if (kept.length === this.chips.length) return;
+    this.chips = kept;
+    if (kept.length) this.renderBar();
+    else this.teardown();
+  }
+
   /** Called from pilot submitForm (first line). Merges chips into the input via raw insertText, clears them, settles 300ms. */
-  async flushBeforeSubmit(adapter: AdapterPlugin): Promise<void> {
-    if (!this.chips.length || adapter !== this.adapter) return;
+  async flushBeforeSubmit(adapter: AdapterPlugin): Promise<boolean> {
+    if (this.flushing) return false;
+    this.discardStaleResults();
+    if (!this.chips.length) return true;
+    if (adapter !== this.adapter || hostBusy()) return false;
 
     const flushed = this.chips;
     const payload = this.composePayload(flushed);
@@ -274,17 +290,18 @@ class InputChipManager {
     this.flushing = true;
     try {
       const ok = await adapter.insertText?.(payload);
-      if (ok === false) {
-        // Don't silently lose the payload — restore the chips so the user can retry.
-        logger.error('Chip flush insertText returned false; restoring chips');
-        this.chips = flushed;
-        this.renderBar();
-        return;
-      }
+      if (!ok) throw Error('Adapter rejected chip insertion');
       // Mark instructions as delivered for the session only after a successful insert, so the
       // browser primer stops appearing once the model has the real instructions.
       if (flushed.some(c => c.source === 'instructions')) instructionsFlushedThisSession = true;
       await new Promise(r => setTimeout(r, 300));
+    } catch (error) {
+      logger.error('Chip insertion failed', error);
+      if (this.adapter === adapter) {
+        this.chips = [...flushed, ...this.chips];
+        this.renderBar();
+      }
+      return false;
     } finally {
       this.flushing = false;
     }
@@ -294,6 +311,7 @@ class InputChipManager {
       this.stopWatchdog();
       this.removeUI();
     }
+    return true;
   }
 
   /**
@@ -640,7 +658,8 @@ class InputChipManager {
 
   private onKeydown = (e: KeyboardEvent): void => {
     if (!e.isTrusted || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-    if (!this.chips.length || this.flushing || !this.adapter) return;
+    this.discardStaleResults();
+    if (!this.chips.length || this.flushing || !this.adapter || hostBusy()) return;
     const anchors = this.adapter.getChipAnchors?.();
     if (!anchors) return;
     const target = e.target as Node | null;
@@ -652,7 +671,8 @@ class InputChipManager {
 
   private onClick = (e: MouseEvent): void => {
     if (!e.isTrusted) return;
-    if (!this.chips.length || this.flushing || !this.adapter) return;
+    this.discardStaleResults();
+    if (!this.chips.length || this.flushing || !this.adapter || hostBusy()) return;
     const anchors = this.adapter.getChipAnchors?.();
     if (!anchors) return;
     const target = e.target as Element | null;
@@ -681,6 +701,7 @@ class InputChipManager {
   private ensureWatchdog(): void {
     if (this.watchdog != null) return;
     this.watchdog = window.setInterval(() => {
+      this.discardStaleResults();
       if (!this.chips.length) return;
       const anchors = this.adapter?.getChipAnchors?.();
       if (!anchors) {

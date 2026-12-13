@@ -32,7 +32,7 @@ export class MistralAdapter extends BaseAdapterPlugin {
     // Primary chat input selector - supports both textarea and ProseMirror variants
     CHAT_INPUT: 'textarea[name="message.text"], textarea[placeholder="Ask Le Chat anything"], div.ProseMirror[contenteditable="true"][data-placeholder="Ask Le Chat anything"], div.ProseMirror[contenteditable="true"]',
     // Submit button selectors (multiple fallbacks) - looking for dictation/mic button as send button
-    SUBMIT_BUTTON: 'button[type="submit"][aria-label="Send"], button[aria-label="Dictation"], .ms-auto .flex.gap-2 button[type="submit"], button.bg-state-primary',
+    SUBMIT_BUTTON: 'button[type="submit"][aria-label="Send"], button[aria-label="Send"], .ms-auto .flex.gap-2 button[type="submit"], button.bg-state-primary',
     // File upload related selectors
     FILE_UPLOAD_BUTTON: 'button[data-testid="attach-file-button"], button[aria-label="Add files"]',
     FILE_INPUT: 'input[name="file-upload"], input[type="file"][multiple]',
@@ -341,13 +341,13 @@ export class MistralAdapter extends BaseAdapterPlugin {
   }
 
   getChipAnchors(): ChipAnchors | null {
-    const input = document.querySelector<HTMLElement>('.ProseMirror[contenteditable="true"], textarea[name="message.text"]');
+    const input = document.querySelector<HTMLElement>(this.selectors.CHAT_INPUT);
     if (!input) return null;
     // Vibe UI: the input row sits in a flex-col (gap-3); prepending adds a chip row above it. Older UI: the form.
     const row = input.closest('[class*="chat-input-row"]');
     const container = (row?.parentElement?.parentElement ?? input.closest('form') ?? input.parentElement) as HTMLElement | null;
     if (!container) return null;
-    return { input, container, submitButtonSelector: 'button[type="submit"][aria-label="Send"], button[aria-label="Send"]' };
+    return { input, container, submitButtonSelector: this.selectors.SUBMIT_BUTTON };
   }
 
   /**
@@ -355,7 +355,7 @@ export class MistralAdapter extends BaseAdapterPlugin {
    * Enhanced with multiple selector fallbacks and better error handling
    */
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
     this.context.logger.debug('Attempting to submit Mistral chat input');
 
     let submitButton: HTMLButtonElement | null = null;

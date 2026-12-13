@@ -1,3 +1,4 @@
+import { uploadToInput } from '../../../../../packages/host-adapters/src/result-attachments';
 import { BaseAdapterPlugin } from './base.adapter';
 import type { AdapterCapability, PluginContext, ChipAnchors } from '../plugin-types';
 import { inputChips } from '../../services/input-chips';
@@ -19,6 +20,7 @@ export class ClaudeAdapter extends BaseAdapterPlugin {
   readonly capabilities: AdapterCapability[] = [
     'text-insertion',
     'form-submission',
+    'file-attachment',
     'dom-manipulation',
   ];
 
@@ -28,7 +30,6 @@ export class ClaudeAdapter extends BaseAdapterPlugin {
     CHAT_INPUT: 'div[data-testid="chat-input"][contenteditable="true"], div.ProseMirror[contenteditable="true"][role="textbox"], div[aria-label="Write your prompt to Claude"]',
     // Single toggle button: "Send message" (has content) / "Use voice mode" (empty). No <form>.
     SUBMIT_BUTTON: 'button[aria-label="Send message"], fieldset button[type="submit"], button[aria-label="Send Message"]',
-    // Not implemented for MVP but kept for insertion-point discovery
     FILE_UPLOAD_BUTTON: 'button[aria-label="Add files, connectors, and more"], input[data-testid="file-upload"]',
     FILE_INPUT: 'input[data-testid="file-upload"], input[type="file"]',
     MAIN_PANEL: 'main, .flex.flex-col',
@@ -307,6 +308,12 @@ export class ClaudeAdapter extends BaseAdapterPlugin {
     }
   }
 
+  async attachFile(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean> {
+    const input = options?.inputElement ?? document.querySelector<HTMLInputElement>(this.selectors.FILE_INPUT);
+    if (!input || input.disabled || input.type !== 'file') return false;
+    return uploadToInput(input, file);
+  }
+
   getChipAnchors(): ChipAnchors | null {
     let input: HTMLElement | null = null;
     for (const sel of this.selectors.CHAT_INPUT.split(', ')) {
@@ -329,7 +336,7 @@ export class ClaudeAdapter extends BaseAdapterPlugin {
    * success path given Claude's `enterkeyhint="enter"` composer).
    */
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
 
     this.context.logger.debug('Attempting to submit Claude chat input');
 

@@ -270,11 +270,11 @@ export class T3ChatAdapter extends BaseAdapterPlugin {
   }
 
   getChipAnchors(): ChipAnchors | null {
-    const input = document.querySelector<HTMLElement>('textarea#chat-input');
+    const input = document.querySelector<HTMLElement>(this.selectors.CHAT_INPUT);
     // The composer <form> is a flex-col; prepending adds a chip row above the input row.
     const container = (input?.closest('form') ?? input?.parentElement) as HTMLElement | null | undefined;
     if (!input || !container) return null;
-    return { input, container, submitButtonSelector: 'button[type="submit"]' };
+    return { input, container, submitButtonSelector: this.selectors.SUBMIT_BUTTON };
   }
 
   /**
@@ -282,7 +282,7 @@ export class T3ChatAdapter extends BaseAdapterPlugin {
    * Enhanced with multiple selector fallbacks and better error handling
    */
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
     this.context.logger.debug('Attempting to submit T3Chat chat input');
 
     let submitButton: HTMLButtonElement | null = null;

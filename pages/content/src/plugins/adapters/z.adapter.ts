@@ -372,7 +372,7 @@ export class ZAdapter extends BaseAdapterPlugin {
   }
 
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
 
     this.context.logger.debug('Attempting to submit Z chat input');
 

@@ -309,11 +309,11 @@ export class QwenAdapter extends BaseAdapterPlugin {
     const input = document.querySelector<HTMLElement>(this.selectors.CHAT_INPUT);
     const container = (input?.closest('.message-input-wrapper') ?? input?.parentElement?.parentElement) as HTMLElement | null | undefined;
     if (!input || !container) return null;
-    return { input, container, submitButtonSelector: 'button.send-button' };
+    return { input, container, submitButtonSelector: this.selectors.SUBMIT_BUTTON };
   }
 
   async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    await inputChips.flushBeforeSubmit(this);
+    if (!(await inputChips.flushBeforeSubmit(this))) return false;
     this.context.logger.debug('Attempting to submit Qwen chat input');
 
     // First try to find submit button
