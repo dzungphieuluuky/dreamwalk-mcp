@@ -1,12 +1,15 @@
 import { autoRun } from '../../../../../../packages/core-rust/src';
+import { automationBatch } from '../../../services/automation-batch';
 import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
 import { bridgeActive } from '../../../../../../apps/extension/src/content/xml-runner';
+import { onGemini, ownsGeminiCall, registerGeminiCall } from '../../../services/gemini-automation';
 import { CONFIG, getUserTurnSelector } from '../core/config';
 import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
 import { safelySetContent } from '../utils/index';
 import {
   addRawXmlToggle,
   addExecuteButton,
+  executeActions,
   extractFunctionParameters,
 } from './components';
 import { applyThemeClass } from '../utils/themeDetector';
@@ -63,34 +66,7 @@ declare global {
 }
 
 // Constants
-const MAX_AUTO_EXECUTE_ATTEMPTS = 3;
 const CACHE_TTL = 1000; // 1 second cache TTL
-
-// Sequential auto-execution queue. Multiple complete cards (one message with N
-// calls) would otherwise click Run in the same tick and race the insert/submit
-// path. Chaining serializes them; __mcpExecPending lets the automation service
-// hold its coalesced submit until the whole queue drains.
-// ponytail: enqueue order = card completion order = call_id order within a block; DOM order across blocks.
-let execChain: Promise<void> = Promise.resolve();
-if (typeof window !== 'undefined') (window as any).__mcpExecPending = 0;
-
-// Resolve once a card finishes executing (success or error class set by
-// components.ts), or after a hard timeout so one stuck call can't wedge the queue.
-// ponytail: 250ms class poll, MutationObserver if it ever matters
-const waitForSettled = (blockEl: HTMLElement): Promise<void> =>
-  new Promise(resolve => {
-    const start = Date.now();
-    const poll = window.setInterval(() => {
-      if (
-        blockEl.classList.contains('exec-success') ||
-        blockEl.classList.contains('exec-error') ||
-        Date.now() - start > 35000 // mcp-client tool timeout is 30s; resolve anyway past that
-      ) {
-        clearInterval(poll);
-        resolve();
-      }
-    }, 250);
-  });
 
 // Performance optimizations: Pre-compiled regex patterns
 const REGEX_CACHE = {
@@ -1107,123 +1083,76 @@ const ParamElementUtils = {
 // Auto-execution utilities
 const AutoExecutionUtils = {
   setupOptimizedAutoExecution: (blockId: string, functionDetails: any): void => {
-  const setupAutoExecution = () => {
-      const attempts = executionTracker.incrementAttempts(blockId);
-
-      if (attempts > MAX_AUTO_EXECUTE_ATTEMPTS) {
-        logger.debug(`Auto-execute: Giving up on block ${blockId} after ${attempts - 1} attempts`);
-        executionTracker.cleanupBlock(blockId);
-        return;
-      }
-
-      logger.debug(`Auto-execute attempt ${attempts}/${MAX_AUTO_EXECUTE_ATTEMPTS} for block ${blockId}`);
-
-      // Get auto execute delay from window state
-      const automationState = (window as any).__mcpAutomationState;
-      const autoExecuteDelay = (automationState?.autoExecuteDelay || 0) * 1000; // Convert to milliseconds
-
-      logger.debug(`Using delay of ${autoExecuteDelay}ms for block ${blockId}`);
-
-      PerformanceUtils.setManagedTimeout(
-        `auto-exec-${blockId}-${attempts}`,
-        () => {
-          let currentBlock = document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${blockId}"]`);
-
-          if (!currentBlock) {
-            logger.debug(`Auto-execute: Original block ${blockId} not found. Searching for replacement...`);
-            currentBlock = AutoExecutionUtils.findReplacementBlock(functionDetails);
-          }
-
-          if (!currentBlock) {
-            logger.debug(
-              `Auto-execute: Block ${blockId} not found (attempt ${attempts}/${MAX_AUTO_EXECUTE_ATTEMPTS})`,
-            );
-            if (attempts < MAX_AUTO_EXECUTE_ATTEMPTS) {
-              setupAutoExecution();
-            } else {
-              logger.debug(`Auto-execute: Giving up on block ${blockId} - not found in DOM`);
-              executionTracker.cleanupBlock(blockId);
-            }
-            return;
-          }
-
-          const finalCheckExecuted = getPreviousExecution(
-            functionDetails.functionName,
-            functionDetails.callId,
-            functionDetails.contentSignature,
-          );
-          if (finalCheckExecuted) {
-            logger.debug(`Auto-execute: Function already executed, skipping.`);
-            executionTracker.cleanupBlock(blockId);
-            return;
-          }
-
-          const executeButton = currentBlock.querySelector<HTMLButtonElement>('.execute-button');
-          if (executeButton) {
-            logger.debug(`Auto-execute: Enqueuing function ${functionDetails.functionName}`);
-            const blockToSettle = currentBlock;
-            (window as any).__mcpExecPending = ((window as any).__mcpExecPending || 0) + 1;
-            execChain = execChain
-              .then(async () => {
-                try {
-                  telemetry('auto_execute');
-                  blockToSettle.querySelector<HTMLButtonElement>('.execute-button')?.click();
-                  await waitForSettled(blockToSettle);
-                } catch (e) {
-                  logger.error('Auto-execute chain error:', e);
-                }
-              })
-              .finally(() => {
-                (window as any).__mcpExecPending = Math.max(0, ((window as any).__mcpExecPending || 1) - 1);
-              });
-            executionTracker.cleanupBlock(blockId);
-          } else {
-            logger.debug(`Auto-execute: Execute button not found (attempt ${attempts}/${MAX_AUTO_EXECUTE_ATTEMPTS})`);
-            if (attempts < MAX_AUTO_EXECUTE_ATTEMPTS) {
-              setupAutoExecution();
-            } else {
-              logger.debug(`Auto-execute: Giving up on block ${blockId} - button not found`);
-              executionTracker.cleanupBlock(blockId);
-            }
-          }
-        },
-        autoExecuteDelay + 500, // Add base delay to the configured delay
-      );
-    };
-
-    setupAutoExecution();
-  },
-
-  findReplacementBlock: (functionDetails: any): HTMLDivElement | null => {
-    const potentialBlocks = document.querySelectorAll<HTMLDivElement>('.function-block');
-    for (const block of potentialBlocks) {
-      // Match on the rendered (format-normalised) name + call-id instead of re-parsing the raw
-      // body with an XML-only <invoke> regex. That regex never matched JSON/JSONL (compact-mode)
-      // blocks, so when the page re-rendered a compact block during the auto-execute delay the
-      // recovery lookup always failed and auto-execute silently never fired.
-      const name = block.querySelector('.function-name-text')?.textContent?.trim();
-      const callId = block.querySelector('.call-id')?.textContent?.trim();
-
-      if (name === functionDetails.functionName && callId === functionDetails.callId) {
-        const alreadyExecuted = getPreviousExecution(
-          functionDetails.functionName,
-          functionDetails.callId,
-          functionDetails.contentSignature,
-        );
-
-        if (!alreadyExecuted) {
-          logger.debug(`Auto-execute: Found replacement block, attempting execution.`);
-          return block;
+    const batch = automationBatch();
+    const { functionName, callId, contentSignature } = functionDetails;
+    const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
+    const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
+    // Reserve immediately, including time spent waiting for the configured delay or reconnect.
+    batch.pending++;
+    batch.executions = batch.executions.then(async () => {
+      if (due > Date.now()) await wait(due - Date.now());
+      const deadline = Date.now() + 30000;
+      while (batch.current && Date.now() < deadline) {
+        if (batch.interrupted) return;
+        if (!autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)) {
+          batch.failed = true;
+          return;
         }
+        if (getPreviousExecution(functionName, callId, contentSignature)) return;
+        const cards = Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]'));
+        const matches = cards.filter(card => {
+          const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
+          return card.dataset.callSignature === contentSignature && panel?.dataset.functionName === functionName &&
+            (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) && !isInUserMessage(card._mcpSource || card);
+        });
+        const card = matches.find(el => el.dataset.blockId === blockId) ?? (matches.length === 1 ? matches[0] : undefined);
+        const button = card?.querySelector<HTMLButtonElement>('.execute-button');
+        const execute = button && executeActions.get(button);
+        if (card?.matches('.exec-running, .exec-success, .exec-error')) return;
+        if (button && !button.disabled && execute && window.mcpClient?.isReady?.()) {
+          telemetry('auto_execute');
+          await execute();
+          return;
+        }
+        await wait(250);
       }
-    }
-    return null;
+      if (batch.current) throw Error('Tool card or MCP connection unavailable');
+    }).catch(error => {
+      batch.failed = true;
+      logger.error('Auto-execution stopped. Run the card manually.', error);
+    }).finally(() => {
+      batch.pending--;
+      executionTracker.cleanupBlock(blockId);
+    });
   },
 };
 
 // Configure Monaco once before rendering any blocks
 if (typeof window !== 'undefined') {
   configureMonacoEditorForCSP();
+}
+
+function registerLiveCard(source: HTMLElement, card: HTMLElement, signature: string | null, segment: number) {
+  if (!signature || isInUserMessage(source)) return;
+  const targets = CONFIG.targetSelectors.join(', ');
+  registerGeminiCall(source, card, signature, segment, turn => {
+    let complete = true;
+    for (const block of turn.querySelectorAll<HTMLPreElement>(targets)) {
+      if (block.closest('.function-block') || block.parentElement?.closest(targets)) continue;
+      const info = containsFunctionCalls(block);
+      if (!info.hasFunctionCalls) continue;
+      renderFunctionCall(block, { current: false });
+      if (!info.isComplete) complete = false;
+      const segments = info.detectedBlockType === 'json' ? splitJSONFunctionSegments(getBlockText(block)) : [];
+      const base = block.getAttribute('data-block-id');
+      for (let i = 0; i < Math.max(1, segments.length); i++) {
+        const rendered = renderedFunctionBlocks.get(i ? base + '-s' + i : base || '');
+        const panel = rendered?.querySelector('.function-results-panel[data-call-id]');
+        if (!panel || !turn.contains(panel) || !ownsGeminiCall(panel)) complete = false;
+      }
+    }
+    return complete;
+  }, targets);
 }
 
 /**
@@ -1236,6 +1165,7 @@ if (typeof window !== 'undefined') {
 const renderCard = (
   block: HTMLPreElement,
   cardId: string,
+  segment: number,
   cardContent: string,
   cardInfo: { functionName: string | null; callId: string | null; description: string | null; isComplete: boolean },
   isPreExistingIncomplete: boolean,
@@ -1243,6 +1173,7 @@ const renderCard = (
   const isComplete = cardInfo.isComplete;
 
   let existingDiv = renderedFunctionBlocks.get(cardId);
+  if (onGemini && existingDiv && !existingDiv.isConnected) existingDiv = undefined;
   if (!existingDiv) {
     existingDiv = document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${cardId}"]`) || undefined;
     if (existingDiv) renderedFunctionBlocks.set(cardId, existingDiv);
@@ -1404,6 +1335,7 @@ const renderCard = (
   let contentSignature: string | null = null;
   if (isComplete && completeParameters) {
     contentSignature = generateContentSignature(functionName, completeParameters);
+    blockDiv.dataset.callSignature = contentSignature;
   }
 
   if (isNewRender) {
@@ -1436,17 +1368,24 @@ const renderCard = (
       addRawXmlToggle(expandableContent ?? buttonContainer!, rawContent);
     }
 
+    if (onGemini && blockDiv.querySelector('.execute-button')) {
+      registerLiveCard(block, blockDiv, contentSignature, segment);
+      return;
+    }
     if (!blockDiv.querySelector('.execute-button')) {
       if (!completeParameters) completeParameters = extractJSONParameters(rawContent);
       // Pass the SEGMENT string so the button parses its own name/callId/params.
       addExecuteButton(buttonContainer!, rawContent);
+      if (onGemini) {
+        registerLiveCard(block, blockDiv, contentSignature, segment);
+        return;
+      }
 
       const automationState = getAutomationState();
       const autoExecuteEnabled = automationState.autoExecute;
-      const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
-        if (isInUserMessage(block) || (autoExecuteEnabled !== true && !(isMeta && autoDiscovery))) {
+        if (isInUserMessage(block) || !autoRun(functionName, autoExecuteEnabled, autoDiscovery)) {
           return;
         }
         if (executionTracker.isBlockExecuted(cardId) === true) {
@@ -1530,7 +1469,7 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   // For single-call blocks this is unchanged: the completing render still runs (the
   // div is not yet .function-complete at that point), later renders skip.
   if (
-    existingFunctionBlock &&
+    !onGemini && existingFunctionBlock &&
     existingFunctionBlock.classList.contains('function-complete') &&
     functionInfo.isComplete
   ) {
@@ -1552,13 +1491,14 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
       block.setAttribute('data-block-id', blockId);
       segments.forEach((seg, i) => {
         const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        renderCard(block, cardId, seg, analyzeJSONSegment(seg), isPreExistingIncomplete);
+        renderCard(block, cardId, i, seg, analyzeJSONSegment(seg), isPreExistingIncomplete);
       });
       return true;
     }
   }
 
   let existingDiv = renderedFunctionBlocks.get(blockId);
+  if (onGemini && existingDiv && !existingDiv.isConnected) existingDiv = undefined;
   let isNewRender = false;
   let previousCompletionStatus: boolean | null = null;
 
@@ -1794,6 +1734,7 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   let contentSignature: string | null = null;
   if (functionInfo.isComplete && completeParameters) {
     contentSignature = generateContentSignature(functionName, completeParameters);
+    blockDiv.dataset.callSignature = contentSignature;
   }
 
   // Replace original element on new render
@@ -1829,6 +1770,10 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
       addRawXmlToggle(expandableContent ?? buttonContainer!, rawContent);
     }
 
+    if (onGemini && blockDiv.querySelector('.execute-button')) {
+      registerLiveCard(block, blockDiv, contentSignature, 0);
+      return true;
+    }
     if (!blockDiv.querySelector('.execute-button')) {
       if (!completeParameters) {
         if (isJSONFormat) {
@@ -1838,6 +1783,10 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
         }
       }
       addExecuteButton(buttonContainer!, rawContent);
+      if (onGemini) {
+        registerLiveCard(block, blockDiv, contentSignature, 0);
+        return true;
+      }
 
       // Setup auto-execution
       const automationState = getAutomationState();
@@ -1845,10 +1794,9 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
       // Discovery meta-tools auto-run even when auto-execute is off, provided auto-discovery
       // is enabled. `autoDiscovery` is exposed on __mcpAutomationState by automation.service.ts;
       // read it defensively so this compiles regardless of merge order. Meta names are a fixed contract.
-      const isMeta = functionName === 'get_tool_schema' || functionName === 'tool_lookup';
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (contentSignature && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName)) {
-        if (isInUserMessage(block) || (autoExecuteEnabled !== true && !(isMeta && autoDiscovery))) {
+        if (isInUserMessage(block) || !autoRun(functionName, autoExecuteEnabled, autoDiscovery)) {
           logger.debug(`Auto-execution disabled by user settings for block ${blockId} (${functionName})`);
           return true;
         }
