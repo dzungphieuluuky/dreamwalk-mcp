@@ -214,7 +214,9 @@ function evaluate() {
     complete,
     // Fail-open: a dispatched attachment / inserted text is "ready" — do not
     // block on preview-confirmation markup (original attachFile semantics).
-    ready: complete && !!button && !!composer,
+    // But never submit mid-stream: more calls may still follow. The 60s
+    // cap below still submits if stream-end is never detected.
+    ready: complete && done && !!button && !!composer,
     quietRemaining: t.quietSince + 200 - Date.now(),
     delayMs: (prefs.autoSubmitDelay || 0) * 1000,
   });
@@ -344,41 +346,40 @@ export function finishGeminiCall(panel: Element, result: string): boolean {
     });
   return true;
 }
-// Reverted to the original pipeline (30bb204): the legacy AutomationService
-// owns Gemini auto-submit. This owned path stays inert (never armed), so
-// register/finish helpers no-op and delivery uses the generic event path.
-if (false) {
-  document.addEventListener(
-    'click',
-    e => {
-      if (!e.isTrusted || !(e.target instanceof Element)) return;
-      if (e.target.closest(host.stop)) pause();
-      else if (e.target.closest(host.retry) && host.getTurnId(host.promptCount())?.contains(e.target)) arm(true);
-      else if (e.target.closest(host.send)) arm();
-    },
-    true,
-  );
-  document.addEventListener(
-    'keydown',
-    e => {
-      if (
-        e.isTrusted &&
-        !e.isComposing &&
-        e.key === 'Enter' &&
-        !e.shiftKey &&
-        e.target instanceof Element &&
-        e.target.closest(host.editor)
-      )
-        arm();
-    },
-    true,
-  );
-  document.addEventListener(
-    'input',
-    e => {
-      if (active && e.isTrusted && e.target instanceof Element && e.target.closest(host.editor)) active.edited = true;
-    },
-    true,
-  );
-  window.addEventListener('popstate', end);
-}
+// Owned Gemini pipeline: arm a turn on trusted send/Enter/retry so
+// register/finish helpers own execution + delivery for this host. The
+// generic event path does not execute on live Gemini (fixture red while
+// this was disabled); pages/content/tests/gemini-automation.mjs guards it.
+document.addEventListener(
+  'click',
+  e => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    if (e.target.closest(host.stop)) pause();
+    else if (e.target.closest(host.retry) && host.getTurnId(host.promptCount())?.contains(e.target)) arm(true);
+    else if (e.target.closest(host.send)) arm();
+  },
+  true,
+);
+document.addEventListener(
+  'keydown',
+  e => {
+    if (
+      e.isTrusted &&
+      !e.isComposing &&
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      e.target instanceof Element &&
+      e.target.closest(host.editor)
+    )
+      arm();
+  },
+  true,
+);
+document.addEventListener(
+  'input',
+  e => {
+    if (active && e.isTrusted && e.target instanceof Element && e.target.closest(host.editor)) active.edited = true;
+  },
+  true,
+);
+window.addEventListener('popstate', end);
