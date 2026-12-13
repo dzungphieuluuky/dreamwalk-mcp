@@ -182,7 +182,7 @@ const OptionsInner = () => {
           <div className="flex items-center gap-3">
             <img src="/icon-34.png" alt="" className="h-8 w-8" />
             <div>
-              <h1 className="text-lg font-semibold">MCP SuperAssistant</h1>
+              <h1 className="text-lg font-semibold">Dreamwalk MCP</h1>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">Settings · v{version}</p>
             </div>
           </div>
@@ -194,7 +194,7 @@ const OptionsInner = () => {
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card
           title="Browser access"
-          description="Lets SuperAssistant read your open tabs when you attach them or allow the AI to.">
+          description="Lets Dreamwalk read your open tabs when you attach them or allow the AI to.">
           <div
             className={
               'flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 ' +
@@ -281,7 +281,7 @@ const OptionsInner = () => {
         </Card>
 
         {/* 2. MCP server */}
-        <Card title="MCP server" description="Where SuperAssistant finds your tools, usually the local proxy.">
+        <Card title="MCP server" description="Where Dreamwalk finds your tools, usually the local proxy.">
           <Field label="Server URL">
             <div className="flex items-center gap-3">
               <input

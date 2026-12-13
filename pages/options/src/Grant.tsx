@@ -36,7 +36,7 @@ const Grant = () => {
         ) : (
           <>
             <p className="text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-              MCP SuperAssistant needs permission to read pages so it can attach your open tabs to a chat. Your browser
+              Dreamwalk MCP needs permission to read pages so it can attach your open tabs to a chat. Your browser
               will ask you to confirm. You can remove access any time in Settings.
             </p>
             {declined ? (

@@ -19,7 +19,7 @@ const ConsentBanner = () => {
 
   return (
     <div className="rounded-md border border-slate-200 dark:border-slate-700 p-2.5 text-xs text-slate-600 dark:text-slate-300 space-y-2">
-      <p>Help improve MCP SuperAssistant by sharing anonymous usage counts. No chats or page content.</p>
+      <p>Help improve Dreamwalk MCP by sharing anonymous usage counts. No chats or page content.</p>
       <div className="flex justify-end gap-2">
         <button
           type="button"

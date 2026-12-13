@@ -252,7 +252,7 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
             flexDirection: 'column',
             gap: 8,
           }}>
-          <span>Allow browser access so SuperAssistant can read the tabs you attach.</span>
+          <span>Allow browser access so Dreamwalk can read the tabs you attach.</span>
           <button
             style={{ ...secondaryBtnStyle, alignSelf: 'flex-start' }}
             onClick={() => chrome.runtime.sendMessage({ type: 'browser-bridge:request-access' })}

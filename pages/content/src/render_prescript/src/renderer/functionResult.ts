@@ -213,7 +213,7 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
     const config: ExpandableConfig = {
       blockId,
       className: 'system-message-container',
-      headerText: 'MCP SuperAssistant context',
+      headerText: 'Dreamwalk MCP context',
       expandTitle: 'Expand system message',
       collapseTitle: 'Collapse system message',
     };
@@ -232,7 +232,7 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
     // Chip flush sends "<user text>\n\n---\n<instructions/context>": keep the user's own words
     // visible and fold only the appended part behind the toggle.
     // Use the separator right before the instructions, not a "---" the user typed themselves.
-    const sysIdx = content.search(/\[SuperAssistant tools|<system>/i);
+    const sysIdx = content.search(/\[SuperAssistant tools|\[Dreamwalk tools|<system>/i);
     const sep = sysIdx < 0 ? content.indexOf('\n---\n') : content.lastIndexOf('\n---\n', sysIdx);
     const userText = sep > 0 ? content.slice(0, sep).trim() : '';
     contentArea.textContent = userText ? content.slice(sep + 5).trim() : content;
@@ -378,7 +378,7 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
     // let content = block.textContent || '';
     let content = block.textContent || '';
 
-    // Check if it contains MCP SuperAssistant system message tags
+    // Check if it contains Dreamwalk MCP system message tags
     if (content.includes('<SYSTEM>') || content.includes('</SYSTEM>') || content.includes('<system>') || content.includes('</system>')) {
       // Extract content between SYSTEM tags
       const systemMatch = content;

@@ -662,14 +662,14 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
         {!isMinimized ? (
           <>
             <a
-              href="https://mcpsuperassistant.ai/"
+              href="https://github.com/dzungphieuluuky/dreamwalk-mcp"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Visit MCP Super Assistant Website"
+              aria-label="Visit Dreamwalk MCP on GitHub"
               className="flex items-center gap-2 no-underline">
               <img src={chrome.runtime.getURL('icon-34.png')} alt="MCP Logo" className="w-5 h-5 rounded" />
               <span className="text-sm font-semibold tracking-tight text-slate-800 dark:text-slate-100">
-                MCP SuperAssistant
+                Dreamwalk MCP
               </span>
             </a>
             <div className="flex items-center gap-1">

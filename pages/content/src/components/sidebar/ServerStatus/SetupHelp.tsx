@@ -75,7 +75,7 @@ const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serv
       {open && (
         <ol className="mt-2 space-y-2">
           <li className="text-slate-500 dark:text-slate-400">
-            MCP SuperAssistant needs a small local proxy that runs your MCP servers. You need Node.js installed.
+            Dreamwalk MCP needs a small local proxy that runs your MCP servers. You need Node.js installed.
           </li>
           <Step n={1} title="Save your MCP servers as config.json (example):" code={CONFIG} onCopy={copied} />
           <Step
@@ -87,7 +87,7 @@ const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serv
           <Step n={3} title="Leave it running, then click Reconnect above." />
           <li>
             <a
-              href="https://github.com/srbhptl39/MCP-SuperAssistant#readme"
+              href="https://github.com/dzungphieuluuky/dreamwalk-mcp#readme"
               target="_blank"
               rel="noreferrer"
               className="text-indigo-600 hover:underline dark:text-indigo-400">
