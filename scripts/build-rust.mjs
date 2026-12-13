@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const cwd = fileURLToPath(new URL('../packages/core-rust/', import.meta.url));
 const target = 'wasm32-unknown-unknown';
 const output = cwd + 'src/wasm.generated.ts';
-const sources = readdirSync(cwd + 'src')
+const sources = readdirSync(cwd + 'src', { recursive: true })
   .filter(path => path.endsWith('.rs'))
   .sort()
   .map(path => 'src/' + path);
