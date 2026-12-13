@@ -1,7 +1,6 @@
 import { autoRun } from '../../../../../../packages/core-rust/src';
 import { automationBatch } from '../../../services/automation-batch';
 import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
-import { bridgeActive } from '../../../../../../apps/extension/src/content/xml-runner';
 import { onGemini, ownsGeminiCall, registerGeminiCall } from '../../../services/gemini-automation';
 import { CONFIG, getUserTurnSelector } from '../core/config';
 import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
@@ -1412,7 +1411,6 @@ const renderCard = (
  * Main function to render a function call block
  */
 export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { current: boolean }): boolean => {
-  if (bridgeActive) return false;
   // With the default ['pre', 'code'] targets a <code> inside a <pre> is a second target for the same
   // call; rendering both stacks duplicate cards (and the outer pre then re-parses the inner card's text).
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
