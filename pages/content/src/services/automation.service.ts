@@ -21,6 +21,7 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
+import { tokenLedger } from './token-ledger';
 import { withResultTrailer } from './result-trailer';
 
 // Store references for accessing state outside React components
@@ -399,7 +400,8 @@ export class AutomationService {
         
         try {
           const fileName = `mcp-${(detail.callId ?? 'result').replace(/[^a-zA-Z0-9_-]/g, '_')}.md`;
-          const markdown = toResultMarkdown(detail.result);
+          tokenLedger.trackPath(globalThis.location?.pathname ?? '');
+          const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale() });
           const stub = this.resultDedup.stubFor(detail.callId ?? 'result', fileName, markdown);
           let body = stub ?? markdown;
           if (!stub) {
@@ -421,6 +423,7 @@ export class AutomationService {
           const success = await attachFile(file);
           
           if (success) {
+            tokenLedger.addChars(body.length);
             logger.debug('[AutomationService] Result file attached successfully via auto attach');
             if (insertText) {
               const confirmationText = `File attached successfully: ${file.name}`;

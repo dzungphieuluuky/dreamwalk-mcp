@@ -121,6 +121,20 @@ describe('toResultMarkdown', () => {
     expect(full.length).toBeGreaterThan(toResultMarkdown(body).length);
   });
 
+  it('capScale shrinks the success budget proportionally', () => {
+    const body = Array.from({ length: 6000 }, (_, i) => `line-${String(i + 1).padStart(5, '0')}`).join('\n');
+    const half = toResultMarkdown(body, { capScale: 0.5 });
+    expect(half.length).toBeLessThan(26000);
+    expect(half).toContain('line-00001');
+    expect(half).toContain('line-06000');
+  });
+
+  it('capScale shrinks the error excerpt with a 1000-char floor per side', () => {
+    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`, { capScale: 0.25 });
+    expect(md).toContain('ERROR: boom');
+    expect(md.length).toBeLessThan(3500);
+  });
+
   it('caps error bodies to a head+tail excerpt', () => {
     const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
     expect(md).toContain('ERROR: boom');

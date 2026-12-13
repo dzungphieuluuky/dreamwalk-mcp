@@ -1,5 +1,6 @@
 import { useToolStore } from '../stores/tool.store';
 import { resultArtifacts } from '../services/result-artifacts';
+import { tokenLedger } from '../services/token-ledger';
 
 /**
  * Meta-tools — client-side discovery helpers that never reach the background /
@@ -173,6 +174,8 @@ export function runMetaTool(name: string, args: Record<string, unknown>) {
         ],
       };
     }
+    tokenLedger.trackPath(globalThis.location?.pathname ?? '');
+    tokenLedger.addChars(range.text.length);
     const more = range.hasMoreAfter
       ? `\n\nMore below: call get_tool_result_range again with start_line=${range.endLine + 1}.`
       : '';

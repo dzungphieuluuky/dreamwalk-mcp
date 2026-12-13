@@ -138,6 +138,7 @@ const ERROR_HEAD_CHARS = 5_000;
 const ERROR_TAIL_CHARS = 5_000;
 
 function elideMiddle(body: string, budget: number): string {
+  budget = Math.max(budget, 64);
   if (body.length <= budget) return body;
   const markerFor = (removed: number) => `\n… ${removed} chars truncated …\n`;
   const headLen = Math.ceil(budget / 2);
@@ -148,16 +149,19 @@ function elideMiddle(body: string, budget: number): string {
   return body.slice(0, headLen) + markerFor(removed) + body.slice(body.length - tailLen);
 }
 
-function capSectionBody(body: string, errorTier: boolean): string {
-  if (!errorTier) return elideMiddle(body, SUCCESS_BODY_BUDGET);
-  const kept = ERROR_HEAD_CHARS + ERROR_TAIL_CHARS;
+function capSectionBody(body: string, errorTier: boolean, scale: number): string {
+  if (!errorTier) return elideMiddle(body, Math.round(SUCCESS_BODY_BUDGET * scale));
+  const headChars = Math.max(1000, Math.round(ERROR_HEAD_CHARS * scale));
+  const tailChars = Math.max(1000, Math.round(ERROR_TAIL_CHARS * scale));
+  const kept = headChars + tailChars;
   if (body.length <= kept + 64) return body;
   const removed = body.length - kept;
-  return `${body.slice(0, ERROR_HEAD_CHARS)}\n… ${removed} chars removed …\n${body.slice(body.length - ERROR_TAIL_CHARS)}`;
+  return `${body.slice(0, headChars)}\n… ${removed} chars removed …\n${body.slice(body.length - tailChars)}`;
 }
 
-export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean }): string {
+export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean; capScale?: number }): string {
   const applyCaps = options?.applyCaps !== false;
+  const capScale = Math.min(1, Math.max(0.05, options?.capScale ?? 1));
   let text = cleanLines(raw);
   if (text.startsWith('---\n')) text = text.slice(4).trimStart();
 
@@ -211,7 +215,7 @@ export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean })
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
     if (!section.body) return;
-    const capped = applyCaps ? capSectionBody(section.body, isErrorDoc && index === 0) : section.body;
+    const capped = applyCaps ? capSectionBody(section.body, isErrorDoc && index === 0, capScale) : section.body;
     const fence = fenceFor(capped);
     const heading = section.title ?? (sections.length > 1 ? 'Output' : null);
     blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${capped}\n${fence}`);
