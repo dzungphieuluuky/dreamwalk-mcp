@@ -300,6 +300,23 @@ export interface InteractiveSnapshot {
   elements: SnapshotRow[];
 }
 
+/** Compact TSV rendering of snapshot rows (vs pretty-printed JSON ~3-4x size). */
+export function snapshotToTsv(elements: SnapshotRow[]): string {
+  const clean = (s: string): string => s.replace(/[\t\r\n]+/g, ' ');
+  return ['idx\ttype\tlabel', ...elements.map(el => `${el.index}\t${clean(el.type)}\t${clean(el.label)}`)].join('\n');
+}
+
+/** FNV-1a hash over title+url+rows — identity for unchanged-page dedup. */
+export function snapshotHash(title: string, url: string, elements: SnapshotRow[]): string {
+  const input = `${title}\n${url}\n${elements.map(el => `${el.index}\t${el.type}\t${el.label}`).join('\n')}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
 /**
  * Tag visible interactive elements with data-mcp-idx and return a compact list.
  * Attributes persist in the page so a later doInteract() can target by index

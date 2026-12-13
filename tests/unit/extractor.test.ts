@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { extractReadableContent } from '../../chrome-extension/src/background/browser-tools/extractor';
+import {
+  extractReadableContent,
+  snapshotHash,
+  snapshotToTsv,
+  type SnapshotRow,
+} from '../../chrome-extension/src/background/browser-tools/extractor';
 
 const FIXTURE = `
 <nav><a href="https://example.com/nav">NavLink</a></nav>
@@ -23,6 +28,27 @@ const y = 2;</code></pre>
 
 beforeEach(() => {
   document.body.innerHTML = FIXTURE;
+});
+
+describe('snapshot TSV + hash', () => {
+  const rows: SnapshotRow[] = [
+    { index: 0, tag: 'button', type: 'button', label: 'Submit\tform' },
+    { index: 1, tag: 'a', type: 'link', label: 'Read\nmore' },
+  ];
+
+  it('renders TSV with sanitized cells', () => {
+    expect(snapshotToTsv(rows)).toBe('idx\ttype\tlabel\n0\tbutton\tSubmit form\n1\tlink\tRead more');
+  });
+
+  it('hash is stable for identical snapshots and changes with content', () => {
+    expect(snapshotHash('T', 'https://x.test/', rows)).toBe(snapshotHash('T', 'https://x.test/', [...rows]));
+    expect(snapshotHash('T', 'https://x.test/', rows)).not.toBe(
+      snapshotHash('T', 'https://y.test/', rows),
+    );
+    expect(snapshotHash('T', 'https://x.test/', rows)).not.toBe(
+      snapshotHash('T', 'https://x.test/', [...rows].reverse()),
+    );
+  });
 });
 
 describe('extractReadableContent', () => {

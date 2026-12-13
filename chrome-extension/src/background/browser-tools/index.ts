@@ -6,13 +6,24 @@
  */
 import { browserBridgeStorage, isDeniedHostname, normalizeHostname } from '@extension/storage';
 import { createLogger } from '@extension/shared/lib/logger';
-import { extractReadableContent, extractSelection, snapshotInteractive, doInteract, waitInPage } from './extractor';
+import {
+  extractReadableContent,
+  extractSelection,
+  snapshotInteractive,
+  snapshotHash,
+  snapshotToTsv,
+  doInteract,
+  waitInPage,
+} from './extractor';
 
 const logger = createLogger('BrowserTools');
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-const DEFAULT_MAX_CHARS = 20000;
+const DEFAULT_MAX_CHARS = 8000;
+
+// Last snapshot identity (worker-lifetime): unchanged pages dedup to a stub.
+let lastSnapshotHash = '';
 const NEED_PERMISSION_MSG =
   'Browser tools need browser access to read tabs. Ask the user to click "Allow access" under Browser access in the extension settings, then try again.';
 
@@ -44,7 +55,7 @@ const READ_TOOLS: BrowserTool[] = [
   ),
   defineTool(
     'browser_read_tab',
-    'Read the readable text content of an open browser tab. Pass the tabId from browser_list_tabs. Optional "mode": "article" (main readable content, default) or "full_text" (whole page text). Optional "maxChars" caps the returned length (default 20000); the result notes whether it was truncated. Optional "include_links" inlines hyperlink URLs as [text](url) (default true).',
+    'Read the readable text content of an open browser tab. Pass the tabId from browser_list_tabs. Optional "mode": "article" (main readable content, default) or "full_text" (whole page text). Optional "maxChars" caps the returned length (default 8000); the result notes whether it was truncated. Optional "include_links" inlines hyperlink URLs as [text](url) (default true).',
     {
       type: 'object',
       properties: {
@@ -483,7 +494,14 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   if (!data) return textResult('Could not snapshot that tab (the page may block content extraction).');
 
   const header = `Title: ${data.title}\nURL: ${data.url}\nInteractive elements: ${data.elements.length}\n\n`;
-  return textResult(header + JSON.stringify(data.elements, null, 2));
+  const hash = snapshotHash(data.title, data.url, data.elements);
+  if (hash === lastSnapshotHash) {
+    return textResult(
+      `${header}Snapshot unchanged since the last snapshot of this page (same elements, same indices) — act on the previous list.`,
+    );
+  }
+  lastSnapshotHash = hash;
+  return textResult(header + snapshotToTsv(data.elements));
 }
 
 // One step of a browser_interact_tab batch (also used to wrap a legacy single-action call).

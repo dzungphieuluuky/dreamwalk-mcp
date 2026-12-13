@@ -75,6 +75,44 @@ Example — fetch the schema, then call:
 `;
 };
 
+/** Above this many enabled tools the index drops descriptions (names only). */
+export const INDEX_NAMES_ONLY_THRESHOLD = 50;
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/** Stable catalog identity over sorted names + one-liners (order-independent). */
+export function catalogHash(tools: Array<{ name: string; description: string }>): string {
+  const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
+  return fnv1aHex(sorted.map(tool => `${tool.name}|${oneLiner(tool.description)}`).join('\n'));
+}
+
+/**
+ * Delta gate for chat insertion: when the catalog hash matches the last
+ * inserted instructions, the host already has the full text in history —
+ * insert a ~15-token stub instead of resending the whole catalog.
+ */
+export function insertionTextFor(
+  text: string,
+  lastInsertedHash: string | null,
+): { text: string; hash: string | null; isDelta: boolean } {
+  const hash = /catalog:([0-9a-f]{8})/.exec(text)?.[1] ?? null;
+  if (hash && hash === lastInsertedHash) {
+    return {
+      text: `MCP catalog unchanged (catalog:${hash}) — same tools as the instructions above; nothing new to load.`,
+      hash,
+      isDelta: true,
+    };
+  }
+  return { text, hash, isDelta: false };
+}
+
 export const generateInstructionsCompact = (
   tools: Array<{ name: string; schema: string; description: string }>,
   customInstructions?: string,
@@ -84,7 +122,12 @@ export const generateInstructionsCompact = (
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
-  const index = tools.map(tool => `- ${tool.name} — ${oneLiner(tool.description)}`).join('\n');
+  const catalogFooter = `catalog:${catalogHash(tools)} · ${tools.length} tools`;
+  const namesOnlyIndex = tools.length > INDEX_NAMES_ONLY_THRESHOLD;
+  const index = [...tools]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(tool => (namesOnlyIndex ? `- ${tool.name}` : `- ${tool.name} — ${oneLiner(tool.description)}`))
+    .join('\n');
 
   const custom =
     customInstructionsEnabled && customInstructions && customInstructions.trim()
@@ -182,6 +225,7 @@ yourself and you never fabricate results.
 
 ${mechanics}
 ${custom}${site}
+${catalogFooter}
 My actual request starts here:
 `;
   }
@@ -201,6 +245,8 @@ fabricate results.
 ${mechanics}
 ${custom}${site}
 </system>
+
+${catalogFooter}
 
 User request starts here:
 `;

@@ -1,6 +1,7 @@
 // pages/content/src/utils/instructionGenerator.ts
 import { jsonSchemaToCsn } from './schema_converter';
 import { chatgptInstructions } from './website_specific_instruction/chatgpt';
+import { catalogHash, INDEX_NAMES_ONLY_THRESHOLD } from './instructionGeneratorCompact';
 import { geminiInstructions } from './website_specific_instruction/gemini';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -198,8 +199,10 @@ ClassName | Custom class | User
   instructions += '## AVAILABLE TOOLS FOR SUPERASSISTANT\n\n';
 
   // Add each tool with its schema
-  tools.forEach(tool => {
+  const namesOnly = tools.length > INDEX_NAMES_ONLY_THRESHOLD;
+  [...tools].sort((a, b) => a.name.localeCompare(b.name)).forEach(tool => {
     instructions += ` - ${tool.name}\n`;
+    if (namesOnly) return;
 
     try {
       // Parse the schema to get more details
@@ -324,6 +327,7 @@ ClassName | Custom class | User
   instructions += '\n\n';
   instructions += '\n\n';
   instructions += '\n\n';
+  instructions += `catalog:${catalogHash(tools)} · ${tools.length} tools\n`;
   return instructions;
 };
 

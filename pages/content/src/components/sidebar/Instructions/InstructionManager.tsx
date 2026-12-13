@@ -1,8 +1,7 @@
 import type React from 'react';
-import { useState, useEffect, useCallback, useMemo } from 'react';
-// import { generateInstructions } from './instructionGenerator';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { generateInstructionsJson } from './instructionGeneratorJson';
-import { generateInstructionsCompact } from './instructionGeneratorCompact';
+import { generateInstructionsCompact, insertionTextFor } from './instructionGeneratorCompact';
 import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
 import { cn } from '@src/lib/utils';
@@ -111,6 +110,7 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   const [isCopying, setIsCopying] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
   const [insertSuccess, setInsertSuccess] = useState(false);
+  const lastInsertedCatalogHash = useRef<string | null>(null);
   const [attachSuccess, setAttachSuccess] = useState(false);
 
   // Custom instructions state - get from preferences
@@ -151,12 +151,6 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
 
   // Generate instructions with custom instructions - memoized to prevent excessive calls
   const generateCurrentInstructions = useCallback(() => {
-    // return generateInstructions(enabledTools, customInstructions, customInstructionsEnabled);
-
-    // if (adapter.name === 'OpenRouterAdapter') {
-    //   return generateInstructions(enabledTools, customInstructions, customInstructionsEnabled);
-    // }
-
     return preferences.promptMode === 'full'
       ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
       : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled);
@@ -245,8 +239,10 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     setIsInserting(true);
     setInsertSuccess(false);
     try {
-      logMessage('Inserting instructions into chat');
-      adapter.insertTextIntoInput(instructions);
+      const insertion = insertionTextFor(instructions, lastInsertedCatalogHash.current);
+      logMessage(insertion.isDelta ? 'Inserting catalog delta stub into chat' : 'Inserting instructions into chat');
+      adapter.insertTextIntoInput(insertion.text);
+      if (insertion.hash) lastInsertedCatalogHash.current = insertion.hash;
       setInsertSuccess(true);
       setTimeout(() => setInsertSuccess(false), 2000);
     } catch (error) {
