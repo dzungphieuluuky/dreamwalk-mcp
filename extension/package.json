@@ -1,0 +1,15 @@
+{
+  "name": "dreamwalk-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/background.ts src/content.ts --bundle --format=esm --outdir=dist --target=es2022 && cp manifest.json dist/manifest.json",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}
