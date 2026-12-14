@@ -29,12 +29,16 @@ export type ServerMsg =
   | { type: 'handle_content'; handle: string; content: string; total_bytes: number; offset: number }
   | { type: 'error'; run_id?: string; message: string };
 
+export type RawParseResult =
+  | { Ok: Record<string, unknown> }
+  | { Err: { line: number; message: string; raw: string } };
+
 export type ParsedBlock =
   | { Streaming: { raw: string } }
-  | { Complete: { Ok: Record<string, unknown> } | { Err: { line: number; message: string; raw: string } } };
+  | { Complete: RawParseResult };
 
 export interface WasmApi {
   parse_markdown_blocks(md: string): ParsedBlock[];
-  build_result_paste(runCompleteJson: string): string;
+  parse_raw_block(rawJson: string): RawParseResult;
   estimate_tokens(text: string): number;
 }

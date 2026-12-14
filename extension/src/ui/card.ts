@@ -29,22 +29,36 @@ export class DreamwalkCard {
 
     const style = document.createElement('style');
     style.textContent = `
-      :host { all:initial; display:block; margin:8px 0; font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color:#e6edf3; color-scheme:dark; }
-      .card { background:#161b22; color:#e6edf3; border:1px solid #30363d; border-radius:8px; padding:10px 12px; box-shadow:0 2px 8px rgba(0,0,0,0.35); }
-      .hdr { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-weight:600; color:#8ab4f8; }
-      .step { display:flex; align-items:center; gap:8px; padding:4px 0; border-top:1px solid #21262d; color:#e6edf3; }
+      :host { all:initial; display:block; margin:8px 0; font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .card { background:#ffffff; color:#111827; border:1px solid #d1d5db; border-radius:8px; padding:10px 12px; box-shadow:0 2px 8px rgba(0,0,0,0.08); }
+      .hdr { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-weight:600; color:#1d4ed8; }
+      .step { display:flex; align-items:center; gap:8px; padding:4px 0; border-top:1px solid #e5e7eb; color:#111827; }
       .badge { padding:1px 5px; border-radius:4px; font-weight:700; }
-      .read { background:#163826; color:#56d364; }
-      .write { background:#3a2b12; color:#e3b341; }
-      .destructive { background:#3f181c; color:#f85149; }
+      .read { background:#dcfce7; color:#166534; }
+      .write { background:#fef3c7; color:#92400e; }
+      .destructive { background:#fee2e2; color:#991b1b; }
       .actions { margin-left:auto; display:flex; gap:6px; }
-      button { cursor:pointer; border:1px solid #394659; background:#21262d; color:#e6edf3; border-radius:4px; padding:3px 9px; font:inherit; }
-      button:hover { background:#30363d; }
-      button.ok { border-color:#2ea043; color:#56d364; }
-      button.deny { border-color:#f85149; color:#f85149; }
-      .pill { display:inline-block; margin:4px 6px 0 0; padding:2px 7px; border-radius:10px; background:#1f2a38; color:#79c0ff; cursor:pointer; }
-      .drawer { margin-top:8px; padding:8px; background:#0d1117; color:#e6edf3; border:1px solid #30363d; border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; display:none; }
-      .err { color:#f85149; }
+      button { cursor:pointer; border:1px solid #d1d5db; background:#f9fafb; color:#111827; border-radius:4px; padding:3px 9px; font:inherit; }
+      button:hover { background:#f3f4f6; }
+      button.ok { border-color:#16a34a; color:#15803d; }
+      button.deny { border-color:#dc2626; color:#b91c1c; }
+      .pill { display:inline-block; margin:4px 6px 0 0; padding:2px 7px; border-radius:10px; background:#eff6ff; color:#1d4ed8; cursor:pointer; }
+      .drawer { margin-top:8px; padding:8px; background:#f9fafb; color:#111827; border:1px solid #d1d5db; border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; display:none; }
+      .err { color:#dc2626; }
+
+      :host([data-theme="dark"]) .card { background:#0b0b0d; color:#ffffff; border-color:#2d2d35; box-shadow:0 2px 10px rgba(0,0,0,0.55); }
+      :host([data-theme="dark"]) .hdr { color:#93c5fd; }
+      :host([data-theme="dark"]) .step { border-top-color:#22222a; color:#ffffff; }
+      :host([data-theme="dark"]) .read { background:#163826; color:#56d364; }
+      :host([data-theme="dark"]) .write { background:#3a2b12; color:#e3b341; }
+      :host([data-theme="dark"]) .destructive { background:#3f181c; color:#f85149; }
+      :host([data-theme="dark"]) button { border-color:#394659; background:#18181f; color:#ffffff; }
+      :host([data-theme="dark"]) button:hover { background:#24242e; }
+      :host([data-theme="dark"]) button.ok { border-color:#2ea043; color:#56d364; }
+      :host([data-theme="dark"]) button.deny { border-color:#f85149; color:#f85149; }
+      :host([data-theme="dark"]) .pill { background:#1f2a38; color:#79c0ff; }
+      :host([data-theme="dark"]) .drawer { background:#000000; color:#ffffff; border-color:#2d2d35; }
+      :host([data-theme="dark"]) .err { color:#f85149; }
     `;
 
     const card = document.createElement('div');

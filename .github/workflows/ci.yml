@@ -25,16 +25,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build mock MCP server example
-        run: cargo build -p dw-gateway --example mock_mcp_server
+        run: cargo build -p dw-daemon --example mock_mcp_server
 
-      - name: Run workspace tests (including chaos suite)
+      - name: Run workspace tests (including chaos & token-efficiency suites)
         run: cargo test --workspace
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check wasm32 targets
-        run: cargo check -p dw-protocol -p dw-wasm --target wasm32-unknown-unknown
+        run: |
+          cargo check -p dw-core --no-default-features --target wasm32-unknown-unknown
+          cargo check -p dw-wasm --target wasm32-unknown-unknown
 
   package:
     name: Build & Package Extension + Daemon
@@ -80,7 +82,7 @@ jobs:
 
       - name: Build dreamwalk-daemon release binary
         run: |
-          cargo build -p dw-gateway --release --bin dreamwalk-daemon
+          cargo build -p dw-daemon --release --bin dreamwalk-daemon
           cp target/release/dreamwalk-daemon release-artifacts/dreamwalk-daemon-linux-x86_64
 
       - name: Upload extension artifact

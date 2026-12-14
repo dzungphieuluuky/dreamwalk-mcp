@@ -14,7 +14,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const BUDGETS = [
   { file: 'dist/content/index.iife.js', maxBytes: 1_350_000 },
-  { file: 'dist/background.js', maxBytes: 780_000 },
+  { file: 'dist/background.js', maxBytes: 380_000 },
 ];
 
 let failed = false;

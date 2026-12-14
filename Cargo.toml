@@ -1,13 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/dw-protocol",
-    "crates/dw-compiler",
-    "crates/dw-handles",
-    "crates/dw-executor",
-    "crates/dw-gateway",
+    "crates/dw-core",
+    "crates/dw-daemon",
     "crates/dw-wasm",
-    "crates/dw-chaos-tests",
 ]
 
 [workspace.package]
@@ -19,9 +15,18 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 anyhow = "1.0"
-tokio = { version = "1.44", features = ["full"] }
+tokio = { version = "1.44", features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+    "process",
+    "io-std",
+    "io-util",
+    "net",
+    "signal",
+] }
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["cors"] }
 rmcp = { version = "3.10", default-features = false, features = [
     "client",
     "transport-child-process",
@@ -32,9 +37,19 @@ rmcp = { version = "3.10", default-features = false, features = [
 rquickjs = { version = "0.15", features = ["futures"] }
 dashmap = "6.1"
 cpu-time = "1.0"
+lz4_flex = "0.14"
 notify = "8.0"
+similar = "2.7"
+tiktoken-rs = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio-util = "0.7"
 wasm-bindgen = "0.2.130"
 serde-wasm-bindgen = "0.6"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

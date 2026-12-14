@@ -1,12 +1,14 @@
 import { detectPlatform } from './platforms/index.js';
-import { ParsedBlock, ServerMsg, WasmApi } from './types.js';
+import { ServerMsg, WasmApi } from './types.js';
 import { DreamwalkCard } from './ui/card.js';
 
 const adapter = detectPlatform();
 let wasmApi: WasmApi | null = null;
 const cardsByRun = new Map<string, { card: DreamwalkCard; conversationKey: string }>();
 const mountedFingerprints = new Set<string>();
-let autoSubmitEnabled = false;
+const settledCodeNodes = new WeakSet<HTMLElement>();
+const streamingCards = new WeakMap<HTMLElement, DreamwalkCard>();
+const autoSubmitEnabled = false;
 
 async function loadWasm(): Promise<WasmApi> {
   if (wasmApi) return wasmApi;
@@ -43,6 +45,65 @@ async function markExecuted(fp: string): Promise<void> {
 
 let attachButtonEl: HTMLButtonElement | null = null;
 
+function isDarkTheme(): boolean {
+  const root = document.documentElement;
+  const body = document.body;
+  if (
+    root.classList.contains('dark') ||
+    root.classList.contains('dark-theme') ||
+    body?.classList.contains('dark-theme') ||
+    root.getAttribute('data-theme') === 'dark' ||
+    body?.getAttribute('data-theme') === 'dark'
+  ) {
+    return true;
+  }
+  const bg = body ? getComputedStyle(body).backgroundColor : '';
+  const m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (m) {
+    const lum = 0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3]);
+    return lum < 128;
+  }
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+}
+
+function applyTheme(): void {
+  const dark = isDarkTheme();
+  const theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.dwTheme = theme;
+
+  if (!document.getElementById('dw-code-theme-style')) {
+    const style = document.createElement('style');
+    style.id = 'dw-code-theme-style';
+    style.textContent = `
+      html[data-dw-theme="dark"] pre,
+      html[data-dw-theme="dark"] pre code,
+      html[data-dw-theme="dark"] code-block pre,
+      html[data-dw-theme="dark"] code-block code {
+        background-color: #0b0b0d !important;
+        color: #ffffff !important;
+      }
+      html[data-dw-theme="light"] pre,
+      html[data-dw-theme="light"] pre code,
+      html[data-dw-theme="light"] code-block pre,
+      html[data-dw-theme="light"] code-block code {
+        background-color: #ffffff !important;
+        color: #111827 !important;
+      }
+    `;
+    (document.head ?? document.documentElement).appendChild(style);
+  }
+
+  for (const el of document.querySelectorAll<HTMLElement>('[data-dw-card]')) {
+    el.dataset.theme = theme;
+  }
+
+  if (attachButtonEl) {
+    attachButtonEl.style.background = dark ? '#0b0b0d' : '#ffffff';
+    attachButtonEl.style.color = dark ? '#ffffff' : '#111827';
+    attachButtonEl.style.borderColor = dark ? '#3b82f6' : '#2563eb';
+  }
+}
+
 function mountAttachButton(): void {
   if (!adapter || document.querySelector('[data-dw-attach-host]')) return;
   const host = document.createElement('div');
@@ -72,6 +133,7 @@ function mountAttachButton(): void {
   shadow.appendChild(btn);
   document.documentElement.appendChild(host);
   attachButtonEl = btn;
+  applyTheme();
 }
 
 async function scanLatestMessages(): Promise<void> {
@@ -79,21 +141,50 @@ async function scanLatestMessages(): Promise<void> {
   const wasm = await loadWasm().catch(() => null);
   if (!wasm) return;
 
-  const nodes = adapter.getAssistantMessageNodes();
-  for (let msgIdx = 0; msgIdx < nodes.length; msgIdx++) {
-    const node = nodes[msgIdx];
+  const allNodes = adapter.getAssistantMessageNodes();
+  const startIdx = Math.max(0, allNodes.length - 2);
+  const recentNodes = allNodes.slice(startIdx);
+  const domInsertions: Array<{ preEl: HTMLElement; cardHost: HTMLElement }> = [];
+
+  for (let i = 0; i < recentNodes.length; i++) {
+    const msgIdx = startIdx + i;
+    const node = recentNodes[i];
+    const streaming = adapter.isMessageStreaming(node);
     const codeNodes = node.querySelectorAll<HTMLElement>('pre code');
+
     for (const codeEl of codeNodes) {
-      // Read code.textContent strictly to avoid Copy-code UI chrome.
+      if (settledCodeNodes.has(codeEl)) continue;
+
       const rawCode = codeEl.textContent ?? '';
-      if (!rawCode.includes('"kind"') && !rawCode.includes('mcp-v2')) continue;
+      if (!rawCode.includes('"kind"')) continue;
 
-      const wrapped = `\`\`\`mcp-v2\n${rawCode}\n\`\`\``;
-      const blocks: ParsedBlock[] = wasm.parse_markdown_blocks(wrapped);
-      if (blocks.length === 0) continue;
+      const preEl = codeEl.closest('pre') ?? codeEl;
 
+      if (streaming) {
+        if (!streamingCards.has(preEl)) {
+          const card = new DreamwalkCard('streaming', {
+            onApprove: () => {},
+            onInspectHandle: () => {},
+          });
+          card.host.dataset.theme = isDarkTheme() ? 'dark' : 'light';
+          card.setStreaming();
+          streamingCards.set(preEl, card);
+          domInsertions.push({ preEl, cardHost: card.host });
+        }
+        continue;
+      }
+
+      const parsed = wasm.parse_raw_block(rawCode);
       const convKey = adapter.getConversationKey();
       const fp = await fingerprint(`${convKey}:${msgIdx}:${rawCode}`);
+      settledCodeNodes.add(codeEl);
+
+      const priorStreamCard = streamingCards.get(preEl);
+      if (priorStreamCard) {
+        priorStreamCard.host.remove();
+        streamingCards.delete(preEl);
+      }
+
       if (mountedFingerprints.has(fp) || node.querySelector(`[data-dw-card="${fp}"]`)) {
         continue;
       }
@@ -105,19 +196,25 @@ async function scanLatestMessages(): Promise<void> {
         onInspectHandle: (handle) =>
           sendClientMsg({ type: 'inspect_handle', handle, offset: 0, limit: 2000 }),
       });
+      card.host.dataset.theme = isDarkTheme() ? 'dark' : 'light';
       cardsByRun.set(fp, { card, conversationKey: convKey });
-      codeEl.parentElement?.insertAdjacentElement('afterend', card.host);
+      domInsertions.push({ preEl, cardHost: card.host });
 
-      const first = blocks[0];
-      if ('Streaming' in first) {
-        card.setStreaming();
-      } else if ('Err' in first.Complete) {
-        card.setParseError(first.Complete.Err.message);
-      } else if ('Ok' in first.Complete && !(await wasExecuted(fp))) {
+      if ('Err' in parsed) {
+        card.setParseError(parsed.Err.message);
+      } else if ('Ok' in parsed && !(await wasExecuted(fp))) {
         await markExecuted(fp);
-        sendClientMsg({ type: 'run_block', run_id: fp, block: first.Complete.Ok });
+        sendClientMsg({ type: 'run_block', run_id: fp, block: parsed.Ok });
       }
     }
+  }
+
+  if (domInsertions.length > 0) {
+    requestAnimationFrame(() => {
+      for (const { preEl, cardHost } of domInsertions) {
+        preEl.insertAdjacentElement('afterend', cardHost);
+      }
+    });
   }
 }
 
@@ -152,12 +249,9 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (!entry) return;
     entry.card.setComplete(payload.handles, payload.elapsed_ms);
 
-    // Cross-chat paste isolation: never paste Chat A's result into Chat B.
     if (entry.conversationKey !== adapter.getConversationKey()) return;
 
-    const paste = wasmApi
-      ? wasmApi.build_result_paste(JSON.stringify(payload))
-      : `\`\`\`mcp-v2-result\n${payload.compact_result}\n\`\`\``;
+    const paste = `\`\`\`dw-out\n${payload.compact_result.trimEnd()}\n\`\`\``;
     adapter.insertPrompt(paste);
     if (autoSubmitEnabled) {
       adapter.clickSubmit();
@@ -167,13 +261,35 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 if (adapter) {
   mountAttachButton();
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  const observer = new MutationObserver(() => {
-    mountAttachButton();
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      void scanLatestMessages();
-    }, 120);
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
+  applyTheme();
+  window.addEventListener('popstate', mountAttachButton);
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  const themeObserver = new MutationObserver(applyTheme);
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+  if (document.body) {
+    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+  }
+
+  let rafScheduled = false;
+  let dirtyDuringFrame = false;
+
+  const scheduleScan = (): void => {
+    if (rafScheduled) {
+      dirtyDuringFrame = true;
+      return;
+    }
+    rafScheduled = true;
+    requestAnimationFrame(() => {
+      void scanLatestMessages().finally(() => {
+        rafScheduled = false;
+        if (dirtyDuringFrame) {
+          dirtyDuringFrame = false;
+          scheduleScan();
+        }
+      });
+    });
+  };
+
+  const observer = new MutationObserver(scheduleScan);
+  observer.observe(adapter.getTranscriptRoot(), { childList: true, subtree: true });
 }

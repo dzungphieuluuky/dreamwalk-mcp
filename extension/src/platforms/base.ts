@@ -2,7 +2,9 @@ export interface PlatformAdapter {
   readonly id: string;
   matches(url: URL): boolean;
   getConversationKey(): string;
+  getTranscriptRoot(): Element;
   getAssistantMessageNodes(): HTMLElement[];
+  isMessageStreaming(node: HTMLElement): boolean;
   insertPrompt(text: string): void;
   clickSubmit(): void;
 }

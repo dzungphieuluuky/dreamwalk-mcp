@@ -1,5 +1,0 @@
-{
-  "extends": "./packages/tsconfig/base.json",
-  "compilerOptions": { "strict": true, "noUncheckedIndexedAccess": true },
-  "include": ["packages/core-*/src", "packages/host-adapters/src", "packages/ui-cards/src", "apps", "tests", "vitest.config.ts"]
-}

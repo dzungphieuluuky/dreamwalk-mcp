@@ -1,7 +1,0 @@
-@import "../../../packages/ui/lib/tokens.css";
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-/* Minimal styling only */ 

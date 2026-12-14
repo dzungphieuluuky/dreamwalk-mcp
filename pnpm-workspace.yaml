@@ -1,7 +1,0 @@
-packages:
-  - 'chrome-extension'
-  - 'apps/*'
-  - 'pages/*'
-  # - 'pages/content/*'
-  - 'packages/*'
-  - 'tests/*'

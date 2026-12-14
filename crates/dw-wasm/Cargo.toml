@@ -8,7 +8,7 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dw-protocol = { path = "../dw-protocol" }
+dw-core = { path = "../dw-core", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 serde-wasm-bindgen.workspace = true
