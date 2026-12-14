@@ -1,8 +1,9 @@
-name: CI
+name: CI & Release
 
 on:
   push:
     branches: [main, dev]
+    tags: ['v*']
   pull_request:
 
 concurrency:
@@ -35,24 +36,69 @@ jobs:
       - name: Check wasm32 targets
         run: cargo check -p dw-protocol -p dw-wasm --target wasm32-unknown-unknown
 
-  extension:
-    name: MV3 Extension Typecheck & Bundle
+  package:
+    name: Build & Package Extension + Daemon
+    needs: rust
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extension
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: npm install
+      - name: Install wasm-bindgen-cli 0.2.130
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
 
-      - name: Typecheck
-        run: npm run typecheck
+      - name: Build dw-wasm & generate bindings
+        run: |
+          cargo build -p dw-wasm --target wasm32-unknown-unknown --release
+          wasm-bindgen --target web --out-dir extension/dist/wasm \
+            target/wasm32-unknown-unknown/release/dw_wasm.wasm
 
-      - name: Build bundle
-        run: npm run build
+      - name: Typecheck & bundle MV3 extension
+        working-directory: extension
+        run: |
+          npm install
+          npm run typecheck
+          npm run build
+
+      - name: Package Dreamwalk MCP extension zip
+        run: |
+          mkdir -p release-artifacts
+          (cd extension && zip -r ../release-artifacts/dreamwalk-mcp-extension.zip manifest.json dist)
+
+      - name: Build dreamwalk-daemon release binary
+        run: |
+          cargo build -p dw-gateway --release --bin dreamwalk-daemon
+          cp target/release/dreamwalk-daemon release-artifacts/dreamwalk-daemon-linux-x86_64
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dreamwalk-mcp-extension
+          path: release-artifacts/dreamwalk-mcp-extension.zip
+
+      - name: Upload daemon artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dreamwalk-daemon-linux-x86_64
+          path: release-artifacts/dreamwalk-daemon-linux-x86_64
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-artifacts/dreamwalk-mcp-extension.zip
+            release-artifacts/dreamwalk-daemon-linux-x86_64

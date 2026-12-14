@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Dreamwalk MCP v2",
+  "name": "Dreamwalk MCP",
   "version": "0.1.0",
   "description": "Telegraphic MCP v2 DAG & PTC assistant powered by Rust + WebAssembly.",
   "permissions": ["storage", "alarms"],
