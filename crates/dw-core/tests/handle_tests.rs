@@ -3,16 +3,15 @@ use std::thread;
 use std::time::Duration;
 
 use dw_core::handles::{HandleError, HandleStore};
-use dw_core::protocol::{HandleKind, HandleStub};
 use serde_json::json;
 
 #[test]
 fn small_payload_returns_inline_unchanged() {
     let store = HandleStore::new();
     let small = json!({"ok": true, "count": 3});
-    let (res, handle) = store.maybe_spill(small.clone(), 1500);
-    assert_eq!(res, small);
-    assert!(handle.is_none());
+    let res = store.compact_and_spill(&small, &BTreeSet::new(), 1500);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&res.text).unwrap(), small);
+    assert!(res.handle.is_none());
     assert!(store.is_empty());
 }
 
@@ -32,25 +31,20 @@ fn large_50kb_array_spills_under_600_bytes_and_restores_exact() {
     let raw_bytes = serde_json::to_string(&val).unwrap().len();
     assert!(raw_bytes > 50_000, "expected >50KB payload, got {raw_bytes}");
 
-    let (spilled, handle_id) = store.maybe_spill(val.clone(), 1500);
-    assert!(handle_id.is_some());
-    let stub_json = serde_json::to_string(&spilled).unwrap();
+    let res = store.compact_and_spill(&val, &BTreeSet::new(), 1500);
+    let handle = res.handle.expect("expected spill handle");
+    assert!(handle.starts_with("@h:"));
     assert!(
-        stub_json.len() < 600,
-        "stub must be < 600 bytes, got {}: {stub_json}",
-        stub_json.len()
+        res.text.len() < 1500,
+        "banner + preview must be < 1500 bytes, got {}",
+        res.text.len()
     );
+    assert!(res.text.contains("[3 of 650 rows"));
 
-    let stub: HandleStub = serde_json::from_value(spilled).unwrap();
-    assert!(stub.handle.starts_with("@h:"));
-    assert_eq!(stub.kind, HandleKind::JsonArray);
-    assert_eq!(stub.rows, Some(650));
-    assert_eq!(stub.bytes, raw_bytes);
-
-    let restored = store.get(&stub.handle).expect("handle should exist");
+    let restored = store.get(&handle).expect("handle should exist");
     assert_eq!(restored, val);
 
-    let (slice, total) = store.get_slice_with_total(&stub.handle, 0, 50).unwrap();
+    let (slice, total) = store.get_slice_with_total(&handle, 0, 50).unwrap();
     assert_eq!(total, raw_bytes);
     assert_eq!(slice.len(), 50);
 }

@@ -145,16 +145,39 @@ fn scan_string_deps(s: &str, ids: &mut BTreeSet<String>) {
     }
 }
 
-fn is_id_start(b: u8) -> bool {
+pub fn is_id_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_'
 }
 
-fn is_id_continue(b: u8) -> bool {
+pub fn is_id_continue(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-fn is_path_char(b: u8) -> bool {
+pub fn is_path_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
+}
+
+pub fn is_valid_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty() && is_id_start(bytes[0]) && bytes[1..].iter().all(|&b| is_id_continue(b))
+}
+
+pub fn is_simple_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('.')
+        && !path.ends_with('.')
+        && path.bytes().all(|b| is_path_char(b) || b == b'.')
+}
+
+pub fn scan_path_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && (is_path_char(bytes[end]) || bytes[end] == b'.') {
+        if bytes[end] == b'.' && (end + 1 >= bytes.len() || !is_path_char(bytes[end + 1])) {
+            break;
+        }
+        end += 1;
+    }
+    end
 }
 
 fn parse_opening_fence(trimmed: &str) -> Option<(usize, &str)> {

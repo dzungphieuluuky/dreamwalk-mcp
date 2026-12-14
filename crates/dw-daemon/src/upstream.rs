@@ -260,16 +260,8 @@ impl ToolInvoker for SnapshotInvoker {
 
     async fn call_tool(&self, op: &str, args: Value) -> Result<Value, String> {
         if op == "mcp.find" {
-            let query = args
-                .get("q")
-                .or_else(|| args.get("query"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let limit = args
-                .get("lim")
-                .or_else(|| args.get("limit"))
-                .and_then(Value::as_u64)
-                .unwrap_or(5) as usize;
+            let query = arg_str(&args, "q", "query").unwrap_or("");
+            let limit = arg_usize(&args, "lim", "limit", 5);
             let hits = find_tools(&self.snap.catalog, query, limit);
             let lines: Vec<String> = hits
                 .into_iter()
@@ -279,21 +271,10 @@ impl ToolInvoker for SnapshotInvoker {
         }
 
         if op == "mem.slice" {
-            let handle = args
-                .get("h")
-                .or_else(|| args.get("handle"))
-                .and_then(Value::as_str)
+            let handle = arg_str(&args, "h", "handle")
                 .ok_or_else(|| "mem.slice requires 'h' handle".to_owned())?;
-            let offset = args
-                .get("off")
-                .or_else(|| args.get("offset"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            let limit = args
-                .get("lim")
-                .or_else(|| args.get("limit"))
-                .and_then(Value::as_u64)
-                .unwrap_or(1500) as usize;
+            let offset = arg_usize(&args, "off", "offset", 0);
+            let limit = arg_usize(&args, "lim", "limit", 1500);
             let (text, total_bytes) = self
                 .handles
                 .get_slice_with_total(handle, offset, limit)
@@ -307,25 +288,12 @@ impl ToolInvoker for SnapshotInvoker {
         }
 
         if op == "mem.grep" {
-            let handle = args
-                .get("h")
-                .or_else(|| args.get("handle"))
-                .and_then(Value::as_str)
+            let handle = arg_str(&args, "h", "handle")
                 .ok_or_else(|| "mem.grep requires 'h' handle".to_owned())?;
-            let query = args
-                .get("q")
-                .or_else(|| args.get("query"))
-                .and_then(Value::as_str)
+            let query = arg_str(&args, "q", "query")
                 .ok_or_else(|| "mem.grep requires 'q' query".to_owned())?;
-            let ctx = args
-                .get("ctx")
-                .and_then(Value::as_u64)
-                .unwrap_or(1) as usize;
-            let limit = args
-                .get("lim")
-                .or_else(|| args.get("limit"))
-                .and_then(Value::as_u64)
-                .unwrap_or(20) as usize;
+            let ctx = arg_usize(&args, "ctx", "context", 1);
+            let limit = arg_usize(&args, "lim", "limit", 20);
             let val = self
                 .handles
                 .get_checked(handle)
@@ -446,6 +414,20 @@ fn convert_tool(server: &str, t: RmcpTool) -> UpstreamTool {
         input_schema: Value::Object((*t.input_schema).clone()),
         annotations,
     }
+}
+
+fn arg_str<'a>(args: &'a Value, short: &str, long: &str) -> Option<&'a str> {
+    args.get(short)
+        .or_else(|| args.get(long))
+        .and_then(Value::as_str)
+}
+
+fn arg_usize(args: &Value, short: &str, long: &str, default: usize) -> usize {
+    args.get(short)
+        .or_else(|| args.get(long))
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(default)
 }
 
 fn extract_result_text(result: &rmcp::model::CallToolResult) -> String {

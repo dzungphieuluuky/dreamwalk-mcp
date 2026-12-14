@@ -1,0 +1,188 @@
+name: Release npm & Binaries
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version to stage (e.g. 2.0.0)'
+        required: true
+        default: '2.0.0-rc.1'
+      dry_run:
+        description: 'Build & smoke-test packages without publishing to npm or GitHub Releases'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Workspace Tests, Clippy & WASM Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p dw-daemon --example mock_mcp_server
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: |
+          cargo check -p dw-core --no-default-features --target wasm32-unknown-unknown
+          cargo check -p dw-wasm --target wasm32-unknown-unknown
+
+  build-daemon:
+    name: Build daemon (${{ matrix.key }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            ext: ''
+          - key: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: ''
+          - key: darwin-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            ext: ''
+          - key: darwin-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            ext: ''
+          - key: win32-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: '.exe'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: daemon-${{ matrix.key }}
+      - name: Build release binary
+        run: cargo build -p dw-daemon --release --bin dreamwalk-daemon --target ${{ matrix.target }}
+      - name: Prepare artifact
+        shell: bash
+        run: |
+          mkdir -p dist-bin
+          cp "target/${{ matrix.target }}/release/dreamwalk-daemon${{ matrix.ext }}" \
+            "dist-bin/dreamwalk-daemon-${{ matrix.key }}${{ matrix.ext }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daemon-${{ matrix.key }}
+          path: dist-bin/dreamwalk-daemon-${{ matrix.key }}${{ matrix.ext }}
+
+  build-extension:
+    name: Build MV3 Extension + WASM
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - name: Build dw-wasm
+        run: |
+          cargo build -p dw-wasm --target wasm32-unknown-unknown --release
+          wasm-bindgen --target web --out-dir extension/dist/wasm \
+            target/wasm32-unknown-unknown/release/dw_wasm.wasm
+      - name: Typecheck & build extension
+        working-directory: extension
+        run: |
+          npm ci || npm install
+          npm run typecheck
+          npm run build
+      - name: Zip extension
+        run: |
+          mkdir -p dist-ext
+          (cd extension && zip -r ../dist-ext/dreamwalk-mcp-extension.zip manifest.json dist)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dreamwalk-mcp-extension
+          path: dist-ext/dreamwalk-mcp-extension.zip
+
+  publish:
+    name: Stage, Smoke-Test & Publish
+    needs: [build-daemon, build-extension]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Stage npm packages
+        run: node scripts/stage-npm-packages.mjs --version "${{ steps.ver.outputs.version }}" --artifacts-dir artifacts
+
+      - name: Smoke-test packed linux-x64 tarball via npx
+        shell: bash
+        run: |
+          TMP_DIR=$(mktemp -d)
+          PLAT_TGZ=$(cd npm/platforms/linux-x64 && npm pack --pack-destination "$TMP_DIR")
+          MAIN_TGZ=$(cd npm/dreamwalk-mcp && npm pack --pack-destination "$TMP_DIR")
+          cd "$TMP_DIR"
+          npm init -y >/dev/null
+          npm install "./$PLAT_TGZ" "./$MAIN_TGZ"
+          npx --no-install dreamwalk-mcp --version
+          npx --no-install dreamwalk-mcp --help
+
+      - name: Publish platform packages first (OIDC Trusted Publishing)
+        if: github.event_name == 'push' || inputs.dry_run == false
+        shell: bash
+        run: |
+          for dir in npm/platforms/*; do
+            (cd "$dir" && npm publish --access public --provenance)
+          done
+
+      - name: Publish main wrapper package (OIDC Trusted Publishing)
+        if: github.event_name == 'push' || inputs.dry_run == false
+        working-directory: npm/dreamwalk-mcp
+        run: npm publish --access public --provenance
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/dreamwalk-daemon-*
+            artifacts/dreamwalk-mcp-extension.zip

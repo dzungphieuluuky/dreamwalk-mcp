@@ -13,7 +13,6 @@ dw-core = { path = "../dw-core" }
 anyhow.workspace = true
 async-trait = "0.1"
 axum.workspace = true
-clap = { version = "4.5", features = ["derive"] }
 dashmap.workspace = true
 notify.workspace = true
 rmcp.workspace = true

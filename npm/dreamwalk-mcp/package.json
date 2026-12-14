@@ -1,0 +1,28 @@
+{
+  "name": "@dzungphieuluuky/dreamwalk-mcp",
+  "version": "2.0.0",
+  "description": "Dreamwalk MCP v2 Rust gateway, telegraphic schema compiler, and QuickJS PTC runtime",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dzungphieuluuky/dreamwalk-mcp.git"
+  },
+  "bin": {
+    "dreamwalk-mcp": "bin/dreamwalk.js",
+    "dreamwalk-daemon": "bin/dreamwalk.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "optionalDependencies": {
+    "@dzungphieuluuky/dreamwalk-mcp-linux-x64": "2.0.0",
+    "@dzungphieuluuky/dreamwalk-mcp-linux-arm64": "2.0.0",
+    "@dzungphieuluuky/dreamwalk-mcp-darwin-arm64": "2.0.0",
+    "@dzungphieuluuky/dreamwalk-mcp-darwin-x64": "2.0.0",
+    "@dzungphieuluuky/dreamwalk-mcp-win32-x64": "2.0.0"
+  }
+}

@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use crate::handles::compact::unwrap_mcp_envelope;
 use crate::handles::{DeltaCache, DeltaResult, HandleStore, canonical_call_hash};
+use crate::protocol::parser::{
+    is_id_continue, is_id_start, is_path_char, is_simple_path, is_valid_id, scan_path_end,
+};
 use crate::protocol::{ExecBlock, ExecMode, ExecOp, RiskTier, StepStatus, extract_dep_ids};
 use serde_json::{Map, Value};
 use tokio::task::JoinSet;
@@ -695,39 +698,4 @@ fn is_exact_handle(s: &str) -> bool {
         return false;
     };
     !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn is_valid_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    !bytes.is_empty() && is_id_start(bytes[0]) && bytes[1..].iter().all(|&b| is_id_continue(b))
-}
-
-fn is_simple_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('.')
-        && !path.ends_with('.')
-        && path.bytes().all(|b| is_path_char(b) || b == b'.')
-}
-
-fn scan_path_end(bytes: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while end < bytes.len() && (is_path_char(bytes[end]) || bytes[end] == b'.') {
-        if bytes[end] == b'.' && (end + 1 >= bytes.len() || !is_path_char(bytes[end + 1])) {
-            break;
-        }
-        end += 1;
-    }
-    end
-}
-
-fn is_id_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-fn is_id_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn is_path_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
 }

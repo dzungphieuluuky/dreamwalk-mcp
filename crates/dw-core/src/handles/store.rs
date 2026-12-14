@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::hash::fnv1a_64;
-use super::compact::{compact_text_log, encode_scrubbed, encode_toon_array, scrub_noise};
+use super::compact::{compact_text_log, encode_array_preview, encode_scrubbed, floor_char_boundary, truncate_str};
 
 const DEFAULT_TTL_SECS: u64 = 30 * 60;
 const DEFAULT_MAX_HANDLES: usize = 256;
@@ -161,18 +161,6 @@ impl HandleStore {
         stub
     }
 
-    /// Return `(value, None)` inline if its serialized size is `<= max_inline_bytes`,
-    /// otherwise store it and return `(stub_value, Some(handle_id))`.
-    pub fn maybe_spill(&self, value: Value, max_inline_bytes: usize) -> (Value, Option<String>) {
-        let serialized = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
-        if serialized.len() <= max_inline_bytes {
-            return (value, None);
-        }
-        let stub = self.put_with_serialized(&value, &serialized);
-        let handle = stub.handle.clone();
-        (serde_json::to_value(stub).unwrap_or(Value::Null), Some(handle))
-    }
-
     /// Zero-clone scrub + adaptive encode (`TOON` / `@base=` / folded log), spilling
     /// `raw_projected` into `@h:<id>` when the encoded output exceeds `max_inline_bytes`.
     ///
@@ -199,24 +187,17 @@ impl HandleStore {
         }
 
         let stub = self.put_with_serialized(raw_projected, &serialized);
-        let handle = stub.handle.clone();
+        let handle = stub.handle;
         let text = match raw_projected {
             Value::Array(arr) => {
-                let scrubbed_preview: Vec<Value> = arr
-                    .iter()
-                    .take(3)
-                    .map(|v| scrub_noise(v.clone(), keep_keys))
-                    .collect();
-                let k = scrubbed_preview.len();
+                let k = arr.len().min(3);
                 let stats = summarize_array_stats(arr);
                 let stats_seg = if stats.is_empty() {
                     String::new()
                 } else {
                     format!(" | stats: {stats}")
                 };
-                let preview_body = encode_toon_array(&scrubbed_preview).unwrap_or_else(|| {
-                    serde_json::to_string(&scrubbed_preview).unwrap_or_default()
-                });
+                let preview_body = encode_array_preview(&arr[..k], keep_keys);
                 format!(
                     "[{k} of {} rows{stats_seg} | FULL -> {handle} (ptc: await mem.get(\"{handle}\"))]\n{preview_body}",
                     arr.len()
@@ -556,25 +537,6 @@ fn truncate_value(val: &Value, max_str_chars: usize) -> Value {
         other => other.clone(),
     }
 }
-
-fn truncate_str(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let taken: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{taken}…")
-    } else {
-        taken
-    }
-}
-
-fn floor_char_boundary(s: &str, index: usize) -> usize {
-    let mut idx = index.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
-}
-
 
 fn summarize_array_stats(arr: &[Value]) -> String {
     if arr.is_empty() {

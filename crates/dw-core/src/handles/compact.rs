@@ -48,47 +48,11 @@ pub fn unwrap_mcp_envelope(val: Value) -> Value {
     Value::String(texts.join("\n"))
 }
 
-/// Scrub low-signal metadata keys and empty values while **always** preserving
-/// every key explicitly listed in `keep` (e.g. `op.pick` fields).
-pub fn scrub_noise(val: Value, keep: &BTreeSet<String>) -> Value {
-    match val {
-        Value::Array(items) => {
-            Value::Array(items.into_iter().map(|v| scrub_noise(v, keep)).collect())
-        }
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                let is_kept = keep.contains(&k);
-                if !is_kept && is_noise_key(&k) {
-                    continue;
-                }
-                let cleaned = scrub_noise(v, keep);
-                if !is_kept && is_empty_value(&cleaned) {
-                    continue;
-                }
-                out.insert(k, cleaned);
-            }
-            Value::Object(out)
-        }
-        other => other,
-    }
-}
-
 fn is_noise_key(key: &str) -> bool {
     if DROP_EXACT_KEYS.contains(&key) || key.ends_with("_href") {
         return true;
     }
     key.ends_with("_url") && !KEEP_URL_KEYS.contains(&key)
-}
-
-fn is_empty_value(val: &Value) -> bool {
-    match val {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Array(a) => a.is_empty(),
-        Value::Object(m) => m.is_empty(),
-        Value::Bool(_) | Value::Number(_) => false,
-    }
 }
 
 /// Hoist a common `/`-delimited prefix (`>= 16` chars) across `>= 3` strings.
@@ -218,6 +182,44 @@ pub fn compact_text_log(raw: &str, max_bytes: usize) -> (String, bool) {
         result.truncate(cut);
     }
     (result, true)
+}
+
+fn encode_toon_array_scrubbed_slice(items: &[Value], keep: &BTreeSet<String>) -> Option<String> {
+    encode_toon_array_scrubbed(items, keep)
+}
+
+pub(crate) fn encode_array_preview(items: &[Value], keep: &BTreeSet<String>) -> String {
+    if let Some(toon) = encode_toon_array_scrubbed_slice(items, keep) {
+        return toon;
+    }
+    let mut out = String::new();
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        write_scrubbed_json(item, keep, &mut out);
+    }
+    out.push(']');
+    out
+}
+
+pub(crate) fn floor_char_boundary(s: &str, index: usize) -> usize {
+    let mut idx = index.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+pub(crate) fn truncate_str(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
 }
 
 /// Borrowed, zero-clone scrub + adaptive encoder (`TOON`, `@base=`, folded log, or minified JSON).
@@ -604,9 +606,10 @@ mod tests {
             "dropped_null": null,
             "dropped_arr": []
         });
-        let scrubbed = scrub_noise(val, &keep);
+        let encoded = encode_scrubbed(&val, &keep);
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
         assert_eq!(
-            scrubbed,
+            parsed,
             json!({
                 "id": 1,
                 "node_id": "MDEyOk",

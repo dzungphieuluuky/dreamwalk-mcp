@@ -63,3 +63,5 @@ pages/content/src/utils/themeDetector.ts
 /packages/core-rust/target/
 /target/
 test-results/
+# staged npm binary artifacts
+npm/platforms/

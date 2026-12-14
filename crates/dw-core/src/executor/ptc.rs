@@ -436,7 +436,7 @@ fn install_globals<'js>(
 
     // 2. mem: { get: async (handle) => ... } (frozen)
     let mem_obj = Object::new(ctx.clone()).map_err(|e| ExecError::JsError(e.to_string()))?;
-    let handles_get = handles.clone();
+    let handles_get = handles;
     let get_fn = Func::from(Async(move |ctx: Ctx<'js>, handle: String| {
         let handles = handles_get.clone();
         async move {

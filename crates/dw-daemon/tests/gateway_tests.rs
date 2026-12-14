@@ -1,8 +1,12 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+use common::mock_server_config;
 
 use dw_daemon::config::{McpConfig, ServerConfig, spawn_config_watcher};
 use dw_daemon::native_msg;
@@ -12,32 +16,6 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 use tokio_tungstenite::tungstenite::Message;
-
-fn mock_server_config() -> ServerConfig {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let workspace_bin = std::path::Path::new(manifest_dir)
-        .join("../..")
-        .join("target/debug/examples/mock_mcp_server");
-    if workspace_bin.exists() {
-        return ServerConfig::Stdio {
-            command: workspace_bin.to_string_lossy().into_owned(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        };
-    }
-    ServerConfig::Stdio {
-        command: "cargo".to_owned(),
-        args: vec![
-            "run".to_owned(),
-            "-q".to_owned(),
-            "--manifest-path".to_owned(),
-            format!("{manifest_dir}/Cargo.toml"),
-            "--example".to_owned(),
-            "mock_mcp_server".to_owned(),
-        ],
-        env: BTreeMap::new(),
-    }
-}
 
 #[tokio::test]
 async fn end_to_end_ws_catalog_dag_ptc_and_poisoned_server() {

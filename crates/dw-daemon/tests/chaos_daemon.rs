@@ -1,9 +1,13 @@
 //! Daemon Layer 3 & Phase 4 chaos integration tests.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+
+use common::mock_server_config;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -20,25 +24,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tower::ServiceExt;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-fn mock_server_config() -> ServerConfig {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let workspace_bin = manifest_dir
-        .join("../..")
-        .join("target/debug/examples/mock_mcp_server");
-    if workspace_bin.exists() {
-        return ServerConfig::Stdio {
-            command: workspace_bin.to_string_lossy().into_owned(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        };
-    }
-    panic!("prebuilt mock_mcp_server example binary not found; run `cargo build -p dw-daemon --example mock_mcp_server`");
-}
-
-// ============================================================================
-// Layer 3: Compiler <-> Gateway Round-Trip, Security & Lifecycle
-// ============================================================================
 
 #[tokio::test]
 async fn layer3_ws_roundtrip_origin_guard_poisoned_and_native_msg() {

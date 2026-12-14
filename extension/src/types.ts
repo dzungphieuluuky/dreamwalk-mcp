@@ -38,7 +38,7 @@ export type ParsedBlock =
   | { Complete: RawParseResult };
 
 export interface WasmApi {
-  parse_markdown_blocks(md: string): ParsedBlock[];
-  parse_raw_block(rawJson: string): RawParseResult;
+  parse_markdown_blocks(md: string): string;
+  parse_raw_block(rawJson: string): string;
   estimate_tokens(text: string): number;
 }

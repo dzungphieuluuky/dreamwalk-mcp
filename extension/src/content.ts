@@ -1,5 +1,5 @@
 import { detectPlatform } from './platforms/index.js';
-import { ServerMsg, WasmApi } from './types.js';
+import { RawParseResult, ServerMsg, WasmApi } from './types.js';
 import { DreamwalkCard } from './ui/card.js';
 
 const adapter = detectPlatform();
@@ -174,7 +174,7 @@ async function scanLatestMessages(): Promise<void> {
         continue;
       }
 
-      const parsed = wasm.parse_raw_block(rawCode);
+      const parsed = JSON.parse(wasm.parse_raw_block(rawCode)) as RawParseResult;
       const convKey = adapter.getConversationKey();
       const fp = await fingerprint(`${convKey}:${msgIdx}:${rawCode}`);
       settledCodeNodes.add(codeEl);
