@@ -41,15 +41,37 @@ async function markExecuted(fp: string): Promise<void> {
   await chrome.storage.session.set({ [fp]: true });
 }
 
+let attachButtonEl: HTMLButtonElement | null = null;
+
 function mountAttachButton(): void {
-  if (!adapter || document.querySelector('[data-dw-attach]')) return;
+  if (!adapter || document.querySelector('[data-dw-attach-host]')) return;
+  const host = document.createElement('div');
+  host.dataset.dwAttachHost = 'true';
+  host.style.cssText = 'position:fixed;top:68px;right:20px;z-index:2147483647;';
+  const shadow = host.attachShadow({ mode: 'open' });
+
   const btn = document.createElement('button');
   btn.dataset.dwAttach = 'true';
   btn.textContent = 'Attach MCP v2 Context';
-  btn.style.cssText =
-    'position:fixed;bottom:16px;right:16px;z-index:99999;padding:8px 12px;border-radius:8px;background:#11161d;color:#8ab4f8;border:1px solid #2b3544;cursor:pointer;font:12px monospace;';
+  btn.style.cssText = [
+    'all:initial',
+    'display:inline-flex',
+    'align-items:center',
+    'gap:6px',
+    'padding:8px 14px',
+    'border-radius:999px',
+    'background:#1f2937',
+    'color:#93c5fd',
+    'border:1px solid #3b82f6',
+    'box-shadow:0 4px 14px rgba(0,0,0,0.45)',
+    'cursor:pointer',
+    'font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace',
+  ].join(';');
   btn.onclick = () => sendClientMsg({ type: 'get_catalog', hot_limit: 12 });
-  document.body.appendChild(btn);
+
+  shadow.appendChild(btn);
+  document.documentElement.appendChild(host);
+  attachButtonEl = btn;
 }
 
 async function scanLatestMessages(): Promise<void> {
@@ -104,11 +126,10 @@ chrome.runtime.onMessage.addListener((msg) => {
   const payload = msg.payload as ServerMsg;
 
   if (payload.type === 'catalog') {
-    const btn = document.querySelector<HTMLButtonElement>('[data-dw-attach]');
-    if (btn) {
+    if (attachButtonEl) {
       const rawK = (payload.raw_tokens_est / 1000).toFixed(1);
       const cmpK = (payload.compiled_tokens_est / 1000).toFixed(1);
-      btn.textContent = `MCP v2 Attached (${rawK}k → ${cmpK}k tok)`;
+      attachButtonEl.textContent = `MCP v2 Attached (${rawK}k → ${cmpK}k tok)`;
     }
     adapter.insertPrompt(payload.prompt);
     return;
@@ -148,6 +169,7 @@ if (adapter) {
   mountAttachButton();
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const observer = new MutationObserver(() => {
+    mountAttachButton();
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       void scanLatestMessages();

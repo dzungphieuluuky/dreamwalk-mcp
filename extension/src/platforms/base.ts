@@ -16,6 +16,16 @@ export function setNativeValue(el: HTMLTextAreaElement | HTMLElement, text: stri
     return;
   }
   el.focus();
+  if (el.isContentEditable) {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    if (document.execCommand('insertText', false, text)) {
+      return;
+    }
+  }
   el.textContent = text;
   el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
 }

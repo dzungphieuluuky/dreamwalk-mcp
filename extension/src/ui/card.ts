@@ -29,20 +29,21 @@ export class DreamwalkCard {
 
     const style = document.createElement('style');
     style.textContent = `
-      :host { display:block; margin:8px 0; font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color:#e6edf3; }
-      .card { background:#11161d; border:1px solid #2b3544; border-radius:8px; padding:10px 12px; }
+      :host { all:initial; display:block; margin:8px 0; font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color:#e6edf3; color-scheme:dark; }
+      .card { background:#161b22; color:#e6edf3; border:1px solid #30363d; border-radius:8px; padding:10px 12px; box-shadow:0 2px 8px rgba(0,0,0,0.35); }
       .hdr { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-weight:600; color:#8ab4f8; }
-      .step { display:flex; align-items:center; gap:8px; padding:4px 0; border-top:1px solid #1e2631; }
+      .step { display:flex; align-items:center; gap:8px; padding:4px 0; border-top:1px solid #21262d; color:#e6edf3; }
       .badge { padding:1px 5px; border-radius:4px; font-weight:700; }
       .read { background:#163826; color:#56d364; }
       .write { background:#3a2b12; color:#e3b341; }
       .destructive { background:#3f181c; color:#f85149; }
       .actions { margin-left:auto; display:flex; gap:6px; }
-      button { cursor:pointer; border:1px solid #394659; background:#1c2430; color:#e6edf3; border-radius:4px; padding:2px 8px; font:inherit; }
+      button { cursor:pointer; border:1px solid #394659; background:#21262d; color:#e6edf3; border-radius:4px; padding:3px 9px; font:inherit; }
+      button:hover { background:#30363d; }
       button.ok { border-color:#2ea043; color:#56d364; }
       button.deny { border-color:#f85149; color:#f85149; }
       .pill { display:inline-block; margin:4px 6px 0 0; padding:2px 7px; border-radius:10px; background:#1f2a38; color:#79c0ff; cursor:pointer; }
-      .drawer { margin-top:8px; padding:8px; background:#0b0f14; border:1px solid #2b3544; border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; display:none; }
+      .drawer { margin-top:8px; padding:8px; background:#0d1117; color:#e6edf3; border:1px solid #30363d; border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; display:none; }
       .err { color:#f85149; }
     `;
 
