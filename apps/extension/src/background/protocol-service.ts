@@ -11,20 +11,41 @@ let native: NativeMessagingTransport | undefined;
 // Bumped on every mode switch: stale async completions from a previous
 // mode must not mutate the new mode's connection/native references.
 let generation = 0;
-let activeTrace: RpcTrace = () => {};
-async function open(mode: BridgeMode, modeGeneration: number) {
+async function open(mode: BridgeMode, modeGeneration: number, trace: RpcTrace) {
+  let createdNative: NativeMessagingTransport | undefined;
   const transport = mode === 'native'
-    ? (native = new NativeMessagingTransport(() => {
-        if (modeGeneration === generation) {
+    ? (createdNative = new NativeMessagingTransport(() => {
+        if (modeGeneration === generation && native === createdNative) {
           native = undefined;
           connection = undefined;
         }
       }))
     : new StreamableHttpTransport('http://127.0.0.1:3006/mcp', installationToken);
-  const client = new McpClient(mode, transport, (kind, detail) => activeTrace(kind, detail));
-  await client.connect();
-  const { catalog, warnings } = await client.listTools();
-  return { client, catalog, warnings };
+  if (modeGeneration !== generation) {
+    createdNative?.close();
+    throw new Error('Bridge mode changed while connecting; please retry');
+  }
+  if (createdNative) {
+    native = createdNative;
+  }
+  const client = new McpClient(mode, transport);
+  try {
+    await client.connect(trace);
+    if (modeGeneration !== generation) {
+      throw new Error('Bridge mode changed while connecting; please retry');
+    }
+    const { catalog, warnings } = await client.listTools(trace);
+    if (modeGeneration !== generation) {
+      throw new Error('Bridge mode changed while connecting; please retry');
+    }
+    return { client, catalog, warnings };
+  } catch (error) {
+    createdNative?.close();
+    if (createdNative && native === createdNative) {
+      native = undefined;
+    }
+    throw error;
+  }
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.mcpBridgeMode) { generation++; native?.close(); native = undefined; connection = undefined; }
@@ -39,12 +60,14 @@ export async function bridgeRequest(
     if (!sender.url?.startsWith(chrome.runtime.getURL('options/'))) throw new Error('Open extension settings to pair');
     return installationToken();
   }
+  const modeGeneration = generation;
   const { mcpBridgeMode: mode } = await chrome.storage.local.get('mcpBridgeMode');
+  if (modeGeneration !== generation) {
+    throw new Error('Bridge mode changed while connecting; please retry');
+  }
   if (mode !== 'native' && mode !== 'loopback') throw new Error('Local bridge is disabled');
   const trace:RpcTrace=(kind,detail)=>{if(sender.tab?.id!==undefined)traces.append(sender.tab.id,{time:Date.now(),turnId:message.turnId||'connection',kind:'rpc_'+kind,detail});};
-  activeTrace = trace;
-  const modeGeneration = generation;
-  connection ??= open(mode, modeGeneration).catch(error => {
+  connection ??= open(mode, modeGeneration, trace).catch(error => {
     if (modeGeneration === generation) { native?.close(); native = undefined; connection = undefined; }
     throw error;
   });

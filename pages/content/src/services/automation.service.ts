@@ -1,3 +1,4 @@
+import { resultFilename } from './result-filename';
 import { createLogger } from '@extension/shared/lib/logger';
 import { useUIStore } from '../stores/ui.store';
 import { useAdapterStore } from '../stores/adapter.store';
@@ -37,6 +38,7 @@ export class AutomationService {
   private isInitialized = false;
   private eventListener: ((event: Event) => void) | null = null;
   private userEditListener: ((event: Event) => void) | null = null;
+  private userEditSeq = 0;
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
   private submitInFlight = false;
@@ -76,6 +78,11 @@ export class AutomationService {
   public cleanup(): void {
     this.unsubscribePreferences?.();
     this.unsubscribePreferences = null;
+    this.submitInFlight = false;
+    this.attachInFlight = false;
+    this.pendingCompletions = 0;
+    this.resubmitPendingDetail = null;
+    this.trailerDiagnosesSent.clear();
     if (!this.isInitialized) return;
     if (this.pendingSubmitTimer !== null) {
       clearTimeout(this.pendingSubmitTimer);
@@ -125,13 +132,15 @@ export class AutomationService {
     if (this.userEditListener) document.removeEventListener('beforeinput', this.userEditListener, true);
     this.userEditListener = (event: Event) => {
       if (
-        this.pendingSubmitTimer !== null &&
         event.isTrusted &&
         event.target instanceof Element &&
         event.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
       ) {
-        clearTimeout(this.pendingSubmitTimer);
-        this.pendingSubmitTimer = null;
+        this.userEditSeq++;
+        if (this.pendingSubmitTimer !== null) {
+          clearTimeout(this.pendingSubmitTimer);
+          this.pendingSubmitTimer = null;
+        }
       }
     };
     document.addEventListener('beforeinput', this.userEditListener, true);
@@ -214,14 +223,15 @@ export class AutomationService {
       if (detail.result && attachFile) {
         try {
           const callId = detail.callId ?? 'result';
-          const fileName = `mcp-${callId.replace(/[^a-zA-Z0-9_-]/g, '_')}.md`;
+          const fileName = detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
+            ? detail.fileName
+            : resultFilename(detail.functionName ?? 'mcp', callId);
           tokenLedger.trackPath(globalThis.location?.pathname ?? '');
           const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale() });
-          const stub = this.resultDedup.stubFor(callId, fileName, markdown);
+          const stub = this.resultDedup.peekStubFor(callId, fileName, markdown);
           let body = stub ?? markdown;
           if (!stub) {
             const delta = this.resultDelta.deltaFor(callId, fileName, markdown);
-            this.resultDelta.record(callId, fileName, markdown);
             const full = toResultMarkdown(detail.result, { applyCaps: false });
             if (delta) {
               const stored = resultArtifacts.register(callId, fileName, full);
@@ -231,8 +241,12 @@ export class AutomationService {
               body = `${markdown}${fetchHintMarkdown(callId, fileName, stored, true, full.length)}`;
             }
           }
-          const file = new File([body], fileName, { type: 'text/markdown;charset=utf-8' });
+          const file = new File([body], fileName, { type: 'text/plain' });
           if (await this.attachFileWithTimeout(attachFile, file)) {
+            if (!stub) {
+              this.resultDedup.record(callId, fileName, markdown);
+              this.resultDelta.record(callId, fileName, markdown);
+            }
             tokenLedger.addChars(body.length);
             if (insertText) {
               await new Promise(resolve => setTimeout(resolve, 100));
@@ -361,13 +375,19 @@ export class AutomationService {
       this.resubmitPendingDetail = detail;
       return false;
     }
+    const editSeqAtStart = this.userEditSeq;
     this.submitInFlight = true;
     let submitted = false;
+    let abortedByUserEdit = false;
     try {
       this.trailerDiagnosesSent.clear();
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
       if (!isReady || !plugin || !submitForm) return false;
       await new Promise(resolve => setTimeout(resolve, 800));
+      if (this.userEditSeq !== editSeqAtStart) {
+        abortedByUserEdit = true;
+        return false;
+      }
       if (
         !triggeredByCap &&
         (this.attachInFlight ||
@@ -386,7 +406,9 @@ export class AutomationService {
     } finally {
       this.submitInFlight = false;
       const pending = this.resubmitPendingDetail;
-      if (pending && this.isInitialized) {
+      if (abortedByUserEdit) {
+        this.resubmitPendingDetail = null;
+      } else if (pending && this.isInitialized) {
         this.resubmitPendingDetail = null;
         this.scheduleCoalescedSubmit(pending, 0);
       } else if (triggeredByCap && !submitted && !this.capRetryUsed && this.isInitialized) {

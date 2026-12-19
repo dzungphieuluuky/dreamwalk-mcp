@@ -52,7 +52,7 @@ async function fixture(t) {
     window.mcpClient = {
       isReady: () => true,
       callTool: async (name, params, callId) => {
-        window.runs.push({ name, callId });
+        window.runs.push({ name, params, callId });
         if (String(callId) === 'err') throw new Error('fixture tool failed');
         return `ok-${callId}`;
       },
@@ -114,4 +114,92 @@ test('hostBusy detects visible Lumi stop icon and ignores hidden stop remnants',
     return { initial, whileVisible, whileHidden };
   });
   assert.deepEqual(states, { initial: false, whileVisible: true, whileHidden: false });
+});
+
+test('literal scripts stream without executing embedded metadata or truncated commands', async t => {
+  const page = await fixture(t);
+  const command = [
+    "printf '%s\\n' \"$HOME\"", "cat <<'EOF'", '{"type":"function_call_start","name":"other","call_id":9}',
+    '{"type":"function_call_end","call_id":9}', 'EOF', '\t echo "🦀"  ',
+  ].join('\n');
+  const partial = [
+    '{"type":"function_call_start","name":"desktop.start_process","call_id":8}',
+    '{"type":"parameter","key":"timeout_ms","value":30000}',
+    '{"type":"parameter_start","key":"command","delimiter":"END_8"}', command,
+  ].join('\n');
+  await page.evaluate(text => {
+    window.sourceFor = () => text;
+    addTurnWithCalls([8]);
+  }, partial);
+  const pre = page.locator('model-response > pre');
+  assert.equal(await page.locator('.execute-button').count(), 0);
+  assert.match(await page.locator('.literal-error').textContent(), /END_8/);
+  await pre.evaluate(el => {
+    el.textContent += '\nEND_8\n{"type":"function_call_end","call_id":8}';
+    automation.renderFunctionCall(el, { current: false });
+  });
+  await page.waitForFunction(() => runs.length, null, { timeout: 4000 });
+  assert.deepEqual(await page.evaluate(() => runs), [
+    { name: 'desktop.start_process', params: { command, timeout_ms: 30000 }, callId: '8' },
+  ]);
+  assert.equal(await page.locator('.literal-error').count(), 0);
+});
+
+test('appending malformed text before scheduled execution invalidates a literal call', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    window.sourceFor = () => [
+      '{"type":"function_call_start","name":"start_process","call_id":5}',
+      '{"type":"parameter","key":"timeout_ms","value":1000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END"}', 'pwd', 'END',
+      '{"type":"function_call_end","call_id":5}',
+    ].join('\n');
+    addTurnWithCalls([5]);
+    document.querySelector('model-response > pre').textContent += '\ninvalid';
+  });
+  await page.locator('.execute-button').click();
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await page.evaluate(() => runs), []);
+});
+
+test('a late Markdown fence with stray text does not change the command', async t => {
+  const page = await fixture(t);
+  const command = "cd /run/media/dung-pham/DATA/personal/Dreamwalk-MCP && cat apps/extension/src/background/trace-store.ts && echo '=== Sidebar lines 760-845 ===' && sed -n '760,845p' pages/content/src/components/sidebar/Sidebar.tsx";
+  await page.evaluate(command => {
+    window.sourceFor = () => [
+      '{"type":"function_call_start","name":"desktop-commander.start_process","call_id":15}',
+      '{"type":"parameter","key":"timeout_ms","value":30000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END_COMMAND_15"}',
+      command, 'END_COMMAND_15',
+      '{"type":"function_call_end","call_id":15}',
+    ].join('\n');
+    addTurnWithCalls([15]);
+    const pre = document.querySelector('model-response > pre');
+    pre.append('\n``` 방');
+    automation.renderFunctionCall(pre, { current: false });
+  }, command);
+  assert.equal(await page.locator('.literal-error').count(), 0);
+  await page.waitForFunction(() => runs.length, null, { timeout: 4000 });
+  assert.deepEqual(await page.evaluate(() => runs), [{
+    name: 'desktop-commander.start_process', callId: '15', params: { timeout_ms: 30000, command },
+  }]);
+});
+
+test('changing the script inside a valid call still blocks dispatch', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    window.sourceFor = () => [
+      '{"type":"function_call_start","name":"start_process","call_id":7}',
+      '{"type":"parameter","key":"timeout_ms","value":1000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END"}', 'pwd', 'END',
+      '{"type":"function_call_end","call_id":7}',
+    ].join('\n');
+    addTurnWithCalls([7]);
+    const pre = document.querySelector('model-response > pre');
+    pre.textContent = pre.textContent.replace('pwd', 'ls') + '\n``` 방';
+  });
+  await page.locator('.execute-button').click();
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await page.evaluate(() => runs), []);
+  assert.match(await page.locator('.function-result-error').textContent(), /Command changed/);
 });

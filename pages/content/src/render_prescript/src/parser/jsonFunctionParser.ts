@@ -1,3 +1,4 @@
+import { hasLiteralCommand, literalRows } from './literalCommand';
 import { callGroups, jsonObjects } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { CONFIG } from '../core/config';
@@ -39,10 +40,11 @@ interface Row {
 
 // The renderer asks for the raw display, segments, metadata and parameters
 // synchronously. Reuse one snapshot, releasing its strings after this task.
-let snapshot: { content: string; rows: Row[]; groups?: ReturnType<typeof callGroups> } | undefined;
+let snapshot: { content: string; rows: Row[]; error?: string; groups?: ReturnType<typeof callGroups> } | undefined;
 function rowsFor(content: string): Row[] {
   if (snapshot?.content === content) return snapshot.rows;
-  const rows = jsonObjects(content, true).map(raw => {
+  const literal = hasLiteralCommand(content) ? literalRows(content) : undefined;
+  const rows = (literal?.records ?? jsonObjects(content, true)).map(raw => {
     const line = raw.includes('\n')
       ? raw
           .split('\n')
@@ -72,8 +74,13 @@ function rowsFor(content: string): Row[] {
     queueMicrotask(() => {
       snapshot = undefined;
     });
-  snapshot = { content, rows };
+  snapshot = { content, rows, error: literal?.error };
   return rows;
+}
+
+export function literalError(content: string) {
+  rowsFor(content);
+  return snapshot?.error;
 }
 
 function groupsFor(content: string) {
@@ -129,6 +136,7 @@ export const extractJSONObjects = (content: string): string[] => {
  * Use this to sanitize content that may contain localized UI labels.
  */
 export const extractCleanContent = (content: string): string => {
+  if (hasLiteralCommand(content)) return content;
   const jsonObjects = extractJSONObjects(content);
   if (jsonObjects.length > 0) {
     return jsonObjects.join('\n');
@@ -174,27 +182,8 @@ export const analyzeJSONSegment = (
   return { functionName: info.functionName, callId: info.callId, description: info.description, isComplete };
 };
 
-/**
- * Check if content contains JSON-style function calls
- * Returns detailed information about the JSON function call state
- */
-export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
+export function jsonBlockText(block: HTMLElement): string {
   let content = '';
-
-  // Skip if this element is inside a function-block (avoid re-parsing rendered UI)
-  if (block.closest('.function-block')) {
-    return {
-      hasFunctionCalls: false,
-      isComplete: false,
-      hasInvoke: false,
-      hasParameters: false,
-      hasClosingTags: false,
-      languageTag: null,
-      detectedBlockType: null,
-      partialTagDetected: false,
-    };
-  }
-
   // Priority 1: Check if this element IS the hidden pre from codemirror-accessor
   // Hidden pre elements have id="cm-hidden-pre-*" or data-cm-source attribute
   const isHiddenPre = block.id?.startsWith('cm-hidden-pre-') || block.hasAttribute('data-cm-source');
@@ -226,28 +215,42 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     }
   }
 
-  // Priority 3: Check for code child (for syntax-highlighted blocks, avoiding .function-block children)
-  if (!content) {
-    const codeChild = block.querySelector('code:not(.function-block code)');
-    if (codeChild?.textContent) {
-      content = codeChild.textContent.trim();
-    }
+  if (content) return content;
+  const code = block.querySelector('code:not(.function-block code)');
+  const container = code ?? block;
+  let text = container.textContent ?? '';
+  // Some hosts append a copy button to the code container after streaming.
+  const last = container.lastElementChild;
+  if (last?.matches('button, [role="button"]') && last.textContent && text.endsWith(last.textContent)) {
+    text = text.slice(0, -last.textContent.length);
+  }
+  if (!text.includes('\n')) {
+    const lines = block.querySelectorAll('code > span.block');
+    if (lines.length > 1) return Array.from(lines, line => line.textContent).join('\n').trim();
+  }
+  return text.trim();
+}
+
+/**
+ * Check if content contains JSON-style function calls
+ * Returns detailed information about the JSON function call state
+ */
+export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
+  // Skip if this element is inside a function-block (avoid re-parsing rendered UI)
+  if (block.closest('.function-block')) {
+    return {
+      hasFunctionCalls: false,
+      isComplete: false,
+      hasInvoke: false,
+      hasParameters: false,
+      hasClosingTags: false,
+      languageTag: null,
+      detectedBlockType: null,
+      partialTagDetected: false,
+    };
   }
 
-  // Priority 4: Use raw textContent, keeping ALL extracted JSON object spans (including
-  // malformed/missing-value ones) so groupsFor() can accurately flag hasMalformed.
-  if (!content) {
-    const rawContent = block.textContent?.trim() || '';
-    const extractedRows = rowsFor(rawContent).map(row => row.raw);
-    if (extractedRows.length > 0) {
-      content = extractedRows.join('\n');
-      if (CONFIG.debug) {
-        logger.debug('[JSON Parser] Extracted', extractedRows.length, 'JSON objects from raw content');
-      }
-    } else {
-      content = rawContent;
-    }
-  }
+  const content = jsonBlockText(block);
 
   const result: FunctionInfo = {
     hasFunctionCalls: false,
@@ -265,6 +268,10 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     logger.debug('[JSON Parser] Checking element:', block.tagName, block.className);
     logger.debug('[JSON Parser] Content length:', content.length);
     logger.debug('[JSON Parser] Content preview:', content.substring(0, 200));
+  }
+
+  if (hasLiteralCommand(content) && literalError(content)) {
+    return { ...result, hasFunctionCalls: true, detectedBlockType: 'json', partialTagDetected: true };
   }
 
   // Enhanced quick check: must contain JSON-like patterns (lenient for streaming)
@@ -513,5 +520,5 @@ export const extractJSONParameters = (content: string): Record<string, any> => {
  * Check if JSON function call is streaming (incomplete)
  */
 export const isJSONFunctionStreaming = (content: string): boolean => {
-  return groupsFor(content).some(group => !group.complete);
+  return !!literalError(content) || groupsFor(content).some(group => !group.complete);
 };

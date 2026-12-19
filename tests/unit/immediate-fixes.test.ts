@@ -1,0 +1,382 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResultDedup } from '../../pages/content/src/services/result-markdown';
+import { isDeniedHostname, normalizeHostname } from '../../packages/storage/lib/impl/browserBridgeStorage';
+
+const mockAppInit = vi.hoisted(() => vi.fn());
+const mockAppCleanup = vi.hoisted(() => vi.fn(async () => {}));
+
+vi.mock('../../pages/content/src/core/main-initializer', () => ({
+  applicationInit: mockAppInit,
+  applicationCleanup: mockAppCleanup,
+}));
+
+vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    isExecutionHistoryHydrated: () => true,
+    getPreviousExecution: () => null,
+    getExecutedFunctionsForCurrentUrl: () => [],
+    generateContentSignature: (name: string, params: Record<string, unknown>) => `${name}:${JSON.stringify(params)}`,
+    storeExecutedFunction: () => ({ callId: 'stored', executions: [] }),
+  };
+});
+
+beforeEach(() => {
+  document.body.innerHTML = '';
+  mockAppInit.mockReset();
+  mockAppCleanup.mockReset();
+  delete (window as { __xss?: unknown }).__xss;
+  delete (window as { mcpClient?: unknown }).mcpClient;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('ui-initializer XSS / Trusted Types safety', () => {
+  it('renders malicious error.message and error.stack strictly as textContent', async () => {
+    const { initializeUIApplication } = await import('../../pages/content/src/core/ui-initializer');
+    const root = document.createElement('div');
+    root.id = 'xss-root';
+    document.body.appendChild(root);
+
+    const payload = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
+    const boom = new Error(payload);
+    boom.stack = `Error: ${payload}\n    at fake:1:1`;
+    mockAppInit.mockRejectedValueOnce(boom);
+
+    await expect(initializeUIApplication(() => null, 'xss-root', 'TestUI')).rejects.toThrow(payload);
+
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('script')).toBeNull();
+    expect((window as { __xss?: unknown }).__xss).toBeUndefined();
+    expect(root.querySelector('h3')?.textContent).toBe('Application Initialization Error');
+    expect(root.querySelector('p')?.textContent).toBe(payload);
+    expect(root.querySelector('pre')?.textContent).toContain(payload);
+  });
+});
+
+describe('ResultDedup non-mutating peekStubFor and record', () => {
+  it('does not record entries during peekStubFor until record() is called', () => {
+    const dedup = new ResultDedup();
+    const body = 'alpha beta gamma output';
+
+    expect(dedup.peekStubFor('1', 'mcp-1.txt', body)).toBeNull();
+    expect(dedup.peekStubFor('2', 'mcp-2.txt', body)).toBeNull();
+
+    dedup.record('1', 'mcp-1.txt', body);
+    const stub = dedup.peekStubFor('2', 'mcp-2.txt', body);
+    expect(stub).toContain('Duplicate of `mcp-1.txt` (call_id 1)');
+    // Same filename never deduplicates against itself
+    expect(dedup.peekStubFor('1', 'mcp-1.txt', body)).toBeNull();
+    // Errors are never recorded or deduplicated
+    dedup.record('3', 'mcp-3.txt', 'ERROR: failed');
+    expect(dedup.peekStubFor('4', 'mcp-4.txt', 'ERROR: failed')).toBeNull();
+  });
+
+  it('preserves stubFor() backward-compatible lookup-and-record behavior', () => {
+    const dedup = new ResultDedup();
+    expect(dedup.stubFor('10', 'a.txt', 'same output')).toBeNull();
+    expect(dedup.stubFor('11', 'b.txt', 'same output')).toContain('Duplicate of `a.txt` (call_id 10)');
+  });
+});
+
+describe('AutomationService deferred dedup commit, user-edit grace abort, and cleanup', () => {
+  it('does not poison dedup/delta when attachFile fails, and retries attach with full body', async () => {
+    vi.useFakeTimers();
+    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
+    const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
+    const { AutomationService } = await import('../../pages/content/src/services/automation.service');
+
+    let shouldSucceed = false;
+    const attachedBodies: { name: string; text: string }[] = [];
+    const insertedTexts: string[] = [];
+
+    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+      preferences: {
+        autoExecute: true,
+        autoInsert: true,
+        autoSubmit: false,
+        autoExecuteDelay: 0,
+        autoInsertDelay: 0,
+        autoSubmitDelay: 0,
+        autoDiscovery: true,
+      },
+    } as any);
+    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
+      lastAdapterError: null,
+      getActiveAdapter: () => ({
+        status: 'active',
+        plugin: {
+          name: 'TestAdapter',
+          attachFile: async (file: File) => {
+            if (!shouldSucceed) return false;
+            const text = typeof file.text === 'function'
+              ? await file.text()
+              : await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(String(reader.result ?? ''));
+                  reader.onerror = () => reject(reader.error);
+                  reader.readAsText(file);
+                });
+            attachedBodies.push({ name: file.name, text });
+            return true;
+          },
+          insertText: async (text: string) => {
+            insertedTexts.push(text);
+            return true;
+          },
+          submitForm: async () => true,
+        },
+      }),
+    } as any);
+
+    const service = AutomationService.getInstance();
+    service.cleanup();
+    (service as any).resultDedup = new ResultDedup();
+    await service.initialize();
+
+    try {
+      const uniqueLine = `unique-payload-${Date.now()}`;
+      const longBody = Array.from({ length: 40 }, (_, i) => `${uniqueLine} line ${i} padding text for delta gate`).join('\n');
+
+      // First attempt: attachFile fails -> falls back to insertText, must NOT record in dedup/delta
+      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '101', functionName: 'read_file', result: longBody },
+      }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachedBodies).toHaveLength(0);
+      expect(insertedTexts.some(t => t.includes(uniqueLine))).toBe(true);
+
+      // Second attempt with identical body: attachFile succeeds -> must receive FULL body, not a duplicate stub
+      shouldSucceed = true;
+      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '102', functionName: 'read_file', result: longBody },
+      }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachedBodies).toHaveLength(1);
+      expect(attachedBodies[0].text).toContain(uniqueLine);
+      expect(attachedBodies[0].text).not.toContain('Duplicate of');
+      expect(attachedBodies[0].text).not.toContain('Near-duplicate of');
+
+      // Third attempt with identical body after a SUCCESSFUL attach -> deduplicates to stub
+      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '103', functionName: 'read_file', result: longBody },
+      }));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachedBodies).toHaveLength(2);
+      expect(attachedBodies[1].text).toContain(`Duplicate of \`${attachedBodies[0].name}\` (call_id 102)`);
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it('aborts auto-submit and skips cap-retry when a trusted beforeinput fires during the 800ms grace delay', async () => {
+    vi.useFakeTimers();
+    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
+    const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
+    const { AutomationService } = await import('../../pages/content/src/services/automation.service');
+
+    const input = document.createElement('textarea');
+    document.body.appendChild(input);
+
+    let submitCount = 0;
+    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+      preferences: {
+        autoExecute: true,
+        autoInsert: true,
+        autoSubmit: true,
+        autoExecuteDelay: 0,
+        autoInsertDelay: 0,
+        autoSubmitDelay: 0,
+        autoDiscovery: true,
+      },
+    } as any);
+    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
+      lastAdapterError: null,
+      getActiveAdapter: () => ({
+        status: 'active',
+        plugin: {
+          name: 'TestAdapter',
+          insertText: async () => true,
+          submitForm: async () => {
+            submitCount++;
+            return false; // return false so cap-retry would fire if not aborted by user edit
+          },
+        },
+      }),
+    } as any);
+
+    let capturedBeforeInput: ((ev: Event) => void) | undefined;
+    const origAdd = document.addEventListener.bind(document);
+    vi.spyOn(document, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'beforeinput' && typeof listener === 'function') capturedBeforeInput = listener;
+      return origAdd(type, listener, options);
+    });
+
+    const service = AutomationService.getInstance();
+    service.cleanup();
+    await service.initialize();
+
+    try {
+      expect(capturedBeforeInput).toBeDefined();
+      // Trigger handleAutoSubmit directly with triggeredByCap=true to test both grace abort and cap-retry suppression
+      const submitPromise = (service as any).handleAutoSubmit({ callId: 'cap-1', result: 'ok' }, true) as Promise<boolean>;
+
+      await vi.advanceTimersByTimeAsync(300);
+      capturedBeforeInput!({ isTrusted: true, target: input } as unknown as Event);
+
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(await submitPromise).toBe(false);
+      expect(submitCount).toBe(0);
+      expect((service as any).capRetryUsed).toBe(false);
+      expect((service as any).resubmitPendingDetail).toBeNull();
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it('resets in-flight and queued state in cleanup()', async () => {
+    const { AutomationService } = await import('../../pages/content/src/services/automation.service');
+    const service = AutomationService.getInstance();
+    (service as any).submitInFlight = true;
+    (service as any).attachInFlight = true;
+    (service as any).pendingCompletions = 3;
+    (service as any).resubmitPendingDetail = { callId: 'x', result: 'y' };
+    (service as any).trailerDiagnosesSent.add('diag');
+
+    service.cleanup();
+
+    expect((service as any).submitInFlight).toBe(false);
+    expect((service as any).attachInFlight).toBe(false);
+    expect((service as any).pendingCompletions).toBe(0);
+    expect((service as any).resubmitPendingDetail).toBeNull();
+    expect((service as any).trailerDiagnosesSent.size).toBe(0);
+  });
+});
+
+describe('renderer/components card button safety and JSON callId fallback', () => {
+  it('uses ancestor .function-block data-block-id for JSON calls missing call_id and sets button a11y attributes', async () => {
+    const { addExecuteButton, addRawXmlToggle } = await import(
+      '../../pages/content/src/render_prescript/src/renderer/components'
+    );
+
+    const fnBlock = document.createElement('div');
+    fnBlock.className = 'function-block';
+    fnBlock.setAttribute('data-block-id', 'card-123');
+
+    const buttons = document.createElement('div');
+    buttons.className = 'function-buttons';
+    fnBlock.appendChild(buttons);
+    document.body.appendChild(fnBlock);
+
+    const jsonCall = [
+      '{"type":"function_call_start","name":"read_file"}',
+      '{"type":"parameter","key":"path","value":"/tmp/a.txt"}',
+      '{"type":"function_call_end"}',
+    ].join('\n');
+
+    let resolveCall!: (v: unknown) => void;
+    (window as any).mcpClient = {
+      isReady: () => true,
+      callTool: () => new Promise(resolve => { resolveCall = resolve; }),
+    };
+
+    addRawXmlToggle(buttons, jsonCall);
+    addExecuteButton(buttons, jsonCall);
+
+    const rawBtn = buttons.querySelector('.raw-toggle') as HTMLButtonElement;
+    const execBtn = buttons.querySelector('.execute-button') as HTMLButtonElement;
+    const resultsPanel = fnBlock.querySelector('.function-results-panel[data-call-id]') as HTMLElement;
+
+    expect(rawBtn.getAttribute('type')).toBe('button');
+    expect(rawBtn.getAttribute('aria-expanded')).toBe('false');
+    rawBtn.click();
+    expect(rawBtn.getAttribute('aria-expanded')).toBe('true');
+    rawBtn.click();
+    expect(rawBtn.getAttribute('aria-expanded')).toBe('false');
+
+    expect(execBtn.getAttribute('type')).toBe('button');
+    expect(resultsPanel.getAttribute('data-call-id')).toBe('card-123');
+
+    execBtn.click();
+    await vi.waitFor(() => {
+      expect(execBtn.getAttribute('aria-busy')).toBe('true');
+    });
+
+    resolveCall({ content: [{ type: 'text', text: 'done' }] });
+    await vi.waitFor(() => {
+      expect(execBtn.getAttribute('aria-busy')).toBeNull();
+      expect(execBtn.disabled).toBe(false);
+    });
+  });
+});
+
+describe('normalizeHostname and isDeniedHostname', () => {
+  it.each([
+    ['https://mail.google.com/mail/u/0', 'mail.google.com'],
+    ['http://Sub.Example.COM:8443/path?a=1#b', 'sub.example.com'],
+    ['*.bank.example.com', 'bank.example.com'],
+    ['*.*.corp.internal.', 'corp.internal'],
+    ['.corp.internal.', 'corp.internal'],
+    ['EXAMPLE.COM:8443/path', 'example.com'],
+    ['exämple.com', 'xn--exmple-cua.com'],
+    ['', ''],
+    ['   ', ''],
+    ['https://', ''],
+    ['bad host', ''],
+    ['foo*.bar.com', ''],
+  ])('normalizes %j to %j', (input, expected) => {
+    expect(normalizeHostname(input)).toBe(expected);
+  });
+
+  it('matches subdomains and normalized URL entries in isDeniedHostname', () => {
+    const denylist = ['https://mail.google.com/mail', '*.corp.internal.', 'exämple.com'];
+    expect(isDeniedHostname('mail.google.com', denylist)).toBe(true);
+    expect(isDeniedHostname('inbox.mail.google.com', denylist)).toBe(true);
+    expect(isDeniedHostname('notmail.google.com', denylist)).toBe(false);
+    expect(isDeniedHostname('api.corp.internal', denylist)).toBe(true);
+    expect(isDeniedHostname('xn--exmple-cua.com', denylist)).toBe(true);
+    expect(isDeniedHostname('safe.org', denylist)).toBe(false);
+  });
+});
+
+describe('Sidebar hook safety, polling removal, and Shadow DOM focus', () => {
+  it('has no conditional hook inside catch, no 2s polling interval, and focuses via getRootNode()', () => {
+    const src = readFileSync(
+      resolve(process.cwd(), 'pages/content/src/components/sidebar/Sidebar.tsx'),
+      'utf8',
+    );
+    expect(src).not.toMatch(/try\s*\{[\s\S]{0,120}useMcpCommunication/);
+    expect(src).not.toMatch(/React\.useEffect\s*\(/);
+    expect(src).not.toContain('checkActiveSidebarManager');
+    expect(src).not.toMatch(/setInterval\s*\([^,]+,\s*2000\s*\)/);
+    expect(src).toContain('e.currentTarget.getRootNode()');
+    expect(src).toContain('resizeTimerRef');
+    expect(src).toMatch(/\[isPushMode,\s*resizeSidebar\]/);
+  });
+
+  it('moves focus inside a ShadowRoot where document.getElementById returns null', () => {
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const tab1 = document.createElement('button');
+    tab1.id = 'sidebar-tab-availableTools';
+    const tab2 = document.createElement('button');
+    tab2.id = 'sidebar-tab-instructions';
+    shadow.append(tab1, tab2);
+    document.body.appendChild(host);
+
+    expect(document.getElementById('sidebar-tab-instructions')).toBeNull();
+    const root = tab1.getRootNode() as Document | ShadowRoot;
+    (root.getElementById?.('sidebar-tab-instructions') ?? document.getElementById('sidebar-tab-instructions'))?.focus();
+    expect(shadow.activeElement).toBe(tab2);
+  });
+});

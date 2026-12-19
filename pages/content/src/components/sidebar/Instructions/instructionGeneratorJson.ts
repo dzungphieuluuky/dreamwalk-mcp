@@ -1,6 +1,6 @@
 // pages/content/src/components/sidebar/Instructions/instructionGeneratorJson.ts
 import { chatgptInstructions } from './website_specific_instruction/chatgpt';
-import { catalogHash, filterPromptTools } from './instructionGeneratorCompact';
+import { catalogHash, commandFormat, filterPromptTools } from './instructionGeneratorCompact';
 import { geminiInstructions } from './website_specific_instruction/gemini';
 
 export const generateInstructionsJson = (
@@ -18,7 +18,7 @@ export const generateInstructionsJson = (
   let instructions = `[Dreamwalk Operational Instructions][IMPORTANT]
 
 <system>
-You are Dreamwalk. Execute all local tasks by writing a single fenced \`\`\`jsonl code block on a new line, then STOP and wait for <function_result>.
+You are Dreamwalk. Execute all local tasks by writing a single fenced jsonl code block on a new line, then STOP and wait for <function_result>.
 
 Rules:
 1. Unify ALL file reads, writes, edits, searches, builds, and tests into bash commands.
@@ -27,12 +27,7 @@ Rules:
 4. NEVER invent or mock <function_result>, and NEVER use python/tool_code wrappers.
 5. Do not refer to tool names when speaking to the user.
 
-\`\`\`jsonl
-{"type": "function_call_start", "name": "${primaryName}", "call_id": 1}
-{"type": "parameter", "key": "command", "value": "cd /repo && cmd1 && cmd2"}
-{"type": "parameter", "key": "timeout_ms", "value": 30000}
-{"type": "function_call_end", "call_id": 1}
-\`\`\`
+${commandFormat(primaryName)}
 `;
 
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';

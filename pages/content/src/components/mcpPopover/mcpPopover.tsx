@@ -1056,12 +1056,8 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
       return;
       }
 
-      const isPerplexity = activePlugin.name === 'Perplexity';
-      const isGemini = activePlugin.name === 'Gemini';
-      let fileType = isPerplexity || isGemini ? 'text/plain' : 'text/markdown';
-      const fileExtension = fileType === 'text/plain' ? '.txt' : '.md';
-      const fileName = `dreamwalk_mcp_instructions${fileExtension}`;
-      const file = new File([instructions], fileName, { type: fileType });
+      const fileName = 'dreamwalk_mcp_instructions.txt';
+      const file = new File([instructions], fileName, { type: 'text/plain' });
       try {
       logger.debug(`Attempting to attach file using ${activePlugin.name} adapter`);
       const success = await attachFile(file);

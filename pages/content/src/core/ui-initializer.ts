@@ -75,37 +75,33 @@ export async function initializeUIApplication(
     // Display an error message in the UI if possible
     const rootElement = document.getElementById(rootElementId);
     if (rootElement) {
-      rootElement.innerHTML = `
-        <div style="
-          color: #ef4444; 
-          padding: 20px; 
-          font-family: system-ui, -apple-system, sans-serif;
-          background: #fef2f2;
-          border: 1px solid #fecaca;
-          border-radius: 8px;
-          margin: 20px;
-        ">
-          <h3 style="margin: 0 0 10px 0; color: #dc2626;">
-            Application Initialization Error
-          </h3>
-          <p style="margin: 0;">
-            ${error instanceof Error ? error.message : String(error)}
-          </p>
-          <details style="margin-top: 10px;">
-            <summary style="cursor: pointer; color: #dc2626;">
-              Technical Details
-            </summary>
-            <pre style="
-              margin-top: 10px; 
-              font-size: 12px; 
-              background: #fff; 
-              padding: 10px; 
-              border-radius: 4px;
-              overflow: auto;
-            ">${error instanceof Error ? error.stack : 'No stack trace available'}</pre>
-          </details>
-        </div>
-      `;
+      const container = document.createElement('div');
+      container.style.cssText =
+        'color: #ef4444; padding: 20px; font-family: system-ui, -apple-system, sans-serif; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; margin: 20px;';
+
+      const heading = document.createElement('h3');
+      heading.style.cssText = 'margin: 0 0 10px 0; color: #dc2626;';
+      heading.textContent = 'Application Initialization Error';
+
+      const message = document.createElement('p');
+      message.style.margin = '0';
+      message.textContent = error instanceof Error ? error.message : String(error);
+
+      const details = document.createElement('details');
+      details.style.marginTop = '10px';
+
+      const summary = document.createElement('summary');
+      summary.style.cssText = 'cursor: pointer; color: #dc2626;';
+      summary.textContent = 'Technical Details';
+
+      const pre = document.createElement('pre');
+      pre.style.cssText =
+        'margin-top: 10px; font-size: 12px; background: #fff; padding: 10px; border-radius: 4px; overflow: auto;';
+      pre.textContent = error instanceof Error ? (error.stack ?? 'No stack trace available') : 'No stack trace available';
+
+      details.append(summary, pre);
+      container.append(heading, message, details);
+      rootElement.replaceChildren(container);
     }
     
     throw error; // Re-throw for any external error handling

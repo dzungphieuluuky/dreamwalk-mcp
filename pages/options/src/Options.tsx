@@ -6,6 +6,7 @@ import {
   AI_PLATFORMS,
   BROWSER_BRIDGE_DEFAULTS,
   browserBridgeStorage,
+  normalizeHostname,
   telemetryStorage,
   type BrowserBridgeSettings,
 } from '@extension/storage';
@@ -18,6 +19,7 @@ const caution = 'text-xs leading-relaxed text-amber-600 dark:text-amber-500';
 const useSavedFlash = () => {
   const [saved, setSaved] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const flash = useCallback(() => {
     setSaved(true);
     clearTimeout(timer.current);
@@ -121,7 +123,7 @@ const OptionsInner = () => {
   /* --- Denylist --- */
   const [denyInput, setDenyInput] = useState('');
   const addDeny = () => {
-    const host = denyInput.trim().toLowerCase();
+    const host = normalizeHostname(denyInput);
     if (!host) return;
     const currentList = Array.isArray(settings.domainDenylist) ? settings.domainDenylist : [];
     if (!currentList.includes(host)) update({ domainDenylist: [...currentList, host] });

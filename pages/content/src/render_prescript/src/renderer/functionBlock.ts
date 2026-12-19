@@ -26,6 +26,8 @@ import {
   extractJSONParameters,
   splitJSONFunctionSegments,
   analyzeJSONSegment,
+  jsonBlockText,
+  literalError,
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
@@ -371,6 +373,16 @@ const renderCard = (
     block.style.display = 'none';
   }
 
+  const error = format === 'json' && literalError(rawContent);
+  let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
+  if (error) {
+    if (!warning) {
+      warning = mk('div', 'literal-error');
+      blockDiv.appendChild(warning);
+    }
+    warning.textContent = `Not runnable. ${error} If finished, resend the complete block.`;
+  } else warning?.remove();
+
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');
   if (!buttonContainer) {
     buttonContainer = mk('div', 'function-buttons');
@@ -412,8 +424,8 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
   const isPreExistingIncomplete = ((window as any).preExistingIncompleteBlocks || new Set<string>()).has(blockId);
 
   if (functionInfo.detectedBlockType === 'json' || functionInfo.detectedBlockType === 'antml') {
-    const raw = getBlockText(block);
     const isJson = functionInfo.detectedBlockType === 'json';
+    const raw = isJson ? jsonBlockText(block) : getBlockText(block);
     const segments = isJson ? splitJSONFunctionSegments(raw) : splitAntmlInvokeSegments(raw);
     if (segments.length > 1) {
       const allComplete =
@@ -438,7 +450,7 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
 
   processedElements.add(block);
   block.setAttribute('data-block-id', blockId);
-  const rawContent = getBlockText(block);
+  const rawContent = functionInfo.detectedBlockType === 'json' ? jsonBlockText(block) : getBlockText(block);
   const { tag } = extractLanguageTag(rawContent);
   const isJSON = functionInfo.detectedBlockType === 'json';
   const cardInfo = isJSON

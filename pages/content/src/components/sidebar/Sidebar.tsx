@@ -15,15 +15,7 @@ import { Typography, ResizeHandle, Icon, Button } from './ui';
 import { cn } from '@src/lib/utils';
 import type { UserPreferences } from '@src/types/stores';
 import { createLogger } from '@extension/shared/lib/logger';
-// Debug helper function to check if activeSidebarManager is available
-
 const logger = createLogger('Sidebar');
-
-const checkActiveSidebarManager = (): boolean => {
-  const available = !!(window as any).activeSidebarManager;
-  logMessage(`[Sidebar] checkActiveSidebarManager: ${available}`);
-  return available;
-};
 
 // Define Theme type
 type Theme = 'light' | 'dark' | 'system';
@@ -86,44 +78,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   const [renderKey, setRenderKey] = useState<number>(0); // Force re-render key
   const [isInitializing, setIsInitializing] = useState<boolean>(true); // Track initialization state
 
-  // Get communication methods with guaranteed safe fallbacks and error boundaries
-  let communicationMethods;
-  try {
-    communicationMethods = useMcpCommunication();
-  } catch (error) {
-    // Handle extension context invalidation gracefully
-    if (error instanceof Error && error.message.includes('Extension context invalidated')) {
-      logMessage('[Sidebar] Extension context invalidated during hook initialization');
-      // Don't set state during render - use useEffect instead
-      React.useEffect(() => {
-        setExtensionContextInvalid(true);
-        setInitializationError('Extension was reloaded. Please refresh the page to restore functionality.');
-      }, []);
-      
-      // Provide fallback methods
-      communicationMethods = {
-        availableTools: [],
-        sendMessage: async () => 'Extension context invalidated',
-        refreshTools: async () => [],
-        forceReconnect: async () => false,
-        serverStatus: 'disconnected' as const,
-        updateServerConfig: async () => false,
-        getServerConfig: async () => ({ uri: '' })
-      };
-    } else {
-      logMessage(`[Sidebar] Unexpected error in useMcpCommunication: ${error instanceof Error ? error.message : String(error)}`);
-      // Provide safe fallback methods for any other error
-      communicationMethods = {
-        availableTools: [],
-        sendMessage: async () => 'Communication error',
-        refreshTools: async () => [],
-        forceReconnect: async () => false,
-        serverStatus: 'disconnected' as const,
-        updateServerConfig: async () => false,
-        getServerConfig: async () => ({ uri: '' })
-      };
-    }
-  }
+  const communicationMethods = useMcpCommunication();
 
   // Always render immediately - use safe defaults for all communication methods
   const serverStatus = connectionStatus || communicationMethods?.serverStatus || 'disconnected';
@@ -159,24 +114,6 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
       logMessage(`[Sidebar] serverStatus changed to: "${serverStatus}", passing to ServerStatus component`);
     }
   }, [serverStatus, isStable]);
-
-  // Monitor activeSidebarManager availability for debugging
-  useEffect(() => {
-    // Initial check
-    checkActiveSidebarManager();
-    
-    // Periodic monitoring to detect if reference gets lost
-    const monitorInterval = setInterval(() => {
-      const available = checkActiveSidebarManager();
-      if (!available) {
-        logMessage('[Sidebar] WARNING: activeSidebarManager reference lost - this may cause push mode issues');
-      }
-    }, 2000); // Check every 2 seconds
-
-    return () => {
-      clearInterval(monitorInterval);
-    };
-  }, []);
 
   // Enhanced event bus integration for real-time updates
   useEffect(() => {
@@ -286,6 +223,20 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   const isResizingRef = useRef(false);
   const previousWidthRef = useRef(SIDEBAR_DEFAULT_WIDTH);
   const transitionTimerRef = useRef<number | null>(null);
+  const resizeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (transitionTimerRef.current !== null) {
+        clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+      if (resizeTimerRef.current !== null) {
+        clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Helper function to wait for SidebarManager to become available with retry mechanism
   const waitForSidebarManager = useCallback(async (maxRetries = 10, baseDelay = 50): Promise<any> => {
@@ -526,11 +477,11 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
           resizeSidebar(constrainedWidth);
 
           // End resize after a short delay
-          if (transitionTimerRef.current !== null) {
-            clearTimeout(transitionTimerRef.current);
+          if (resizeTimerRef.current !== null) {
+            clearTimeout(resizeTimerRef.current);
           }
 
-          transitionTimerRef.current = window.setTimeout(() => {
+          resizeTimerRef.current = window.setTimeout(() => {
             if (sidebarRef.current) {
               sidebarRef.current.classList.remove('resizing');
             }
@@ -538,14 +489,14 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
             // Store current width for future reference
             previousWidthRef.current = constrainedWidth;
             isResizingRef.current = false;
-            transitionTimerRef.current = null;
+            resizeTimerRef.current = null;
           }, 200) as unknown as number;
         });
       } else {
         resizeSidebar(constrainedWidth);
       }
     },
-    [isPushMode],
+    [isPushMode, resizeSidebar],
   );
 
   const handlePushModeToggle = (checked: boolean) => {
@@ -633,7 +584,8 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
     if (!next) return;
     e.preventDefault();
     setActiveTab(next);
-    document.getElementById(`sidebar-tab-${next}`)?.focus();
+    const root = e.currentTarget.getRootNode() as Document | ShadowRoot;
+    (root.getElementById?.(`sidebar-tab-${next}`) ?? document.getElementById(`sidebar-tab-${next}`))?.focus();
   };
 
   return (

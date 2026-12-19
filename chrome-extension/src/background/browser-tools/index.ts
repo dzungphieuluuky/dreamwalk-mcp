@@ -24,8 +24,19 @@ const DEFAULT_MAX_CHARS = 8000;
 const MAX_ALLOWED_CHARS = 200_000;
 const MAX_INTERACT_ACTIONS = 25;
 
-// Last snapshot identity (worker-lifetime): unchanged pages dedup to a stub.
-let lastSnapshotHash = '';
+// Per-tab last snapshot identity (bounded worker-lifetime LRU): unchanged pages dedup to a stub.
+const MAX_SNAPSHOT_HASHES = 100;
+const lastSnapshotHashes = new Map<number, string>();
+
+function setLastSnapshotHash(tabId: number, hash: string): void {
+  lastSnapshotHashes.delete(tabId);
+  lastSnapshotHashes.set(tabId, hash);
+  while (lastSnapshotHashes.size > MAX_SNAPSHOT_HASHES) {
+    const oldest = lastSnapshotHashes.keys().next().value;
+    if (oldest === undefined) break;
+    lastSnapshotHashes.delete(oldest);
+  }
+}
 const NEED_PERMISSION_MSG =
   'Browser tools need browser access to read tabs. Ask the user to click "Allow access" under Browser access in the extension settings, then try again.';
 
@@ -286,6 +297,11 @@ export const tabExclusionReason = (tab: chrome.tabs.Tab, denylist: string[]): st
   return null;
 };
 
+/** Checks both committed tab.url and in-flight tab.pendingUrl against exclusion + denylist rules. */
+export const tabBlockedReason = (tab: chrome.tabs.Tab, denylist: string[]): string | null =>
+  tabExclusionReason(tab, denylist) ??
+  (tab.pendingUrl ? tabExclusionReason({ ...tab, url: tab.pendingUrl }, denylist) : null);
+
 const parseTabId = (value: unknown): number | null => {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
@@ -314,13 +330,22 @@ async function runWait(
   kind: string,
   arg: string,
   timeout: number,
-): Promise<{ note: string; matched: boolean }> {
+  denylist: string[],
+): Promise<{ note: string; matched: boolean; blocked?: string }> {
+  const checkBlocked = async () => {
+    const t = await chrome.tabs.get(tabId);
+    return tabBlockedReason(t, denylist);
+  };
   if (kind === 'ms') {
     await sleep(Math.min(Number(arg) || 1000, 20000));
+    const blocked = await checkBlocked();
+    if (blocked) return { note: `wait ms: stopped (${blocked})`, matched: false, blocked };
     return { note: 'wait ms: done', matched: true };
   }
   if (kind === 'load') {
     const t = await waitForComplete(tabId, timeout);
+    const blocked = tabBlockedReason(t, denylist);
+    if (blocked) return { note: `wait load: stopped (${blocked})`, matched: false, blocked };
     return { note: `wait load: status ${t.status}`, matched: true };
   }
   if (kind === 'url_substring') {
@@ -328,6 +353,8 @@ async function runWait(
     let matched = false;
     while (Date.now() < deadline) {
       const cur = await chrome.tabs.get(tabId);
+      const blocked = tabBlockedReason(cur, denylist);
+      if (blocked) return { note: `wait url_substring: stopped (${blocked})`, matched: false, blocked };
       if ((cur.url || '').indexOf(arg) >= 0) {
         matched = true;
         break;
@@ -336,7 +363,11 @@ async function runWait(
     }
     return { note: `wait url_substring: ${matched ? 'matched' : 'timeout'}`, matched };
   }
+  const blockedBefore = await checkBlocked();
+  if (blockedBefore) return { note: `wait ${kind}: stopped (${blockedBefore})`, matched: false, blocked: blockedBefore };
   const [inj] = await chrome.scripting.executeScript({ target: { tabId }, func: waitInPage, args: [kind, arg, timeout] });
+  const blockedAfter = await checkBlocked();
+  if (blockedAfter) return { note: `wait ${kind}: stopped (${blockedAfter})`, matched: false, blocked: blockedAfter };
   const r = inj?.result;
   return { note: `wait ${kind}: ${r?.note ?? 'no result'}`, matched: !!(r && r.matched) };
 }
@@ -439,7 +470,7 @@ export async function readTabRaw(
     return { ok: false, error: 'Browser tools are disabled in Dreamwalk settings.' };
   }
   let tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, settings.domainDenylist);
+  const reason = tabBlockedReason(tab, settings.domainDenylist);
   if (reason) return { ok: false, error: reason };
 
   if (tab.discarded) {
@@ -448,6 +479,9 @@ export async function readTabRaw(
   } else if (tab.status !== 'complete') {
     tab = await waitForComplete(tabId);
   }
+
+  const postWaitReason = tabBlockedReason(tab, settings.domainDenylist);
+  if (postWaitReason) return { ok: false, error: postWaitReason };
 
   const mode = opts?.mode === 'full_text' || opts?.mode === 'article' ? opts.mode : settings.captureMode;
   const maxChars = Number.isFinite(opts?.maxChars)
@@ -501,7 +535,7 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
 
   let tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return textResult(reason);
 
   if (tab.discarded) {
@@ -510,6 +544,9 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   } else if (tab.status !== 'complete') {
     tab = await waitForComplete(tabId);
   }
+
+  const postWaitReason = tabBlockedReason(tab, denylist);
+  if (postWaitReason) return textResult(postWaitReason);
 
   const maxElements = parseTabId(args.maxElements) ?? 60;
   const query = args.query != null ? String(args.query) : '';
@@ -525,12 +562,12 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
 
   const header = `Title: ${data.title}\nURL: ${data.url}\nInteractive elements: ${data.elements.length}\n\n`;
   const hash = snapshotHash(data.title, data.url, data.elements);
-  if (hash === lastSnapshotHash) {
+  if (lastSnapshotHashes.get(tabId) === hash) {
     return textResult(
       `${header}Snapshot unchanged since the last snapshot of this page (same elements, same indices) — act on the previous list.`,
     );
   }
-  lastSnapshotHash = hash;
+  setLastSnapshotHash(tabId, hash);
   return textResult(header + snapshotToTsv(data.elements));
 }
 
@@ -558,7 +595,7 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
   // Also checks pendingUrl, so a navigation still in flight to a blocked site stops the batch.
   const blocked = async () => {
     const t = await chrome.tabs.get(tabId);
-    return tabExclusionReason(t, denylist) ?? (t.pendingUrl ? tabExclusionReason({ ...t, url: t.pendingUrl }, denylist) : null);
+    return tabBlockedReason(t, denylist);
   };
   const reason = await blocked();
   if (reason) return textResult(reason);
@@ -606,7 +643,7 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
       const kind = String(s.wait ?? 'ms');
       const arg = s.value != null ? String(s.value) : '';
       const timeout = Math.min(Number(s.timeout) || 6000, 20000);
-      const w = await runWait(tabId, kind, arg, timeout);
+      const w = await runWait(tabId, kind, arg, timeout, denylist);
       results.push(`step ${i + 1} ${w.note}`);
       if (!w.matched) break;
       continue;
@@ -638,7 +675,8 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
   }
 
   const finalTab = await chrome.tabs.get(tabId);
-  return textResult(results.join('\n') + `\nFinal URL: ${finalTab.url}`);
+  const finalUrl = tabBlockedReason(finalTab, denylist) ? '(restricted)' : finalTab.url;
+  return textResult(results.join('\n') + `\nFinal URL: ${finalUrl}`);
 }
 
 async function waitTab(args: Record<string, unknown>, denylist: string[]) {
@@ -647,15 +685,17 @@ async function waitTab(args: Record<string, unknown>, denylist: string[]) {
   if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
 
   const tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return textResult(reason);
 
   const kind = String(args.wait ?? 'load');
   const arg = args.value != null ? String(args.value) : '';
   const timeout = Math.min(Number(args.timeout) || 6000, 20000);
-  const w = await runWait(tabId, kind, arg, timeout);
+  const w = await runWait(tabId, kind, arg, timeout, denylist);
+  if (w.blocked) return textResult(w.blocked);
   const finalTab = await chrome.tabs.get(tabId);
-  return textResult(`${w.note}\nURL: ${finalTab.url}`);
+  const finalUrl = tabBlockedReason(finalTab, denylist) ? '(restricted)' : finalTab.url;
+  return textResult(`${w.note}\nURL: ${finalUrl}`);
 }
 
 async function getSelection(args: Record<string, unknown>, denylist: string[]) {

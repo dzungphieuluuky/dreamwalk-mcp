@@ -1,10 +1,12 @@
+import { resultFilename } from '../../../services/result-filename';
 import { automationBatch } from '../../../services/automation-batch';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
 import { checkAndDisplayFunctionHistory, createHistoryPanel, updateHistoryPanel } from './functionHistory';
-import { extractJSONFunctionInfo, extractJSONParameters, extractCleanContent } from '../parser/jsonFunctionParser';
+import { hasLiteralCommand } from '../parser/literalCommand';
+import { jsonBlockText, normalizeJSONLines, literalError, extractJSONFunctionInfo, extractJSONParameters, extractCleanContent } from '../parser/jsonFunctionParser';
 import { extractParameters } from '../parser/parameterParser';
 import { extractInvokeInfo, readTagAttribute } from '../parser/functionParser';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -105,11 +107,13 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
     className: 'raw-toggle',
     innerHTML: `${ICONS.CODE}<span>View raw</span>`,
     styles: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' },
+    attributes: { type: 'button', 'aria-expanded': 'false' },
   });
   const textSpan = toggleBtn.querySelector('span')!;
   let isVisible = false;
   toggleBtn.onclick = () => {
     isVisible = !isVisible;
+    toggleBtn.setAttribute('aria-expanded', String(isVisible));
     requestAnimationFrame(() => {
       rawXmlContainer.style.display = isVisible ? 'block' : 'none';
       textSpan.textContent = isVisible ? 'Hide raw' : 'View raw';
@@ -129,8 +133,12 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   if (!functionName) return;
 
   const parameters = isJSON ? extractJSONParameters(rawContent) : extractFunctionParameters(rawContent);
+  const cardId =
+    blockDiv.getAttribute('data-block-id') ||
+    blockDiv.closest('.function-block')?.getAttribute('data-block-id') ||
+    null;
   const callId = isJSON
-    ? extractJSONFunctionInfo(rawContent).callId || 'call-' + crypto.randomUUID()
+    ? extractJSONFunctionInfo(rawContent).callId || cardId || 'call-' + crypto.randomUUID()
     : extractInvokeInfo(rawContent).callId || stableCallIdFallback(functionName, rawContent);
   const contentSignature = generateContentSignature(functionName, parameters);
 
@@ -138,6 +146,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     className: 'execute-button',
     innerHTML: `${ICONS.PLAY}<span>Run</span>`,
     styles: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', marginLeft: '0' },
+    attributes: { type: 'button' },
   });
   const resultsPanel = el('div', {
     className: 'function-results-panel collapsed',
@@ -157,6 +166,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     const batch = automationBatch();
     batch.pending++;
     executeButton.disabled = true;
+    executeButton.setAttribute('aria-busy', 'true');
     buttonText.style.display = 'none';
 
     const fnBlock = blockDiv.closest('.function-block') as HTMLElement | null;
@@ -172,10 +182,11 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     const spinner = el('span', { className: 'execute-spinner', innerHTML: ICONS.SPINNER, styles: { display: 'inline-flex', marginLeft: '8px' } });
     executeButton.appendChild(spinner);
     resultsPanel.style.display = 'none';
-    resultsPanel.innerHTML = '';
+    resultsPanel.textContent = '';
 
     const resetButton = () => {
       executeButton.disabled = false;
+      executeButton.removeAttribute('aria-busy');
       buttonText.style.display = '';
       spinner.remove();
     };
@@ -191,7 +202,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       }
 
       resultsPanel.style.display = 'block';
-      resultsPanel.innerHTML = '';
+      resultsPanel.textContent = '';
       loadingIndicator.style.display = '';
       resultsPanel.appendChild(loadingIndicator);
 
@@ -205,10 +216,21 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             // fall through
           }
         }
+        if (hasLiteralCommand(rawContent)) {
+          const source = fnBlock?._mcpSource;
+          const current = source?.isConnected ? jsonBlockText(source) : '';
+          if (!hasLiteralCommand(current) || literalError(current) ||
+              normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')) {
+            resetButton();
+            setStatus('error');
+            displayResult(resultsPanel, loadingIndicator, false, 'Command changed. Request a fresh call.');
+            return;
+          }
+        }
         const result = await mcpClient.callTool(functionName, parameters, callId, { automated: isAutomated, manualApprovalToken });
         resetButton();
         setStatus('success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current);
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current, parameters);
 
         const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature);
         const historyPanel = (blockDiv.querySelector('.function-history-panel') || createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
@@ -228,7 +250,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
         if (!batch.current) return;
         document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-          detail: { callId, result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` },
+          detail: { callId, fileName: resultFilename(functionName, callId, parameters, true), result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` },
         }));
       }
     } finally {
@@ -332,8 +354,7 @@ const insertConfirmationText = async (adapter: any, text: string) => {
 
 const attachResultAsFile = async (
   adapter: any,
-  functionName: string,
-  callId: string,
+  fileName: string,
   rawResultText: string,
   button: HTMLButtonElement,
   skipAutoInsertCheck = false,
@@ -348,7 +369,6 @@ const attachResultAsFile = async (
     return { success: false, message: null };
   }
 
-  const fileName = `${functionName}_result_call_id_${callId}.txt`;
   const file = new File([rawResultText], fileName, { type: 'text/plain' });
   button.innerHTML = `${ICONS.ATTACH}<span>Attaching...</span>`;
   button.disabled = true;
@@ -394,6 +414,7 @@ export const displayResult = (
   result: any,
   durationMs?: number,
   deliver = true,
+  parameters?: Record<string, unknown>,
 ): void => {
   const callId = resultsPanel.getAttribute('data-call-id') || '';
   const functionName = resultsPanel.getAttribute('data-function-name') || '';
@@ -439,6 +460,7 @@ export const displayResult = (
     return;
   }
 
+  const fileName = resultFilename(functionName, callId, parameters, result?.isError === true);
   let rawResultText = '';
   if (typeof result === 'object' && result !== null) {
     const textParts = Array.isArray(result.content)
@@ -484,7 +506,7 @@ export const displayResult = (
 
     const wrapperText = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
     if (rawResultText.length > MAX_INSERT_LENGTH && WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK.includes(websiteName)) {
-      await attachResultAsFile(adapter, functionName, callId, wrapperText, insertButton, true);
+      await attachResultAsFile(adapter, fileName, wrapperText, insertButton, true);
       return;
     }
     const markInserted = () => {
@@ -509,7 +531,7 @@ export const displayResult = (
       attributes: { 'data-result-id': `attach-${callId}-${Date.now()}` },
     });
     attachButton.onclick = async () => {
-      await attachResultAsFile(getCurrentAdapter(), functionName, callId, rawResultText, attachButton, true);
+      await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, true);
     };
     buttonContainer.appendChild(attachButton);
   }
@@ -524,5 +546,5 @@ export const displayResult = (
     clone.querySelectorAll('.function-block').forEach(b => b.remove());
     diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
   }
-  document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail: { callId, result: wrappedResult, diagnosis } }));
+  document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail: { callId, fileName, result: wrappedResult, diagnosis } }));
 };

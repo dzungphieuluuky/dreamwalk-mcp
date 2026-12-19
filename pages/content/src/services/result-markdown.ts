@@ -247,9 +247,8 @@ interface SeenResult {
 export class ResultDedup {
   private seen = new Map<string, SeenResult[]>();
 
-  /** Returns stub markdown when `body` duplicates an earlier delivery, else
-   * records it and returns null. */
-  stubFor(callId: string, fileName: string, body: string): string | null {
+  /** Non-mutating check: returns stub markdown when `body` duplicates an earlier delivery, else null. */
+  peekStubFor(_callId: string, fileName: string, body: string): string | null {
     if (/(^|\n)ERROR:/.test(body)) return null;
     const bucket = fnvBucket(body);
     const prior = (this.seen.get(bucket) ?? []).find((entry) => entry.body === body);
@@ -260,7 +259,15 @@ export class ResultDedup {
         `identical content delivered earlier in this chat; refer to that attachment.\n`
       );
     }
+    return null;
+  }
+
+  /** Explicitly record a delivered result for future duplicate detection. */
+  record(callId: string, fileName: string, body: string): void {
+    if (/(^|\n)ERROR:/.test(body)) return;
+    const bucket = fnvBucket(body);
     const entries = this.seen.get(bucket) ?? [];
+    if (entries.some((entry) => entry.body === body)) return;
     entries.push({ callId, fileName, body });
     this.seen.set(bucket, entries);
     while (this.seen.size > MAX_SEEN_RESULTS) {
@@ -268,6 +275,14 @@ export class ResultDedup {
       if (oldest === undefined) break;
       this.seen.delete(oldest);
     }
+  }
+
+  /** Returns stub markdown when `body` duplicates an earlier delivery, else
+   * records it and returns null. */
+  stubFor(callId: string, fileName: string, body: string): string | null {
+    const stub = this.peekStubFor(callId, fileName, body);
+    if (stub) return stub;
+    this.record(callId, fileName, body);
     return null;
   }
 }

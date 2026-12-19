@@ -18,7 +18,7 @@ import { CONFIG } from '../core/config';
 import { renderFunctionCall } from '../renderer/index';
 import { extractParameters, containsFunctionCalls, extractLanguageTag, extractInvokeInfo } from '../parser/index';
 import { scheduleWork } from '../utils/index';
-import { extractJSONParameters } from '../parser/jsonFunctionParser';
+import { extractJSONParameters, isJSONFunctionStreaming } from '../parser/jsonFunctionParser';
 
 // Maps to store observers and state for streaming content
 export const streamingObservers = new Map<string, MutationObserver>();
@@ -237,11 +237,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const hasOpenParameterTags =
       (currentContent.match(/<parameter[^>]*>/g) || []).length > (currentContent.match(/<\/parameter>/g) || []).length;
 
-    // Check for incomplete JSON — count starts vs ends so a stalled SECOND call is
-    // still detected once the first call's function_call_end already exists.
-    const jsonStarts = (currentContent.match(/function_call_start/g) || []).length;
-    const jsonEnds = (currentContent.match(/function_call_end/g) || []).length;
-    const hasIncompleteJSON = jsonStarts > jsonEnds;
+    const hasIncompleteJSON = currentContent.includes('function_call_start') && isJSONFunctionStreaming(currentContent);
 
     // Detect incomplete tags (XML or JSON)
     if (hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON) {

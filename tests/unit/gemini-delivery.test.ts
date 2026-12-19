@@ -110,7 +110,7 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
     }));
 
     await vi.advanceTimersByTimeAsync(2500);
-    expect(attachedFiles).toEqual(['mcp-1.md', 'mcp-2.md']);
+    expect(attachedFiles).toEqual(['mcp-1.txt', 'mcp-2.txt']);
     expect(submitCount).toBe(0);
 
     // Release host stop button -> coalesced single submit fires

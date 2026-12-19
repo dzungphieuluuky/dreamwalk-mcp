@@ -237,9 +237,9 @@ This page covers the most common issues users encounter with Dreamwalk MCP and p
 In such cases, use better models which are meant for tool calling or have better tool calling capabilities.
 - Use the custom instructions prompt, which can be found in the Dreamwalk MCP sidebar.
 - Ask explicitily to use the tools by mentioning them in the prompt.
-- This Below is an example of correct MCP function call format, which is rendered by Dreamwalk MCP extension:
+- Existing tools can use inline JSONL parameters.
 
-```
+````text
 ```jsonl
 {"type": "function_call_start", "name": "function_name", "call_id": 1}
 {"type": "description", "text": "Short 1 line of what this function does"}
@@ -247,7 +247,25 @@ In such cases, use better models which are meant for tool calling or have better
 {"type": "parameter", "key": "parameter_2", "value": "value_2"}
 {"type": "function_call_end", "call_id": 1}
 ```
+````
+
+For `start_process`, use one literal command per fenced block. Replace the example name with the tool name in your catalog. Only the metadata lines are JSON. Type the script exactly as Bash should receive it, including quotes and backslashes.
+
+````text
+```jsonl
+{"type":"function_call_start","name":"desktop-commander.start_process","call_id":13}
+{"type":"parameter","key":"timeout_ms","value":30000}
+{"type":"parameter_start","key":"command","delimiter":"END_COMMAND_13"}
+printf '%s\n' "Project files"
+git status --short
+END_COMMAND_13
+{"type":"function_call_end","call_id":13}
 ```
+````
+
+Use matching positive integer IDs, a positive integer timeout in milliseconds and optionally a string `shell` parameter. Pick a unique delimiter of 1–64 ASCII letters, digits or underscores, starting with a letter or underscore. Put it alone on a line with no extra spaces. The newline before it is structural. CRLF becomes LF. Use a longer Markdown fence if the script contains fences.
+
+The extension rejects incomplete or malformed literal calls and blocks over 1,048,576 characters. Request a fresh complete block if a card reports an error. Review commands before running them. Literal mode preserves shell syntax, including expansions and redirects.
 
 ### Manual Installation (Development)
 

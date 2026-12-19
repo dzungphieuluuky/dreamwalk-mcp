@@ -275,14 +275,10 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     setIsAttaching(true);
     setAttachSuccess(false);
     try {
-      const isPerplexity = adapter.name === 'Perplexity';
-      const isGemini = adapter.name === 'Gemini';
-      const fileType = isPerplexity || isGemini ? 'text/plain' : 'text/markdown';
-      const fileExtension = isPerplexity || isGemini ? '.txt' : '.md';
-      const fileName = `instructions${fileExtension}`;
+      const fileName = 'instructions.txt';
 
       logMessage(`Attaching instructions as ${fileName}`);
-      const file = new File([instructions], fileName, { type: fileType });
+      const file = new File([instructions], fileName, { type: 'text/plain' });
       await adapter.attachFile(file);
       setAttachSuccess(true);
       setTimeout(() => setAttachSuccess(false), 2000);

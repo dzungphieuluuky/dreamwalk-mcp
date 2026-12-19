@@ -82,7 +82,7 @@ interface Artifact {
 }
 
 function normalizeCallId(key: string): string {
-  return key.replace(/^mcp-/, '').replace(/\.md$/, '');
+  return key.replace(/^mcp-/, '').replace(/\.(?:md|txt)$/, '');
 }
 
 export class ResultArtifactStore {
@@ -119,7 +119,15 @@ export class ResultArtifactStore {
   }
 
   getRange(callId: string, startLine?: number, endLine?: number): ResultRange | null {
-    const key = normalizeCallId(String(callId));
+    let key = normalizeCallId(String(callId));
+    if (/\.(?:md|txt)$/.test(callId)) {
+      for (const [id, entry] of this.artifacts) {
+        if (entry.fileName === callId) {
+          key = id;
+          break;
+        }
+      }
+    }
     const artifact = this.artifacts.get(key);
     if (!artifact) return null;
     const totalLines = artifact.lines.length;

@@ -188,7 +188,7 @@ export const updateHistoryPanel = (
         });
 
         fnBlock?.classList.replace('exec-running', 'exec-success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0);
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, true, executionData.params);
 
         // Update the execution record with new timestamp
         // Always use the current URL context when storing execution data

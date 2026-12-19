@@ -61,11 +61,11 @@ export class McpClient {
     return reply.result;
   }
 
-  async connect() {
+  async connect(trace = this.trace) {
     this.connected = false;
     this.version = MODERN;
     try {
-      const result = await this.request('server/discover');
+      const result = await this.request('server/discover', {}, trace);
       if (!Array.isArray(result.supportedVersions)) throw new ProtocolError('Missing supportedVersions');
       if (result.supportedVersions.includes(MODERN)) { this.connected = true; return; }
       if (!result.supportedVersions.includes(LEGACY)) throw new ProtocolError('No shared protocol version');
@@ -75,19 +75,19 @@ export class McpClient {
 
     this.version = LEGACY;
     const result = await this.request('initialize', { protocolVersion: LEGACY, capabilities: {},
-      clientInfo: { name: 'MCP SuperAssistant', version: '0.7.3' } });
+      clientInfo: { name: 'MCP SuperAssistant', version: '0.7.3' } }, trace);
     if (result.protocolVersion !== LEGACY) throw new ProtocolError('Unsupported handshake version');
     await this.transport.exchange({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, LEGACY);
     this.connected = true;
   }
 
-  async listTools() {
+  async listTools(trace = this.trace) {
     if (!this.connected) throw new ProtocolError('Connect before listing tools');
     const raw: unknown[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await this.request('tools/list', cursor ? { cursor } : {});
+      const page = await this.request('tools/list', cursor ? { cursor } : {}, trace);
       if (!Array.isArray(page.tools)) throw new ProtocolError('Missing tool list');
       raw.push(...page.tools);
       if (page.nextCursor !== undefined && typeof page.nextCursor !== 'string') throw new ProtocolError('Invalid tools cursor');

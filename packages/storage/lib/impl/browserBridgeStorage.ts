@@ -149,13 +149,26 @@ export const browserBridgeStorage: BaseStorage<BrowserBridgeSettings> = createSt
 /** True when the hostname (or a parent domain of it) is on the user's denylist. */
 /** Lowercase, IDNA (punycode) and trailing-dot normalized hostname, so "EXAMPLE.com." and "exämple.com" match their denylist entries. */
 export const normalizeHostname = (host: string): string => {
-  const h = host.trim().toLowerCase().replace(/\.+$/, '');
-  if (!h) return '';
-  try {
-    return new URL(`http://${h}`).hostname.replace(/\.+$/, '');
-  } catch {
-    return h;
+  let raw = host.trim().toLowerCase();
+  if (!raw) return '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+    try {
+      raw = new URL(raw).hostname;
+    } catch {
+      return '';
+    }
+  } else {
+    raw = raw.replace(/^(?:\*\.)+/, '').replace(/^\.+/, '');
+    if (!raw || /[\s\u0000-\u001f]/.test(raw)) return '';
+    try {
+      raw = new URL(`http://${raw}`).hostname;
+    } catch {
+      return '';
+    }
   }
+  raw = raw.replace(/^(?:\*\.)+/, '').replace(/^\.+/, '').replace(/\.+$/, '');
+  if (!raw || /[\s*]/.test(raw)) return '';
+  return raw;
 };
 
 export const isDeniedHostname = (hostname: string, denylist: string[]): boolean => {
