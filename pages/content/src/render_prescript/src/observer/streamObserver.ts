@@ -16,7 +16,7 @@ declare global {
 // Import required functions
 import { CONFIG } from '../core/config';
 import { renderFunctionCall } from '../renderer/index';
-import { extractParameters, containsFunctionCalls, extractLanguageTag } from '../parser/index';
+import { extractParameters, containsFunctionCalls, extractLanguageTag, extractInvokeInfo } from '../parser/index';
 import { scheduleWork } from '../utils/index';
 import { extractJSONParameters } from '../parser/jsonFunctionParser';
 
@@ -526,9 +526,8 @@ export const resyncWithOriginalContent = (blockId: string): void => {
     return param;
   });
 
-  // Extract function name directly
-  const invokeMatch = originalContent.match(/<invoke name="([^"]+)"(?:\s+call_id="([^"]+)")?>/);
-  const originalFunctionName = invokeMatch && invokeMatch[1] ? invokeMatch[1] : null;
+  // Extract function name directly (attribute-order-independent)
+  const originalFunctionName = extractInvokeInfo(originalContent).name;
 
   if (CONFIG.debug) {
     logger.debug(`Resync found ${mergedParams.length} parameters and function name: ${originalFunctionName}`);

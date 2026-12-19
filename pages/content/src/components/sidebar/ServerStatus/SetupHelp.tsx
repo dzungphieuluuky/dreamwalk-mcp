@@ -7,7 +7,7 @@ const CONFIG = `{
   "mcpServers": {
     "desktop-commander": {
       "command": "npx",
-      "args": ["-y", "@wonderwhy-er/desktop-commander"]
+      "args": ["-y", "@wonderwhy-er/desktop-commander@0.3.6"]
     }
   }
 }`;

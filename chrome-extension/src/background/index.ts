@@ -2,7 +2,6 @@ import { installTraceInspector, traces } from '../../../apps/extension/src/backg
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import 'webextension-polyfill';
 import { exampleThemeStorage } from '@extension/storage';
-import { RemoteConfigManager } from './remote-config-manager';
 import {
   runWithBackwardsCompatibility,
   isMcpServerConnected,
@@ -23,9 +22,11 @@ import { telemetry, TELEMETRY_ALARM, HEARTBEAT_EVERY_MINUTES } from '../../utils
 import { failReason, msBucket, proxyVersion, serverCount } from '../../utils/telemetry-core';
 import type { DropCause } from '../../utils/telemetry-core';
 import { telemetryStorage } from '@extension/storage';
-import { getBrowserTools, executeBrowserTool, listTabsRaw, readTabRaw } from './browser-tools';
-import { browserBridgeStorage } from '@extension/storage';
+import { getBrowserTools, getBrowserToolAnnotations, executeBrowserTool, listTabsRaw, readTabRaw } from './browser-tools';
+import { browserBridgeStorage, platformForUrl } from '@extension/storage';
 import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
+import { updateToolEnablement } from './tool-enablement';
+import { evaluateCallGate } from './callGate';
 
 // Import message types for type safety
 import type {
@@ -59,9 +60,6 @@ const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006';
 type ConnectionType = TransportType;
 const DEFAULT_CONNECTION_TYPE: ConnectionType = 'sse';
 
-// Remote Config Manager
-let remoteConfigManager: RemoteConfigManager | null = null;
-
 // Background script state management with connection type support
 let serverUrl: string = DEFAULT_SSE_URL;
 let connectionType: ConnectionType = DEFAULT_CONNECTION_TYPE;
@@ -69,6 +67,35 @@ let isConnected: boolean = false;
 let connectionCount: number = 0;
 let isInitialized: boolean = false;
 let mcpToolCount = 0;
+const cachedToolAnnotations = new Map<string, { readOnly: boolean; destructive: boolean }>();
+const manualApprovalTokens = new Map<string, { tabId: number; toolName: string; expiresAt: number }>();
+const MANUAL_TOKEN_TTL_MS = 10_000;
+
+function recordToolAnnotations(mcpTools: any[]): void {
+  cachedToolAnnotations.clear();
+  for (const t of mcpTools) {
+    if (typeof t?.name === 'string') {
+      const ann = t.annotations as { readOnlyHint?: boolean; destructiveHint?: boolean } | undefined;
+      cachedToolAnnotations.set(t.name, {
+        readOnly: ann?.readOnlyHint === true,
+        destructive: ann?.destructiveHint === true,
+      });
+    }
+  }
+}
+
+function consumeManualApprovalToken(token: unknown, tabId: number | undefined, toolName: string): boolean {
+  if (typeof token !== 'string' || !token || tabId == null) return false;
+  const now = Date.now();
+  for (const [k, v] of manualApprovalTokens) {
+    if (v.expiresAt <= now) manualApprovalTokens.delete(k);
+  }
+  const entry = manualApprovalTokens.get(token);
+  if (!entry) return false;
+  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.expiresAt <= now) return false;
+  manualApprovalTokens.delete(token); // Single-use token
+  return true;
+}
 let markConnectionChecked!: () => void;
 const connectionChecked = new Promise<void>(resolve => (markConnectionChecked = resolve));
 
@@ -292,9 +319,6 @@ async function initializeExtension() {
 
   // Set initial connection status
   updateConnectionStatus(false);
-
-  // Initialize Remote Config Manager
-  await initializeRemoteConfig();
 
   logger.debug('Extension initialized successfully');
 
@@ -562,11 +586,6 @@ chrome.runtime.onInstalled.addListener(async details => {
 
     await chrome.storage.local.set({ installDate, version: currentVersion });
 
-    // Initialize Remote Config after installation
-    if (remoteConfigManager && remoteConfigManager.initialized) {
-      await remoteConfigManager.fetchConfig(true);
-    }
-    
   } else if (details.reason === 'update') {
     const previousVersion = details.previousVersion || 'unknown';
     logger.debug(`Extension updated from ${previousVersion} to ${currentVersion}`);
@@ -578,11 +597,6 @@ chrome.runtime.onInstalled.addListener(async details => {
       lastUpdateDate: new Date().toISOString()
     });
 
-    // Notify Remote Config about version update
-    if (remoteConfigManager && remoteConfigManager.initialized) {
-      await remoteConfigManager.fetchConfig(true);
-    }
-    
     // Broadcast version update to content scripts
     setTimeout(() => {
       chrome.tabs.query({}, (tabs) => {
@@ -637,8 +651,6 @@ chrome.alarms.get(TELEMETRY_ALARM).then(a => {
 });
 chrome.alarms.onAlarm.addListener(a => {
   if (a.name === TELEMETRY_ALARM) void telemetryTick();
-void telemetry.setUninstallUrl();
-telemetryStorage.subscribe(() => void telemetry.setUninstallUrl());
 });
 
 logger.debug('Background script loaded');
@@ -678,6 +690,14 @@ let grantWindowId: number | undefined;
 
 installTraceInspector();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'mcp:tool-enablement') {
+    if (sender.id !== chrome.runtime.id) return false;
+    void updateToolEnablement(message.change).then(
+      enabled => sendResponse({ enabled }),
+      error => sendResponse({ error: String(error) }),
+    );
+    return true;
+  }
   if (message.type === "mcp:trace") {
     if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === "string") traces.append(sender.tab.id,message.event);
     sendResponse({ok:true}); return false;
@@ -701,11 +721,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Async response
   }
 
-  // Browser Bridge: user-initiated tab picker (NOT an AI tool call; not gated on browserToolsEnabled).
-  // Still enforces denylist / excluded hosts / <all_urls> via the shared raw helpers.
+  // Browser Bridge: gated on browserToolsEnabled master switch, plus denylist / excluded hosts / <all_urls>.
   if (message.type === 'browser-bridge:list-tabs') {
     (async () => {
-      const { domainDenylist } = await browserBridgeStorage.get();
+      const { browserToolsEnabled, domainDenylist } = await browserBridgeStorage.get();
+      if (!browserToolsEnabled) {
+        sendResponse({ success: false, error: 'Browser tools are disabled in Dreamwalk settings.' });
+        return;
+      }
       const [tabs, hasAllUrls] = await Promise.all([
         listTabsRaw(domainDenylist),
         chrome.permissions.contains({ origins: ['<all_urls>'] }),
@@ -797,21 +820,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.type === 'mcp:mint-manual-approval') {
+    if (sender.id !== chrome.runtime.id || sender.tab?.id == null) {
+      sendResponse({ ok: false, error: 'Unauthorized manual approval request' });
+      return false;
+    }
+    const toolName = typeof message.payload?.toolName === 'string' ? message.payload.toolName : '';
+    if (!toolName) {
+      sendResponse({ ok: false, error: 'Tool name is required' });
+      return false;
+    }
+    const now = Date.now();
+    for (const [k, v] of manualApprovalTokens) {
+      if (v.expiresAt <= now) manualApprovalTokens.delete(k);
+    }
+    const token = crypto.randomUUID();
+    manualApprovalTokens.set(token, { tabId: sender.tab.id, toolName, expiresAt: now + MANUAL_TOKEN_TTL_MS });
+    sendResponse({ ok: true, token });
+    return false;
+  }
+
   /* ------------------------------------------------------------------ */
   /* MCP ContextBridge integration                                       */
   /* ------------------------------------------------------------------ */
   if (typeof message.type === 'string' && message.type.startsWith('mcp:')) {
     // Handle MCP messages asynchronously
     handleMcpMessage(message, sender, sendResponse);
-    return true; // Keep channel open for async response
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* Remote Config integration                                           */
-  /* ------------------------------------------------------------------ */
-  if (typeof message.type === 'string' && message.type.startsWith('remote-config:')) {
-    // Handle Remote Config messages asynchronously
-    handleRemoteConfigMessage(message, sender, sendResponse);
     return true; // Keep channel open for async response
   }
 
@@ -843,15 +877,28 @@ async function handleMcpMessage(
 
     switch (messageType) {
       case 'mcp:call-tool': {
-        const { toolName, args, adapterName, idempotencyKey } = payload as CallToolRequest & {
-          adapterName?: string;
-          idempotencyKey?: string;
-        };
+        const { toolName, args, adapterName, idempotencyKey, manualApprovalToken } =
+          payload as CallToolRequest & {
+            adapterName?: string;
+            idempotencyKey?: string;
+            manualApprovalToken?: string;
+          };
         if (!toolName) {
           throw new Error('Tool name is required');
         }
 
-        const dedupeKey = idempotencyKey ? `${toolName}:${idempotencyKey}` : null;
+        // Compute dedupe key and check/claim in-flight slot synchronously BEFORE the first await
+        // so concurrent identical calls cannot race past the check.
+        const stableArgs = (v: unknown): string => {
+          if (v === null || typeof v !== 'object') return JSON.stringify(v);
+          if (Array.isArray(v)) return `[${v.map(stableArgs).join(',')}]`;
+          const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
+          return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableArgs(val)}`).join(',')}}`;
+        };
+        const senderKey = sender.tab?.id != null ? `tab:${sender.tab.id}` : (sender.url ?? 'ext');
+        const dedupeKey = idempotencyKey
+          ? `${senderKey}:${toolName}:${idempotencyKey}:${stableArgs(args || {})}`
+          : null;
         const inFlight = dedupeKey ? inFlightToolCalls.get(dedupeKey) : undefined;
         if (inFlight) {
           result = await inFlight;
@@ -860,34 +907,72 @@ async function handleMcpMessage(
 
         // Virtual browser tools execute locally in the background, not over MCP.
         const isBrowserTool = toolName.startsWith('browser_');
+        // Derive automated from trusted extension context or a single-use manual click token bound to (tabId, toolName).
+        const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
+        const hasValidManualToken = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName);
+        const derivedAutomated = !(isOptionsSender || hasValidManualToken);
         const where = sender.url ?? sender.tab?.url;
         const callStart = Date.now();
         const callCtx = () => ({ transport: connectionType, proxy_version: lastProxyVersion, duration: msBucket(Date.now() - callStart) });
         const execution = (async (): Promise<any> => {
-        try {
-          if (isBrowserTool) {
-            logger.debug(`Executing local browser tool: ${toolName}`);
-            result = await executeBrowserTool(toolName, args || {}, sender);
-          } else {
-            logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
-            result = await callToolWithBackwardsCompatibility(getServerUrl(), toolName, args || {}, adapterName);
+          // Ensure annotation cache is populated even if no broadcast has happened since worker wake.
+          if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
+            try {
+              const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), false, connectionType);
+              recordToolAnnotations(normalizeTools(primitives));
+            } catch {
+              // Fail closed below if tool metadata cannot be fetched
+            }
           }
-          logger.debug(`Tool call completed: ${toolName}`);
-        } catch (error) {
-          const reason = failReason(error instanceof Error ? error.message : String(error));
-          if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
+          const derivedHints = isBrowserTool
+            ? (getBrowserToolAnnotations(toolName) ?? { readOnly: false, destructive: true })
+            : (cachedToolAnnotations.get(toolName) ?? { readOnly: false, destructive: true });
+
+          // Fail-closed background gate: enforce enablement and Options-page trust/allowlist.
+          const gateStorage = await chrome.storage.local.get([
+            'mcp_tool_enablement',
+            'mcpTrustedBridges',
+            'mcpAllowedTools',
+          ]);
+          const gateDecision = evaluateCallGate({
+            toolName,
+            automated: derivedAutomated,
+            bridgeMode: connectionType,
+            readOnly: derivedHints.readOnly,
+            destructive: derivedHints.destructive,
+            storedEnablement: gateStorage.mcp_tool_enablement,
+            trustedBridges: gateStorage.mcpTrustedBridges,
+            allowedTools: gateStorage.mcpAllowedTools,
+          });
+          if (!gateDecision.ok) {
+            throw new Error(gateDecision.reason || `Tool "${toolName}" is not permitted`);
+          }
+
+          let callResult: any;
+          try {
+            if (isBrowserTool) {
+              logger.debug(`Executing local browser tool: ${toolName}`);
+              callResult = await executeBrowserTool(toolName, args || {}, sender);
+            } else {
+              logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
+              callResult = await callToolWithBackwardsCompatibility(getServerUrl(), toolName, args || {}, adapterName);
+            }
+            logger.debug(`Tool call completed: ${toolName}`);
+          } catch (error) {
+            const reason = failReason(error instanceof Error ? error.message : String(error));
+            if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
+            void telemetry
+              .toolRun(isBrowserTool, false, where)
+              .then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
+            throw error;
+          }
+          const toolOk = callResult?.isError !== true;
+          if (!isBrowserTool)
+            void telemetry.conn.toolCall({ ok: toolOk, reason: toolOk ? undefined : 'tool_error', ms: Date.now() - callStart });
           void telemetry
-            .toolRun(isBrowserTool, false, where)
-            .then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
-          throw error;
-        }
-        const toolOk = result?.isError !== true;
-        if (!isBrowserTool)
-          void telemetry.conn.toolCall({ ok: toolOk, reason: toolOk ? undefined : 'tool_error', ms: Date.now() - callStart });
-        void telemetry
-          .toolRun(isBrowserTool, toolOk, where)
-          .then(() => (toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx())));
-        return result;
+            .toolRun(isBrowserTool, toolOk, where)
+            .then(() => (toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx())));
+          return callResult;
         })();
         if (dedupeKey) {
           inFlightToolCalls.set(dedupeKey, execution);
@@ -927,6 +1012,7 @@ async function handleMcpMessage(
 
           // Use the helper function to normalize tools with proper schema handling
           mcpTools = normalizeTools(primitives);
+          recordToolAnnotations(mcpTools);
           logger.debug(`Returning ${mcpTools.length} normalized tools to content script`);
         } catch (error) {
           logger.error('[Background] Error getting tools:', error);
@@ -1020,40 +1106,82 @@ async function handleMcpMessage(
       }
 
       case 'mcp:update-server-config': {
+        if (sender.id !== chrome.runtime.id) {
+          throw new Error('Unauthorized sender for server config update');
+        }
+        const senderUrl = sender.url ?? sender.tab?.url ?? '';
+        const isOptionsPage = senderUrl.startsWith(chrome.runtime.getURL('options/'));
+        const isAllowedSidebarHost = (() => {
+          if (!senderUrl) return false;
+          let host: string;
+          try {
+            host = new URL(senderUrl).hostname.toLowerCase();
+          } catch {
+            return false;
+          }
+          // Derive allowed sidebar hosts directly from the manifest content_scripts declarations.
+          const manifestPatterns = (chrome.runtime.getManifest?.()?.content_scripts ?? [])
+            .flatMap(cs => cs.matches ?? [])
+            .map(pattern => {
+              const m = /^\*:\/\/(?:\*\.)?([^/*]+)\//.exec(pattern);
+              return m?.[1]?.toLowerCase() ?? '';
+            })
+            .filter(Boolean);
+          if (manifestPatterns.length > 0) {
+            return manifestPatterns.some(p => host === p || host.endsWith(`.${p}`));
+          }
+          return Boolean(platformForUrl(senderUrl));
+        })();
+        if (!isOptionsPage && !isAllowedSidebarHost) {
+          throw new Error('Server config can only be updated from extension settings or a supported sidebar');
+        }
+
         const { config } = payload;
         if (!config || typeof config.uri !== 'string') {
           throw new Error('Invalid server config: uri is required');
         }
 
-        // Auto-detect connection type from URI if not specified
-        let newType = config.connectionType as ConnectionType;
-        logger.debug(`Received connection type: ${config.connectionType}, parsed as: ${newType}`);
-        if (!newType) {
-          try {
-            const url = new URL(config.uri);
-            newType = (url.protocol === 'ws:' || url.protocol === 'wss:') ? 'websocket' : 'sse';
-          } catch {
-            newType = connectionType; // fallback to current type
-          }
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(config.uri.trim());
+        } catch {
+          throw new Error('Invalid server config: uri must be a valid URL');
         }
-        logger.debug(`Updating server config to: ${config.uri} (${newType})`);
+        const allowedProtocols = new Set(['http:', 'https:', 'ws:', 'wss:']);
+        if (!allowedProtocols.has(parsedUrl.protocol)) {
+          throw new Error(`Invalid server config protocol: ${parsedUrl.protocol}`);
+        }
+        const normalizedUri = parsedUrl.toString();
+
+        // Validate connectionType enum when explicitly provided, or auto-detect from URL protocol.
+        const allowedConnectionTypes = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
+        let newType: ConnectionType;
+        if (config.connectionType !== undefined && config.connectionType !== null && config.connectionType !== '') {
+          if (typeof config.connectionType !== 'string' || !allowedConnectionTypes.has(config.connectionType as ConnectionType)) {
+            throw new Error(`Invalid server connectionType: ${String(config.connectionType)}`);
+          }
+          newType = config.connectionType as ConnectionType;
+        } else {
+          newType = (parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:') ? 'websocket' : 'sse';
+        }
+        logger.debug(`Updating server config to: ${normalizedUri} (${newType})`);
         
         // Update storage and background script state
         await chrome.storage.local.set({ 
-          mcpServerUrl: config.uri,
+          mcpServerUrl: normalizedUri,
           mcpConnectionType: newType
         });
-        updateServerConfig(config.uri, newType);
+        updateServerConfig(normalizedUri, newType);
         
         // Broadcast config update immediately
-        broadcastConfigUpdateToContentScripts({ uri: config.uri, connectionType: newType });
+        broadcastConfigUpdateToContentScripts({ uri: normalizedUri, connectionType: newType });
         
         // Start async reconnection but don't block the response
         const reconnectPromise = (async () => {
           try {
             logger.debug('[Background] Starting async reconnection after config update...');
             void telemetry.conn.manualReconnect();
-            await forceReconnectToMcpServer(config.uri, newType);
+            await forceReconnectToMcpServer(normalizedUri, newType);
             const isConnected = await checkMcpServerConnection();
             updateConnectionStatus(isConnected);
             pendingConnectReport ||= isConnected;
@@ -1063,7 +1191,7 @@ async function handleMcpMessage(
             // If connected, fetch and broadcast tools
             if (isConnected) {
               try {
-                const primitives = await getPrimitivesWithBackwardsCompatibility(config.uri, true, newType);
+                const primitives = await getPrimitivesWithBackwardsCompatibility(normalizedUri, true, newType);
                 const tools = normalizeTools(primitives);
                 broadcastToolsUpdateToContentScripts(tools);
                 logger.debug(`Broadcasted ${tools.length} normalized tools after config update`);
@@ -1209,6 +1337,7 @@ function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?:
  */
 async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
   mcpToolCount = mcpTools.length;
+  recordToolAnnotations(mcpTools);
   if (isConnected) void telemetry.toolsListed(connectionType, mcpTools.length);
   if (isConnected && pendingConnectReport) {
     pendingConnectReport = false;
@@ -1285,124 +1414,4 @@ function broadcastConfigUpdateToContentScripts(config: { uri: string; connection
  * @param sender - Chrome runtime message sender information
  * @param sendResponse - Callback function to send response back to sender
  */
-async function handleRemoteConfigMessage(
-  message: any, 
-  sender: chrome.runtime.MessageSender, 
-  sendResponse: (response: any) => void
-) {
-  const startTime = Date.now();
-  
-  try {
-    logger.debug(`Processing Remote Config message: ${message.type}`);
-    
-    if (!remoteConfigManager || !remoteConfigManager.initialized) {
-      throw new Error('Remote Config Manager not initialized');
-    }
-    
-    let result: any = null;
-
-    switch (message.type) {
-      case 'remote-config:fetch': {
-        const { force = false } = message.payload || {};
-        logger.debug(`Fetching remote config (force: ${force})`);
-        await remoteConfigManager.fetchConfig(force);
-        result = { success: true, timestamp: Date.now() };
-        break;
-      }
-
-      case 'remote-config:get-feature-flag': {
-        const { flagName } = message.payload || {};
-        if (!flagName) {
-          throw new Error('Feature flag name is required');
-        }
-        
-        logger.debug(`Getting feature flag: ${flagName}`);
-        result = await remoteConfigManager.getFeatureFlag(flagName);
-        break;
-      }
-
-      case 'remote-config:get-config': {
-        const { key } = message.payload || {};
-        if (key) {
-          logger.debug(`Getting specific config for key: ${key}`);
-          result = await remoteConfigManager.getSpecificConfig(key);
-        } else {
-          logger.debug('[Background] Getting all remote config');
-          result = await remoteConfigManager.getAllConfig();
-        }
-        //development
-        // logger.debug('[Background] Remote config retrieved:', result);
-        break;
-      }
-
-      case 'remote-config:get-status': {
-        logger.debug('[Background] Getting remote config status');
-        result = {
-          initialized: remoteConfigManager.initialized,
-          lastFetchTime: await remoteConfigManager.getLastFetchTimePublic(),
-          timestamp: Date.now()
-        };
-        break;
-      }
-
-      case 'remote-config:clear-cache': {
-        logger.debug('[Background] Clearing remote config cache and refreshing');
-        const success = await remoteConfigManager.clearCacheAndRefresh();
-        result = {
-          success,
-          timestamp: Date.now()
-        };
-        break;
-      }
-
-      default:
-        throw new Error(`Unknown remote config message type: ${message.type}`);
-    }
-
-    // Send success response
-    const response = {
-      success: true,
-      data: result,
-      processingTime: Date.now() - startTime,
-      timestamp: Date.now()
-    };
-    
-    logger.debug(`Remote Config message processed successfully: ${message.type} (${response.processingTime}ms)`);
-    sendResponse(response);
-    
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error(`Error processing Remote Config message ${message.type}:`, error);
-    
-    // Send error response
-    const response = {
-      success: false,
-      error: errorMessage,
-      processingTime: Date.now() - startTime,
-      timestamp: Date.now()
-    };
-    
-    sendResponse(response);
-  }
-}
-
-/**
- * Initialize Remote Config Manager
- */
-async function initializeRemoteConfig(): Promise<void> {
-  try {
-    remoteConfigManager = new RemoteConfigManager();
-    await remoteConfigManager.initialize();
-    logger.debug('[Background] Remote Config Manager initialized successfully');
-    
-    // Make RemoteConfigManager globally accessible for testing
-    if (typeof globalThis !== 'undefined') {
-      (globalThis as any).remoteConfigManager = remoteConfigManager;
-      logger.debug('[Background] RemoteConfigManager is now accessible globally as window.remoteConfigManager');
-    }
-  } catch (error) {
-    logger.error('[Background] Failed to initialize Remote Config Manager:', error);
-    // Don't throw - let the extension continue without remote config
-  }
-}
 

@@ -45,18 +45,35 @@ let memo: URLBasedFunctionHistory | null = null;
 // use the memo; hydration is async, fail-closed to empty until loaded, and
 // a write landing before hydration wins over the loaded snapshot.
 let hydratePromise: Promise<URLBasedFunctionHistory> | null = null;
+let hydratedOnce = false;
 
 function hydrateExecutionHistory(): Promise<URLBasedFunctionHistory> {
   hydratePromise ??= (async () => {
-    const loaded = await loadChromeJson<URLBasedFunctionHistory>(STORAGE_KEY);
-    // Merge under any writes that landed before hydration completed.
-    memo = { ...(loaded ?? {}), ...(memo ?? {}) };
-    return memo;
+    try {
+      const loaded = await loadChromeJson<URLBasedFunctionHistory>(STORAGE_KEY);
+      // Merge under any writes that landed before hydration completed.
+      memo = { ...(loaded ?? {}), ...(memo ?? {}) };
+      hydratedOnce = true;
+      return memo;
+    } catch (err) {
+      // Do not permanently cache a failed load as empty history; allow retry on next wait.
+      hydratePromise = null;
+      throw err;
+    }
   })();
   return hydratePromise;
 }
 
 void hydrateExecutionHistory().catch(() => {});
+
+export const isExecutionHistoryHydrated = (): boolean => hydratedOnce;
+
+/** Resolves once the initial execution-history hydration from chrome.storage has completed. */
+export const waitForExecutionHistory = (): Promise<void> =>
+  hydrateExecutionHistory().then(
+    () => undefined,
+    () => undefined,
+  );
 
 // Invalidate the memo when another tab writes the same key.
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {

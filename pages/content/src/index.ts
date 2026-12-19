@@ -175,16 +175,26 @@ setupSidebarRecovery();
     logMessage('Application initialized successfully with Session 10 architecture');
 
     // Browser Bridge: tell the background we're ready and drain any queued capture
-    // (e.g. from the capture shortcut opening this tab fresh).
-    try {
-      const readyResponse = await chrome.runtime.sendMessage({ type: 'browser-bridge:content-ready' });
-      if (readyResponse?.pending) {
-        logMessage('[Browser Bridge] Received pending capture on content-ready');
-        receiveCapture(readyResponse.pending);
+    // (retry briefly in case a newly opened tab announces ready before storage write lands).
+    const pollPendingCapture = async (delaysMs: number[]) => {
+      for (let i = 0; i < delaysMs.length; i++) {
+        if (delaysMs[i] > 0) {
+          await new Promise(resolve => setTimeout(resolve, delaysMs[i]));
+        }
+        try {
+          const readyResponse = await chrome.runtime.sendMessage({ type: 'browser-bridge:content-ready' });
+          if (readyResponse?.pending) {
+            logMessage('[Browser Bridge] Received pending capture on content-ready');
+            receiveCapture(readyResponse.pending);
+            return;
+          }
+        } catch (captureError) {
+          logger.debug('[Browser Bridge] content-ready ping failed (non-fatal):', captureError);
+          return;
+        }
       }
-    } catch (captureError) {
-      logger.debug('[Browser Bridge] content-ready ping failed (non-fatal):', captureError);
-    }
+    };
+    void pollPendingCapture([0, 300, 900]);
 
     // Expose plugin registry globally for adapter access
     try {
@@ -281,90 +291,6 @@ if (document.readyState === 'loading') {
   // If DOMContentLoaded already fired but initialization failed earlier
   if (!rendererInitialized) {
     initRendererWithRetry();
-  }
-}
-
-// Remote Config message handler
-function handleRemoteConfigMessage(message: any, sendResponse: (response: any) => void): void {
-  logger.debug(`Processing Remote Config message: ${message.type}`);
-  
-  try {
-    switch (message.type) {
-      case 'remote-config:feature-flags-updated': {
-        const { flags, timestamp } = message.data;
-        logger.debug(`Received feature flags update: ${Object.keys(flags).length} flags`);
-        
-        // Update config store
-        const configStore = useConfigStore.getState();
-        configStore.updateFeatureFlags(flags);
-        
-        // Emit event
-        eventBus.emit('feature-flags:updated', { flags, timestamp });
-        
-        sendResponse({ success: true, timestamp: Date.now() });
-        break;
-      }
-      
-      case 'remote-config:notifications-received': {
-        const { notifications, timestamp } = message.data;
-        logger.debug(`Received notifications: ${notifications.length} notifications`);
-        
-        // Process notifications through the UI store
-        const uiStore = useUIStore.getState();
-        const configStore = useConfigStore.getState();
-        
-        for (const notification of notifications) {
-          if (configStore.canShowNotification(notification)) {
-            uiStore.addRemoteNotification(notification);
-          }
-        }
-        
-        sendResponse({ success: true, processed: notifications.length, timestamp: Date.now() });
-        break;
-      }
-      
-      case 'remote-config:version-config-updated': {
-        const { config, timestamp } = message.data;
-        logger.debug('[Content] Received version-specific config update');
-        
-        // Emit event for version config update
-        eventBus.emit('remote-config:updated', { 
-          changes: ['version_config'], 
-          timestamp 
-        });
-        
-        sendResponse({ success: true, timestamp: Date.now() });
-        break;
-      }
-      
-      case 'remote-config:adapter-configs-updated': {
-        const { adapterConfigs, timestamp } = message.data;
-        logger.debug(`Received adapter configs update: ${Object.keys(adapterConfigs).length} adapters`);
-        
-        // Emit event for adapter config updates
-        eventBus.emit('remote-config:adapter-configs-updated', { 
-          adapterConfigs, 
-          timestamp 
-        });
-        
-        // Also emit general remote config updated event for backward compatibility
-        eventBus.emit('remote-config:updated', { 
-          changes: Object.keys(adapterConfigs).map(name => `${name}_adapter_config`), 
-          timestamp 
-        });
-        
-        sendResponse({ success: true, timestamp: Date.now() });
-        break;
-      }
-      
-      default:
-        logger.warn(`Unknown remote config message type: ${message.type}`);
-        sendResponse({ success: false, error: `Unknown message type: ${message.type}` });
-    }
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logger.error(`Error handling remote config message:`, error);
-    sendResponse({ success: false, error: errorMessage });
   }
 }
 
@@ -492,11 +418,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   else if (message.type === 'browser-bridge:insert-capture') {
     receiveCapture(message.payload);
     sendResponse({ success: true });
-  }
-  // Remote Config message handling
-  else if (message.type && message.type.startsWith('remote-config:')) {
-    handleRemoteConfigMessage(message, sendResponse);
-    return true; // Async response
   }
   // App version update handling
   else if (message.type === 'app:version-updated') {

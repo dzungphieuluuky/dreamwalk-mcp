@@ -52,7 +52,7 @@ const manifest = {
     '*://*.chat.z.ai/*',
     '*://*.chat.qwen.ai/*',
     '*://*.claude.ai/*',
-
+    '*://*.kagi.com/*',
   ],
 
   permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms','sidePanel'],
@@ -189,8 +189,35 @@ const manifest = {
   // devtools_page: 'devtools/index.html',
   web_accessible_resources: [
     {
-      resources: ['*.js', '*.css', 'content/*.css', '*.svg', 'icon-128.png', 'icon-34.png'],
-      matches: ['*://*/*'],
+      resources: [
+        'content/index.css',
+        'icon-34.png',
+        'icon-128.png',
+        'codemirror-accessor.js',
+        'dragDropListener.js',
+      ],
+      matches: [
+        '*://*.perplexity.ai/*',
+        '*://*.chat.openai.com/*',
+        '*://*.chatgpt.com/*',
+        '*://*.grok.com/*',
+        '*://*.x.com/*',
+        '*://*.twitter.com/*',
+        '*://*.gemini.google.com/*',
+        '*://*.aistudio.google.com/*',
+        '*://*.openrouter.ai/*',
+        '*://*.chat.deepseek.com/*',
+        '*://*.kagi.com/*',
+        '*://*.t3.chat/*',
+        '*://*.chat.mistral.ai/*',
+        '*://*.github.com/*',
+        '*://*.copilot.github.com/*',
+        '*://*.kimi.com/*',
+        '*://*.kimi.ai/*',
+        '*://*.chat.z.ai/*',
+        '*://*.chat.qwen.ai/*',
+        '*://*.claude.ai/*',
+      ],
     },
   ],
   // side_panel: {

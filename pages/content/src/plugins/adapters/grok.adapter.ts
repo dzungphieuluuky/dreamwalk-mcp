@@ -511,13 +511,7 @@ export class GrokAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Grok adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isGrokHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isGrokHost = this.matchesConfiguredHost(currentHost);
 
     if (!isGrokHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Grok adapter`);

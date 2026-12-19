@@ -463,13 +463,7 @@ export class T3ChatAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if T3Chat adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isT3ChatHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isT3ChatHost = this.matchesConfiguredHost(currentHost);
 
     if (!isT3ChatHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by T3Chat adapter`);

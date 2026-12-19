@@ -7,12 +7,14 @@
 import { AI_PLATFORMS, browserBridgeStorage, platformForUrl } from '@extension/storage';
 import { createLogger } from '@extension/shared/lib/logger';
 import { extractReadableContent } from './extractor';
+import { tabExclusionReason } from './index';
 import { telemetry } from '../../../utils/telemetry';
 
 const logger = createLogger('CaptureFlow');
 
 const CAPTURE_MAX_CHARS = 20000;
 const PENDING_TTL = 90_000;
+const PENDING_KEY_PREFIX = 'browser-bridge:pending-capture:';
 
 interface PendingCapture {
   text: string;
@@ -20,7 +22,32 @@ interface PendingCapture {
   ts: number;
 }
 
-const pending = new Map<number, PendingCapture>();
+const getPendingStore = () => chrome.storage?.session ?? chrome.storage.local;
+const pendingKey = (tabId: number) => `${PENDING_KEY_PREFIX}${tabId}`;
+const drainingTabs = new Set<number>();
+
+async function pruneExpiredPending(): Promise<void> {
+  const store = getPendingStore();
+  const all = await store.get(null);
+  const now = Date.now();
+  const expired: string[] = [];
+  for (const [k, v] of Object.entries(all ?? {})) {
+    if (!k.startsWith(PENDING_KEY_PREFIX)) continue;
+    const entry = v as Partial<PendingCapture> | undefined;
+    if (!entry || typeof entry.ts !== 'number' || now - entry.ts >= PENDING_TTL) {
+      expired.push(k);
+    }
+  }
+  if (expired.length > 0) {
+    await store.remove(expired);
+  }
+}
+
+async function queuePending(tabId: number, text: string, autoSubmit: boolean): Promise<void> {
+  const store = getPendingStore();
+  await store.set({ [pendingKey(tabId)]: { text, autoSubmit, ts: Date.now() } });
+  void pruneExpiredPending().catch(() => {});
+}
 
 /** Register the command listener. Call once at background startup. */
 export function initCaptureFlow(): void {
@@ -39,31 +66,48 @@ export function handleContentReady(
   sendResponse: (response: { pending?: { text: string; autoSubmit: boolean } }) => void,
 ): void {
   const tabId = sender.tab?.id;
-  if (tabId != null) {
-    const payload = pending.get(tabId);
-    if (payload) {
-      pending.delete(tabId);
-      if (Date.now() - payload.ts < PENDING_TTL) {
-        sendResponse({ pending: { text: payload.text, autoSubmit: payload.autoSubmit } });
-        return;
-      }
-    }
+  if (tabId == null) {
+    sendResponse({});
+    return;
   }
-  sendResponse({});
+  // Prevent concurrent content-ready pings for the same tab from reading before remove completes.
+  if (drainingTabs.has(tabId)) {
+    sendResponse({});
+    return;
+  }
+  drainingTabs.add(tabId);
+  void (async () => {
+    try {
+      const store = getPendingStore();
+      const key = pendingKey(tabId);
+      const data = await store.get(key);
+      const payload = data?.[key] as PendingCapture | undefined;
+      if (payload) {
+        await store.remove(key);
+        if (typeof payload.ts === 'number' && Date.now() - payload.ts < PENDING_TTL) {
+          sendResponse({ pending: { text: payload.text, autoSubmit: payload.autoSubmit } });
+          return;
+        }
+      }
+      void pruneExpiredPending().catch(() => {});
+      sendResponse({});
+    } finally {
+      drainingTabs.delete(tabId);
+    }
+  })().catch(err => {
+    logger.error('[CaptureFlow] failed to drain pending capture:', err);
+    sendResponse({});
+  });
 }
 
 async function handleCapture(): Promise<void> {
   const settings = await browserBridgeStorage.get();
+  if (!settings.browserToolsEnabled) return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id || !tab.url) return;
 
-  let u: URL;
-  try {
-    u = new URL(tab.url);
-  } catch {
-    return;
-  }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+  // Enforce the same protocol, excluded-host, and domainDenylist checks as readTabRaw.
+  if (tabExclusionReason(tab, settings.domainDenylist)) return;
   // Don't capture an AI platform tab into itself.
   if (platformForUrl(tab.url)) return;
 
@@ -123,7 +167,7 @@ async function routeToTarget(
           });
         } catch {
           // Content script not ready yet — queue for its content-ready ping.
-          pending.set(target.id, { text, autoSubmit, ts: Date.now() });
+          await queuePending(target.id, text, autoSubmit);
         }
         return;
       }
@@ -131,5 +175,23 @@ async function routeToTarget(
   }
 
   const created = await chrome.tabs.create({ url: platform.newChatUrl });
-  if (created.id != null) pending.set(created.id, { text, autoSubmit, ts: Date.now() });
+  if (created.id != null) {
+    await queuePending(created.id, text, autoSubmit);
+    // If the new tab's content script already fired content-ready before queuePending landed,
+    // push directly and clear the pending entry on success (no duplicate delivery).
+    if (!drainingTabs.has(created.id)) {
+      drainingTabs.add(created.id);
+      try {
+        await chrome.tabs.sendMessage(created.id, {
+          type: 'browser-bridge:insert-capture',
+          payload: { text, autoSubmit },
+        });
+        await getPendingStore().remove(pendingKey(created.id));
+      } catch {
+        // Content script not ready yet — it will drain via content-ready ping (with retry).
+      } finally {
+        drainingTabs.delete(created.id);
+      }
+    }
+  }
 }

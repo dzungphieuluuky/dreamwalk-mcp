@@ -103,7 +103,7 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
   // Use Zustand hooks for tool management
   const { tools: storeTools } = useAvailableTools();
   const { executions, isExecuting } = useToolExecution();
-  const { enabledTools, enableTool, disableTool, enableAllTools, disableAllTools, isToolEnabled, loadToolEnablementState, isLoadingEnablement } = useToolEnablement();
+  const { enabledTools, enablementError, setToolsEnabled, isToolEnabled, loadToolEnablementState, isLoadingEnablement } = useToolEnablement();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
@@ -224,41 +224,13 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
     onRefresh();
   };
 
-  // Toggles apply instantly (no staging / Save-Discard flow).
-  const handleToggleTool = (toolName: string) => {
-    if (isToolEnabled(toolName)) {
-      disableTool(toolName);
-      logMessage(`[AvailableTools] Tool disabled: ${toolName}`);
-    } else {
-      enableTool(toolName);
-      logMessage(`[AvailableTools] Tool enabled: ${toolName}`);
-    }
-  };
+  const handleToggleTool = (name: string) => setToolsEnabled([name], !isToolEnabled(name));
+  const handleEnableAll = () => setToolsEnabled(effectiveTools.map(tool => tool.name), true);
+  const handleDisableAll = () => setToolsEnabled(effectiveTools.map(tool => tool.name), false);
 
-  const handleEnableAll = () => {
-    enableAllTools();
-    logMessage('[AvailableTools] All tools enabled');
-  };
-
-  const handleDisableAll = () => {
-    disableAllTools();
-    logMessage('[AvailableTools] All tools disabled');
-  };
-
-  // Group-level operations
-  const handleToggleGroup = (serverName: string, tools: ExtendedTool[]) => {
-    const allEnabled = tools.every(tool => isToolEnabled(tool.originalName || tool.name));
-
-    tools.forEach(tool => {
-      const toolName = tool.originalName || tool.name;
-      if (allEnabled) {
-        disableTool(toolName);
-      } else {
-        enableTool(toolName);
-      }
-    });
-
-    logMessage(`[AvailableTools] Group ${serverName} ${allEnabled ? 'disabled' : 'enabled'}`);
+  const handleToggleGroup = (_serverName: string, tools: ExtendedTool[]) => {
+    const names = tools.map(tool => tool.originalName || tool.name);
+    setToolsEnabled(names, !names.every(isToolEnabled));
   };
 
   // Calculate total tools count
@@ -334,6 +306,7 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
         </div>
       </div>
 
+      {enablementError && <p role="alert" className="py-2 text-sm text-red-600 dark:text-red-400">{enablementError}</p>}
       {(isRefreshing || isLoadingEnablement) && (
         <div className="flex items-center justify-center gap-2 py-8 text-slate-500 dark:text-slate-400">
           <Icon name="refresh" className="w-5 h-5 animate-spin" />

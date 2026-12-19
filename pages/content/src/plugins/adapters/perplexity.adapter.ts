@@ -710,13 +710,7 @@ export class PerplexityAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Perplexity adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isPerplexityHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isPerplexityHost = this.matchesConfiguredHost(currentHost);
 
     if (!isPerplexityHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Perplexity adapter`);

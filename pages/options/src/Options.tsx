@@ -123,7 +123,8 @@ const OptionsInner = () => {
   const addDeny = () => {
     const host = denyInput.trim().toLowerCase();
     if (!host) return;
-    if (!settings.domainDenylist.includes(host)) update({ domainDenylist: [...settings.domainDenylist, host] });
+    const currentList = Array.isArray(settings.domainDenylist) ? settings.domainDenylist : [];
+    if (!currentList.includes(host)) update({ domainDenylist: [...currentList, host] });
     setDenyInput('');
   };
 

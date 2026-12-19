@@ -160,7 +160,7 @@ function toLineNumber(value: unknown): number | undefined {
   return undefined;
 }
 
-const MAX_BATCH_CALLS = 16;
+const MAX_BATCH_CALLS = 10;
 
 function batchResultText(result: unknown): string {
   if (typeof result === 'string') return result;

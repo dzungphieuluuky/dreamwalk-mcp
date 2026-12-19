@@ -110,10 +110,8 @@ export const useToolEnablement = () =>
     (state) => ({
       enabledTools: state.enabledTools,
       isLoadingEnablement: state.isLoadingEnablement,
-      enableTool: state.enableTool,
-      disableTool: state.disableTool,
-      enableAllTools: state.enableAllTools,
-      disableAllTools: state.disableAllTools,
+      setToolsEnabled: state.setToolsEnabled,
+      enablementError: state.enablementError,
       isToolEnabled: state.isToolEnabled,
       loadToolEnablementState: state.loadToolEnablementState
     })

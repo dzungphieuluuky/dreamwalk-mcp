@@ -6,7 +6,7 @@
 
 export { BaseAdapterPlugin } from './base.adapter';
 export { DefaultAdapter } from './default.adapter';
-export { ExampleForumAdapter } from './example-forum.adapter';
+export { ChatGPTAdapter } from './chatgpt.adapter';
 export { GeminiAdapter } from './gemini.adapter';
 export { GrokAdapter } from './grok.adapter';
 export { PerplexityAdapter } from './perplexity.adapter';
@@ -16,6 +16,9 @@ export { DeepSeekAdapter } from './deepseek.adapter';
 export { T3ChatAdapter } from './t3chat.adapter';
 export { MistralAdapter } from './mistral.adapter';
 export { GitHubCopilotAdapter } from './ghcopilot.adapter';
+export { KimiAdapter } from './kimi.adapter';
+export { QwenAdapter } from './qwenchat.adapter';
+export { ZAdapter } from './z.adapter';
 export { ClaudeAdapter } from './claude.adapter';
 
 

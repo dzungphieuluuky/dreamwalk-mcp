@@ -33,12 +33,9 @@ export async function routeResult(adapter: HostAdapter, call: ToolCallRecord, re
     if (!current() || !(await adapter.attachFile(file))) return false;
   }
   if (!current()) return false;
-  adapter.trackResultFiles?.(
-    marker,
-    files.map(file => file.name),
-  );
-  // Confirmation/marker text in the editor (original semantics): ensures the
-  // send button appears and the delivered result is visible as text too.
-  await adapter.insertResultText(marker).catch(() => false);
-  return true;
+  if (adapter.trackResultFiles) {
+    adapter.trackResultFiles(marker, files.map(file => file.name));
+    return adapter.composerContainsMarker(marker);
+  }
+  return adapter.insertResultText(marker).catch(() => false);
 }

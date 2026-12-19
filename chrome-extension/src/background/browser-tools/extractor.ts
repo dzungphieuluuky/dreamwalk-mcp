@@ -338,7 +338,26 @@ export function snapshotInteractive(maxElements: number, query: string, scope: s
   const isVisible = (el: Element): boolean => {
     const r = el.getBoundingClientRect();
     const s = getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    const opacity = parseFloat(s.opacity);
+    const docRight = r.right + window.scrollX;
+    const docBottom = r.bottom + window.scrollY;
+    const docLeft = r.left + window.scrollX;
+    const docTop = r.top + window.scrollY;
+    const maxW = Math.max(document.documentElement?.clientWidth || 0, window.innerWidth || 0);
+    const maxH = Math.max(document.documentElement?.scrollHeight || 0, window.innerHeight || 0);
+    const inBounds =
+      docRight > 0 &&
+      docBottom > 0 &&
+      (maxW === 0 || docLeft < maxW) &&
+      (maxH === 0 || docTop < maxH);
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      s.visibility !== 'hidden' &&
+      s.display !== 'none' &&
+      (Number.isNaN(opacity) || opacity > 0) &&
+      inBounds
+    );
   };
   // Role-aware type: prefer explicit ARIA role, else map the tag/input to an implicit role.
   const typeOf = (el: Element): string => {
@@ -358,14 +377,20 @@ export function snapshotInteractive(maxElements: number, query: string, scope: s
   let i = 0;
   root.querySelectorAll(sel).forEach(el => {
     if (i >= maxElements || !isVisible(el)) return;
-    const label = (
-      el.getAttribute('aria-label') ||
-      el.getAttribute('placeholder') ||
-      (el as HTMLInputElement).value ||
-      el.textContent ||
-      el.getAttribute('name') ||
-      ''
-    )
+    const isPassword =
+      el.tagName.toLowerCase() === 'input' && ((el as HTMLInputElement).type || '').toLowerCase() === 'password';
+    const rawLabel = isPassword
+      ? el.getAttribute('aria-label') ||
+        el.getAttribute('placeholder') ||
+        el.getAttribute('name') ||
+        '[password]'
+      : el.getAttribute('aria-label') ||
+        el.getAttribute('placeholder') ||
+        (el as HTMLInputElement).value ||
+        el.textContent ||
+        el.getAttribute('name') ||
+        '';
+    const label = rawLabel
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 80);
@@ -409,12 +434,49 @@ export function doInteract(
       /* invalid selector */
     }
   }
+  const isVisible = (node: Element): boolean => {
+    const r = node.getBoundingClientRect();
+    const s = getComputedStyle(node);
+    const opacity = parseFloat(s.opacity);
+    const docRight = r.right + window.scrollX;
+    const docBottom = r.bottom + window.scrollY;
+    const docLeft = r.left + window.scrollX;
+    const docTop = r.top + window.scrollY;
+    const maxW = Math.max(document.documentElement?.clientWidth || 0, window.innerWidth || 0);
+    const maxH = Math.max(document.documentElement?.scrollHeight || 0, window.innerHeight || 0);
+    const inBounds =
+      docRight > 0 &&
+      docBottom > 0 &&
+      (maxW === 0 || docLeft < maxW) &&
+      (maxH === 0 || docTop < maxH);
+    return (
+      r.width > 0 &&
+      r.height > 0 &&
+      s.visibility !== 'hidden' &&
+      s.display !== 'none' &&
+      (Number.isNaN(opacity) || opacity > 0) &&
+      inBounds
+    );
+  };
+  const isPasswordInput = (node: Element): boolean =>
+    node.tagName.toLowerCase() === 'input' && ((node as HTMLInputElement).type || '').toLowerCase() === 'password';
+  const isHiddenInput = (node: Element): boolean =>
+    node.tagName.toLowerCase() === 'input' && ((node as HTMLInputElement).type || '').toLowerCase() === 'hidden';
   // Elements NOT required for: scroll, press (falls back to activeElement/body), get:exists.
   const need = !(action === 'scroll' || action === 'press' || action === 'press_enter' || (action === 'get' && getKind === 'exists'));
   if (need && !el) {
     return {
       ok: false,
       note: 'No element matched index/selector. Run browser_snapshot_tab first.',
+      url: before,
+      title: document.title,
+    };
+  }
+  const checkHidden = action !== 'scroll' && !(action === 'get' && getKind === 'exists');
+  if (el && checkHidden && (isHiddenInput(el) || !isVisible(el))) {
+    return {
+      ok: false,
+      note: 'Refused to interact with a hidden or non-visible element.',
       url: before,
       title: document.title,
     };
@@ -469,15 +531,30 @@ export function doInteract(
       }
     } else if (action === 'get') {
       let v = '';
-      if (getKind === 'exists') v = String(!!el);
+      if (getKind === 'exists') v = String(!!el && !isHiddenInput(el) && isVisible(el));
       else if (!el) return { ok: false, note: 'No element matched.', url: before, title: document.title };
-      else if (getKind === 'value') v = ('value' in (el as HTMLElement) ? (el as HTMLInputElement).value : el.textContent || '').trim();
+      else if (isPasswordInput(el) && (getKind === 'value' || (getKind === 'attr' && (attrName || '').toLowerCase() === 'value'))) {
+        v = '[redacted]';
+      } else if (getKind === 'value') v = ('value' in (el as HTMLElement) ? (el as HTMLInputElement).value : el.textContent || '').trim();
       else if (getKind === 'attr') v = el.getAttribute(attrName || '') || '';
       else v = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
       return { ok: true, note: 'get:' + getKind, value: v, url: before, title: document.title };
     } else if (action === 'press' || action === 'press_enter') {
       const key = action === 'press_enter' ? 'Enter' : value || 'Enter';
       const tgt = (el as HTMLElement) || (document.activeElement as HTMLElement) || document.body;
+      if (
+        tgt &&
+        tgt !== document.body &&
+        tgt !== document.documentElement &&
+        (isHiddenInput(tgt) || isPasswordInput(tgt) || !isVisible(tgt))
+      ) {
+        return {
+          ok: false,
+          note: 'Refused to send key press to a hidden, non-visible, or password element.',
+          url: before,
+          title: document.title,
+        };
+      }
       const mods = modifiers || [];
       const opts: KeyboardEventInit = {
         key,

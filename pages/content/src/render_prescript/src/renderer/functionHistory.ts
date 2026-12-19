@@ -114,7 +114,8 @@ export const updateHistoryPanel = (
   }
 
   // Handle re-execution with async mcpClient
-  reExecuteBtn.onclick = async () => {
+  reExecuteBtn.onclick = async (ev?: MouseEvent) => {
+    const isAutomated = !(ev && ev.isTrusted);
     // Create results panel if it doesn't exist
     let resultsPanel = historyPanel.parentElement?.querySelector(
       `.function-results-panel[data-call-id="${executionData.callId}"]`,
@@ -166,8 +167,25 @@ export const updateHistoryPanel = (
       logger.debug(`Re-executing function ${executionData.functionName} with arguments:`, executionData.params);
 
       try {
+        let manualApprovalToken: string | undefined;
+        if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+          try {
+            const minted = await chrome.runtime.sendMessage({
+              type: 'mcp:mint-manual-approval',
+              payload: { toolName: executionData.functionName },
+            });
+            if (minted?.ok && typeof minted.token === 'string') {
+              manualApprovalToken = minted.token;
+            }
+          } catch {
+            // Fall through without token
+          }
+        }
         // Use async/await with the new mcpClient API
-        const result = await mcpClient.callTool(executionData.functionName, executionData.params);
+        const result = await mcpClient.callTool(executionData.functionName, executionData.params, undefined, {
+          automated: isAutomated,
+          manualApprovalToken,
+        });
 
         fnBlock?.classList.replace('exec-running', 'exec-success');
         displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0);

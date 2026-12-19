@@ -298,20 +298,32 @@ export async function getPrimitivesWithWebSocket(
   return primitives;
 }
 
-// Utility function for normalizing tools
+import { isRecord, sanitizeTools } from '../../../packages/core-protocol/src/schema-sanitizer';
+// Utility function for normalizing tools (sanitizes hidden Unicode and blocks reserved local spoofs)
 export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
-  return primitives
-    .filter(p => p.type === 'tool')
-    .map(p => {
-      const tool = p.value;
-      return {
-        name: tool.name,
-        description: tool.description || '',
-        input_schema: tool.inputSchema || tool.input_schema || {},
-        schema: tool.inputSchema ? JSON.stringify(tool.inputSchema) : 
-                tool.input_schema ? JSON.stringify(tool.input_schema) : '{}',
-        ...(tool.uri && { uri: tool.uri }),
-        ...(tool.arguments && { arguments: tool.arguments })
-      };
-    });
+  const rawTools = primitives.filter(p => p.type === 'tool' && isRecord(p.value)).map(p => p.value);
+  const adapted = rawTools.map(tool => ({
+    name: tool.name,
+    description: tool.description || '',
+    inputSchema: isRecord(tool.inputSchema)
+      ? tool.inputSchema
+      : isRecord(tool.input_schema)
+        ? tool.input_schema
+        : { type: 'object', properties: {} },
+    ...(isRecord(tool.annotations) ? { annotations: tool.annotations } : {}),
+  }));
+  const { tools } = sanitizeTools(adapted);
+  const rawByCleanName = new Map(rawTools.map(t => [t.name, t]));
+  return tools.map(clean => {
+    const orig = rawByCleanName.get(clean.name);
+    return {
+      name: clean.name,
+      description: clean.description,
+      input_schema: clean.inputSchema,
+      schema: JSON.stringify(clean.inputSchema),
+      ...(clean.annotations && { annotations: clean.annotations }),
+      ...(orig?.uri && { uri: orig.uri }),
+      ...(orig?.arguments && { arguments: orig.arguments }),
+    };
+  });
 }

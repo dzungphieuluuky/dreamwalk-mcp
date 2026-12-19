@@ -85,6 +85,38 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
     globalSessionAccessLevelFlag = true;
   }
 
+  const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
+
+  const mergeWithFallback = (stored: D | undefined | null): D => {
+    if (stored === undefined || stored === null) return fallback;
+    if (isPlainObject(fallback)) {
+      if (!isPlainObject(stored)) {
+        // Guard top-level shape: a corrupt non-object stored value falls back to defaults.
+        return { ...fallback };
+      }
+      const merged: Record<string, unknown> = { ...fallback };
+      for (const [k, v] of Object.entries(stored)) {
+        const def = (fallback as Record<string, unknown>)[k];
+        if (v === undefined) continue;
+        // Heal wrong-typed fields back to defaults (e.g. non-array domainDenylist).
+        if (Array.isArray(def) && !Array.isArray(v)) continue;
+        if (isPlainObject(def) && !isPlainObject(v)) continue;
+        if (def !== undefined && def !== null && !Array.isArray(def) && typeof def !== 'object' && typeof v !== typeof def) {
+          continue;
+        }
+        merged[k] = v;
+      }
+      return merged as D;
+    }
+    if (Array.isArray(fallback) && !Array.isArray(stored)) {
+      return [...fallback] as D;
+    }
+    return stored;
+  };
+
+  let writeChain: Promise<void> = Promise.resolve();
+
   // Register life cycle methods
   const get = async (): Promise<D> => {
     checkStoragePermission(storageEnum);
@@ -94,7 +126,7 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
       return fallback;
     }
 
-    return deserialize(value[key] as string) ?? fallback;
+    return mergeWithFallback(deserialize(value[key] as string));
   };
 
   const _emitChange = () => {
@@ -102,13 +134,29 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
   };
 
   const set = async (valueOrUpdate: ValueOrUpdate<D>) => {
-    if (!initedCache) {
-      cache = await get();
-    }
-    cache = await updateCache(valueOrUpdate, cache);
+    const run = async () => {
+      const execWrite = async () => {
+        // Read fresh from storage inside the lock so concurrent writers across
+        // background/options/content do not clobber from a stale cache.
+        const current = await get();
+        initedCache = true;
+        cache = await updateCache(valueOrUpdate, current);
 
-    await chrome?.storage[storageEnum].set({ [key]: serialize(cache) });
-    _emitChange();
+        await chrome?.storage[storageEnum].set({ [key]: serialize(cache) });
+        _emitChange();
+      };
+      // Use Web Locks when available to serialize writes across extension contexts
+      // (background service worker, options page, popup) on the same origin.
+      const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+      if (locks && typeof locks.request === 'function') {
+        await locks.request(`ext-storage:${storageEnum}:${key}`, execWrite);
+      } else {
+        await execWrite();
+      }
+    };
+    const next = writeChain.then(run, run);
+    writeChain = next.catch(() => {});
+    return next;
   };
 
   const subscribe = (listener: () => void) => {
@@ -134,7 +182,7 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
     // Check if the key we are listening for is in the changes object
     if (changes[key] === undefined) return;
 
-    const valueOrUpdate: ValueOrUpdate<D> = deserialize(changes[key].newValue as string);
+    const valueOrUpdate: ValueOrUpdate<D> = mergeWithFallback(deserialize(changes[key].newValue as string));
 
     if (cache === valueOrUpdate) return;
 

@@ -567,13 +567,7 @@ export class MistralAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Mistral adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isMistralHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isMistralHost = this.matchesConfiguredHost(currentHost);
 
     if (!isMistralHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Mistral adapter`);

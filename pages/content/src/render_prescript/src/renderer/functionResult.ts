@@ -1,5 +1,5 @@
 import { CONFIG } from '../core/config';
-import { applyThemeClass, isDarkTheme } from '../utils/themeDetector';
+import { applyThemeClass } from '../utils/themeDetector';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // State management for rendered elements
@@ -171,15 +171,7 @@ const createThemedContainer = (className: string, blockId: string): HTMLDivEleme
   container.style.width = '100%';
   container.style.boxSizing = 'border-box';
 
-  // Apply theme class
-  if (CONFIG.useHostTheme) {
-    applyThemeClass(container);
-    if (isDarkTheme()) {
-      container.classList.add('theme-dark');
-    } else {
-      container.classList.add('theme-light');
-    }
-  }
+  if (CONFIG.useHostTheme) applyThemeClass(container);
 
   return container;
 };
@@ -297,7 +289,7 @@ const renderFunctionResultContent = (resultContent: string, contentArea: HTMLDiv
           const codeContainer = document.createElement('div');
           codeContainer.className = 'function-result-code';
           codeContainer.style.margin = '10px 0';
-          codeContainer.style.backgroundColor = 'rgba(0, 0, 0, 0.05)';
+          codeContainer.style.backgroundColor = 'var(--ma-muted)';
           codeContainer.style.borderRadius = '4px';
           codeContainer.style.padding = '10px';
 

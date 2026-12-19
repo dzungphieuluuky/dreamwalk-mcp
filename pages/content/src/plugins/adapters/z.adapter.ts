@@ -738,13 +738,7 @@ export class ZAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Z adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isZHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isZHost = this.matchesConfiguredHost(currentHost);
 
     if (!isZHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Z adapter`);

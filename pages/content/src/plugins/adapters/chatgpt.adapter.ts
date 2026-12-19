@@ -464,13 +464,7 @@ export class ChatGPTAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if ChatGPT adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isChatGPTHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isChatGPTHost = this.matchesConfiguredHost(currentHost);
 
     if (!isChatGPTHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by ChatGPT adapter`);

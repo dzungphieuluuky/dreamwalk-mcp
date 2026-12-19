@@ -79,8 +79,8 @@ export const extractParameters = (content: string, blockId: string | null = null
 
   // XML format extraction
   const parameters: Parameter[] = [];
-  // Improved regex to handle more edge cases in opening tag - allow for attributes in any order
-  const regex = /<parameter\s+(?:name="([^"]+)"[^>]*|[^>]*name="([^"]+)")(?:>|$)/g;
+  // Allow attributes in any order and single- or double-quoted name values
+  const regex = /<parameter\s+(?:name\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*|[^>]*name\s*=\s*(?:"([^"]+)"|'([^']+)'))(?:>|$)/gi;
   const partialParams: PartialParameterState = blockId ? partialParameterState.get(blockId) || {} : {};
 
   let match;
@@ -90,7 +90,7 @@ export const extractParameters = (content: string, blockId: string | null = null
   // Process all complete and partial parameter tags
   while ((match = regex.exec(content)) !== null) {
     // Use the first non-undefined group as the parameter name
-    const paramName = match[1] || match[2];
+    const paramName = match[1] || match[2] || match[3] || match[4] || '';
     const fullMatch = match[0];
     const startPos = match.index + fullMatch.length;
 
@@ -118,6 +118,7 @@ export const extractParameters = (content: string, blockId: string | null = null
     let foundEnd = false;
 
     // More robust tag matching algorithm
+    let firstClose = -1;
     for (let i = startPos; i < content.length; i++) {
       // Check for another opening parameter tag
       if (i + 10 < content.length && content.substring(i, i + 10) === '<parameter') {
@@ -128,7 +129,8 @@ export const extractParameters = (content: string, blockId: string | null = null
         }
       }
       // Check for closing parameter tag
-      else if (i + 12 < content.length && content.substring(i, i + 12) === '</parameter>') {
+      else if (i + 12 <= content.length && content.substring(i, i + 12) === '</parameter>') {
+        if (firstClose === -1) firstClose = i;
         nestLevel--;
         if (nestLevel === 0) {
           endPos = i;
@@ -137,6 +139,11 @@ export const extractParameters = (content: string, blockId: string | null = null
         }
         i += 11; // Skip past the closing tag
       }
+    }
+
+    if (!foundEnd && firstClose !== -1) {
+      endPos = firstClose;
+      foundEnd = true;
     }
 
     if (foundEnd) {
@@ -151,6 +158,7 @@ export const extractParameters = (content: string, blockId: string | null = null
         isComplete: true,
       });
       lastIndex = endPos + 12; // Move past the closing tag
+      regex.lastIndex = lastIndex;
     } else {
       // Parameter with start tag but no end tag (still streaming)
       const partialValue = content.substring(startPos);

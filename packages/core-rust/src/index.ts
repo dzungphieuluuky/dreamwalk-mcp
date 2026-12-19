@@ -53,18 +53,63 @@ export function jsonObjects(text: string, partial = false): string[] {
   return objects;
 }
 
-export function callGroups(rows: { parsed: { type: string } | null }[]) {
+export interface CallGroup {
+  start: number;
+  end: number;
+  complete: boolean;
+  hasMalformed?: boolean;
+  hasDuplicateParam?: boolean;
+}
+
+export function callGroups(
+  rows: { parsed: { type: string; call_id?: number | string; key?: string } | null; valid?: boolean }[],
+): CallGroup[] {
   const wasm = core();
   const start = wasm.prepare(rows.length);
   const input = new Uint16Array(wasm.memory.buffer, start, rows.length);
+
+  // Enforce call_id pairing: a function_call_end only closes the open group if its call_id
+  // matches the open function_call_start's call_id (or if either omits call_id).
+  let openCallId: string | null = null;
+  let hasOpen = false;
   for (let i = 0; i < rows.length; i++) {
-    const kind = rows[i]!.parsed?.type;
-    input[i] = kind === 'function_call_start' ? 1 : kind === 'function_call_end' ? 2 : 0;
+    const p = rows[i]!.parsed;
+    const kind = p?.type;
+    if (kind === 'function_call_start') {
+      hasOpen = true;
+      openCallId = p?.call_id !== undefined ? String(p.call_id) : null;
+      input[i] = 1;
+    } else if (kind === 'function_call_end') {
+      const endId = p?.call_id !== undefined ? String(p.call_id) : null;
+      if (hasOpen && (openCallId === null || endId === null || endId === openCallId)) {
+        input[i] = 2;
+        hasOpen = false;
+        openCallId = null;
+      } else {
+        input[i] = 0;
+      }
+    } else {
+      input[i] = 0;
+    }
   }
+
   const spans = scan(wasm, 2);
-  const groups = [];
+  const groups: CallGroup[] = [];
   for (let i = 0; i < spans.length; i += 3) {
-    groups.push({ start: spans[i]!, end: spans[i + 1]!, complete: spans[i + 2] === 1 });
+    const gStart = spans[i]!;
+    const gEnd = spans[i + 1]!;
+    let hasMalformed = false;
+    let hasDuplicateParam = false;
+    const seenKeys = new Set<string>();
+    for (let j = gStart; j < gEnd; j++) {
+      const row = rows[j];
+      if (!row || row.valid === false) hasMalformed = true;
+      if (row?.parsed?.type === 'parameter' && typeof row.parsed.key === 'string') {
+        if (seenKeys.has(row.parsed.key)) hasDuplicateParam = true;
+        seenKeys.add(row.parsed.key);
+      }
+    }
+    groups.push({ start: gStart, end: gEnd, complete: spans[i + 2] === 1, hasMalformed, hasDuplicateParam });
   }
   return groups;
 }
@@ -109,7 +154,7 @@ export function autoRun(name: string | null | undefined, execute?: boolean, disc
   return !!core().auto_run(
     execute === true,
     discovery === true,
-    name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range' || name === 'batch_call',
+    name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range',
   );
 }
 

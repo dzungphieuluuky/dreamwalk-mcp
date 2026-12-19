@@ -1,4 +1,3 @@
-import { attachmentsReady } from '../../../../packages/host-adapters/src/result-attachments';
 import type { AdapterPlugin } from '../plugins/plugin-types';
 
 const stopSelector = [
@@ -6,6 +5,8 @@ const stopSelector = [
   '[data-test-id="stop-button"]',
   '#stop-message-button',
   'button.stop-button',
+  'button:has(mat-icon[fonticon="stop"])',
+  'button:has(mat-icon[data-mat-icon-name="stop"])',
   'button[aria-label="Stop" i]',
   '[aria-label^="Stop generating" i]',
   '[aria-label^="Stop response" i]',
@@ -14,7 +15,11 @@ const stopSelector = [
 ].join(',');
 
 export function hostBusy() {
-  return Array.from(document.querySelectorAll(stopSelector)).some(el => el.getClientRects().length > 0);
+  return Array.from(document.querySelectorAll(stopSelector)).some(el => {
+    if (!el.getClientRects().length) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  });
 }
 
 function enabled(button: Element) {
@@ -44,19 +49,6 @@ export async function clickWhenReady(find: () => HTMLButtonElement | null, input
   return false;
 }
 
-export function composerReady(adapter: AdapterPlugin, files: string[]) {
-  const anchors = adapter.getChipAnchors?.();
-  if (!anchors || hostBusy()) return false;
-  const { input, submitButtonSelector } = anchors;
-  if (!input.isConnected || !input.getClientRects().length) return false;
-  if (!attachmentsReady(files, anchors.container)) return false;
-  // Match the same selector priority used by the adapters.
-  for (const selector of submitButtonSelector.split(', ')) {
-    const button = document.querySelector(selector);
-    if (button) return enabled(button);
-  }
-  return false;
-}
 
 export class AutomationBatch {
   readonly path = location.pathname;
@@ -105,32 +97,3 @@ export function automationBatch() {
   return active;
 }
 
-export function watchUserActions() {
-  const controller = new AbortController();
-  const interrupt = (event: Event) => {
-    if (!active || !event.isTrusted || !(event.target instanceof Element)) return;
-    if (event.type === 'click') {
-      const selector = active.adapter?.getChipAnchors?.()?.submitButtonSelector;
-      if (event.target.closest(stopSelector)) {
-        active.interrupted = true;
-        clearTimeout(active.timer);
-        return;
-      }
-      if (!event.target.closest(selector || 'button[type="submit"], [data-testid="send-button"], #send-message-button'))
-        return;
-    } else if (!event.target.closest('textarea, [contenteditable="true"], [role="textbox"]')) return;
-    if (event instanceof KeyboardEvent && (event.key !== 'Enter' || event.shiftKey || event.isComposing)) return;
-    if (event.type === 'beforeinput') {
-      active.interrupted = true;
-      clearTimeout(active.timer);
-    } else cancelAutomation();
-  };
-  const options = { capture: true, signal: controller.signal };
-  for (const name of ['beforeinput', 'keydown', 'click']) document.addEventListener(name, interrupt, options);
-  window.addEventListener('popstate', cancelAutomation, options);
-  window.addEventListener('pagehide', cancelAutomation, options);
-  return () => {
-    controller.abort();
-    cancelAutomation();
-  };
-}

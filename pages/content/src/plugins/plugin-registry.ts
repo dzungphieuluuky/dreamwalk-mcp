@@ -30,7 +30,6 @@ import { KimiAdapter } from './adapters/kimi.adapter';
 import { ZAdapter } from './adapters/z.adapter';
 import { QwenAdapter } from './adapters/qwenchat.adapter';
 import { ClaudeAdapter } from './adapters/claude.adapter';
-import { RemoteConfigPlugin } from './remote-config.plugin';
 
 
 const logger = createLogger('PluginRegistry');
@@ -684,22 +683,6 @@ class PluginRegistry {
 
   private async registerBuiltInAdapters(): Promise<void> {
     try {
-
-            // Register Remote Config Plugin (core extension functionality) - EAGERLY INITIALIZED
-      const remoteConfigPlugin = new RemoteConfigPlugin();
-      await this.register(remoteConfigPlugin, {
-        id: 'remote-config-plugin',
-        name: 'Remote Config Plugin',
-        description: 'Firebase Remote Config integration for feature flags and notifications',
-        version: '1.0.0',
-        enabled: true,
-        priority: 2, // High priority for core functionality
-        settings: {
-          logLevel: 'info',
-          autoActivate: true,
-        },
-      });
-
       // Register SidebarPlugin first (highest priority core functionality) - EAGERLY INITIALIZED
       const sidebarPlugin = new SidebarPlugin();
       await this.register(sidebarPlugin, {

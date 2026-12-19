@@ -718,13 +718,7 @@ export class QwenAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Qwen adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isQwenHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isQwenHost = this.matchesConfiguredHost(currentHost);
 
     if (!isQwenHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Qwen adapter`);

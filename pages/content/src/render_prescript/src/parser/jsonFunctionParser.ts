@@ -51,11 +51,18 @@ function rowsFor(content: string): Row[] {
       : raw;
     try {
       const value = JSON.parse(raw);
+      const isParam = value?.type === 'parameter';
+      const hasValidParam =
+        !isParam ||
+        (typeof value.key === 'string' &&
+          value.key.length > 0 &&
+          Object.prototype.hasOwnProperty.call(value, 'value') &&
+          value.value !== undefined);
       return {
         raw,
         line,
         parsed: typeof value?.type === 'string' ? value : null,
-        valid: Array.isArray(value) || !!value?.type,
+        valid: (Array.isArray(value) || !!value?.type) && hasValidParam,
       };
     } catch {
       return { raw, line, parsed: null, valid: false };
@@ -162,7 +169,8 @@ export const analyzeJSONSegment = (
   segment: string,
 ): { functionName: string | null; callId: string | null; description: string | null; isComplete: boolean } => {
   const info = extractJSONFunctionInfo(segment);
-  const isComplete = groupsFor(segment)[0]?.complete ?? false;
+  const group = groupsFor(segment)[0];
+  const isComplete = Boolean(group?.complete && !group.hasMalformed && !group.hasDuplicateParam);
   return { functionName: info.functionName, callId: info.callId, description: info.description, isComplete };
 };
 
@@ -226,15 +234,15 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     }
   }
 
-  // Priority 4: Use raw textContent but extract JSON objects directly
+  // Priority 4: Use raw textContent, keeping ALL extracted JSON object spans (including
+  // malformed/missing-value ones) so groupsFor() can accurately flag hasMalformed.
   if (!content) {
     const rawContent = block.textContent?.trim() || '';
-    // Use extractJSONObjects to get clean JSON from potentially polluted content
-    const jsonObjects = extractJSONObjects(rawContent);
-    if (jsonObjects.length > 0) {
-      content = jsonObjects.join('\n');
+    const extractedRows = rowsFor(rawContent).map(row => row.raw);
+    if (extractedRows.length > 0) {
+      content = extractedRows.join('\n');
       if (CONFIG.debug) {
-        logger.debug('[JSON Parser] Extracted', jsonObjects.length, 'JSON objects from raw content');
+        logger.debug('[JSON Parser] Extracted', extractedRows.length, 'JSON objects from raw content');
       }
     } else {
       content = rawContent;
@@ -360,8 +368,13 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     result.hasInvoke = state.hasFunctionStart;
     result.hasParameters = state.parameterCount > 0;
     result.hasClosingTags = state.hasFunctionEnd;
-    // Multi-group aware: complete only once every started group has been closed.
-    result.isComplete = state.hasFunctionStart && groupsFor(content).every(group => group.complete);
+    // Multi-group aware: complete only once every started group has closed cleanly
+    // without malformed rows or duplicate parameter keys.
+    const groups = groupsFor(content);
+    result.isComplete =
+      state.hasFunctionStart &&
+      groups.length > 0 &&
+      groups.every(group => group.complete && !group.hasMalformed && !group.hasDuplicateParam);
     result.invokeName = state.functionName || undefined;
     result.textContent = state.description || undefined;
     result.partialTagDetected = hasPartialJSON;

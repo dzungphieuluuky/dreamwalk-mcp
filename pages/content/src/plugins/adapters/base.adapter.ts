@@ -96,10 +96,17 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
   }
 
   // Utility methods
+  protected matchesConfiguredHost(currentHost: string = window.location.hostname): boolean {
+    return this.hostnames.some(hostname => {
+      if (typeof hostname === 'string') {
+        return hostname === '*' || currentHost.includes(hostname);
+      }
+      return hostname.test(currentHost);
+    });
+  }
+
   isSupported(): boolean | Promise<boolean> {
-    // By default, if an adapter is defined for a hostname, it's considered supported.
-    // Specific adapters can override this for more complex checks (e.g., specific page elements exist).
-    return true;
+    return this.matchesConfiguredHost();
   }
 
   getStatus(): 'active' | 'inactive' | 'error' | 'initializing' | 'disabled' | 'pending' {

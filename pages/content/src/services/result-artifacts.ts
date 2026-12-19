@@ -16,6 +16,8 @@ export interface ResultRange {
   endLine: number;
   text: string;
   hasMoreAfter: boolean;
+  truncatedAtStoreCap?: boolean;
+  sourceChars?: number;
 }
 
 export interface LineIndexEntry {
@@ -40,24 +42,43 @@ export function lineIndex(text: string): LineIndexEntry[] {
 }
 
 /** Footer appended to a truncated delivered copy telling the model how to fetch the rest. */
-export function fetchHintMarkdown(callId: string, fileName: string, fullText: string, truncated = true): string {
-  const totalLines = fullText.split('\n').length;
-  const sections = lineIndex(fullText)
+export function fetchHintMarkdown(
+  callId: string,
+  fileName: string,
+  storedText: string,
+  truncated = true,
+  sourceChars?: number,
+): string {
+  const totalLines = storedText.split('\n').length;
+  const sections = lineIndex(storedText)
     .slice(0, 8)
     .map((e) => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
     .join('; ');
   const sectionPart = sections ? ` Sections: ${sections}.` : '';
-  const lead = truncated ? 'Truncated copy — full text stored' : 'Complete text stored';
+  const storeCapped = sourceChars !== undefined && sourceChars > storedText.length;
+  const capNote = storeCapped
+    ? ` (store capped at ${storedText.length} of ${sourceChars} source chars)`
+    : '';
+  const lead = storeCapped
+    ? 'Truncated copy — partial text stored'
+    : truncated
+      ? 'Truncated copy — full text stored'
+      : 'Complete text stored';
   return (
-    `\n---\n\n_${lead} (${totalLines} lines, ${fullText.length} chars).${sectionPart} ` +
+    `\n---\n\n_${lead} (${totalLines} lines, ${storedText.length} chars${capNote}).${sectionPart} ` +
     `Fetch more with \`get_tool_result_range(call_id="${callId}", start_line=N, end_line=M)\` (max ${MAX_RANGE_LINES} lines per call). ` +
     `File: ${fileName}._\n`
   );
 }
 
+const MAX_TOTAL_BYTES = 2 * 1024 * 1024; // 2 MiB total cap across stored artifacts
+
 interface Artifact {
   fileName: string;
   lines: string[];
+  bytes: number;
+  sourceChars: number;
+  sourceTruncated: boolean;
 }
 
 function normalizeCallId(key: string): string {
@@ -66,16 +87,35 @@ function normalizeCallId(key: string): string {
 
 export class ResultArtifactStore {
   private artifacts = new Map<string, Artifact>();
+  private totalBytes = 0;
 
-  register(callId: string, fileName: string, text: string): void {
+  register(callId: string, fileName: string, text: string): string {
     const key = normalizeCallId(String(callId));
-    this.artifacts.delete(key); // refresh eviction order on re-register
-    this.artifacts.set(key, { fileName, lines: text.split('\n') });
-    while (this.artifacts.size > MAX_ARTIFACTS) {
-      const oldest = this.artifacts.keys().next().value;
-      if (oldest === undefined) break;
-      this.artifacts.delete(oldest);
+    const existing = this.artifacts.get(key);
+    if (existing) {
+      this.totalBytes -= existing.bytes;
+      this.artifacts.delete(key); // refresh eviction order on re-register
     }
+    const maxChars = Math.floor(MAX_TOTAL_BYTES / 2);
+    const sourceTruncated = text.length > maxChars;
+    const capped = sourceTruncated ? text.slice(0, maxChars) : text;
+    const bytes = capped.length * 2;
+    this.artifacts.set(key, {
+      fileName,
+      lines: capped.split('\n'),
+      bytes,
+      sourceChars: text.length,
+      sourceTruncated,
+    });
+    this.totalBytes += bytes;
+    while (this.artifacts.size > MAX_ARTIFACTS || (this.artifacts.size > 1 && this.totalBytes > MAX_TOTAL_BYTES)) {
+      const oldestKey = this.artifacts.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.artifacts.get(oldestKey);
+      if (oldest) this.totalBytes -= oldest.bytes;
+      this.artifacts.delete(oldestKey);
+    }
+    return capped;
   }
 
   getRange(callId: string, startLine?: number, endLine?: number): ResultRange | null {
@@ -86,14 +126,20 @@ export class ResultArtifactStore {
     const start = Math.max(1, Math.min(Math.floor(startLine ?? 1) || 1, totalLines));
     const requestedEnd = Math.floor(endLine ?? start + MAX_RANGE_LINES - 1) || start + MAX_RANGE_LINES - 1;
     const end = Math.max(start, Math.min(requestedEnd, start + MAX_RANGE_LINES - 1, totalLines));
+    const atStoredEnd = end >= totalLines;
+    let text = artifact.lines.slice(start - 1, end).join('\n');
+    if (atStoredEnd && artifact.sourceTruncated) {
+      text += `\n[Truncated at store cap: stored ${artifact.bytes / 2} of ${artifact.sourceChars} source chars]`;
+    }
     return {
       callId: key,
       fileName: artifact.fileName,
       totalLines,
       startLine: start,
       endLine: end,
-      text: artifact.lines.slice(start - 1, end).join('\n'),
+      text,
       hasMoreAfter: end < totalLines,
+      ...(artifact.sourceTruncated ? { truncatedAtStoreCap: true, sourceChars: artifact.sourceChars } : {}),
     };
   }
 
@@ -107,6 +153,7 @@ export class ResultArtifactStore {
 
   clear(): void {
     this.artifacts.clear();
+    this.totalBytes = 0;
   }
 }
 

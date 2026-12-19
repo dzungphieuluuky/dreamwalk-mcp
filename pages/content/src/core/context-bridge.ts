@@ -348,8 +348,8 @@ class ContextBridge {
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
 
-        // Don't retry on certain types of errors
-        if (this.isNonRetryableError(lastError)) {
+        // A lost reply can mean the tool already ran.
+        if (type === 'mcp:call-tool' || this.isNonRetryableError(lastError)) {
           throw lastError;
         }
 
@@ -491,7 +491,12 @@ class ContextBridge {
       message.includes('extension context invalidated') ||
       message.includes('chrome runtime not available') ||
       message.includes('invalid arguments') ||
-      message.includes('permission denied')
+      message.includes('permission denied') ||
+      message.includes('blocked by approval policy') ||
+      message.includes('requires manual approval') ||
+      message.includes('is disabled') ||
+      message.includes('is not permitted') ||
+      message.includes('unauthorized')
     );
   }
 

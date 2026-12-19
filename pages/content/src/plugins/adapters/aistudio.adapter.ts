@@ -646,13 +646,7 @@ export class AIStudioAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if AI Studio adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isAIStudioHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isAIStudioHost = this.matchesConfiguredHost(currentHost);
 
     if (!isAIStudioHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by AI Studio adapter`);

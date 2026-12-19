@@ -150,8 +150,8 @@ describe('batch_call', () => {
     );
     expect(nested.content[0].text).toContain('Nested batch_call is not allowed');
     const empty = await runMetaTool('batch_call', { calls: [] }, callTool);
-    expect(empty.content[0].text).toContain('requires a "calls" array of 1-16');
+    expect(empty.content[0].text).toContain('requires a "calls" array of 1-10');
     const noCalls = await runMetaTool('batch_call', {}, callTool);
-    expect(noCalls.content[0].text).toContain('requires a "calls" array of 1-16');
+    expect(noCalls.content[0].text).toContain('requires a "calls" array of 1-10');
   });
 });

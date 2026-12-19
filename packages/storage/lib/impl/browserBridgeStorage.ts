@@ -159,8 +159,12 @@ export const normalizeHostname = (host: string): string => {
 };
 
 export const isDeniedHostname = (hostname: string, denylist: string[]): boolean => {
+  // Fail-closed if denylist is corrupt/non-array rather than silently allowing every host.
+  if (!Array.isArray(denylist)) return true;
+  if (denylist.length === 0) return false;
   const h = normalizeHostname(hostname);
   return denylist.some(entry => {
+    if (typeof entry !== 'string') return false;
     const d = normalizeHostname(entry);
     return !!d && (h === d || h.endsWith(`.${d}`));
   });

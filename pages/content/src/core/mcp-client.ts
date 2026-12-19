@@ -372,7 +372,12 @@ class McpClient {
   /**
    * Call a tool on the MCP server with enhanced error handling and validation
    */
-  async callTool(toolName: string, args: Record<string, unknown>, callId?: string): Promise<any> {
+  async callTool(
+    toolName: string,
+    args: Record<string, unknown>,
+    callId?: string,
+    options?: { automated?: boolean; manualApprovalToken?: string },
+  ): Promise<any> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
     }
@@ -381,14 +386,29 @@ class McpClient {
       throw new Error('Tool name is required and must be a string');
     }
 
+    const automated = options?.automated === true;
+    const manualApprovalToken = !automated ? options?.manualApprovalToken : undefined;
+
     // Meta-tools (get_tool_schema / tool_lookup) resolve entirely client-side
     // from the tool store — no MCP server needed. Intercept BEFORE the
     // connection guard and BEFORE contextBridge so they work offline and never
     // reach the background/MCP proxy. Same result shape as a real tool call.
     if (META_TOOLS.has(toolName)) {
       logMessage(`[McpClient] Handling meta-tool locally: ${toolName}`);
-      return runMetaTool(toolName, args || {}, (name, subArgs) => this.callTool(name, subArgs));
+      return runMetaTool(toolName, args || {}, (name, subArgs) => this.callTool(name, subArgs, undefined, { automated }));
     }
+
+    // Fail-closed enablement check per call (including every batch_call subcall).
+    const toolStore = useToolStore.getState();
+    if (!toolStore.isLoadingEnablement && toolStore.availableTools.length > 0 && !toolStore.isToolEnabled(toolName)) {
+      throw new Error(`Tool "${toolName}" is disabled. Enable it in the Dreamwalk sidebar before calling.`);
+    }
+
+    const toolMeta = toolStore.availableTools.find(t => t.name === toolName) as
+      | { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }
+      | undefined;
+    const readOnly = toolMeta?.annotations?.readOnlyHint === true;
+    const destructive = toolMeta?.annotations?.destructiveHint === true;
 
     // Validate connection status before making the call.
     // Virtual browser_* tools execute locally in the background and work with no
@@ -411,7 +431,16 @@ class McpClient {
         'mcp:call-tool',
         // idempotencyKey: bridge retries + duplicate dispatches of the same
         // logical call collapse to one execution in the background.
-        { toolName, args, adapterName, idempotencyKey: callId ?? executionId },
+        {
+          toolName,
+          args,
+          adapterName,
+          idempotencyKey: callId ?? executionId,
+          automated,
+          readOnly,
+          destructive,
+          ...(manualApprovalToken ? { manualApprovalToken } : {}),
+        },
         { timeout: 30_000 }
       );
 

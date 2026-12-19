@@ -415,13 +415,7 @@ export class GitHubCopilotAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if GitHub Copilot adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isGitHubHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isGitHubHost = this.matchesConfiguredHost(currentHost);
 
     if (!isGitHubHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by GitHub Copilot adapter`);

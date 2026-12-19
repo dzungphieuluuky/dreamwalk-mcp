@@ -36,7 +36,7 @@ it('negotiates a legacy session and separates tool failures from protocol failur
 });
 
 it('rejects unauthenticated requests at the listening socket before forwarding', async () => {
-  const token = 'a'.repeat(64);
+  const token = '8f3a9c2e7b1d4056a2f8c3e1904b7d5e6a1c2f4839d0e7b5a1c6f2e849d03b7a';
   const calls: unknown[] = [];
   const server = authenticatedProxy(token, async message => { calls.push(message); return { jsonrpc: '2.0', id: 1, result: { supportedVersions: [MODERN] } }; });
   server.listen(0, '127.0.0.1');

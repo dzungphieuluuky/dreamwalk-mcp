@@ -677,13 +677,7 @@ export class DeepSeekAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if DeepSeek adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isDeepSeekHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isDeepSeekHost = this.matchesConfiguredHost(currentHost);
 
     if (!isDeepSeekHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by DeepSeek adapter`);

@@ -46,27 +46,52 @@ export function attachmentsReady(names: string[], container?: HTMLElement | null
     const cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
   };
+  const extractText = (el: HTMLElement) => {
+    const labels = [el, ...el.querySelectorAll('[title],[aria-label],[data-file-name]')]
+      .filter(visible)
+      .map(node =>
+        [node.getAttribute('title'), node.getAttribute('aria-label'), node.getAttribute('data-file-name')].join(' '),
+      );
+    return [el.innerText, ...labels].join(' ');
+  };
   const seen = new Set<string>();
   for (const root of roots) {
-    if (!visible(root) || root.closest('.function-block')) continue;
-    const labels = [root, ...root.querySelectorAll('[title],[aria-label],[data-file-name]')]
-      .filter(visible)
-      .map(el =>
-        [el.getAttribute('title'), el.getAttribute('aria-label'), el.getAttribute('data-file-name')].join(' '),
-      );
-    const text = [root.innerText, ...labels].join(' ');
+    if (!visible(root) || root.closest('.function-block, user-query, model-response')) continue;
+    const text = extractText(root);
     const matches = names.filter(name => text.includes(name));
     if (!matches.length) continue;
+    // Only defer to a visible descendant preview when that descendant itself carries the filename.
+    const descendants = Array.from(root.querySelectorAll<HTMLElement>(previews)).filter(visible);
+    const ownMatches = matches.filter(name => !descendants.some(child => extractText(child).includes(name)));
+    if (!ownMatches.length) continue;
     if (root.matches(blocked) || Array.from(root.querySelectorAll(blocked)).some(visible)) return false;
-    for (const name of matches) seen.add(name);
+    for (const name of ownMatches) seen.add(name);
   }
   return names.every(name => seen.has(name));
 }
 
 export function uploadToInput(input: HTMLInputElement, file: File) {
   const transfer = new DataTransfer();
+  if (input.multiple && input.files?.length) {
+    for (const existing of Array.from(input.files)) {
+      if (existing.name !== file.name) transfer.items.add(existing);
+    }
+  }
   transfer.items.add(file);
   input.files = transfer.files;
   input.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
+}
+
+export async function waitForAttachment(
+  name: string,
+  current: () => boolean,
+  container?: HTMLElement | null,
+) {
+  const deadline = Date.now() + 30000;
+  while (current() && Date.now() < deadline) {
+    if (attachmentsReady([name], container)) return true;
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+  }
+  return false;
 }

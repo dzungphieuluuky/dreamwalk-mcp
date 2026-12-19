@@ -21,6 +21,8 @@ const logger = createLogger('BrowserTools');
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const DEFAULT_MAX_CHARS = 8000;
+const MAX_ALLOWED_CHARS = 200_000;
+const MAX_INTERACT_ACTIONS = 25;
 
 // Last snapshot identity (worker-lifetime): unchanged pages dedup to a stub.
 let lastSnapshotHash = '';
@@ -36,13 +38,20 @@ interface BrowserTool {
   description: string;
   input_schema: Record<string, unknown>;
   schema: string;
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean };
 }
 
-const defineTool = (name: string, description: string, inputSchema: Record<string, unknown>): BrowserTool => ({
+const defineTool = (
+  name: string,
+  description: string,
+  inputSchema: Record<string, unknown>,
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean } = { readOnlyHint: true, destructiveHint: false },
+): BrowserTool => ({
   name,
   description,
   input_schema: inputSchema,
   schema: JSON.stringify(inputSchema),
+  annotations,
 });
 
 const noArgs = { type: 'object', properties: {}, additionalProperties: false } as const;
@@ -128,6 +137,7 @@ const ACT_TOOLS: BrowserTool[] = [
       required: ['url'],
       additionalProperties: false,
     },
+    { readOnlyHint: false, destructiveHint: false },
   ),
   defineTool(
     'browser_navigate',
@@ -142,6 +152,7 @@ const ACT_TOOLS: BrowserTool[] = [
       required: ['tabId'],
       additionalProperties: false,
     },
+    { readOnlyHint: false, destructiveHint: false },
   ),
   defineTool(
     'browser_focus_tab',
@@ -152,6 +163,7 @@ const ACT_TOOLS: BrowserTool[] = [
       required: ['tabId'],
       additionalProperties: false,
     },
+    { readOnlyHint: false, destructiveHint: false },
   ),
   defineTool(
     'browser_close_tab',
@@ -162,6 +174,7 @@ const ACT_TOOLS: BrowserTool[] = [
       required: ['tabId'],
       additionalProperties: false,
     },
+    { readOnlyHint: false, destructiveHint: true },
   ),
   defineTool(
     'browser_interact_tab',
@@ -226,12 +239,24 @@ const ACT_TOOLS: BrowserTool[] = [
       required: ['tabId'],
       additionalProperties: false,
     },
+    { readOnlyHint: false, destructiveHint: false },
   ),
 ];
 
 const ACT_TOOL_NAMES = new Set(ACT_TOOLS.map(t => t.name));
 
 /** Tools to advertise given the current settings (read gated on browserToolsEnabled, act on browserControlEnabled). */
+export const getBrowserToolAnnotations = (
+  toolName: string,
+): { readOnly: boolean; destructive: boolean } | null => {
+  const found = [...READ_TOOLS, ...ACT_TOOLS].find(t => t.name === toolName);
+  if (!found) return null;
+  return {
+    readOnly: found.annotations.readOnlyHint === true,
+    destructive: found.annotations.destructiveHint === true,
+  };
+};
+
 export async function getBrowserTools(): Promise<BrowserTool[]> {
   const settings = await browserBridgeStorage.get();
   if (!settings.browserToolsEnabled) return [];
@@ -242,7 +267,7 @@ export async function getBrowserTools(): Promise<BrowserTool[]> {
 const textResult = (text: string) => ({ content: [{ type: 'text', text }] });
 
 /** Returns a human-readable reason the tab can't be accessed, or null if it's fine. */
-const tabExclusionReason = (tab: chrome.tabs.Tab, denylist: string[]): string | null => {
+export const tabExclusionReason = (tab: chrome.tabs.Tab, denylist: string[]): string | null => {
   if (!tab.url) return 'That tab has no accessible URL.';
   let host: string;
   try {
@@ -410,6 +435,9 @@ export async function readTabRaw(
   if (!(await hasAllUrls())) return { ok: false, error: NEED_PERMISSION_MSG, needsPermission: true };
 
   const settings = await browserBridgeStorage.get();
+  if (!settings.browserToolsEnabled) {
+    return { ok: false, error: 'Browser tools are disabled in Dreamwalk settings.' };
+  }
   let tab = await chrome.tabs.get(tabId);
   const reason = tabExclusionReason(tab, settings.domainDenylist);
   if (reason) return { ok: false, error: reason };
@@ -422,7 +450,9 @@ export async function readTabRaw(
   }
 
   const mode = opts?.mode === 'full_text' || opts?.mode === 'article' ? opts.mode : settings.captureMode;
-  const maxChars = Number.isFinite(opts?.maxChars) ? (opts!.maxChars as number) : DEFAULT_MAX_CHARS;
+  const maxChars = Number.isFinite(opts?.maxChars)
+    ? Math.max(1, Math.min(Math.floor(opts!.maxChars as number), MAX_ALLOWED_CHARS))
+    : DEFAULT_MAX_CHARS;
   const includeLinks = opts?.includeLinks !== false;
 
   const [injection] = await chrome.scripting.executeScript({
@@ -549,6 +579,10 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
             timeout: args.timeout,
           },
         ];
+
+  if (steps.length > MAX_INTERACT_ACTIONS) {
+    return textResult(`Too many actions (${steps.length}). Maximum is ${MAX_INTERACT_ACTIONS} per call.`);
+  }
 
   const VALID = ['click', 'fill', 'select', 'hover', 'check', 'uncheck', 'press', 'press_enter', 'scroll', 'get', 'wait'];
   const results: string[] = [];

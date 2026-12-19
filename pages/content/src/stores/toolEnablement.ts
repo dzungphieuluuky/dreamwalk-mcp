@@ -19,3 +19,28 @@ export function resolveEnablement(stored: Set<string>, known: Set<string> | null
   }
   return { enabled, known: nextKnown };
 }
+
+/**
+ * Rug-pull detection: compare stored full-definition hashes against the current catalog.
+ * Any tool whose definition hash mutated since last approval is disabled until re-approved.
+ */
+export function applyRugPullPinning(
+  enabled: Set<string>,
+  storedHashes: Record<string, string>,
+  currentHashes: Record<string, string>,
+): { enabled: Set<string>; mutated: string[]; nextHashes: Record<string, string> } {
+  const nextEnabled = new Set(enabled);
+  const nextHashes: Record<string, string> = { ...storedHashes };
+  const mutated: string[] = [];
+
+  for (const [name, hash] of Object.entries(currentHashes)) {
+    const prev = storedHashes[name];
+    if (prev && prev !== hash) {
+      mutated.push(name);
+      nextEnabled.delete(name);
+    }
+    nextHashes[name] = hash;
+  }
+
+  return { enabled: nextEnabled, mutated, nextHashes };
+}

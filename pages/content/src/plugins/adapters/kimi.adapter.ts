@@ -825,13 +825,7 @@ export class KimiAdapter extends BaseAdapterPlugin {
     this.context.logger.debug(`Checking if Kimi adapter supports: ${currentUrl}`);
 
     // Check hostname first
-    const isKimiHost = this.hostnames.some(hostname => {
-      if (typeof hostname === 'string') {
-        return currentHost.includes(hostname);
-      }
-      // hostname is RegExp if it's not a string
-      return (hostname as RegExp).test(currentHost);
-    });
+    const isKimiHost = this.matchesConfiguredHost(currentHost);
 
     if (!isKimiHost) {
       this.context.logger.debug(`Host ${currentHost} not supported by Kimi adapter`);

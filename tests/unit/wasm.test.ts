@@ -64,5 +64,7 @@ it('resets the send delay when readiness changes and never sends on timeout or i
   expect(submissionStep(timer, { ...gates, ready: false }, 700)).toBe(RESET);
   expect(submissionStep(timer, { ...gates, ready: false }, 60700)).toBe(EXPIRED);
   expect(autoRun('tool_lookup', false, true)).toBe(true);
+  expect(autoRun('batch_call', false, true)).toBe(false);
+  expect(autoRun('batch_call', true, false)).toBe(true);
   expect(autoRun('write', false, true)).toBe(false);
 });
