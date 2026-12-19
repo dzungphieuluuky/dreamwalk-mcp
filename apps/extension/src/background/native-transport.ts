@@ -6,64 +6,90 @@ const MAX_NATIVE_MESSAGE_BYTES = 4 * 1024 * 1024;
 export class NativeMessagingTransport implements Transport {
   private readonly port = chrome.runtime.connectNative('ai.mcpsuperassistant.bridge');
   private readonly pending = new Map<
-    number,
-    { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; bytes: number }
+    string | number,
+    { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
   >();
+  private closed = false;
+  private readonly onDisconnect?: () => void;
+
   constructor(onDisconnect?: () => void) {
+    this.onDisconnect = onDisconnect;
     this.port.onMessage.addListener(msg => {
       if (!msg) return;
-      if (typeof msg.id === 'number') {
+      if (typeof msg.id === 'number' || typeof msg.id === 'string') {
         const entry = this.pending.get(msg.id);
         if (!entry) return;
         clearTimeout(entry.timer);
-        entry.resolve(msg);
         this.pending.delete(msg.id);
+        entry.resolve(msg);
         return;
       }
-      // If the native host rejects an oversize/malformed frame with id: null, match
-      // the oversize request first (if code === -32600), otherwise the most recently
-      // dispatched request (the one parsed synchronously on stdin), not an older healthy call.
-      if (msg.id === null && msg.error && this.pending.size > 0) {
-        const entries = Array.from(this.pending.entries());
-        let matchEntry =
-          msg.error.code === -32600
-            ? entries.find(([, v]) => v.bytes > MAX_NATIVE_MESSAGE_BYTES)
-            : undefined;
-        if (!matchEntry) {
-          matchEntry = entries[entries.length - 1];
-        }
-        if (matchEntry) {
-          const [matchId, entry] = matchEntry;
-          clearTimeout(entry.timer);
-          this.pending.delete(matchId);
-          entry.resolve({ ...msg, id: matchId });
-        }
+      // Only attribute an id: null protocol error when a single request is in flight;
+      // guessing LIFO across concurrent requests corrupts unrelated healthy calls.
+      if (msg.id === null && msg.error && this.pending.size === 1) {
+        const [[matchId, entry]] = Array.from(this.pending.entries());
+        clearTimeout(entry.timer);
+        this.pending.delete(matchId);
+        entry.resolve({ ...msg, id: matchId });
       }
     });
     this.port.onDisconnect.addListener(() => {
       const error = new Error(chrome.runtime.lastError?.message || 'Native host disconnected');
-      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
-      this.pending.clear();
-      onDisconnect?.();
+      this.teardown(error, false);
     });
   }
+
+  private teardown(error: Error, disconnectPort: boolean) {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+    if (disconnectPort) {
+      try { this.port.disconnect(); } catch { /* ignore */ }
+    }
+    this.onDisconnect?.();
+  }
+
   async exchange(message: RpcRequest) {
+    if (this.closed) {
+      throw new Error('Native host transport is closed');
+    }
     const serializedBytes = new TextEncoder().encode(JSON.stringify(message)).byteLength;
     if (serializedBytes > MAX_NATIVE_MESSAGE_BYTES) {
       throw new Error(`Native request exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit`);
     }
     if (message.id === undefined) { this.port.postMessage(message); return; }
     const id = message.id;
+    if (this.pending.has(id)) {
+      throw new Error(`Duplicate in-flight native request id: ${id}`);
+    }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (this.pending.delete(id)) reject(new Error(`Native host request timed out after ${REQUEST_TIMEOUT_MS}ms`));
-      }, REQUEST_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, timer, bytes: serializedBytes });
+      const entry = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          if (this.pending.get(id) === entry) {
+            this.pending.delete(id);
+            reject(new Error(`Native host request timed out after ${REQUEST_TIMEOUT_MS}ms`));
+          }
+        }, REQUEST_TIMEOUT_MS),
+      };
+      this.pending.set(id, entry);
       try { this.port.postMessage(message); }
-      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
+      catch (error) {
+        clearTimeout(entry.timer);
+        if (this.pending.get(id) === entry) this.pending.delete(id);
+        reject(error);
+      }
     });
   }
-  close() { this.port.disconnect(); }
+
+  close() {
+    this.teardown(new Error('Native host transport closed'), true);
+  }
 }
 
 let pendingToken: Promise<string> | undefined;

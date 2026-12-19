@@ -45,6 +45,7 @@ const initialState: Omit<ToolState, 'setAvailableTools' | 'addDetectedTool' | 'c
 };
 
 let revision = 0;
+let loadSeq = 0;
 
 async function saveEnablement(change: { names: string[]; enabled: boolean } | { hashes: Record<string, string> }) {
   const before = revision;
@@ -103,10 +104,13 @@ export const useToolStore = create<ToolState>()(
         const existingExecution = get().toolExecutions[id];
         if (existingExecution) {
           const updatedExecution = { ...existingExecution, ...updateData, timestamp: Date.now() };
-          set(state => ({
-            toolExecutions: { ...state.toolExecutions, [id]: updatedExecution },
-            isExecuting: updatedExecution.status === 'pending',
-          }));
+          set(state => {
+            const nextExecutions = { ...state.toolExecutions, [id]: updatedExecution };
+            return {
+              toolExecutions: nextExecutions,
+              isExecuting: Object.values(nextExecutions).some(ex => ex.status === 'pending'),
+            };
+          });
           logger.debug(`Execution updated (ID: ${id}):`, updatedExecution);
           if (updatedExecution.status === 'success' || updatedExecution.status === 'error') {
              eventBus.emit('tool:execution-completed', { execution: updatedExecution });
@@ -157,16 +161,19 @@ export const useToolStore = create<ToolState>()(
       isToolEnabled: name => get().enabledTools.has(name),
 
       loadToolEnablementState: async () => {
+        const seq = ++loadSeq;
         set({ isLoadingEnablement: true });
         try {
           const hashes = Object.fromEntries(get().availableTools.map(tool => [tool.name, toolDefinitionHash(tool)]));
           await saveEnablement({ hashes });
-          set({ enablementError: null });
+          if (seq === loadSeq) set({ enablementError: null });
         } catch (error) {
-          set({ enablementError: 'Could not load tool settings. Refresh the tool list to try again.' });
+          if (seq === loadSeq) {
+            set({ enablementError: 'Could not load tool settings. Refresh the tool list to try again.' });
+          }
           logger.error('[ToolStore] Failed to load tool enablement state:', error);
         } finally {
-          set({ isLoadingEnablement: false });
+          if (seq === loadSeq) set({ isLoadingEnablement: false });
         }
       },
     }),

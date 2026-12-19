@@ -6,7 +6,7 @@ import { fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
 import { withResultTrailer } from './result-trailer';
-import { hostBusy } from './automation-batch';
+import { activeAutomationBatch, hostBusy } from './automation-batch';
 
 const logger = createLogger('AutomationService');
 
@@ -41,6 +41,8 @@ export class AutomationService {
   private submitDeferStart = 0;
   private submitInFlight = false;
   private attachInFlight = false;
+  private attachOpSeq = 0;
+  private pendingCompletions = 0;
   private capRetryUsed = false;
   private resubmitPendingDetail: ToolExecutionCompleteDetail | null = null;
   private completionQueue: Promise<void> = Promise.resolve();
@@ -110,9 +112,13 @@ export class AutomationService {
     if (this.eventListener) document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
     this.eventListener = (event: Event) => {
       const customEvent = event as CustomEvent<ToolExecutionCompleteDetail>;
+      this.pendingCompletions++;
       this.completionQueue = this.completionQueue
         .then(() => this.handleToolExecutionComplete(customEvent))
-        .catch(err => logger.error('[AutomationService] Completion queue error:', err));
+        .catch(err => logger.error('[AutomationService] Completion queue error:', err))
+        .finally(() => {
+          this.pendingCompletions = Math.max(0, this.pendingCompletions - 1);
+        });
     };
     document.addEventListener('mcp:tool-execution-complete', this.eventListener);
 
@@ -197,11 +203,10 @@ export class AutomationService {
       if (detail.isFileAttachment && detail.file && attachFile) {
         const ok = await this.attachFileWithTimeout(attachFile, detail.file);
         if (ok && detail.confirmationText && insertText) {
-          setTimeout(() => {
-            void insertText(withResultTrailer(detail.confirmationText!, this.trailerDiagnosis(detail)), {
-              source: 'tool-result',
-            }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
-          }, 100);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          await insertText(withResultTrailer(detail.confirmationText!, this.trailerDiagnosis(detail)), {
+            source: 'tool-result',
+          }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
         }
         return ok;
       }
@@ -260,18 +265,26 @@ export class AutomationService {
     }
   }
 
-  private scheduleCoalescedSubmit(detail: ToolExecutionCompleteDetail, autoSubmitDelay: number): void {
+  private scheduleCoalescedSubmit(
+    detail: ToolExecutionCompleteDetail,
+    autoSubmitDelay: number,
+    preserveCapState = false,
+  ): void {
     if (this.pendingSubmitTimer !== null) {
       clearTimeout(this.pendingSubmitTimer);
       this.pendingSubmitTimer = null;
-    } else {
+    } else if (!preserveCapState) {
       this.submitDeferStart = Date.now();
       this.capRetryUsed = false;
     }
 
     const check = () => {
       const running = !!document.querySelector('.function-block.exec-running');
-      const pending = ((window as any).__mcpExecPending || 0) > 0;
+      const pending =
+        (activeAutomationBatch()?.pending ?? 0) > 0 ||
+        ((window as any).__mcpExecPending || 0) > 0 ||
+        this.attachInFlight ||
+        this.pendingCompletions > 0;
       const streaming = !!document.querySelector('.function-block.function-loading');
       let expected = 0;
       let done = 0;
@@ -329,13 +342,18 @@ export class AutomationService {
     timeoutMs = 15_000,
   ): Promise<boolean> {
     if (this.attachInFlight) return false;
+    const opId = ++this.attachOpSeq;
     this.attachInFlight = true;
     const rawOp = Promise.resolve()
       .then(() => attachFile(file))
       .finally(() => {
-        this.attachInFlight = false;
+        if (this.attachOpSeq === opId) this.attachInFlight = false;
       });
-    return this.runWithTimeout(() => rawOp, timeoutMs, false, `attachFile(${file.name})`);
+    try {
+      return await this.runWithTimeout(() => rawOp, timeoutMs, false, `attachFile(${file.name})`);
+    } finally {
+      if (this.attachOpSeq === opId) this.attachInFlight = false;
+    }
   }
 
   private async handleAutoSubmit(detail: ToolExecutionCompleteDetail, triggeredByCap = false): Promise<boolean> {
@@ -350,6 +368,16 @@ export class AutomationService {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
       if (!isReady || !plugin || !submitForm) return false;
       await new Promise(resolve => setTimeout(resolve, 800));
+      if (
+        !triggeredByCap &&
+        (this.attachInFlight ||
+          this.pendingCompletions > 0 ||
+          (activeAutomationBatch()?.pending ?? 0) > 0 ||
+          hostBusy())
+      ) {
+        this.resubmitPendingDetail = detail;
+        return false;
+      }
       submitted = await this.runWithTimeout(() => submitForm(), 15_000, false, 'submitForm');
       return submitted;
     } catch (error) {
@@ -363,7 +391,7 @@ export class AutomationService {
         this.scheduleCoalescedSubmit(pending, 0);
       } else if (triggeredByCap && !submitted && !this.capRetryUsed && this.isInitialized) {
         this.capRetryUsed = true;
-        this.scheduleCoalescedSubmit(detail, 1);
+        this.scheduleCoalescedSubmit(detail, 1, true);
       }
     }
   }

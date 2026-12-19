@@ -178,22 +178,22 @@ const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): v
   if (svg) svg.style.transform = expand ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 
-const pendingAutoExecBlocks = new Set<string>();
 const scheduleAutoExecution = (blockId: string, functionDetails: { functionName: string; callId: string; contentSignature: string }): void => {
-  if (pendingAutoExecBlocks.has(blockId)) return;
-  pendingAutoExecBlocks.add(blockId);
   const batch = automationBatch();
+  if (batch.pendingBlocks.has(blockId)) return;
+  batch.pendingBlocks.add(blockId);
   const { functionName, callId, contentSignature } = functionDetails;
   const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
   const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
   batch.pending++;
   batch.executions = batch.executions
     .then(async () => {
+      if (!batch.current || batch.interrupted || batch.failed) return;
       await waitForExecutionHistory();
       if (due > Date.now()) await wait(due - Date.now());
       const deadline = Date.now() + 30000;
       while (batch.current && Date.now() < deadline) {
-        if (batch.interrupted) return;
+        if (batch.interrupted || batch.failed) return;
         if (!autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)) {
           batch.failed = true;
           return;
@@ -225,10 +225,6 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
             executionTracker.unmarkBlockExecuted(blockId);
             throw execErr;
           }
-          if (card?.classList.contains('exec-error')) {
-            executionTracker.unmarkFunctionExecuted(callId, contentSignature, functionName);
-            executionTracker.unmarkBlockExecuted(blockId);
-          }
           return;
         }
         await wait(250);
@@ -240,9 +236,9 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
       logger.error('Auto-execution stopped. Run the card manually.', error);
     })
     .finally(() => {
-      pendingAutoExecBlocks.delete(blockId);
+      batch.pendingBlocks.delete(blockId);
       batch.pending--;
-      executionTracker.cleanupBlock(blockId);
+      if (batch.current) executionTracker.cleanupBlock(blockId);
     });
 };
 
@@ -268,7 +264,7 @@ const renderCard = (
   const prevComplete = existingDiv ? existingDiv.classList.contains('function-complete') : null;
   const rawContent = cardContent;
   const functionName = cardInfo.functionName || 'function';
-  const callId = cardInfo.callId || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  const callId = cardInfo.callId || cardId;
   const partialParameters: Record<string, any> =
     format === 'json'
       ? extractJSONParameters(rawContent)

@@ -47,13 +47,46 @@ let memo: URLBasedFunctionHistory | null = null;
 let hydratePromise: Promise<URLBasedFunctionHistory> | null = null;
 let hydratedOnce = false;
 
+const mergeURLHistory = (
+  base: URLBasedFunctionHistory | null | undefined,
+  overlay: URLBasedFunctionHistory | null | undefined,
+): URLBasedFunctionHistory => {
+  const merged: URLBasedFunctionHistory = {};
+  for (const [url, bucket] of Object.entries(base ?? {})) {
+    if (bucket && typeof bucket === 'object') merged[url] = { ...bucket };
+  }
+  for (const [url, bucket] of Object.entries(overlay ?? {})) {
+    if (bucket && typeof bucket === 'object') merged[url] = { ...(merged[url] ?? {}), ...bucket };
+  }
+  return merged;
+};
+
+const parseStorageChangeValue = (raw: unknown): URLBasedFunctionHistory | null => {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as URLBasedFunctionHistory) : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === 'object' ? (raw as URLBasedFunctionHistory) : null;
+};
+
+let pendingPreHydrationFlush = false;
+
 function hydrateExecutionHistory(): Promise<URLBasedFunctionHistory> {
   hydratePromise ??= (async () => {
     try {
       const loaded = await loadChromeJson<URLBasedFunctionHistory>(STORAGE_KEY);
-      // Merge under any writes that landed before hydration completed.
-      memo = { ...(loaded ?? {}), ...(memo ?? {}) };
+      // Deep-merge per-URL under any writes that landed before hydration completed.
+      memo = mergeURLHistory(loaded, memo);
       hydratedOnce = true;
+      if (pendingPreHydrationFlush) {
+        pendingPreHydrationFlush = false;
+        persistStorageWithRetry(memo);
+      }
       return memo;
     } catch (err) {
       // Do not permanently cache a failed load as empty history; allow retry on next wait.
@@ -75,21 +108,49 @@ export const waitForExecutionHistory = (): Promise<void> =>
     () => undefined,
   );
 
-// Invalidate the memo when another tab writes the same key.
+// Sync the memo without nulling it out (avoids self-invalidation dedupe gap).
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes[STORAGE_KEY]) {
-      memo = null;
-      hydratePromise = null;
-      void hydrateExecutionHistory().catch(() => {});
+      const parsed = parseStorageChangeValue(changes[STORAGE_KEY].newValue);
+      if (parsed !== null) {
+        memo = parsed;
+        hydratedOnce = true;
+      } else {
+        hydratePromise = null;
+        void hydrateExecutionHistory().catch(() => {});
+      }
     }
   });
 }
 
+const persistStorageWithRetry = (storage: URLBasedFunctionHistory, allowPruneRetry = true): void => {
+  Promise.resolve()
+    .then(() => saveChromeJson(STORAGE_KEY, storage))
+    .catch(error => {
+      if (!allowPruneRetry) {
+        logger.error('Failed to store executed function after prune+retry:', error);
+        return;
+      }
+      logger.warn('Storage write failed asynchronously, pruning and retrying once:', error);
+      try {
+        pruneFunctionHistory();
+        persistStorageWithRetry(getURLBasedStorage(), false);
+      } catch (retryError) {
+        logger.error('Failed to store executed function after prune+retry:', retryError);
+      }
+    });
+};
+
 // Single write path: persist + keep the memo in sync.
-const writeURLBasedStorage = (storage: URLBasedFunctionHistory): void => {
-  saveChromeJson(STORAGE_KEY, storage);
+const writeURLBasedStorage = (storage: URLBasedFunctionHistory, allowPruneRetry = true): void => {
   memo = storage;
+  if (!hydratedOnce) {
+    pendingPreHydrationFlush = true;
+    void hydrateExecutionHistory().catch(() => {});
+    return;
+  }
+  persistStorageWithRetry(storage, allowPruneRetry);
 };
 
 /**

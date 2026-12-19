@@ -98,18 +98,22 @@ class McpClient {
       try {
         logMessage(`[McpClient] Requesting initial state from background (attempt ${retryCount + 1}/${maxRetries})...`);
         
-        // First, get current connection status with timeout
+        let hadFailure = false;
+        let lastStepError: unknown = null;
+
+        // First, get current connection status with timeout (avoid overwriting newer live broadcasts)
         try {
+          const statusBefore = useConnectionStore.getState().status;
           const statusResponse = await this.getCurrentConnectionStatus();
-          if (statusResponse) {
+          if (statusResponse && useConnectionStore.getState().status === statusBefore) {
             logMessage(`[McpClient] Initial connection status: ${statusResponse.status} (isConnected: ${statusResponse.isConnected})`);
-            // Cast status to ConnectionStatus type since background returns a string
             const connectionStatus = statusResponse.status as ConnectionStatus;
             this.handleConnectionStatusChange(connectionStatus, undefined);
           }
         } catch (statusError) {
+          hadFailure = true;
+          lastStepError = statusError;
           logMessage(`[McpClient] Failed to get initial connection status: ${statusError instanceof Error ? statusError.message : String(statusError)}`);
-          // Don't fail the entire initialization, continue with other operations
         }
         
         // Get server config
@@ -118,15 +122,18 @@ class McpClient {
           useConnectionStore.getState().setServerConfig(config);
           logMessage(`[McpClient] Initial server config loaded: ${JSON.stringify(config)}`);
         } catch (configError) {
+          hadFailure = true;
+          lastStepError = configError;
           logMessage(`[McpClient] Failed to get server config: ${configError instanceof Error ? configError.message : String(configError)}`);
-          // Use default config if loading fails
-          useConnectionStore.getState().setServerConfig({
-            uri: 'http://localhost:3006/sse',
-            connectionType: 'sse',
-            timeout: 5000,
-            retryAttempts: 3,
-            retryDelay: 2000
-          });
+          if (retryCount >= maxRetries - 1 && !useConnectionStore.getState().serverConfig?.uri) {
+            useConnectionStore.getState().setServerConfig({
+              uri: 'http://localhost:3006/sse',
+              connectionType: 'sse',
+              timeout: 5000,
+              retryAttempts: 3,
+              retryDelay: 2000
+            });
+          }
         }
 
         // Get available tools to populate initial state (force refresh to ensure fresh data)
@@ -134,8 +141,13 @@ class McpClient {
           const tools = await this.getAvailableTools(true);
           logMessage(`[McpClient] Initial tools loaded: ${tools.length} tools`);
         } catch (toolsError) {
+          hadFailure = true;
+          lastStepError = toolsError;
           logMessage(`[McpClient] Failed to get initial tools: ${toolsError instanceof Error ? toolsError.message : String(toolsError)}`);
-          // Continue without tools - they can be loaded later
+        }
+
+        if (hadFailure) {
+          throw lastStepError instanceof Error ? lastStepError : new Error('Initial state partially unavailable');
         }
         
         logMessage('[McpClient] Initial state request completed successfully');

@@ -35,17 +35,39 @@ declare global {
   }
 }
 
+const cleanupBlockState = (blockId: string): void => {
+  const observer = streamingObservers.get(blockId);
+  if (observer) {
+    observer.disconnect();
+    streamingObservers.delete(blockId);
+  }
+  renderedFunctionBlocks.delete(blockId);
+  // Also drop per-segment cards (multi-call blocks render blockId-s1, blockId-s2, …).
+  Array.from(renderedFunctionBlocks.keys())
+    .filter(k => k.startsWith(`${blockId}-s`))
+    .forEach(k => renderedFunctionBlocks.delete(k));
+  streamingLastUpdated.delete(blockId);
+  if (window._stalledStreams) window._stalledStreams.delete(blockId);
+  // Clean up keys starting with blockId- from streamingContentLengths
+  Array.from(streamingContentLengths.keys())
+    .filter(key => key.startsWith(`${blockId}-`))
+    .forEach(key => streamingContentLengths.delete(key));
+};
+
 /**
  * Process queued updates with stabilization for smoothness
  */
 export const processUpdateQueue = (): void => {
+  if (isProcessing) return;
+
+  const snapshot = Array.from(updateQueue.entries());
+  updateQueue.clear();
+
   const validUpdates = new Map<string, HTMLElement>();
-  updateQueue.forEach((node, blockId) => {
+  for (const [blockId, node] of snapshot) {
     if (document.body.contains(node)) {
       validUpdates.set(blockId, node);
-      // Update the last updated timestamp
       streamingLastUpdated.set(blockId, Date.now());
-      // If previously marked as stalled, remove that marker
       if (window._stalledStreams && window._stalledStreams.has(blockId)) {
         window._stalledStreams.delete(blockId);
         const stalledIndicator = document.querySelector(`.stalled-indicator[data-stalled-for="${blockId}"]`);
@@ -53,48 +75,20 @@ export const processUpdateQueue = (): void => {
       }
     } else {
       if (CONFIG.debug) logger.debug(`Node for block ${blockId} removed, skipping update and cleaning up.`);
-      const observer = streamingObservers.get(blockId);
-      if (observer) {
-        observer.disconnect();
-        streamingObservers.delete(blockId);
-      }
-      renderedFunctionBlocks.delete(blockId);
-      // Also drop per-segment cards (multi-call blocks render blockId-s1, blockId-s2, …).
-      Array.from(renderedFunctionBlocks.keys())
-        .filter(k => k.startsWith(`${blockId}-s`))
-        .forEach(k => renderedFunctionBlocks.delete(k));
-      streamingLastUpdated.delete(blockId);
-      if (window._stalledStreams) window._stalledStreams.delete(blockId);
-      // Clean up keys starting with blockId- from streamingContentLengths
-      Array.from(streamingContentLengths.keys())
-        .filter(key => key.startsWith(`${blockId}-`))
-        .forEach(key => streamingContentLengths.delete(key));
+      cleanupBlockState(blockId);
     }
-  });
-
-  if (validUpdates.size === 0) {
-    updateQueue.clear();
-    if (isProcessing) {
-      isProcessing = false;
-      window._isProcessing = false;
-    }
-    return;
   }
 
-  updateQueue.clear();
-  validUpdates.forEach((node, blockId) => updateQueue.set(blockId, node));
+  if (validUpdates.size === 0) return;
 
-  if (isProcessing) return;
   isProcessing = true;
   window._isProcessing = true;
 
   try {
-    updateQueue.forEach((node, blockId) => {
+    validUpdates.forEach((node, blockId) => {
       if (CONFIG.debug) logger.debug(`Processing update for block: ${blockId}`);
       renderFunctionCall(node as HTMLPreElement, { current: isProcessing });
     });
-
-    updateQueue.clear();
 
     const hasLargeStreaming = Array.from(streamingContentLengths.values()).some(
       length => length > CONFIG.largeContentThreshold,
@@ -108,6 +102,9 @@ export const processUpdateQueue = (): void => {
   } finally {
     isProcessing = false;
     window._isProcessing = false;
+    if (updateQueue.size > 0) {
+      queueMicrotask(processUpdateQueue);
+    }
   }
 };
 
@@ -145,8 +142,13 @@ export const checkForUnprocessedFunctionCalls = (): number => {
     // Fast path: the card's own source is still attached. Only fall back to the document-wide
     // query (O(DOM) per card) when it isn't, e.g. the site replaced it with a same-id node.
     if (card._mcpSource?.isConnected) return;
-    const sourceId = card.getAttribute('data-block-id')!.replace(/-s\d+$/, '');
-    if (!document.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`)) card.remove();
+    const cardId = card.getAttribute('data-block-id')!;
+    const sourceId = cardId.replace(/-s\d+$/, '');
+    if (!document.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`)) {
+      card.remove();
+      renderedFunctionBlocks.delete(cardId);
+      cleanupBlockState(sourceId);
+    }
   });
 
   // Get all pre/code elements in the document that might contain function calls
@@ -167,14 +169,13 @@ export const checkForUnprocessedFunctionCalls = (): number => {
       const text = element.textContent ?? '';
       if (nonToolText.get(element) === text) continue;
 
-      const blockId =
-        element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-
       const result = renderFunctionCall(element as HTMLPreElement, { current: false });
       if (result) {
         processedCount++;
-        monitorNode(element, blockId);
-      } else if (!processedElements.has(element)) {
+        const resolvedBlockId =
+          element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+        monitorNode(element, resolvedBlockId);
+      } else if (!processedElements.has(element) && !hasCallPattern(text)) {
         nonToolText.set(element, text);
       }
     }

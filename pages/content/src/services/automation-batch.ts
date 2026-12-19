@@ -52,6 +52,7 @@ export async function clickWhenReady(find: () => HTMLButtonElement | null, input
 
 export class AutomationBatch {
   readonly path = location.pathname;
+  readonly pendingBlocks = new Set<string>();
   pending = 0;
   revision = 0;
   failed = false;
@@ -87,6 +88,10 @@ let active: AutomationBatch | undefined;
 export function cancelAutomation() {
   clearTimeout(active?.timer);
   active = undefined;
+}
+
+export function activeAutomationBatch(): AutomationBatch | undefined {
+  return active?.current ? active : undefined;
 }
 
 export function automationBatch() {
