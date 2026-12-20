@@ -93,7 +93,13 @@ Match **Connection Type** and **Server URI** in the sidebar to the proxy you sta
 
 If port 3006 is busy, add `--port 3007` and change the port in the sidebar too. Run `npx -y dzungphieuluuky/dreamwalk-mcp --help` for all proxy options. Keep the listener on localhost.
 
-The launcher uses `@srbhptl39/mcp-superassistant-proxy` internally, so that name may appear in terminal logs. The optional [native and authenticated loopback bridge](apps/native-host/README.md) has its own configuration. The standard setup above needs neither.
+### Terminal logs
+
+The default view shows the endpoint, connected servers, tool counts and timed calls. Add `--verbose` for proxy settings and RPC timings or `--quiet` for warnings and errors only. Set `NO_COLOR=1` to disable color. Dreamwalk writes these logs to stderr and leaves tool arguments and results out of the call summary.
+
+The underlying proxy's `--logLevel debug` prints raw traffic that can include sensitive data. Avoid sharing those logs.
+
+The optional [native and authenticated loopback bridge](apps/native-host/README.md) has its own configuration. The standard setup above needs neither.
 
 ## Supported chat sites
 

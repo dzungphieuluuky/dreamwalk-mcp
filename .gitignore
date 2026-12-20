@@ -66,3 +66,8 @@ pages/content/src/utils/themeDetector.ts
 /test-results/
 
 /artifacts/ui-ux/
+
+# Local MCP configuration, captures and separate audit checkout
+/config.json
+/temp/
+/audit-rust/

@@ -30,3 +30,28 @@ it('creates the home config once and respects explicit config paths', () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+it('keeps terminal modes separate and hides malformed config content', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dreamwalk-logs-'));
+  const config = join(home, 'config.json');
+  const run = (...flags: string[]) =>
+    spawnSync(process.execPath, ['scripts/dreamwalk.mjs', '--config', config, ...flags], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+  try {
+    writeFileSync(config, 'secret-value');
+    const quiet = run('--quiet');
+    expect(quiet.status).toBe(1);
+    expect(quiet.stdout).toBe('');
+    expect(quiet.stderr.trim().split('\n')).toHaveLength(1);
+    expect(quiet.stderr).toContain('Invalid JSON');
+    const verbose = run('--verbose');
+    expect(verbose.stderr).toContain('DREAMWALK MCP');
+    expect(verbose.stderr).toContain('host:');
+    expect(verbose.stderr + quiet.stderr).not.toContain('secret-value');
+    expect(run('--quiet', '--verbose').stderr).toContain('Choose either');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 15000);

@@ -6,7 +6,8 @@
   "private": true,
   "bin": "scripts/dreamwalk.mjs",
   "files": [
-    "scripts/dreamwalk.mjs"
+    "scripts/dreamwalk.mjs",
+    "scripts/terminal.mjs"
   ],
   "sideEffects": false,
   "repository": {

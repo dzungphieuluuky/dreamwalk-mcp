@@ -2,8 +2,21 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { installTerminal } from './terminal.mjs';
 
 const args = process.argv.slice(2);
+const quiet = args.includes('--quiet');
+const verbose = args.includes('--verbose');
+if (quiet && verbose) {
+  console.error('Choose either --quiet or --verbose.');
+  process.exit(1);
+}
+if (args.includes('--help') || args.includes('-h')) {
+  console.log(
+    'Dreamwalk MCP\n  --verbose  Include proxy settings and RPC timings\n  --quiet    Only warnings and errors\n',
+  );
+}
+installTerminal({ quiet, verbose });
 if (!args.some(arg => /^(--(config|stdio|sse|streamableHttp|streamable-http|help|version)|-h)(=|$)/.test(arg))) {
   const dir = join(homedir(), '.dreamwalk');
   const config = join(dir, 'config.json');
@@ -18,7 +31,7 @@ if (!args.some(arg => /^(--(config|stdio|sse|streamableHttp|streamable-http|help
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     writeFileSync(config, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    console.error(`Created ${config} with Desktop Commander enabled.`);
+    if (!quiet) console.error(`Created ${config} with Desktop Commander enabled.`);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }

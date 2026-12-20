@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { call, test, turn } from './fixture';
 
@@ -27,7 +28,7 @@ test('setup, copy, connect, manual execution, attachment and persisted disableme
   expect(calls().map(c => c.name)).toEqual(['echo']);
 });
 
-test('a resolved MCP error shows a failure and a later call recovers', async ({ lab }) => {
+test('a resolved MCP error shows a failure and a later call recovers', async ({ lab }, info) => {
   await lab.connect();
   const card = await turn(lab.page, call('fail', 1, 'invalid'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -37,6 +38,12 @@ test('a resolved MCP error shows a failure and a later call recovers', async ({ 
   await next.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(next.getByRole('status')).toHaveText('sample.echo finished');
   expect(lab.calls().map(c => c.name)).toEqual(['fail', 'echo']);
+  const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
+  expect(log).toContain('DREAMWALK MCP');
+  expect(log).toMatch(/RUN +sample.fail/);
+  expect(log).toMatch(/ERROR +sample.fail/);
+  expect(log).toMatch(/OK +sample.echo +[\d.]+m?s/);
+  expect(log).not.toMatch(/jsonrpc|back online|Fixture rejected|mcp-superassistant-proxy|\x1b/);
 });
 
 test('a large result is expandable and the manual attachment contains the entire response', async ({ lab }) => {
@@ -55,11 +62,7 @@ test('a large result is expandable and the manual attachment contains the entire
 test('host-page localStorage cannot seed extension settings or auto-execute', async ({ lab }, info) => {
   const { page, worker, calls } = lab;
   await worker.evaluate(async () => {
-    await chrome.storage.local.remove([
-      'mcp-super-assistant-ui-store',
-      'mcpDelaySettings',
-      'mcp_tool_permissions',
-    ]);
+    await chrome.storage.local.remove(['mcp-super-assistant-ui-store', 'mcpDelaySettings', 'mcp_tool_permissions']);
   });
   await page.evaluate(() => {
     localStorage.setItem(
@@ -109,11 +112,7 @@ test('host-page localStorage cannot seed extension settings or auto-execute', as
   expect(calls()).toHaveLength(0);
 
   const stored = await worker.evaluate(async () =>
-    chrome.storage.local.get([
-      'mcp-super-assistant-ui-store',
-      'mcpDelaySettings',
-      'mcp_tool_permissions',
-    ]),
+    chrome.storage.local.get(['mcp-super-assistant-ui-store', 'mcpDelaySettings', 'mcp_tool_permissions']),
   );
   expect(stored['mcp_tool_permissions']).toBeUndefined();
   const uiStore =
