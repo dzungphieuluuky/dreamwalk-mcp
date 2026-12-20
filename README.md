@@ -253,7 +253,7 @@ If any step deletes files, redirects output to a file, runs an unknown script, o
 
 ### Prerequisites
 
-- Node.js 22.12+
+- Node.js 24 (see `.nvmrc`)
 - pnpm 9.15.1 (`corepack enable`)
 
 ### Rust and WebAssembly

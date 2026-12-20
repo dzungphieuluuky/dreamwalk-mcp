@@ -5,7 +5,9 @@
   "license": "MIT",
   "private": true,
   "bin": "scripts/dreamwalk.mjs",
-  "files": ["scripts/dreamwalk.mjs"],
+  "files": [
+    "scripts/dreamwalk.mjs"
+  ],
   "sideEffects": false,
   "repository": {
     "type": "git",

@@ -1,5 +1,12 @@
 {
   "extends": "./packages/tsconfig/base.json",
   "compilerOptions": { "strict": true, "paths": { "@src/*": ["./pages/content/src/*"] } },
-  "include": ["packages/core-*/src", "packages/host-adapters/src", "packages/ui-cards/src", "apps", "tests", "vitest.config.ts"]
+  "include": [
+    "packages/core-*/src",
+    "packages/host-adapters/src",
+    "packages/ui-cards/src",
+    "apps",
+    "tests",
+    "vitest.config.ts"
+  ]
 }
