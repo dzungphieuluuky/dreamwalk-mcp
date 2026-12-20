@@ -90,10 +90,8 @@ const PATTERN_CACHE = {
   allFunctionPatterns: /(<function_calls>|<\/function_calls>|<invoke[^>]*>|<\/invoke>|<parameter[^>]*>|<\/parameter>)/g,
 };
 
-// rAF-coalesced rendering: latest target per block, flushed once per frame
-// (replaces per-block 50ms setTimeout debounce that reset on every token).
 const pendingRenderBlocks = new Map<string, HTMLElement>();
-let renderRafScheduled = false;
+let renderScheduled = false;
 
 // Make resyncingBlocks globally accessible to prevent re-rendering during resync
 if (typeof window !== 'undefined') {
@@ -155,17 +153,14 @@ const getCachedParameterContent = (blockId: string): Map<string, string> => {
   return parameterContentCache.get(blockId) || new Map();
 };
 
-/**
- * rAF-coalesced rendering: one pending slot per block, flushed once per frame.
- */
 const flushPendingRenders = (): void => {
-  renderRafScheduled = false;
+  renderScheduled = false;
   const pending = Array.from(pendingRenderBlocks.entries());
   pendingRenderBlocks.clear();
   for (const [blockId, target] of pending) {
     // Only render if not completed or resyncing
     if (completedStreams.has(blockId) || resyncingBlocks.has(blockId)) continue;
-    // Cache latest parameter content once per frame (consumed by resyncWithOriginalContent)
+    // Cache latest parameter content once per batch (consumed by resyncWithOriginalContent)
     cacheParameterContent(blockId, target.textContent || '');
     const targetQueue = window._updateQueue || updateQueue;
     targetQueue.set(blockId, target);
@@ -177,9 +172,9 @@ const flushPendingRenders = (): void => {
 
 const scheduleOptimizedRender = (blockId: string, target: HTMLElement): void => {
   pendingRenderBlocks.set(blockId, target);
-  if (!renderRafScheduled) {
-    renderRafScheduled = true;
-    requestAnimationFrame(flushPendingRenders);
+  if (!renderScheduled) {
+    renderScheduled = true;
+    scheduleWork(flushPendingRenders);
   }
 };
 

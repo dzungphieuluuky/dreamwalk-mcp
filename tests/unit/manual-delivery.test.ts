@@ -72,13 +72,14 @@ describe('manual delivery buttons (#7)', () => {
     });
 
     insertBtn.click();
-    await new Promise(r => setTimeout(r, 20));
+    await vi.waitFor(() => expect(completions).toHaveLength(1));
 
     expect(insertText).toHaveBeenCalledTimes(1);
     expect(insertTextIntoInput).toHaveBeenCalledTimes(1);
-    expect(insertTextIntoInput.mock.calls[0]?.[0]).toContain('<function_result call_id="7">\nhello\n</function_result>');
+    expect(insertTextIntoInput.mock.calls[0]?.[0]).toContain(
+      '<function_result call_id="7">\nhello\n</function_result>',
+    );
     expect(insertBtn.classList.contains('insert-success')).toBe(true);
-    expect(completions).toHaveLength(1);
 
     // When both insertText and insertTextIntoInput fail, do NOT mark inserted or dispatch completion.
     document.body.innerHTML = '';

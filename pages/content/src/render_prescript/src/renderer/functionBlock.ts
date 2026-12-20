@@ -14,6 +14,7 @@ import {
   executeActions,
   extractFunctionParameters,
 } from './components';
+import { scheduleWork } from '../utils/index';
 import { applyThemeClass } from '../utils/themeDetector';
 import {
   getPreviousExecution,
@@ -72,13 +73,13 @@ const CHEVRON_SVG =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const streamingPendingOps = new Map<string, () => void>();
-let streamingRafScheduled = false;
+let streamingUpdateScheduled = false;
 const batchStreamingUpdate = (key: string, op: () => void): void => {
   streamingPendingOps.set(key, op);
-  if (streamingRafScheduled) return;
-  streamingRafScheduled = true;
-  requestAnimationFrame(() => {
-    streamingRafScheduled = false;
+  if (streamingUpdateScheduled) return;
+  streamingUpdateScheduled = true;
+  scheduleWork(() => {
+    streamingUpdateScheduled = false;
     const ops = Array.from(streamingPendingOps.values());
     streamingPendingOps.clear();
     ops.forEach(fn => fn());
