@@ -1,3 +1,5 @@
+import { toolHash } from '../../core-rust/src';
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -80,12 +82,7 @@ export function toolDefinitionHash(tool: {
     inputSchema: tool.inputSchema ?? tool.input_schema ?? null,
     annotations: tool.annotations ?? null,
   });
-  let h = 0xcbf29ce484222325n;
-  for (let i = 0; i < payload.length; i++) {
-    h ^= BigInt(payload.charCodeAt(i));
-    h = BigInt.asUintN(64, h * 0x100000001b3n);
-  }
-  return h.toString(16).padStart(16, '0');
+  return toolHash(payload);
 }
 
 function objectSchema(value: unknown, field: string) {

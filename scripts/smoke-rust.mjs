@@ -62,7 +62,7 @@ try {
     await page.evaluate(() => document.querySelector('.function-block .function-name-text').textContent),
     'local_fixture',
   );
-  console.log('Bundled extension rendered a Rust-parsed tool card under strict page CSP.');
+  console.log('Bundled extension rendered a tool card under strict page CSP.');
   await page.evaluate(() => {
     document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
       detail: { callId: '1', fileName: 'mcp-1.txt', result: 'inert completion' },

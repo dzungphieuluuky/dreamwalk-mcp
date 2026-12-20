@@ -6,3 +6,5 @@
 
 - **Fixed a hidden MCP button in Google Search AI Mode.** The button now sits beside the plus control so its narrow container cannot clip it. Dreamwalk restores the button when Google redraws the toolbar.
 - **Tool result attachments are easier to spot.** Filenames start with `dw-result-` and the call ID, as in `dw-result-013-pnpm-build.txt`. Failed calls include `FAILED`, as in `dw-result-017-FAILED-cargo-test.txt`.
+- **Large tool calls and results take less time to process.** Dreamwalk now uses Rust compiled to WebAssembly to scan streamed XML calls, compare similar results and calculate tool fingerprints. In a local Node.js benchmark, scanning a 256 KiB XML sample took 1.28 ms, down from 15.12 ms. Existing tool fingerprints stay the same.
+- **Tool cards still appear when a site blocks WebAssembly.** Dreamwalk falls back to JavaScript on those pages. Automatic execution stays off, so review each call and select **Run** to execute it.

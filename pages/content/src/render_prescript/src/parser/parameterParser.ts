@@ -1,3 +1,4 @@
+import { parameterScanner } from '../../../../../../packages/core-rust/src';
 import { CONFIG } from '../core/config';
 import type { Parameter, PartialParameterState } from '../core/types';
 import { extractJSONParameters, isJSONFunctionStreaming } from './jsonFunctionParser';
@@ -82,7 +83,7 @@ export const extractParameters = (content: string, blockId: string | null = null
   const partialParams: PartialParameterState = blockId ? partialParameterState.get(blockId) || {} : {};
 
   let match;
-  let lastIndex = 0;
+  const parameterEnd = parameterScanner(content, false);
   const newPartialState: PartialParameterState = {};
 
   // Process all complete and partial parameter tags
@@ -110,41 +111,8 @@ export const extractParameters = (content: string, blockId: string | null = null
       continue;
     }
 
-    // Find the matching closing tag, handling nested parameters
-    let endPos = startPos;
-    let nestLevel = 1;
-    let foundEnd = false;
-
-    // More robust tag matching algorithm
-    let firstClose = -1;
-    for (let i = startPos; i < content.length; i++) {
-      // Check for another opening parameter tag
-      if (i + 10 < content.length && content.substring(i, i + 10) === '<parameter') {
-        // Only increment if it's actually a tag and not part of a string
-        // Look for whitespace or '>' after the tag name to confirm it's a tag
-        if (content.charAt(i + 10) === ' ' || content.charAt(i + 10) === '>') {
-          nestLevel++;
-        }
-      }
-      // Check for closing parameter tag
-      else if (i + 12 <= content.length && content.substring(i, i + 12) === '</parameter>') {
-        if (firstClose === -1) firstClose = i;
-        nestLevel--;
-        if (nestLevel === 0) {
-          endPos = i;
-          foundEnd = true;
-          break;
-        }
-        i += 11; // Skip past the closing tag
-      }
-    }
-
-    if (!foundEnd && firstClose !== -1) {
-      endPos = firstClose;
-      foundEnd = true;
-    }
-
-    if (foundEnd) {
+    const endPos = parameterEnd(startPos);
+    if (endPos >= 0) {
       // Complete parameter with both start and end tags
       const paramValue = content.substring(startPos, endPos);
       if (blockId && paramValue.length > CONFIG.largeContentThreshold) {
@@ -155,8 +123,7 @@ export const extractParameters = (content: string, blockId: string | null = null
         value: paramValue,
         isComplete: true,
       });
-      lastIndex = endPos + 12; // Move past the closing tag
-      regex.lastIndex = lastIndex;
+      regex.lastIndex = endPos + 12;
     } else {
       // Parameter with start tag but no end tag (still streaming)
       const partialValue = content.substring(startPos);

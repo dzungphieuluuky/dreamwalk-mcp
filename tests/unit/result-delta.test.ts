@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ResultDeltaTracker, countsSimilarity } from '../../pages/content/src/services/result-delta';
+import {
+  ResultDeltaTracker,
+  countsSimilarity,
+  renderDeltaMarkdown,
+} from '../../pages/content/src/services/result-delta';
 
 function bodyOf(lines: string[]): string {
   return lines.join('\n');
@@ -26,6 +30,21 @@ describe('countsSimilarity', () => {
     expect(countsSimilarity(a, new Map(a))).toBe(1);
     expect(countsSimilarity(a, new Map([['z', 3]]))).toBe(0);
     expect(countsSimilarity(a, new Map([['x', 1]]))).toBeCloseTo(1 / 3);
+  });
+});
+
+describe('renderDeltaMarkdown', () => {
+  it('prefers deletion when two longest common subsequences tie', () => {
+    expect(renderDeltaMarkdown('prior', '1', 1, ['a', 'b'], ['b', 'a'])).toContain('\n- a\n  b\n+ a\n');
+  });
+
+  it('keeps matches at 250,000 cells and replaces the whole middle above the limit', () => {
+    const shared = Array.from({ length: 497 }, (_, i) => String(i));
+    const oldLines = ['old', ...shared, 'end'];
+    const newLines = ['new', ...shared, 'last'];
+    expect(renderDeltaMarkdown('prior', '1', 0.99, oldLines, newLines)).toContain('… 493 unchanged lines …');
+    const over = renderDeltaMarkdown('prior', '1', 0.99, oldLines, [...newLines, 'extra']);
+    expect(over).toContain('\n- 496\n- end\n+ new\n+ 0\n');
   });
 });
 

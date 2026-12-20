@@ -48,6 +48,10 @@ describe('Step 3: Unicode sanitization, reserved names & rug-pull hash pinning',
     expect(warnings.length).toBe(2);
   });
 
+  it('preserves the stored UTF-16 fingerprint for non-ASCII tool descriptions', () => {
+    expect(toolDefinitionHash({ name: 'echo', description: 'Việt 🦀' })).toBe('8b2cea1685c6a406');
+  });
+
   it('detects rug pulls when description or schema mutates and disables the mutated tool', () => {
     const v1 = {
       name: 'read_file',

@@ -108,6 +108,28 @@ test('literal command remains data, embedded calls and incomplete syntax never e
   expect(lab.note()).toBeUndefined();
 });
 
+test('streaming XML waits for the closing tags and delivers Unicode exactly once', async ({ lab }, info) => {
+  const { page, calls } = lab;
+  await lab.connect();
+  const message = 'Xin chào 🦀  two words';
+  const card = await turn(
+    page,
+    `<function_calls><invoke name="sample.echo" call_id="9"><parameter name="message">${message}`,
+  );
+  await expect(card).toBeVisible();
+  await page.waitForTimeout(1200);
+  expect(calls()).toEqual([]);
+  await page
+    .locator('main > div > pre')
+    .first()
+    .evaluate(pre => {
+      pre.textContent += '</parameter></invoke></function_calls>';
+    });
+  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await page.screenshot({ path: info.outputPath('xml.png') });
+  expect(calls().map(c => c.args.message)).toEqual([message]);
+});
+
 test('XML calls preserve text and a disabled tool stays blocked', async ({ lab }) => {
   await lab.connect();
   const { page, calls } = lab;

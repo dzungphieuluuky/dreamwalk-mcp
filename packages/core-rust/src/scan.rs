@@ -246,12 +246,60 @@ pub fn groups(rows: &[u16], out: &mut Vec<u32>) {
     }
 }
 
+// Display extraction and invoke validation historically accept different tag boundaries.
+pub fn parameter_end(s: &[u16], mut i: usize, in_invoke: bool) -> i32 {
+    let mut depth = 1;
+    let mut first_close = -1;
+    while i < s.len() {
+        if s[i] == b'<' as u16 {
+            if at(s, i, b"</parameter>") {
+                depth -= 1;
+                if depth == 0 {
+                    return i as i32;
+                }
+                if first_close < 0 {
+                    first_close = i as i32;
+                }
+                i += 12;
+                continue;
+            }
+            if at(s, i, b"<parameter") {
+                let next = s.get(i + 10);
+                if matches!(next, Some(32 | 62)) || (in_invoke && matches!(next, Some(9 | 10 | 13)))
+                {
+                    depth += 1;
+                }
+            } else if in_invoke && at(s, i, b"</invoke>") {
+                let rest = skip(s, i + 9);
+                if rest == s.len() || at(s, rest, b"<invoke") || at(s, rest, b"</function_calls>") {
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    first_close
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn units(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
     }
+
+    #[test]
+    fn parameter_boundaries_preserve_both_scanners() {
+        let inner = "🦀<parameter\tname='x'>value";
+        let outer = format!("{inner}</parameter> tail");
+        let text = units(&format!("{outer}</parameter>"));
+        assert_eq!(parameter_end(&text, 0, false), units(inner).len() as i32);
+        assert_eq!(parameter_end(&text, 0, true), units(&outer).len() as i32);
+        let broken = units("x</invoke>\u{feff}<invoke name='next'></parameter>");
+        assert_eq!(parameter_end(&broken, 0, true), -1);
+        assert_eq!(parameter_end(&broken, 0, false), (broken.len() - 12) as i32);
+    }
+
     #[test]
     fn escaped_quotes_and_incomplete_groups() {
         let first = r#"{"value":"\"}{🦀","nested":[{}]}"#;

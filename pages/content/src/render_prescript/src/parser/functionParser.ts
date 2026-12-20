@@ -1,3 +1,4 @@
+import { parameterScanner } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { extractLanguageTag } from './languageParser';
 import { containsJSONFunctionCalls, extractJSONFunctionInfo } from './jsonFunctionParser';
@@ -41,6 +42,7 @@ export interface AntmlInvokeSegment {
  */
 export const splitAntmlInvokeSegments = (content: string): AntmlInvokeSegment[] => {
   const segments: AntmlInvokeSegment[] = [];
+  const parameterEnd = parameterScanner(content, true);
   const len = content.length;
   let pos = 0;
 
@@ -119,51 +121,8 @@ export const splitAntmlInvokeSegments = (content: string): AntmlInvokeSegment[] 
           seenParams.add(paramName);
         }
 
-        // Walk to matching </parameter> respecting balanced nested <parameter> tags.
-        // Stop early only at a REAL invoke boundary (`</invoke>` followed by whitespace +
-        // `<invoke` or `</function_calls>` or EOF), NOT at a literal `</invoke>` inside text.
-        const isRealInvokeClose = (idx: number): boolean => {
-          const rest = content.slice(idx + 9).trimStart();
-          return rest.length === 0 || rest.startsWith('<invoke') || rest.startsWith('</function_calls>');
-        };
-        let nest = 1;
-        let pCursor = paramOpenEnd + 1;
-        let foundParamClose = false;
-        let paramValueEnd = len;
-        let firstClose = -1;
-        while (pCursor < len) {
-          if (pCursor + 9 <= len && content.slice(pCursor, pCursor + 9) === '</invoke>' && isRealInvokeClose(pCursor)) {
-            break;
-          }
-          if (pCursor + 10 <= len && content.slice(pCursor, pCursor + 10) === '<parameter') {
-            const ch = content.charAt(pCursor + 10);
-            if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '>') {
-              nest++;
-              pCursor += 10;
-              continue;
-            }
-          } else if (pCursor + 12 <= len && content.slice(pCursor, pCursor + 12) === '</parameter>') {
-            if (firstClose === -1) firstClose = pCursor;
-            nest--;
-            if (nest === 0) {
-              paramValueEnd = pCursor;
-              foundParamClose = true;
-              pCursor += 12;
-              break;
-            }
-            pCursor += 12;
-            continue;
-          }
-          pCursor++;
-        }
-
-        if (!foundParamClose && firstClose !== -1) {
-          paramValueEnd = firstClose;
-          foundParamClose = true;
-          pCursor = firstClose + 12;
-        }
-
-        if (!foundParamClose) {
+        const paramValueEnd = parameterEnd(paramOpenEnd + 1);
+        if (paramValueEnd < 0) {
           allParamsValid = false;
           // Resync at the next </invoke> or <invoke boundary instead of swallowing
           // every subsequent invoke into this broken segment.
@@ -192,7 +151,7 @@ export const splitAntmlInvokeSegments = (content: string): AntmlInvokeSegment[] 
           }
         }
 
-        cursor = pCursor;
+        cursor = paramValueEnd + 12;
         continue;
       }
 

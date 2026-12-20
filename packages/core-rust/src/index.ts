@@ -1,3 +1,4 @@
+import * as restricted from './restricted';
 import bytes from './wasm.generated';
 
 interface Core {
@@ -6,6 +7,9 @@ interface Core {
   scan_input(mode: number, option: boolean): number;
   output(): number;
   stable_hash(): bigint;
+  tool_hash(): bigint;
+  parameter_end(start: number, inInvoke: boolean): number;
+  lcs(split: number): number;
   auto_run(execute: boolean, discovery: boolean, meta: boolean): number;
   approve(trusted: boolean, allowlisted: boolean, readOnly: boolean, destructive: boolean): number;
   submission(
@@ -22,13 +26,26 @@ interface Core {
 }
 
 let instance: Core | undefined;
-function core(): Core {
+let blocked: WebAssembly.CompileError | undefined;
+function optionalCore() {
+  if (blocked) return undefined;
   if (!instance) {
     const binary = Uint8Array.from(atob(bytes), c => c.charCodeAt(0));
-    const module = new WebAssembly.Module(binary);
-    instance = new WebAssembly.Instance(module).exports as unknown as Core;
+    try {
+      const module = new WebAssembly.Module(binary);
+      instance = new WebAssembly.Instance(module).exports as unknown as Core;
+    } catch (error) {
+      if (!(error instanceof WebAssembly.CompileError)) throw error;
+      blocked = error;
+    }
   }
   return instance;
+}
+
+function core(): Core {
+  const wasm = optionalCore();
+  if (!wasm) throw blocked;
+  return wasm;
 }
 
 function prepare(text: string) {
@@ -47,6 +64,7 @@ function scan(wasm: Core, mode: number, option = false) {
 }
 
 export function jsonObjects(text: string, partial = false): string[] {
+  if (!optionalCore()) return restricted.jsonObjects(text, partial);
   const spans = scan(prepare(text), 0, partial);
   const objects: string[] = [];
   for (let i = 0; i < spans.length; i += 2) objects.push(text.slice(spans[i], spans[i + 1]));
@@ -64,9 +82,9 @@ export interface CallGroup {
 export function callGroups(
   rows: { parsed: { type: string; call_id?: number | string; key?: string } | null; valid?: boolean }[],
 ): CallGroup[] {
-  const wasm = core();
-  const start = wasm.prepare(rows.length);
-  const input = new Uint16Array(wasm.memory.buffer, start, rows.length);
+  const wasm = optionalCore();
+  const start = wasm?.prepare(rows.length);
+  const input = wasm ? new Uint16Array(wasm.memory.buffer, start, rows.length) : new Uint16Array(rows.length);
 
   // Enforce call_id pairing: a function_call_end only closes the open group if its call_id
   // matches the open function_call_start's call_id (or if either omits call_id).
@@ -93,7 +111,7 @@ export function callGroups(
     }
   }
 
-  const spans = scan(wasm, 2);
+  const spans = wasm ? scan(wasm, 2) : restricted.groups(input);
   const groups: CallGroup[] = [];
   for (let i = 0; i < spans.length; i += 3) {
     const gStart = spans[i]!;
@@ -146,12 +164,41 @@ export function parseTurnCalls(text: string, options: { includeFenced?: boolean 
   return calls;
 }
 
+// Use synchronously before another parser or hash overwrites the shared input.
+export function parameterScanner(text: string, inInvoke: boolean) {
+  if (!optionalCore()) return restricted.parameterScanner(text, inInvoke);
+  const wasm = prepare(text);
+  return (start: number) => wasm.parameter_end(start, inInvoke);
+}
+
+export function toolHash(text: string) {
+  if (!optionalCore()) return restricted.toolHash(text);
+  return BigInt.asUintN(64, prepare(text).tool_hash()).toString(16).padStart(16, '0');
+}
+
+export function lcsTable(oldLines: string[], newLines: string[]) {
+  const wasm = optionalCore();
+  if (!wasm) return undefined;
+  // The cell limit bounds the shorter side to 499 IDs. Zero never matches that side.
+  const ids = new Map<string, number>();
+  const shorter = oldLines.length <= newLines.length ? oldLines : newLines;
+  shorter.forEach((line, index) => ids.set(line, index + 1));
+  const length = oldLines.length + newLines.length;
+  const start = wasm.prepare(length);
+  const input = new Uint16Array(wasm.memory.buffer, start, length);
+  let offset = 0;
+  for (const line of oldLines) input[offset++] = ids.get(line) ?? 0;
+  for (const line of newLines) input[offset++] = ids.get(line) ?? 0;
+  const count = wasm.lcs(oldLines.length);
+  return new Uint32Array(wasm.memory.buffer, wasm.output(), count);
+}
+
 export function stableHash(text: string) {
   return BigInt.asUintN(64, prepare(text).stable_hash()).toString(16).padStart(16, '0');
 }
 
 export function autoRun(name: string | null | undefined, execute?: boolean, discovery?: boolean) {
-  return !!core().auto_run(
+  return !!optionalCore()?.auto_run(
     execute === true,
     discovery === true,
     name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range',
