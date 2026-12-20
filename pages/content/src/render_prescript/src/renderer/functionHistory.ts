@@ -1,3 +1,4 @@
+import { activeAutomationBatch } from '../../../services/automation-batch';
 /**
  * Function history component for displaying previously executed functions
  * This module provides functionality to display and re-execute previously run functions
@@ -115,6 +116,8 @@ export const updateHistoryPanel = (
 
   // Handle re-execution with async mcpClient
   reExecuteBtn.onclick = async (ev?: MouseEvent) => {
+    const batch = activeAutomationBatch();
+    if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
     const isAutomated = !(ev && ev.isTrusted);
     // Create results panel if it doesn't exist
     let resultsPanel = historyPanel.parentElement?.querySelector(
@@ -181,14 +184,14 @@ export const updateHistoryPanel = (
             // Fall through without token
           }
         }
-        // Use async/await with the new mcpClient API
+        if (batch?.validTurn && !batch.current) return;
         const result = await mcpClient.callTool(executionData.functionName, executionData.params, undefined, {
           automated: isAutomated,
           manualApprovalToken,
         });
 
         fnBlock?.classList.replace('exec-running', 'exec-success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, true, executionData.params);
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch?.current ?? true, executionData.params);
 
         // Update the execution record with new timestamp
         // Always use the current URL context when storing execution data
@@ -197,6 +200,7 @@ export const updateHistoryPanel = (
           executionData.callId,
           executionData.params,
           executionData.contentSignature,
+          batch?.url,
         );
 
         // Update the history panel with the new timestamp

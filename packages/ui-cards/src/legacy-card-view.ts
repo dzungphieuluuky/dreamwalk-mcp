@@ -41,6 +41,15 @@ function mount(model:HTMLElement){
   observer.observe(model,{attributes:true,subtree:true,childList:true,characterData:true});
   models.set(model,{host,observer,style});draw();
 }
+export function stopLegacyViews() {
+  watching?.disconnect();
+  watching = undefined;
+  for (const view of models.values()) {
+    view.observer.disconnect();
+    view.host.remove();
+  }
+  models.clear();
+}
 export function startLegacyViews(){
   if(watching)return;
   const selector='.function-block';

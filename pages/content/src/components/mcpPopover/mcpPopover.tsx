@@ -1,4 +1,5 @@
 import type React from 'react';
+import { addThemeChangeListener, isDarkTheme, removeThemeChangeListener } from '../../render_prescript/src/utils/themeDetector';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useCurrentAdapter, useUserPreferences, useMCPState } from '../../hooks';
@@ -21,16 +22,11 @@ export interface MCPToggleState {
 
 // Hook to detect dark mode
 const useThemeDetector = () => {
-  const [isDarkMode, setIsDarkMode] = useState(
-    window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches,
-  );
+  const [isDarkMode, setIsDarkMode] = useState(isDarkTheme);
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleChange = (e: MediaQueryListEvent) => setIsDarkMode(e.matches);
-
-    mediaQuery.addEventListener('change', handleChange);
-    return () => mediaQuery.removeEventListener('change', handleChange);
+    addThemeChangeListener(setIsDarkMode);
+    return () => removeThemeChangeListener(setIsDarkMode);
   }, []);
 
   return isDarkMode;
@@ -1378,7 +1374,13 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   );
 
   return (
-    <div className="mcp-popover-container" id="mcp-popover-container" ref={containerRef}>
+    <div className="mcp-popover-container" id="mcp-popover-container" ref={containerRef}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && isPopoverOpen && !isTabPanelOpen) {
+          event.stopPropagation();
+          closePopover();
+        }
+      }}>
       <div 
         style={{ position: 'relative', display: 'inline-block' }}
         onMouseEnter={handleMouseEnter}
@@ -1479,12 +1481,6 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
         <div
           className="mcp-popover position-above"
           ref={popoverRef}
-          onKeyDown={event => {
-            if (event.key === 'Escape' && !isTabPanelOpen) {
-              event.stopPropagation();
-              closePopover();
-            }
-          }}
           style={{
             display: 'flex',
             flexDirection: 'row',

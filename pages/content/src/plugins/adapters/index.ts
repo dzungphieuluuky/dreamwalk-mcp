@@ -7,6 +7,7 @@
 export { BaseAdapterPlugin } from './base.adapter';
 export { DefaultAdapter } from './default.adapter';
 export { ChatGPTAdapter } from './chatgpt.adapter';
+export { GoogleAIModeAdapter } from './google-ai-mode.adapter';
 export { GeminiAdapter } from './gemini.adapter';
 export { GrokAdapter } from './grok.adapter';
 export { PerplexityAdapter } from './perplexity.adapter';

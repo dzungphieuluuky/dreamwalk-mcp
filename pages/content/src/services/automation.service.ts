@@ -79,6 +79,9 @@ export class AutomationService {
     this.submitInFlight = false;
     this.pendingCompletions = 0;
     this.trailerDiagnosesSent.clear();
+    this.resultDedup = new ResultDedup();
+    this.resultDelta = new ResultDeltaTracker();
+    resultArtifacts.clear();
     if (!this.isInitialized) return;
     if (this.pendingSubmitTimer !== null) {
       clearTimeout(this.pendingSubmitTimer);
@@ -115,9 +118,11 @@ export class AutomationService {
     if (this.eventListener) document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
     this.eventListener = (event: Event) => {
       const customEvent = event as CustomEvent<ToolExecutionCompleteDetail>;
+      const batch = activeAutomationBatch();
+      if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
       this.pendingCompletions++;
       this.completionQueue = this.completionQueue
-        .then(() => this.handleToolExecutionComplete(customEvent))
+        .then(() => batch?.validTurn && !batch.current ? undefined : this.handleToolExecutionComplete(customEvent))
         .catch(err => logger.error('[AutomationService] Completion queue error:', err))
         .finally(() => {
           this.pendingCompletions = Math.max(0, this.pendingCompletions - 1);
@@ -196,9 +201,10 @@ export class AutomationService {
   }
 
   private async handleAutoInsert(detail: ToolExecutionCompleteDetail): Promise<boolean> {
+    const batch = activeAutomationBatch();
     const delay = useUIStore.getState().preferences?.autoInsertDelay || 0;
     if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    if (detail.skipAutoInsertCheck) return false;
+    if (detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) return false;
 
     try {
       const { plugin, insertText, attachFile, isReady } = this.getActiveAdapter();
@@ -237,7 +243,11 @@ export class AutomationService {
         }
         const file = new File([body], fileName, { type: 'text/plain' });
         const outcome = await this.attachFileWithTimeout(attachFile, file);
-        if (outcome === 'unknown') return this.reviewAttachment(detail);
+        if (batch?.validTurn && (!batch.current || batch.interrupted)) return false;
+        if (outcome === 'unknown' || (batch?.validTurn && outcome !== 'attached')) {
+          if (batch?.validTurn) batch.failed = true;
+          return this.reviewAttachment(detail);
+        }
         if (outcome === 'attached') {
           if (!stub) {
             if (!capped) this.resultDedup.record(callId, fileName, markdown);
@@ -246,9 +256,14 @@ export class AutomationService {
           tokenLedger.addChars(body.length);
           if (insertText) {
             await new Promise(resolve => setTimeout(resolve, 100));
-            await insertText(withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)), {
+            if (batch?.validTurn && !batch.current) return false;
+            const inserted = await insertText(withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)), {
               source: 'tool-result',
             }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
+            if (batch?.validTurn && !inserted) {
+              batch.failed = true;
+              return false;
+            }
           }
           return true;
         }
@@ -274,8 +289,10 @@ export class AutomationService {
       this.submitDeferStart = Date.now();
     }
 
+    const batch = activeAutomationBatch();
     const deadline = this.submitDeferStart + 60_000;
     const check = (graceMs = 800) => {
+      if (batch?.validTurn && !batch.current) return;
       const running = !!document.querySelector('.function-block.exec-running');
       const pending =
         (activeAutomationBatch()?.pending ?? 0) > 0 ||

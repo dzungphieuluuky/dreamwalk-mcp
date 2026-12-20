@@ -40,6 +40,10 @@ export interface ContextBridgeConfig {
 
 class ContextBridge {
   private initialized = false;
+  private readonly unsubscribe: Array<() => void> = [];
+  private readonly chromeListener = this.handleChromeMessage.bind(this);
+  private readonly tabListener = this.handleTabUpdated.bind(this);
+  private healthTimer?: ReturnType<typeof setInterval>;
   private messageListeners = new Map<string, Array<(message: ContextMessage) => void>>();
   private pendingRequests = new Map<string, { resolve: Function; reject: Function; timeout: NodeJS.Timeout }>();
   private config: ContextBridgeConfig;
@@ -72,11 +76,11 @@ class ContextBridge {
       }
 
       // Set up Chrome runtime message listener
-      chrome.runtime.onMessage.addListener(this.handleChromeMessage.bind(this));
+      chrome.runtime.onMessage.addListener(this.chromeListener);
 
       // Listen for tab updates and connection changes (only in background context)
       if (chrome.tabs && chrome.tabs.onUpdated) {
-        chrome.tabs.onUpdated.addListener(this.handleTabUpdated.bind(this));
+        chrome.tabs.onUpdated.addListener(this.tabListener);
       }
 
       // Set up event bus integration
@@ -185,7 +189,7 @@ class ContextBridge {
     performHealthCheck();
 
     // Set up periodic health checks
-    setInterval(performHealthCheck, this.HEALTH_CHECK_INTERVAL);
+    this.healthTimer = setInterval(performHealthCheck, this.HEALTH_CHECK_INTERVAL);
   }
 
   /**
@@ -301,21 +305,21 @@ class ContextBridge {
    */
   private setupEventBusIntegration(): void {
     // Listen for events that should be forwarded to other contexts
-    eventBus.on('context:broadcast', ({ event, data, excludeOrigin }) => {
+    this.unsubscribe.push(eventBus.on('context:broadcast', ({ event, data, excludeOrigin }) => {
       this.broadcast(event, data, excludeOrigin as ContextMessage['origin']);
-    });
+    }));
 
-    eventBus.on('connection:status-changed', (data) => {
+    this.unsubscribe.push(eventBus.on('connection:status-changed', (data) => {
       this.broadcast('connection:status-changed', data);
-    });
+    }));
 
-    eventBus.on('adapter:activated', (data) => {
+    this.unsubscribe.push(eventBus.on('adapter:activated', (data) => {
       this.broadcast('adapter:activated', data);
-    });
+    }));
 
-    eventBus.on('tool:execution-completed', (data) => {
+    this.unsubscribe.push(eventBus.on('tool:execution-completed', (data) => {
       this.broadcast('tool:execution-completed', data);
-    });
+    }));
   }
 
   /**
@@ -618,6 +622,12 @@ class ContextBridge {
    * Cleanup context bridge
    */
   cleanup(): void {
+    clearInterval(this.healthTimer);
+    for (const off of this.unsubscribe.splice(0)) off();
+    if (this.initialized && chrome.runtime?.id) {
+      chrome.runtime.onMessage.removeListener(this.chromeListener);
+      chrome.tabs?.onUpdated?.removeListener(this.tabListener);
+    }
     // Clear pending requests
     for (const [, pending] of this.pendingRequests) {
       clearTimeout(pending.timeout);

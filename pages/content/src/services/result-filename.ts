@@ -31,8 +31,17 @@ export function resultFilename(tool: string, callId: string, args: Record<string
     const url = new URL(args.url);
     if (/^https?:$/.test(url.protocol)) subject = url.hostname;
   }
-  const id = (String(callId).replace(/[^a-zA-Z0-9_-]/g, '_') || 'result').slice(-48);
-  const suffix = (failed ? '-failed-' : '-') + id + '.txt';
-  const prefix = slug((shell ? 'bash' : tool) + '-' + subject) || 'mcp';
-  return prefix.slice(0, 64 - suffix.length).replace(/-$/, '') + suffix;
+  const id = String(callId).replace(/[^a-zA-Z0-9_-]/g, '_') || 'result';
+  const label = /^\d+$/.test(id) ? id.padStart(3, '0') : id;
+  const status = failed ? '-FAILED' : '';
+  // Reserve one action character within the 60-character stem, even for long IDs.
+  const maxIdLength = 48 - status.length;
+  const prefix = `dw-result-${label.slice(-maxIdLength)}${status}-`;
+  let action = shell ? subject || 'bash' : tool;
+  if (!shell && subject) {
+    if (tool === 'read_file') action = 'read';
+    if (tool === 'browser_read') action = 'browser';
+    action += '-' + subject;
+  }
+  return prefix + (slug(action) || 'mcp').slice(0, 60 - prefix.length).replace(/-$/, '') + '.txt';
 }

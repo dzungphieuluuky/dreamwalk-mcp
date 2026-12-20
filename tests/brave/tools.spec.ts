@@ -14,6 +14,7 @@ test('setup, copy, connect, manual execution, attachment and persisted disableme
   await card.getByRole('button', { name: 'Run', exact: true }).click();
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect.poll(() => page.evaluate(() => window.uploads[0]?.text())).toBe('Xin chào 🦀');
+  expect(await page.evaluate(() => window.uploads[0].name)).toBe('dw-result-001-sample-echo.txt');
   await expect(draft).toHaveValue('My unsent draft');
   await page.screenshot({ path: info.outputPath('attached.png') });
   const toggle = page.getByRole('checkbox', { name: 'Enable echo' });

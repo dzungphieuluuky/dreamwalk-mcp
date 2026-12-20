@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8" />
+<!-- Reduced from Google AI Mode captures. No account, thread, tracking or session data. -->
+<style>
+  body {
+    margin: 32px;
+    max-width: 65vw;
+    font: 16px system-ui;
+  }
+  textarea {
+    display: block;
+    width: 100%;
+    height: 72px;
+  }
+  .o8Wipc {
+    display: flex;
+    align-items: center;
+  }
+  .YHsVn {
+    display: flex;
+    flex-direction: column;
+    width: 60px;
+    height: 44px;
+    overflow: hidden;
+  }
+  .YHsVn > button {
+    flex: none;
+    height: 44px;
+  }
+  [role='progressbar'] {
+    height: 4px;
+    background: currentColor;
+  }
+  pre {
+    white-space: pre-wrap;
+  }
+</style>
+<main></main>
+<template id="aim">
+  <div class="esoFne" role="presentation">
+    <div class="Txyg0d">
+      <textarea class="ITIRGe" maxlength="30000" placeholder="Ask anything"></textarea>
+    </div>
+    <div class="o8Wipc">
+      <div class="A918Hf hhGtFb">
+        <div>
+          <div class="YHsVn">
+            <button class="uMMzHc" aria-haspopup="menu" aria-label="Add files, tools, and select a model">+</button>
+          </div>
+        </div>
+      </div>
+      <div role="menu" data-is-aim-input-menu="true" hidden></div>
+    </div>
+    <div class="lUxx6">
+      <button aria-label="Microphone" data-xid="h4gG8">Mic</button>
+      <button aria-label="Stop" data-xid="ljhwxf" hidden>Stop</button>
+      <button aria-label="Send" data-xid="input-plate-send-button" disabled>↑</button>
+    </div>
+  </div>
+</template>
+<script>
+  window.uploads = [];
+  window.submissions = [];
+  window.remount = () => {
+    document.querySelector('.esoFne')?.remove();
+    document.body.append(document.querySelector('#aim').content.cloneNode(true));
+    const input = document.querySelector('textarea.ITIRGe');
+    const send = document.querySelector('[data-xid="input-plate-send-button"]');
+    const menu = document.querySelector('[data-is-aim-input-menu]');
+    input.oninput = () => {
+      send.disabled = !input.value.trim() && !window.uploads.length;
+    };
+    send.onclick = () => {
+      window.submissions.push(input.value);
+      input.value = '';
+      send.disabled = true;
+    };
+    document.querySelector('.o8Wipc button[aria-haspopup="menu"]').onclick = () => {
+      menu.hidden = !menu.hidden;
+      if (menu.childElementCount) return;
+      for (const label of ['Add images', 'Add files', 'Add from Drive']) {
+        const item = document.createElement('button');
+        item.setAttribute('role', 'menuitem');
+        item.setAttribute('aria-label', label);
+        item.textContent = label;
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.hidden = picker.multiple = true;
+        picker.accept = label === 'Add images' ? 'image/png' : '';
+        item.append(picker);
+        menu.append(item);
+        picker.onchange = () => {
+          if (label !== 'Add files') throw Error('Wrong upload target: ' + label);
+          menu.hidden = true;
+          for (const file of picker.files) {
+            window.uploads.push(file);
+            const preview = document.createElement('div');
+            preview.className = 'iLxK4c';
+            preview.innerHTML =
+              '<div role="progressbar" aria-label="Uploading file"></div><div class="zrI2ad"></div><div role="button">×</div>';
+            preview.querySelector('.zrI2ad').textContent = file.name;
+            preview.querySelector('[role=button]').setAttribute('aria-label', 'Remove ' + file.name);
+            input.before(preview);
+          }
+          send.disabled = false;
+        };
+      }
+    };
+  };
+  if (location.search === '?q=fixture') window.remount();
+</script>

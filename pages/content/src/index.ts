@@ -6,6 +6,7 @@
  */
 
 import './tailwind-input.css';
+import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
 import { mcpClient } from './core/mcp-client';
 import { eventBus } from './events/event-bus';
@@ -123,6 +124,10 @@ function setupSidebarRecovery(): void {
 // Logs are automatically controlled by environment:
 // - Development (import.meta.env.DEV): All logs enabled (DEBUG level)
 // - Production (import.meta.env.PROD): Only errors enabled (ERROR level)
+if (location.hostname === 'www.google.com') watchGoogleMode();
+else startChat();
+
+function startChat() {
 initializeLogger();
 logMessage('Content script loaded - initializing with Session 10 architecture');
 
@@ -461,4 +466,5 @@ if (currentAdapterReg && currentAdapterReg.instance) {
   logger.debug(`Current adapter (${currentAdapterReg.plugin.name}) exposed to window object as mcpAdapter.`);
 } else {
   logger.debug('[Content Script] No active adapter found to expose to window object.');
+}
 }

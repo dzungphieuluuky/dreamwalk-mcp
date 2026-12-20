@@ -39,13 +39,20 @@ export function resultFile(text: string, callId?: string) {
 
 export function attachmentsReady(names: string[], container?: HTMLElement | null) {
   if (!names.length) return false;
-  const roots = Array.from(document.querySelectorAll<HTMLElement>(previews));
-  if (container && container !== document.body) roots.push(container);
   const visible = (el: Element) => {
     if (!el.getClientRects().length) return false;
     const cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
   };
+  if (container?.matches('.esoFne')) {
+    const chips = Array.from(container.querySelectorAll<HTMLElement>('.iLxK4c')).filter(visible);
+    if (Array.from(container.querySelectorAll(blocked + ', [role="progressbar"], progress')).some(visible)) return false;
+    return names.every(name => chips.some(chip =>
+      Array.from(chip.querySelectorAll('.zrI2ad, [aria-label]')).some(node =>
+        visible(node) && (node.textContent?.trim() === name || node.getAttribute('aria-label') === 'Remove ' + name))));
+  }
+  const roots = Array.from(document.querySelectorAll<HTMLElement>(previews));
+  if (container && container !== document.body) roots.push(container);
   const extractText = (el: HTMLElement) => {
     const labels = [el, ...el.querySelectorAll('[title],[aria-label],[data-file-name]')]
       .filter(visible)

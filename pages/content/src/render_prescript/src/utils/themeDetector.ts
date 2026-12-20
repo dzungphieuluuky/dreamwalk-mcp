@@ -135,6 +135,7 @@ export function forceThemeRedetection(): ThemeMode {
 export function startThemeMonitoring(): void {
   if (monitoring || typeof document === 'undefined') return;
   monitoring = true;
+  cachedTheme = null;
   lastIsDark = isDarkTheme();
   observer = new MutationObserver(() => handleThemeMutation());
   const opts: MutationObserverInit = {
@@ -175,6 +176,6 @@ export function initializeThemeDetection(): void {
   updateAllFunctionBlockThemes();
 }
 
-if (typeof document !== 'undefined') {
+if (typeof document !== 'undefined' && globalThis.location?.hostname !== 'www.google.com') {
   startThemeMonitoring();
 }

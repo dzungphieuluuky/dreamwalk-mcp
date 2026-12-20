@@ -164,6 +164,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     if (executeButton.disabled) return;
     const isAutomated = !(ev && ev.isTrusted);
     const batch = automationBatch();
+    if (location.hostname === 'www.google.com' && !batch.validTurn) return;
     batch.pending++;
     executeButton.disabled = true;
     executeButton.setAttribute('aria-busy', 'true');
@@ -227,12 +228,13 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             return;
           }
         }
+        if (batch.validTurn && !batch.current) return;
         const result = await mcpClient.callTool(functionName, parameters, callId, { automated: isAutomated, manualApprovalToken });
         resetButton();
         setStatus('success');
         displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current, parameters);
 
-        const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature);
+        const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature, batch.url);
         const historyPanel = (blockDiv.querySelector('.function-history-panel') || createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
         updateHistoryPanel(historyPanel, executionData, mcpClient);
       } catch (toolError: any) {
@@ -388,6 +390,7 @@ const attachResultAsFile = async (
     }
     const confirmationText = `File attached successfully: ${fileName}`;
     flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', restoreLabel, true);
+    if (adapter.name === 'google-ai-mode-adapter') return { success: true, message: null };
     await insertConfirmationText(adapter, confirmationText);
     dispatchCompletion({ file, result: confirmationText, isFileAttachment: true, fileName, confirmationText, skipAutoInsertCheck });
     return { success: true, message: confirmationText };
@@ -529,7 +532,8 @@ export const displayResult = (
         if ((await adapter.insertTextIntoInput(wrapperText)) !== false) return markInserted();
       } catch (err) { logger.error('Adapter insertTextIntoInput failed:', err); }
     }
-    flashButton(insertButton, ICONS.INSERT, 'Failed', 'insert-error', 'Insert');
+    const failure = adapter.name === 'google-ai-mode-adapter' ? 'Check length or attach file' : 'Failed';
+    flashButton(insertButton, ICONS.INSERT, failure, 'insert-error', 'Insert');
   };
 
   buttonContainer.appendChild(insertButton);

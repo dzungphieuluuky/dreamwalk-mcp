@@ -260,6 +260,7 @@ export class SidebarPlugin implements AdapterPlugin {
     if (hostname.includes('perplexity.ai')) return 'perplexity';
     if (hostname.includes('chatgpt.com') || hostname.includes('chat.openai.com')) return 'chatgpt';
     if (hostname.includes('x.ai') || hostname.includes('grok')) return 'grok';
+    if (hostname === 'www.google.com') return 'google-ai-mode';
     if (hostname.includes('gemini.google.com')) return 'gemini';
     if (hostname.includes('z.ai')) return 'zai';
     if (hostname.includes('aistudio.google.com')) return 'aistudio';

@@ -18,6 +18,7 @@ export type SiteType =
   | 'chatgpt'
   | 'grok'
   | 'zai'
+  | 'google-ai-mode'
   | 'gemini'
   | 'aistudio'
   | 'openrouter'

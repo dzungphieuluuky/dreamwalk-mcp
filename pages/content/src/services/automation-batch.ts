@@ -1,6 +1,7 @@
 import type { AdapterPlugin } from '../plugins/plugin-types';
 
 const stopSelector = [
+  'button[data-xid="ljhwxf"]',
   '[data-testid="stop-button"]',
   '[data-test-id="stop-button"]',
   '#stop-message-button',
@@ -32,14 +33,19 @@ function enabled(button: Element) {
 }
 
 // Re-query after a remount. Never keep a repeating click timer or fall back to Enter on a disabled control.
-export async function clickWhenReady(find: () => HTMLButtonElement | null, input: HTMLElement, timeout: number) {
+export async function clickWhenReady(
+  find: () => HTMLButtonElement | null,
+  input: HTMLElement,
+  timeout: number,
+  current: () => boolean = () => !hostBusy(),
+) {
   const path = location.pathname;
   const deadline = Date.now() + timeout;
   const draft = () => (input instanceof HTMLTextAreaElement ? input.value : input.textContent);
   const initial = draft();
-  while (input.isConnected && location.pathname === path && draft() === initial && !hostBusy()) {
+  while (input.isConnected && location.pathname === path && draft() === initial && current()) {
     const button = find();
-    if (button && enabled(button)) {
+    if (button && enabled(button) && !hostBusy()) {
       button.click();
       return true;
     }
@@ -52,6 +58,9 @@ export async function clickWhenReady(find: () => HTMLButtonElement | null, input
 
 export class AutomationBatch {
   readonly path = location.pathname;
+  readonly url = location.href;
+  validTurn?: () => boolean;
+  receipt = '';
   readonly pendingBlocks = new Set<string>();
   pending = 0;
   revision = 0;
@@ -64,7 +73,7 @@ export class AutomationBatch {
   executions = Promise.resolve();
 
   get current() {
-    return active === this && this.path === location.pathname;
+    return active === this && this.path === location.pathname && (this.validTurn?.() ?? true);
   }
 
   get busy() {

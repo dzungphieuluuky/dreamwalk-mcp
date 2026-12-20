@@ -100,9 +100,14 @@ The launcher uses `@srbhptl39/mcp-superassistant-proxy` internally, so that name
 Dreamwalk has adapters for the following sites. Tool cards, file uploads and automatic submission depend on each site's composer.
 
 - [ChatGPT](https://chatgpt.com/), [Claude](https://claude.ai/), [Gemini](https://gemini.google.com/) and [Google AI Studio](https://aistudio.google.com/)
+- [Google Search AI Mode](https://www.google.com/search?udm=50) on `www.google.com` when the AI Mode composer is visible
 - [Perplexity](https://www.perplexity.ai/), [Grok](https://grok.com/) and [Grok on X](https://x.com/i/grok)
 - [GitHub Copilot](https://github.com/copilot), [OpenRouter Chat](https://openrouter.ai/chat) and [T3 Chat](https://t3.chat/)
 - [DeepSeek](https://chat.deepseek.com/), [Mistral](https://chat.mistral.ai/), [Kimi](https://www.kimi.com/), [Qwen Chat](https://chat.qwen.ai/) and [Z.ai](https://chat.z.ai/)
+
+In Google Search AI Mode, look for **MCP** next to **+**. Ordinary Search stays inactive. After a reload, restored calls are available to run manually. Submit a new prompt to resume automatic calls. If Dreamwalk cannot confirm an upload, check the file preview before sending or retrying.
+
+AI Mode was tested with a simulated Google page and a real local MCP proxy. File uploads currently require the English **Add files** menu item. AI Mode is unavailable as a Browser Bridge destination because it shares a hostname with ordinary Search.
 
 ## Browser access and privacy
 
@@ -114,6 +119,7 @@ Dreamwalk has adapters for the following sites. Tool cards, file uploads and aut
 
 | Symptom | What to check |
 | --- | --- |
+| MCP button missing in Google Search AI Mode | Confirm the **Ask anything** composer is visible on `www.google.com`. If you rebuilt the unpacked extension, open `brave://extensions` or `chrome://extensions`, click **Reload** on Dreamwalk MCP, then refresh the AI Mode tab. Look beside **+**. |
 | No sidebar or MCP button | Confirm the extension is enabled and reload the chat tab. Check that the site is supported. |
 | Disconnected | Check the terminal for startup errors. Verify the transport, port and path, then click **Save & Reconnect**. |
 | Connected but no terminal tool | Check which configuration file the proxy loaded. Search **Tools** for `start_process` and check its switch. Restart the proxy after editing the file. |

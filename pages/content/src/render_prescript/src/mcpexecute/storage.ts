@@ -97,7 +97,7 @@ function hydrateExecutionHistory(): Promise<URLBasedFunctionHistory> {
   return hydratePromise;
 }
 
-void hydrateExecutionHistory().catch(() => {});
+if (globalThis.location?.hostname !== 'www.google.com') void hydrateExecutionHistory().catch(() => {});
 
 export const isExecutionHistoryHydrated = (): boolean => hydratedOnce;
 
@@ -167,9 +167,8 @@ export const storeExecutedFunction = (
   callId: string,
   params: Record<string, any>,
   contentSignature: string,
+  url = window.location.href,
 ): ExecutedFunction => {
-  // Get current URL
-  const url = window.location.href;
 
   // Create the execution record
   let executionRecord: ExecutedFunction = {

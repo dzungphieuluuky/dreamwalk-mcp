@@ -113,6 +113,11 @@ const manifest = {
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },
+    {
+      matches: ['https://www.google.com/search', 'https://www.google.com/search?*', 'https://www.google.com/webhp', 'https://www.google.com/webhp?*'],
+      js: ['content/index.iife.js'],
+      run_at: 'document_idle',
+    },
     // Specific content script for Gemini tool call parsing
     {
       matches: ['*://*.gemini.google.com/*'],
@@ -203,6 +208,7 @@ const manifest = {
         '*://*.grok.com/*',
         '*://*.x.com/*',
         '*://*.twitter.com/*',
+        'https://www.google.com/*',
         '*://*.gemini.google.com/*',
         '*://*.aistudio.google.com/*',
         '*://*.openrouter.ai/*',

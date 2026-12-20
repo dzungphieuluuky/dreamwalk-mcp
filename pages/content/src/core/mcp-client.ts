@@ -34,13 +34,13 @@ class McpClient {
   private readonly HEARTBEAT_INTERVAL = 30000; // 30 seconds
 
   private constructor() {
-    this.initialize();
+    if (globalThis.location?.hostname !== 'www.google.com') this.initialize();
   }
 
   /**
    * Initialize the MCP client and set up message listeners with enhanced error handling
    */
-  private initialize(): void {
+  initialize(): void {
     if (this.isInitialized) {
       logMessage('[McpClient] Already initialized');
       return;

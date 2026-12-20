@@ -128,6 +128,9 @@ test.describe('coding conversation', () => {
       await expect(card.getByRole('status')).toHaveText('sample.' + name + (i === 2 ? ' failed' : ' finished'));
       await expect.poll(() => submissions(lab.page)).toHaveLength(i + 1);
       const receipt = (await submissions(lab.page))[i];
+      const filename = `dw-result-00${i + 1}-${i === 2 ? 'FAILED-' : ''}sample-${name.replaceAll('_', '-')}.txt`;
+      expect(await lab.page.evaluate(index => window.uploads[index].name, i)).toBe(filename);
+      expect(receipt).toContain(filename);
       expect(receipt).toContain('Answer from the result or make the next tool call.');
       expect(receipt).not.toMatch(/function_call_start|parameter_start|END_COMMAND|timeout_ms/);
       const results = await uploads(lab.page);

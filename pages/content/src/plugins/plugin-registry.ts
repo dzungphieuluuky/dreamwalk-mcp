@@ -15,6 +15,7 @@ import { DefaultAdapter } from './adapters/default.adapter';
 
 
 // import { ExampleForumAdapter } from './adapters/example-forum.adapter';
+import { GoogleAIModeAdapter } from './adapters/google-ai-mode.adapter';
 import { GeminiAdapter } from './adapters/gemini.adapter';
 import { GitHubCopilotAdapter } from './adapters/ghcopilot.adapter';
 import { DeepSeekAdapter } from './adapters/deepseek.adapter';
@@ -702,6 +703,24 @@ class PluginRegistry {
       // Register adapter factories for LAZY INITIALIZATION
       // Only initialize these adapters when their hostname is visited
 
+      this.registerAdapterFactory({
+        name: 'google-ai-mode-adapter',
+        version: '1.0.0',
+        type: 'website-adapter',
+        hostnames: [/^www\.google\.com$/],
+        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
+        create: () => new GoogleAIModeAdapter(),
+        config: {
+          id: 'google-ai-mode-adapter',
+          name: 'Google Search AI Mode',
+          description: 'Google Search AI Mode composer',
+          version: '1.0.0',
+          enabled: true,
+          priority: 5,
+          settings: {},
+        },
+      });
+
       // Register GeminiAdapter factory for Google Gemini
       this.registerAdapterFactory({
         name: 'gemini-adapter',
@@ -1095,6 +1114,7 @@ class PluginRegistry {
       for (const [name, registration] of this.plugins.entries()) {
         try {
           await registration.plugin.cleanup();
+          await useAdapterStore.getState().unregisterPlugin(name);
           logger.debug(` Cleaned up plugin: ${name}`);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : 'Unknown cleanup error';

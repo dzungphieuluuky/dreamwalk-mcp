@@ -1,5 +1,5 @@
 import { autoRun } from '../../../../../../packages/core-rust/src';
-import { automationBatch } from '../../../services/automation-batch';
+import { automationBatch, hostBusy } from '../../../services/automation-batch';
 import { CONFIG, getUserTurnSelector } from '../core/config';
 import {
   containsFunctionCalls,
@@ -217,7 +217,7 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
         const button = card?.querySelector<HTMLButtonElement>('.execute-button');
         const execute = button && executeActions.get(button);
         if (card?.matches('.exec-running, .exec-success, .exec-error')) return;
-        if (button && !button.disabled && execute && window.mcpClient?.isReady?.()) {
+        if (button && !button.disabled && execute && window.mcpClient?.isReady?.() && (!batch.validTurn || !hostBusy())) {
           executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
           executionTracker.markBlockExecuted(blockId);
           telemetry('auto_execute');
@@ -254,6 +254,7 @@ const renderCard = (
   isPreExistingIncomplete: boolean,
   format: 'json' | 'antml' | 'xml' = 'json',
   languageTag?: string,
+  allowAuto = true,
 ): boolean => {
   const isComplete = cardInfo.isComplete;
   let existingDiv = renderedFunctionBlocks.get(cardId);
@@ -402,7 +403,7 @@ const renderCard = (
       const autoExecuteEnabled = getAutomationState().autoExecute;
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (
-        contentSignature &&
+        allowAuto && contentSignature &&
         !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
         !isInUserMessage(block) &&
         autoRun(functionName, autoExecuteEnabled, autoDiscovery) &&
@@ -415,7 +416,7 @@ const renderCard = (
   return true;
 };
 
-export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { current: boolean }): boolean => {
+export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { current: boolean }, allowAuto = true): boolean => {
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
 
   const functionInfo = containsFunctionCalls(block);
@@ -441,8 +442,8 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
       block.setAttribute('data-block-id', blockId);
       segments.forEach((seg: any, i) => {
         const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        if (isJson) renderCard(block, cardId, i, seg, analyzeJSONSegment(seg), isPreExistingIncomplete, 'json');
-        else renderCard(block, cardId, i, seg.segment, seg, isPreExistingIncomplete, 'antml');
+        if (isJson) renderCard(block, cardId, i, seg, analyzeJSONSegment(seg), isPreExistingIncomplete, 'json', undefined, allowAuto);
+        else renderCard(block, cardId, i, seg.segment, seg, isPreExistingIncomplete, 'antml', undefined, allowAuto);
       });
       return true;
     }
@@ -472,6 +473,7 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
     isPreExistingIncomplete,
     isJSON ? 'json' : 'xml',
     tag || functionInfo.languageTag || undefined,
+    allowAuto,
   );
 };
 
