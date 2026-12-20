@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
+import { evaluateCallGate, migrateLegacyBridgePolicies } from '../../chrome-extension/src/background/callGate';
 
 describe('background callGate', () => {
   it('blocks disabled tools when enablement state exists in storage', () => {
@@ -73,5 +73,235 @@ describe('background callGate', () => {
         allowedTools: ['custom_write'],
       }).ok,
     ).toBe(true);
+  });
+});
+
+describe('start_process command approval', () => {
+  const toolName = 'desktop-commander.start_process';
+  const input = { toolName, storedEnablement: [toolName], automated: true, destructive: true, bridgeMode: 'sse' };
+  it('only relaxes command classification, preserving validation and tool permissions', () => {
+    const call = { ...input, commandGuardrail: false, args: { command: 'rm example' } };
+    expect(evaluateCallGate(call).ok).toBe(true);
+    expect(evaluateCallGate({ ...call, commandGuardrail: true }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, args: undefined }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, allowedTools: [] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, storedEnablement: [] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, toolName: 'write', storedEnablement: ['write'] }).ok).toBe(false);
+  });
+
+  it.each([
+    'pwd',
+    'cd "/my project" && ls -la | head -10',
+    'echo "rm -rf example" # ignored',
+    "printf '%s\\n' 'Project files'\ngit status --short",
+    'rg -n TODO src | wc -l',
+    'find . -type f -name "*.ts"',
+    "sed -n '10,25p' file",
+    'git diff --stat',
+    'pnpm build 2>&1 | tail -30',
+    'npm test',
+    'npm run build',
+    'cargo test --workspace',
+    'node --test',
+    'python3 -m pytest -q',
+  ])('auto-runs %s despite the tool hint', command => {
+    expect(evaluateCallGate({ ...input, args: { command, shell: '/bin/bash' } }).ok).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    42,
+    '',
+    '   ',
+    'ls; rm file',
+    'pwd\n/bin/rm -rf dir',
+    'cat file > other',
+    'echo x >> file',
+    'ls | xargs rm',
+    'sudo rm file',
+    'git reset --hard',
+    'git clean -fd',
+    'git diff --output=file',
+    'sed -i s/a/b/ file',
+    'find . -delete',
+    'find . -exec rm {} +',
+    'dd if=image of=disk',
+    'chmod 777 file',
+    'echo "$(rm file)"',
+    'echo `rm file`',
+    'bash -c "rm file"',
+    'bash script.sh',
+    'python script.py',
+    'python -m custom_module',
+    'printf -v variable 1',
+    'npm run clean',
+    'npm test && rm file',
+    'echo "unterminated',
+    'echo foo\\\nrm file',
+    'echo ""#; rm file',
+  ])('requires manual approval for %s even without a destructive hint', command => {
+    const call = { ...input, destructive: false, args: { command }, allowedTools: [toolName] };
+    expect(evaluateCallGate(call).reason).toContain('requires manual approval');
+    expect(evaluateCallGate({ ...call, automated: false }).ok).toBe(true);
+  });
+
+  it('preserves enablement, bridge restrictions and shell checks', () => {
+    const call = { ...input, args: { command: 'pwd' } };
+    expect(evaluateCallGate({ ...call, storedEnablement: [] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, trustedBridges: [] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, bridgeMode: 'native' }).ok).toBe(false);
+    expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell: '/tmp/custom' } }).ok).toBe(false);
+    for (const name of ['start_process', 'mcp__desktop__start_process', 'server-start_process']) {
+      expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name] }).ok).toBe(true);
+    }
+  });
+});
+
+describe('scoped bridgePolicies and legacy migration', () => {
+  it('isolates local bridge policies from standard proxies', () => {
+    const bridgePolicies = {
+      loopback: { trusted: true, allowedTools: ['local_write'] },
+    };
+
+    // Standard proxy stays on fresh-install default (non-destructive enabled tools auto-run).
+    expect(
+      evaluateCallGate({
+        toolName: 'read_file',
+        automated: true,
+        bridgeMode: 'sse',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['read_file'],
+        bridgePolicies,
+      }).ok,
+    ).toBe(true);
+
+    // Loopback uses its own explicit scope.
+    expect(
+      evaluateCallGate({
+        toolName: 'read_file',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: true,
+        destructive: false,
+        storedEnablement: ['read_file'],
+        bridgePolicies,
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateCallGate({
+        toolName: 'other_write',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['other_write'],
+        bridgePolicies,
+      }).ok,
+    ).toBe(false);
+    expect(
+      evaluateCallGate({
+        toolName: 'local_write',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['local_write'],
+        bridgePolicies,
+      }).ok,
+    ).toBe(true);
+
+    // Native has no scoped policy and stays fail-closed.
+    expect(
+      evaluateCallGate({
+        toolName: 'read_file',
+        automated: true,
+        bridgeMode: 'native',
+        readOnly: true,
+        destructive: false,
+        storedEnablement: ['read_file'],
+        bridgePolicies,
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('preserves legacy restrictions on standard proxies when legacy keys exist', () => {
+    const bridgePolicies = {
+      loopback: { trusted: true, allowedTools: [] },
+    };
+
+    // Ambiguous legacy empty array still restricts sse/websocket (never silently loosens).
+    expect(
+      evaluateCallGate({
+        toolName: 'read_file',
+        automated: true,
+        bridgeMode: 'sse',
+        readOnly: true,
+        destructive: false,
+        storedEnablement: ['read_file'],
+        bridgePolicies,
+        trustedBridges: [],
+      }).ok,
+    ).toBe(false);
+
+    // Unprefixed legacy allowlist remains enforced on standard proxies.
+    expect(
+      evaluateCallGate({
+        toolName: 'custom_write',
+        automated: true,
+        bridgeMode: 'websocket',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['custom_write'],
+        bridgePolicies,
+        allowedTools: ['custom_write'],
+      }).ok,
+    ).toBe(true);
+    expect(
+      evaluateCallGate({
+        toolName: 'other_write',
+        automated: true,
+        bridgeMode: 'websocket',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['other_write'],
+        bridgePolicies,
+        allowedTools: ['custom_write'],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it('migrates unambiguous non-empty local-only legacy entries and drops legacy keys', () => {
+    const res = migrateLegacyBridgePolicies({
+      mcpTrustedBridges: ['loopback'],
+      mcpAllowedTools: ['loopback:write_file', 'native:read_file'],
+    });
+    expect(res.migrated).toBe(true);
+    expect(res.removeLegacyKeys).toBe(true);
+    expect(res.legacyRetained).toBe(false);
+    expect(res.bridgePolicies).toEqual({
+      loopback: { trusted: true, allowedTools: ['write_file'] },
+      native: { trusted: false, allowedTools: ['read_file'] },
+    });
+  });
+
+  it('retains legacy keys when empty or containing standard-proxy / unprefixed entries', () => {
+    const emptyRes = migrateLegacyBridgePolicies({
+      mcpTrustedBridges: [],
+      mcpAllowedTools: ['loopback:write_file'],
+    });
+    expect(emptyRes.migrated).toBe(true);
+    expect(emptyRes.removeLegacyKeys).toBe(false);
+    expect(emptyRes.legacyRetained).toBe(true);
+    expect(emptyRes.bridgePolicies.loopback).toEqual({ trusted: false, allowedTools: ['write_file'] });
+
+    const mixedRes = migrateLegacyBridgePolicies({
+      mcpTrustedBridges: ['loopback', 'sse'],
+      mcpAllowedTools: ['custom_write'],
+    });
+    expect(mixedRes.migrated).toBe(true);
+    expect(mixedRes.removeLegacyKeys).toBe(false);
+    expect(mixedRes.legacyRetained).toBe(true);
+    expect(mixedRes.bridgePolicies.loopback).toEqual({ trusted: true, allowedTools: [] });
   });
 });

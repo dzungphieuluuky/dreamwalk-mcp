@@ -1,0 +1,210 @@
+import { chromium, expect, test as base, type Page } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+type Automation = { autoExecute?: boolean; autoInsert?: boolean; autoSubmit?: boolean };
+type ProxyTransport = 'sse' | 'streamable-http' | 'websocket';
+type Call = { name: string; args: Record<string, unknown>; start: number };
+type Lab = {
+  page: Page;
+  worker: Awaited<ReturnType<typeof chromium.launchPersistentContext>>['serviceWorkers'] extends () => (infer W)[] ? W : never;
+  origin: string;
+  calls(): Call[];
+  note(): string | undefined;
+  startProxy(transport?: ProxyTransport): Promise<string>;
+  stopProxy(): Promise<void>;
+  connect(transport?: ProxyTransport): Promise<void>;
+};
+const url = 'https://chatgpt.com/c/dreamwalk-local';
+
+export const test = base.extend<{ lab: Lab; automation: Automation }>({
+  automation: [{}, { option: true }],
+  lab: async ({ automation }, use, info) => {
+    const root = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-'));
+    const dist = resolve('dist');
+    const log = info.outputPath('proxy.log');
+    const record = join(root, 'calls.jsonl');
+    const note = join(root, 'note.txt');
+    const socket = createServer(connection => connection.destroy());
+    let proxy: ReturnType<typeof spawn> | undefined;
+    let context: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+    try {
+      socket.listen(0, '127.0.0.1');
+      await once(socket, 'listening');
+      const port = (socket.address() as AddressInfo).port;
+      const origin = 'http://127.0.0.1:' + port;
+      const config = {
+        mcpServers: { sample: { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] } },
+      };
+      mkdirSync(join(root, '.dreamwalk'));
+      writeFileSync(join(root, '.dreamwalk/config.json'), JSON.stringify(config));
+      context = await chromium.launchPersistentContext('', {
+        executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
+        headless: true,
+        viewport: { width: 1440, height: 950 },
+        args: [
+          '--disable-extensions-except=' + dist,
+          '--load-extension=' + dist,
+          '--disable-brave-update',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        ],
+      });
+      await context.route('**/*', route => {
+        const target = new URL(route.request().url());
+        if (target.href === url) return route.fulfill({ path: resolve('tests/brave/chat.html') });
+        if (target.host === '127.0.0.1:' + port || target.protocol === 'chrome-extension:') return route.continue();
+        return route.abort();
+      });
+      const worker =
+        context.serviceWorkers().find(w => w.url().endsWith('/background.js')) ??
+        (await context.waitForEvent('serviceworker', {
+          predicate: w => w.url().endsWith('/background.js'),
+          timeout: 10000,
+        }));
+      await worker.evaluate(
+        async ({ origin, automation }) => {
+          const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
+          await chrome.storage.local.set({
+            mcpDelaySettings: JSON.stringify(delays),
+            mcpServerUrl: origin + '/sse',
+            'mcp-super-assistant-ui-store': JSON.stringify({
+              version: 0,
+              state: {
+                preferences: {
+                  autoExecute: false,
+                  autoInsert: false,
+                  autoSubmit: false,
+                  ...automation,
+                  ...delays,
+                },
+              },
+            }),
+          });
+        },
+        { origin, automation },
+      );
+      await context.tracing.start({ screenshots: true, snapshots: true });
+      const page = await context.newPage();
+      page.on('pageerror', error => appendFileSync(info.outputPath('browser.log'), error.message + '\n'));
+      page.on('console', msg => {
+        if (msg.type() === 'error') appendFileSync(info.outputPath('browser.log'), msg.text() + '\n');
+      });
+      try {
+        await page.goto(url);
+        const expand = page.getByTitle('Expand sidebar', { exact: true });
+        const settings = page.getByTitle('Server settings', { exact: true });
+        await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
+        if (await expand.isVisible()) await expand.click();
+        let logOffset = 0;
+        const stopProxy = async () => {
+          if (proxy && proxy.exitCode === null && proxy.signalCode === null) {
+            const stopped = once(proxy, 'close');
+            proxy.kill();
+            const force = setTimeout(() => proxy?.kill('SIGKILL'), 2000);
+            await stopped;
+            clearTimeout(force);
+          }
+          proxy = undefined;
+        };
+        const startProxy = async (transport: ProxyTransport = 'sse') => {
+          await stopProxy();
+          if (socket.listening) await new Promise<void>(done => socket.close(() => done()));
+          logOffset = existsSync(log) ? readFileSync(log, 'utf8').length : 0;
+          const outputTransport =
+            transport === 'streamable-http' ? 'streamableHttp' : transport === 'websocket' ? 'ws' : 'sse';
+          proxy = spawn(
+            process.execPath,
+            ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port), '--outputTransport', outputTransport],
+            { env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH } },
+          );
+          for (const stream of [proxy.stdout!, proxy.stderr!]) stream.on('data', data => appendFileSync(log, data));
+          await expect
+            .poll(() => existsSync(log) && readFileSync(log, 'utf8').slice(logOffset).includes('Listening on'))
+            .toBe(true);
+          return transport === 'streamable-http'
+            ? origin + '/mcp'
+            : transport === 'websocket'
+              ? `ws://127.0.0.1:${port}/message`
+              : origin + '/sse';
+        };
+        const connect = async (transport: ProxyTransport = 'sse') => {
+          const endpoint = await startProxy(transport);
+          await settings.click();
+          if (transport !== 'sse') {
+            await page.getByLabel('Connection Type').selectOption(transport);
+          }
+          await page.getByRole('textbox', { name: 'Server URI' }).fill(endpoint);
+          await page.getByRole('button', { name: 'Save & Reconnect' }).click();
+          await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+          await page.getByPlaceholder('Search tools...').fill('echo');
+          await expect(page.getByRole('checkbox', { name: 'Enable echo' })).toBeChecked();
+        };
+        await use({
+          page,
+          worker,
+          origin,
+          startProxy,
+          stopProxy,
+          connect,
+          calls: () =>
+            existsSync(record)
+              ? readFileSync(record, 'utf8')
+                  .trim()
+                  .split('\n')
+                  .map(line => JSON.parse(line))
+              : [],
+          note: () => (existsSync(note) ? readFileSync(note, 'utf8') : undefined),
+        });
+      } finally {
+        if (info.status !== info.expectedStatus) {
+          await Promise.all(
+            context.pages().map(async (tab, index) => {
+              if (tab.url() === 'about:blank') return;
+              const name = tab === page ? 'failure.png' : `failure-tab-${index}.png`;
+              await tab.screenshot({ path: info.outputPath(name), timeout: 3000 }).catch(() => {});
+            }),
+          );
+          await context.tracing.stop({ path: info.outputPath('trace.zip') });
+        }
+      }
+    } finally {
+      if (socket.listening) socket.close();
+      if (proxy && proxy.exitCode === null && proxy.signalCode === null) {
+        const stopped = once(proxy, 'close');
+        proxy.kill();
+        const force = setTimeout(() => proxy?.kill('SIGKILL'), 2000);
+        await stopped;
+        clearTimeout(force);
+      }
+      await context?.close();
+      if (existsSync(record)) writeFileSync(info.outputPath('calls.jsonl'), readFileSync(record));
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+});
+
+export function call(name: string, id: number, message: string) {
+  return [
+    { type: 'function_call_start', name: 'sample.' + name, call_id: id },
+    { type: 'parameter', key: 'message', value: message },
+    { type: 'function_call_end', call_id: id },
+  ]
+    .map(row => JSON.stringify(row))
+    .join('\n');
+}
+
+export async function turn(page: Page, text: string) {
+  await page.locator('main').evaluate((main, text) => {
+    const assistant = document.createElement('div');
+    assistant.dataset.messageAuthorRole = 'assistant';
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    assistant.append(pre);
+    main.append(assistant);
+  }, text);
+  return page.locator('main > div').last().locator('.function-block:visible');
+}

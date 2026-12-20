@@ -211,7 +211,6 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   // Track consecutive inactive periods (no content changes)
   let inactivePeriods = 0;
   let lastContentLength = node.textContent?.length || 0;
-  let detectedIncompleteTags = false;
 
   // Setup a periodic checker for this node that can detect abrupt endings
   const periodicChecker = setInterval(() => {
@@ -239,12 +238,11 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
 
     const hasIncompleteJSON = currentContent.includes('function_call_start') && isJSONFunctionStreaming(currentContent);
 
-    // Detect incomplete tags (XML or JSON)
-    if (hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON) {
-      detectedIncompleteTags = true;
-    }
+    // Check the current snapshot; a previously partial call can now be complete or invalid.
+    const detectedIncompleteTags =
+      hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
 
-    // If we previously detected incomplete tags, but content hasn't changed in 3 checks,
+    // If the current incomplete content hasn't changed in 3 checks,
     // this might be an abruptly ended stream
     if (detectedIncompleteTags && currentLength === lastContentLength) {
       inactivePeriods++;

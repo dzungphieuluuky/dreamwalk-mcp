@@ -419,7 +419,7 @@ const baseStyles = `
   .result-status-dot.err { background-color: var(--ma-error-foreground); }
   .result-label { font-weight: 500; }
   .result-callid { display: none; }
-  .result-meta { opacity: 0.55; font-size: 11px; }
+  .result-meta { color: var(--ma-muted-foreground); font-size: 11px; }
   .result-timing {
     opacity: 0.75;
     font-family: var(--ma-font-mono);

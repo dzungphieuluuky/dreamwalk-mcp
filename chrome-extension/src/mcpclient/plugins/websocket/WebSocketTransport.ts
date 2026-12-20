@@ -26,10 +26,8 @@ export class WebSocketTransport implements Transport {
   private ws: WebSocket | null = null;
   private url: string;
   private options: WebSocketTransportOptions;
-  private messageQueue: any[] = [];
   private isConnected: boolean = false;
   private connectingPromise: Promise<void> | null = null;
-  // Removed ping/pong timers - using MCP protocol connection management
   private eventListeners = new Map<string, Set<Function>>();
 
   constructor(url: string, options: WebSocketTransportOptions = {}) {
@@ -76,8 +74,6 @@ export class WebSocketTransport implements Transport {
           clearTimeout(connectionTimeout);
           logger.debug('[WebSocketTransport] Connected');
           this.isConnected = true;
-          this.startPingPong();
-          this.processMessageQueue();
           resolve();
         };
 
@@ -87,7 +83,6 @@ export class WebSocketTransport implements Transport {
           if (!opened) reject(new Error(`WebSocket closed before open (code ${event.code})`));
           logger.debug(`Disconnected: ${event.code} ${event.reason}`);
           this.isConnected = false;
-          this.stopPingPong();
           this.emit('close', { code: event.code, reason: event.reason });
           // Call Transport interface callback
           if (this.onclose) {
@@ -150,7 +145,6 @@ export class WebSocketTransport implements Transport {
   async close(): Promise<void> {
     logger.debug('[WebSocketTransport] Closing connection');
     this.isConnected = false;
-    this.stopPingPong();
 
     if (this.ws) {
       this.ws.close(1000, 'Normal closure');
@@ -159,54 +153,13 @@ export class WebSocketTransport implements Transport {
   }
 
   async send(data: any): Promise<void> {
-    const message = JSON.stringify(data);
-
     if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      logger.debug('[WebSocketTransport] Queuing message (not connected)');
-      this.messageQueue.push(data);
-      return;
+      throw new Error('WebSocket transport is not connected');
     }
 
-    try {
-      this.ws.send(message);
-    } catch (error) {
-      logger.error('[WebSocketTransport] Failed to send message:', error);
-      this.messageQueue.push(data);
-      throw error;
-    }
+    const message = JSON.stringify(data);
+    this.ws.send(message);
   }
-
-  private processMessageQueue(): void {
-    if (this.messageQueue.length === 0) return;
-
-    logger.debug(`Processing ${this.messageQueue.length} queued messages`);
-
-    const queue = [...this.messageQueue];
-    this.messageQueue = [];
-
-    queue.forEach(message => {
-      try {
-        this.send(message);
-      } catch (error) {
-        logger.error('[WebSocketTransport] Failed to send queued message:', error);
-        // Re-queue the message
-        this.messageQueue.push(message);
-      }
-    });
-  }
-
-  private startPingPong(): void {
-    // Disable custom ping/pong - MCP protocol and the server handle connection monitoring
-    // The server logs show it's sending its own ping messages to the child process
-    logger.debug('[WebSocketTransport] Skipping custom ping/pong - relying on MCP protocol and server-side monitoring');
-    return;
-  }
-
-  private stopPingPong(): void {
-    // No-op since we're not using custom ping/pong
-  }
-
-  // Removed custom ping/pong methods - using MCP protocol instead
 
   // Event emitter functionality
   on(event: string, listener: Function): void {

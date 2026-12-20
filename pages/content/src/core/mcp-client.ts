@@ -5,7 +5,7 @@ import { eventBus } from '../events/event-bus';
 import type { ServerConfig, ConnectionStatus } from '../types/stores';
 import { logMessage } from '../utils/helpers';
 import { pluginRegistry } from '../plugins';
-import { META_TOOLS, runMetaTool } from './metaTools';
+import { META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 
 // Wording that marks a tool error as an argument/validation failure worth
 // answering with the expected schema ("requires"/"must be one of" are the
@@ -437,8 +437,9 @@ class McpClient {
     // Generate execution ID for tracking
     const executionId = useToolStore.getState().startToolExecution(toolName, args);
 
+    let result;
     try {
-      const result = await contextBridge.sendMessage(
+      result = await contextBridge.sendMessage(
         'background',
         'mcp:call-tool',
         // idempotencyKey: bridge retries + duplicate dispatches of the same
@@ -453,32 +454,10 @@ class McpClient {
           destructive,
           ...(manualApprovalToken ? { manualApprovalToken } : {}),
         },
-        { timeout: 30_000 }
+        // Match the background/native-host 300s tool budget so per-call timeouts
+        // come from the real execution layer instead of cutting off slow tools at 30s.
+        { timeout: 305_000 }
       );
-
-      logMessage(`[McpClient] Tool call successful: ${toolName}`);
-
-      // Tool errors usually come back as RESOLVED results (proxy: isError:true;
-      // browser tools: plain text starting with the tool name), not thrown errors —
-      // append the schema hint here too so the model can self-correct.
-      this.appendSchemaHint(toolName, result);
-
-      // Update tool execution with success
-      useToolStore.getState().completeToolExecution(executionId, result, 'success');
-
-      // Emit event for tracking
-      eventBus.emit('tool:execution-completed', {
-        execution: {
-          id: executionId,
-          toolName,
-          parameters: args,
-          result,
-          timestamp: Date.now(),
-          status: 'success' as const
-        }
-      });
-
-      return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logMessage(`[McpClient] Tool call failed: ${toolName} - ${errorMessage}`);
@@ -486,12 +465,7 @@ class McpClient {
       // Update tool execution with error
       useToolStore.getState().completeToolExecution(executionId, null, 'error', errorMessage);
 
-      // Emit error event
-      eventBus.emit('tool:execution-failed', {
-        toolName,
-        error: errorMessage,
-        callId: executionId
-      });
+      if (errorMessage.includes('requires manual approval')) throw error;
 
       // Check if this is a connection-related error
       if (this.isConnectionError(errorMessage)) {
@@ -511,6 +485,16 @@ class McpClient {
 
       throw error;
     }
+
+    // A tool can fail over a healthy connection. Keep its response out of the transport error handler.
+    this.appendSchemaHint(toolName, result);
+    if (result?.isError === true) {
+      const message = toolResultText(result);
+      useToolStore.getState().completeToolExecution(executionId, result, 'error', message);
+      throw new Error(message);
+    }
+    useToolStore.getState().completeToolExecution(executionId, result, 'success');
+    return result;
   }
 
   /**
@@ -542,8 +526,6 @@ class McpClient {
     const connectionErrorPatterns = [
       /connection refused/i,
       /econnrefused/i,
-      /timeout/i,
-      /etimedout/i,
       /network error/i,
       /server unavailable/i,
       /could not connect/i,

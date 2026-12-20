@@ -11,6 +11,8 @@ import { activeAutomationBatch, hostBusy } from './automation-batch';
 
 const logger = createLogger('AutomationService');
 
+type AttachmentOutcome = 'attached' | 'failed' | 'unknown';
+
 export interface ToolExecutionCompleteDetail {
   result?: string;
   isFileAttachment?: boolean;
@@ -38,15 +40,11 @@ export class AutomationService {
   private isInitialized = false;
   private eventListener: ((event: Event) => void) | null = null;
   private userEditListener: ((event: Event) => void) | null = null;
-  private userEditSeq = 0;
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
   private submitInFlight = false;
   private attachInFlight = false;
-  private attachOpSeq = 0;
   private pendingCompletions = 0;
-  private capRetryUsed = false;
-  private resubmitPendingDetail: ToolExecutionCompleteDetail | null = null;
   private completionQueue: Promise<void> = Promise.resolve();
   private trailerDiagnosesSent = new Set<string>();
   private resultDedup = new ResultDedup();
@@ -79,9 +77,7 @@ export class AutomationService {
     this.unsubscribePreferences?.();
     this.unsubscribePreferences = null;
     this.submitInFlight = false;
-    this.attachInFlight = false;
     this.pendingCompletions = 0;
-    this.resubmitPendingDetail = null;
     this.trailerDiagnosesSent.clear();
     if (!this.isInitialized) return;
     if (this.pendingSubmitTimer !== null) {
@@ -136,7 +132,6 @@ export class AutomationService {
         event.target instanceof Element &&
         event.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
       ) {
-        this.userEditSeq++;
         if (this.pendingSubmitTimer !== null) {
           clearTimeout(this.pendingSubmitTimer);
           this.pendingSubmitTimer = null;
@@ -192,7 +187,7 @@ export class AutomationService {
       if (state.autoInsert && !detail.skipAutoInsertCheck) {
         const inserted = await this.handleAutoInsert(detail);
         if (inserted && state.autoSubmit) {
-          this.scheduleCoalescedSubmit(detail, state.autoSubmitDelay);
+          this.scheduleCoalescedSubmit(state.autoSubmitDelay);
         }
       }
     } catch (error) {
@@ -210,7 +205,9 @@ export class AutomationService {
       if (!isReady || !plugin) return false;
 
       if (detail.isFileAttachment && detail.file && attachFile) {
-        const ok = await this.attachFileWithTimeout(attachFile, detail.file);
+        const outcome = await this.attachFileWithTimeout(attachFile, detail.file);
+        if (outcome === 'unknown') return this.reviewAttachment(detail);
+        const ok = outcome === 'attached';
         if (ok && detail.confirmationText && insertText) {
           await new Promise(resolve => setTimeout(resolve, 100));
           await insertText(withResultTrailer(detail.confirmationText!, this.trailerDiagnosis(detail)), {
@@ -221,50 +218,40 @@ export class AutomationService {
       }
 
       if (detail.result && attachFile) {
-        try {
-          const callId = detail.callId ?? 'result';
-          const fileName = detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
-            ? detail.fileName
-            : resultFilename(detail.functionName ?? 'mcp', callId);
-          tokenLedger.trackPath(globalThis.location?.pathname ?? '');
-          const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale() });
-          const stub = this.resultDedup.peekStubFor(callId, fileName, markdown);
-          let body = stub ?? markdown;
+        const callId = detail.callId ?? 'result';
+        const fileName = detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
+          ? detail.fileName
+          : resultFilename(detail.functionName ?? 'mcp', callId);
+        tokenLedger.trackPath(globalThis.location?.pathname ?? '');
+        const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale() });
+        const full = toResultMarkdown(detail.result, { applyCaps: false });
+        const capped = full !== markdown;
+        const stub = capped ? null : this.resultDedup.peekStubFor(callId, fileName, markdown);
+        let body = stub ?? markdown;
+        if (!stub) {
+          const delta = this.resultDelta.deltaFor(callId, fileName, markdown);
+          if (delta || capped) {
+            const stored = resultArtifacts.register(callId, fileName, full);
+            body = (delta?.markdown ?? markdown) + fetchHintMarkdown(callId, fileName, stored, capped, full.length);
+          }
+        }
+        const file = new File([body], fileName, { type: 'text/plain' });
+        const outcome = await this.attachFileWithTimeout(attachFile, file);
+        if (outcome === 'unknown') return this.reviewAttachment(detail);
+        if (outcome === 'attached') {
           if (!stub) {
-            const delta = this.resultDelta.deltaFor(callId, fileName, markdown);
-            const full = toResultMarkdown(detail.result, { applyCaps: false });
-            if (delta) {
-              const stored = resultArtifacts.register(callId, fileName, full);
-              body = `${delta.markdown}${fetchHintMarkdown(callId, fileName, stored, stored.length < full.length, full.length)}`;
-            } else if (full.length > markdown.length) {
-              const stored = resultArtifacts.register(callId, fileName, full);
-              body = `${markdown}${fetchHintMarkdown(callId, fileName, stored, true, full.length)}`;
-            }
+            if (!capped) this.resultDedup.record(callId, fileName, markdown);
+            this.resultDelta.record(callId, fileName, markdown);
           }
-          const file = new File([body], fileName, { type: 'text/plain' });
-          if (await this.attachFileWithTimeout(attachFile, file)) {
-            if (!stub) {
-              this.resultDedup.record(callId, fileName, markdown);
-              this.resultDelta.record(callId, fileName, markdown);
-            }
-            tokenLedger.addChars(body.length);
-            if (insertText) {
-              await new Promise(resolve => setTimeout(resolve, 100));
-              await insertText(withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)), {
-                source: 'tool-result',
-              }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
-            }
-            return true;
+          tokenLedger.addChars(body.length);
+          if (insertText) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            await insertText(withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)), {
+              source: 'tool-result',
+            }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
           }
-        } catch (err) {
-          logger.error('[AutomationService] Error calling attachFile:', err);
+          return true;
         }
-        if (insertText) {
-          return await insertText(withResultTrailer(detail.result, this.trailerDiagnosis(detail)), {
-            source: 'tool-result',
-          });
-        }
-        return false;
       }
 
       if (detail.result && insertText) {
@@ -279,20 +266,16 @@ export class AutomationService {
     }
   }
 
-  private scheduleCoalescedSubmit(
-    detail: ToolExecutionCompleteDetail,
-    autoSubmitDelay: number,
-    preserveCapState = false,
-  ): void {
+  private scheduleCoalescedSubmit(autoSubmitDelay: number): void {
     if (this.pendingSubmitTimer !== null) {
       clearTimeout(this.pendingSubmitTimer);
       this.pendingSubmitTimer = null;
-    } else if (!preserveCapState) {
+    } else {
       this.submitDeferStart = Date.now();
-      this.capRetryUsed = false;
     }
 
-    const check = () => {
+    const deadline = this.submitDeferStart + 60_000;
+    const check = (graceMs = 800) => {
       const running = !!document.querySelector('.function-block.exec-running');
       const pending =
         (activeAutomationBatch()?.pending ?? 0) > 0 ||
@@ -314,16 +297,25 @@ export class AutomationService {
         if (hasBody) done++;
         if (active || hasBody) expected++;
       });
-      const deferredTooLong = Date.now() - this.submitDeferStart > 60000;
-      if ((running || pending || streaming || done < expected || hostBusy() || this.submitInFlight) && !deferredTooLong) {
-        this.pendingSubmitTimer = window.setTimeout(check, 500);
+      this.pendingSubmitTimer = null;
+      const remaining = deadline - Date.now();
+      if (running || pending || streaming || done < expected || hostBusy() || this.submitInFlight) {
+        if (remaining > 0) this.pendingSubmitTimer = window.setTimeout(check, Math.min(500, remaining));
         return;
       }
-      this.pendingSubmitTimer = null;
-      void this.handleAutoSubmit(detail, deferredTooLong);
+      if (graceMs > 0) {
+        // Check at the deadline even when it falls inside the grace period.
+        const wait = remaining > 0 ? Math.min(graceMs, remaining) : graceMs;
+        this.pendingSubmitTimer = window.setTimeout(() => check(graceMs - wait), wait);
+        return;
+      }
+      if (this.getAutomationState()?.autoSubmit) void this.handleAutoSubmit();
     };
 
-    this.pendingSubmitTimer = window.setTimeout(check, 1000 + (autoSubmitDelay || 0) * 1000);
+    const delay = 1000 + autoSubmitDelay * 1000;
+    const firstCheck = Math.min(delay, Math.max(0, deadline - Date.now()));
+    const delayLeft = delay - firstCheck;
+    this.pendingSubmitTimer = window.setTimeout(() => check(delayLeft + 800), firstCheck);
   }
 
   private trailerDiagnosis(detail: ToolExecutionCompleteDetail): string | undefined {
@@ -350,71 +342,54 @@ export class AutomationService {
     }
   }
 
+  private reviewAttachment(detail: ToolExecutionCompleteDetail): false {
+    // A previous coalesced send could otherwise include a late attachment.
+    if (this.pendingSubmitTimer !== null) clearTimeout(this.pendingSubmitTimer);
+    this.pendingSubmitTimer = null;
+    const message = 'Attachment unconfirmed. Review before sending.';
+    const panel = Array.from(document.querySelectorAll('.function-results-panel')).find(
+      el => el.getAttribute('data-call-id') === detail.callId,
+    );
+    const label = panel?.querySelector('.result-label');
+    if (label) label.textContent = message;
+    else useUIStore.getState().addNotification({ type: 'warning', title: 'Manual review needed', message });
+    return false;
+  }
+
   private async attachFileWithTimeout(
     attachFile: (file: File) => Promise<boolean>,
     file: File,
     timeoutMs = 15_000,
-  ): Promise<boolean> {
-    if (this.attachInFlight) return false;
-    const opId = ++this.attachOpSeq;
+  ): Promise<AttachmentOutcome> {
+    if (this.attachInFlight) return 'unknown';
     this.attachInFlight = true;
     const rawOp = Promise.resolve()
       .then(() => attachFile(file))
+      .then<AttachmentOutcome>(ok => ok ? 'attached' : 'failed')
+      .catch((error): AttachmentOutcome => {
+        logger.error('[AutomationService] Error calling attachFile:', error);
+        return 'failed';
+      })
       .finally(() => {
-        if (this.attachOpSeq === opId) this.attachInFlight = false;
+        this.attachInFlight = false;
       });
-    try {
-      return await this.runWithTimeout(() => rawOp, timeoutMs, false, `attachFile(${file.name})`);
-    } finally {
-      if (this.attachOpSeq === opId) this.attachInFlight = false;
-    }
+    return this.runWithTimeout(() => rawOp, timeoutMs, 'unknown', `attachFile(${file.name})`);
   }
 
-  private async handleAutoSubmit(detail: ToolExecutionCompleteDetail, triggeredByCap = false): Promise<boolean> {
-    if (this.submitInFlight) {
-      this.resubmitPendingDetail = detail;
-      return false;
-    }
-    const editSeqAtStart = this.userEditSeq;
+  private async handleAutoSubmit(): Promise<void> {
     this.submitInFlight = true;
-    let submitted = false;
-    let abortedByUserEdit = false;
     try {
-      this.trailerDiagnosesSent.clear();
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
-      if (!isReady || !plugin || !submitForm) return false;
-      await new Promise(resolve => setTimeout(resolve, 800));
-      if (this.userEditSeq !== editSeqAtStart) {
-        abortedByUserEdit = true;
-        return false;
-      }
-      if (
-        !triggeredByCap &&
-        (this.attachInFlight ||
-          this.pendingCompletions > 0 ||
-          (activeAutomationBatch()?.pending ?? 0) > 0 ||
-          hostBusy())
-      ) {
-        this.resubmitPendingDetail = detail;
-        return false;
-      }
-      submitted = await this.runWithTimeout(() => submitForm(), 15_000, false, 'submitForm');
-      return submitted;
+      if (!isReady || !submitForm) return;
+      // Chip-based adapters stage results outside the composer until submit. Text already there belongs to the user.
+      const input = plugin?.getChipAnchors?.()?.input;
+      if (input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim()) return;
+      this.trailerDiagnosesSent.clear();
+      await this.runWithTimeout(() => submitForm(), 15_000, false, 'submitForm');
     } catch (error) {
       logger.error('[AutomationService] Error during auto submit:', error);
-      return false;
     } finally {
       this.submitInFlight = false;
-      const pending = this.resubmitPendingDetail;
-      if (abortedByUserEdit) {
-        this.resubmitPendingDetail = null;
-      } else if (pending && this.isInitialized) {
-        this.resubmitPendingDetail = null;
-        this.scheduleCoalescedSubmit(pending, 0);
-      } else if (triggeredByCap && !submitted && !this.capRetryUsed && this.isInitialized) {
-        this.capRetryUsed = true;
-        this.scheduleCoalescedSubmit(detail, 1, true);
-      }
     }
   }
 }

@@ -1,8 +1,11 @@
+import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+
 export type PrimitiveType = 'resource' | 'tool' | 'prompt';
 
 export interface PrimitiveValue {
   name: string;
   description?: string;
+  annotations?: ToolAnnotations;
   uri?: string;
   inputSchema?: any;
   input_schema?: any;  // snake_case variant for compatibility
@@ -18,6 +21,7 @@ export interface Primitive {
 export interface NormalizedTool {
   name: string;
   description: string;
+  annotations?: ToolAnnotations;
   input_schema: any;
   schema: string;
   uri?: string;

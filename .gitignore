@@ -61,3 +61,8 @@ pages/content/src/utils/siteAdapter.ts
 pages/content/src/utils/themeDetector.ts
 
 /packages/core-rust/target/
+
+# Brave test artifacts
+/test-results/
+
+/artifacts/ui-ux/

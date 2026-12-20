@@ -12,7 +12,8 @@ import type { StateStorage } from 'zustand/middleware';
  * spam chrome.storage). An in-memory mirror gives synchronous peek access
  * for legacy sync readers. When chrome.storage is unavailable (tests,
  * non-extension contexts) the mirror is the storage — never localStorage.
- * First read of a key migrates any legacy localStorage value, then removes it.
+ * Legacy host localStorage values are intentionally ignored and never
+ * migrated into extension storage.
  */
 
 const memory = new Map<string, string>();
@@ -49,24 +50,10 @@ function scheduleChromeWrite(key: string, value: string): void {
   );
 }
 
-/** Migrate a legacy localStorage value into chrome.storage exactly once. */
-async function migrateLegacyValue(key: string): Promise<string | null> {
-  try {
-    const legacy = localStorage.getItem(key);
-    if (legacy === null) return null;
-    localStorage.removeItem(key);
-    memory.set(key, legacy);
-    if (chromeStorageAvailable()) void chrome.storage.local.set({ [key]: legacy }).catch(() => {});
-    return legacy;
-  } catch {
-    return null;
-  }
-}
-
 async function readRawValue(key: string): Promise<string | null> {
   // A debounced write that hasn't landed yet is newer than chrome's copy.
   if (pendingWrites.has(key)) return memory.get(key) ?? null;
-  if (!chromeStorageAvailable()) return memory.get(key) ?? (await migrateLegacyValue(key));
+  if (!chromeStorageAvailable()) return memory.get(key) ?? null;
   const result = await chrome.storage.local.get(key);
   const raw = result?.[key];
   if (typeof raw === 'string') {
@@ -78,7 +65,7 @@ async function readRawValue(key: string): Promise<string | null> {
     memory.set(key, serialized);
     return serialized;
   }
-  return migrateLegacyValue(key);
+  return null;
 }
 
 export const chromeStateStorage: StateStorage = {
@@ -106,7 +93,7 @@ export function primePersistedState(keys: string[]): void {
   for (const key of keys) void readRawValue(key).catch(() => {});
 }
 
-/** Load a JSON value from chrome storage (legacy localStorage migrated). */
+/** Load a JSON value from chrome storage (never reads host localStorage). */
 export async function loadChromeJson<T>(key: string): Promise<T | undefined> {
   const raw = await readRawValue(key);
   if (raw === null) return undefined;

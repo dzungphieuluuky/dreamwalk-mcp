@@ -24,13 +24,27 @@ export class NativeMessagingTransport implements Transport {
         entry.resolve(msg);
         return;
       }
-      // Only attribute an id: null protocol error when a single request is in flight;
-      // guessing LIFO across concurrent requests corrupts unrelated healthy calls.
-      if (msg.id === null && msg.error && this.pending.size === 1) {
-        const [[matchId, entry]] = Array.from(this.pending.entries());
-        clearTimeout(entry.timer);
-        this.pending.delete(matchId);
-        entry.resolve({ ...msg, id: matchId });
+      // Only correlate an id: null protocol error when a single request is in flight.
+      // When multiple requests are pending, we cannot know which one failed: fail all
+      // in-flight calls explicitly as ambiguous and tear down the port so nothing hangs.
+      if (msg.id === null && msg.error) {
+        if (this.pending.size === 1) {
+          const [[matchId, entry]] = Array.from(this.pending.entries());
+          clearTimeout(entry.timer);
+          this.pending.delete(matchId);
+          entry.resolve({ ...msg, id: matchId });
+        } else if (this.pending.size > 1) {
+          const detail =
+            typeof msg.error?.message === 'string' && msg.error.message
+              ? msg.error.message
+              : 'Uncorrelated native protocol error';
+          this.teardown(
+            new Error(
+              `Ambiguous native protocol error while multiple requests were in flight (outcome unknown; do not retry automatically): ${detail}`,
+            ),
+            true,
+          );
+        }
       }
     });
     this.port.onDisconnect.addListener(() => {

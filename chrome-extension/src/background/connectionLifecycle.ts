@@ -1,0 +1,93 @@
+import type { TransportType } from '../mcpclient/index';
+
+export const DEFAULT_SSE_URL = 'http://localhost:3006/sse';
+export const DEFAULT_WEBSOCKET_URL = 'ws://localhost:3006/message';
+export const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006';
+export const DEFAULT_CONNECTION_TYPE: TransportType = 'sse';
+
+export function defaultServerUrlFor(type: TransportType): string {
+  if (type === 'websocket') return DEFAULT_WEBSOCKET_URL;
+  if (type === 'streamable-http') return DEFAULT_STREAMABLE_HTTP_URL;
+  return DEFAULT_SSE_URL;
+}
+
+export function resolveServerConfig(
+  stored: { mcpServerUrl?: string; mcpConnectionType?: TransportType },
+  fallbackType: TransportType = DEFAULT_CONNECTION_TYPE,
+): { uri: string; connectionType: TransportType } {
+  const connectionType = stored.mcpConnectionType || fallbackType;
+  return {
+    uri: stored.mcpServerUrl || defaultServerUrlFor(connectionType),
+    connectionType,
+  };
+}
+
+/**
+ * Owns the single connection-attempt and backoff-retry lock in the background worker.
+ * Every attempt gets a monotonic token so a superseded attempt (including a manual
+ * reconnect to the exact same endpoint) can never clear the lock or trigger a stale retry.
+ */
+export class ConnectionAttemptController {
+  private nextId = 0;
+  private activeId: number | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private attemptCount = 0;
+
+  get isConnecting(): boolean {
+    return this.activeId !== null;
+  }
+
+  get attempts(): number {
+    return this.attemptCount;
+  }
+
+  /** Claim the lock for an automatic attempt. Returns null if another attempt already owns it. */
+  beginAuto(resetCounter = false): number | null {
+    if (this.activeId !== null) return null;
+    this.clearRetryTimer();
+    if (resetCounter) this.attemptCount = 0;
+    this.attemptCount++;
+    this.activeId = ++this.nextId;
+    return this.activeId;
+  }
+
+  /** Supersede any in-flight attempt or pending backoff timer (manual reconnect / config change). */
+  supersede(): number {
+    this.clearRetryTimer();
+    this.attemptCount = 0;
+    this.activeId = ++this.nextId;
+    return this.activeId;
+  }
+
+  isCurrent(id: number): boolean {
+    return this.activeId === id;
+  }
+
+  /** Release the lock if and only if `id` is still the current owner. */
+  finish(id: number, resetCounter = false): void {
+    if (this.activeId !== id) return;
+    this.clearRetryTimer();
+    if (resetCounter) this.attemptCount = 0;
+    this.activeId = null;
+  }
+
+  /** Hold the lock through backoff, firing `onRetry` only if `id` still owns the lock. */
+  scheduleRetry(id: number, delayMs: number, onRetry: () => void): boolean {
+    if (this.activeId !== id) return false;
+    this.clearRetryTimer();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.activeId !== id) return;
+      this.activeId = null;
+      onRetry();
+    }, delayMs);
+    return true;
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+}

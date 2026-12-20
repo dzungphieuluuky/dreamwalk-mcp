@@ -240,8 +240,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         let errorMessage = toolError instanceof Error ? toolError.message : String(toolError);
         if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
           errorMessage = 'Connection lost. Please check your MCP server connection.';
-        } else if (errorMessage.includes('timeout')) {
-          errorMessage = 'Request timed out. Please try again.';
+        } else if (/timed? ?out/i.test(errorMessage)) {
+          errorMessage = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
         } else if (errorMessage.includes('server unavailable') || errorMessage.includes('SERVER_UNAVAILABLE')) {
           errorMessage = 'MCP server is unavailable. Please check the server status.';
         }
@@ -343,13 +343,20 @@ const dispatchCompletion = (detail: Record<string, any>) => {
   scheduleWork(() => document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail })));
 };
 
-const insertConfirmationText = async (adapter: any, text: string) => {
+const insertConfirmationText = async (adapter: any, text: string): Promise<boolean> => {
   if (typeof adapter.insertText === 'function') {
-    try { await adapter.insertText(text); return; } catch { /* fall through */ }
+    try {
+      if (await adapter.insertText(text)) return true;
+    } catch { /* fall through */ }
   }
   if (typeof adapter.insertTextIntoInput === 'function') {
-    dispatchCompletion({ result: text, isFileAttachment: false, fileName: '', skipAutoInsertCheck: true });
+    try {
+      return (await adapter.insertTextIntoInput(text)) !== false;
+    } catch {
+      return false;
+    }
   }
+  return false;
 };
 
 const attachResultAsFile = async (
@@ -364,7 +371,7 @@ const attachResultAsFile = async (
     flashButton(button, ICONS.ATTACH, 'No Adapter', 'attach-error', restoreLabel);
     return { success: false, message: null };
   }
-  if (!adapterSupportsCapability('file-attachment')) {
+  if (!adapterSupportsCapability('file-attachment') || typeof adapter.attachFile !== 'function') {
     flashButton(button, ICONS.ATTACH, 'Attach Not Supported', 'attach-error', restoreLabel);
     return { success: false, message: null };
   }
@@ -373,21 +380,20 @@ const attachResultAsFile = async (
   button.innerHTML = `${ICONS.ATTACH}<span>Attaching...</span>`;
   button.disabled = true;
 
-  let confirmationText: string;
   try {
-    if (typeof adapter.attachFile === 'function') {
-      const ok = await adapter.attachFile(file).catch(() => false);
-      confirmationText = ok ? `File attached successfully: ${fileName}` : `File attachment initiated: ${fileName}`;
-    } else {
-      confirmationText = `File attachment completed: ${fileName}`;
+    const ok = await adapter.attachFile(file);
+    if (!ok) {
+      flashButton(button, ICONS.ATTACH, 'Failed', 'attach-error', restoreLabel, true);
+      return { success: false, message: null };
     }
-    flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', 'Attach File', true);
+    const confirmationText = `File attached successfully: ${fileName}`;
+    flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', restoreLabel, true);
     await insertConfirmationText(adapter, confirmationText);
     dispatchCompletion({ file, result: confirmationText, isFileAttachment: true, fileName, confirmationText, skipAutoInsertCheck });
     return { success: true, message: confirmationText };
   } catch (e) {
     logger.error('File attachment error:', e);
-    flashButton(button, ICONS.ATTACH, 'Failed', 'attach-error', 'Attach File', true);
+    flashButton(button, ICONS.ATTACH, 'Failed', 'attach-error', restoreLabel, true);
     return { success: false, message: null };
   }
 };
@@ -518,8 +524,12 @@ export const displayResult = (
         if (await adapter.insertText(wrapperText)) return markInserted();
       } catch (err) { logger.error('Adapter insertText failed:', err); }
     }
-    if (typeof adapter.insertTextIntoInput === 'function') return markInserted();
-    flashButton(insertButton, ICONS.INSERT, 'Failed (No Insert Method)', 'insert-error', 'Insert');
+    if (typeof adapter.insertTextIntoInput === 'function') {
+      try {
+        if ((await adapter.insertTextIntoInput(wrapperText)) !== false) return markInserted();
+      } catch (err) { logger.error('Adapter insertTextIntoInput failed:', err); }
+    }
+    flashButton(insertButton, ICONS.INSERT, 'Failed', 'insert-error', 'Insert');
   };
 
   buttonContainer.appendChild(insertButton);

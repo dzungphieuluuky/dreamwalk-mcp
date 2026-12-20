@@ -203,3 +203,77 @@ test('changing the script inside a valid call still blocks dispatch', async t =>
   assert.deepEqual(await page.evaluate(() => runs), []);
   assert.match(await page.locator('.function-result-error').textContent(), /Command changed/);
 });
+
+test('literal command round-trips backslashes and nested fences to the mock receiver', async t => {
+  const page = await fixture(t);
+  const command = ["printf '%s\\n' \"quoted \\\"text\\\"\"","cat <<'FIXTURE_TEXT'","\u0060\u0060\u0060text","C:\\tmp\\fixture\\name","regex: \\s+\\w+ | literal \\n | emoji 🦀","\u0060\u0060\u0060","FIXTURE_TEXT","\tlast line with trailing spaces  ",""].join('\n');
+  const delimiter = 'END_LITERAL_FIXTURE_31';
+  const fence = String.fromCharCode(96).repeat(4);
+  const block = [
+    fence + 'jsonl',
+    JSON.stringify({ type: 'function_call_start', name: 'desktop.start_process', call_id: 31 }),
+    JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 1000 }),
+    JSON.stringify({ type: 'parameter_start', key: 'command', delimiter }),
+    command,
+    delimiter,
+    JSON.stringify({ type: 'function_call_end', call_id: 31 }),
+    fence,
+  ].join('\n');
+  await page.evaluate(text => {
+    window.sourceFor = () => text;
+    window.addTurnWithCalls([31]);
+  }, block);
+  await page.waitForFunction(() => window.completedEvents.length === 1, null, { timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.runs), [
+    { name: 'desktop.start_process', params: { command, timeout_ms: 1000 }, callId: '31' },
+  ]);
+  assert.equal(await page.locator('.literal-error').count(), 0);
+});
+
+test('a literal delimiter collision reports a parse error and never calls the mock', async t => {
+  const page = await fixture(t);
+  const delimiter = 'END_LITERAL_FIXTURE_32';
+  const block = [
+    JSON.stringify({ type: 'function_call_start', name: 'desktop.start_process', call_id: 32 }),
+    JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 1000 }),
+    JSON.stringify({ type: 'parameter_start', key: 'command', delimiter }),
+    'fixture text before an accidental delimiter',
+    delimiter,
+    'fixture text after the accidental delimiter',
+    delimiter,
+    JSON.stringify({ type: 'function_call_end', call_id: 32 }),
+  ].join('\n');
+  await page.evaluate(text => {
+    window.sourceFor = () => text;
+    window.addTurnWithCalls([32]);
+  }, block);
+  assert.match(await page.locator('.literal-error').textContent(), /Invalid JSON metadata/);
+  assert.equal(await page.locator('.execute-button').count(), 0);
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await page.evaluate(() => window.runs), []);
+  assert.deepEqual(await page.evaluate(() => window.completedEvents), []);
+});
+
+test('a wrong literal closing ID shows a final error and only a fresh corrected call runs', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => {
+    window.sourceFor = closingId => [
+      '{"type":"function_call_start","name":"desktop-commander.start_process","call_id":13}',
+      '',
+      '{"type":"parameter","key":"timeout_ms","value":1000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END_ID_FIX"}',
+      'printf fixture', 'END_ID_FIX',
+      JSON.stringify({ type: 'function_call_end', call_id: closingId }),
+    ].join('\n');
+    addTurnWithCalls([12]);
+  });
+  const invalid = page.locator('.function-block').first();
+  assert.match(await invalid.locator('.literal-error').textContent(), /"function_call_end","call_id":13/);
+  assert.equal(await invalid.locator('.execute-button').count(), 0);
+  assert.equal(await invalid.evaluate(el => el.classList.contains('function-loading')), false);
+  await page.evaluate(() => addTurnWithCalls([13]));
+  await page.waitForFunction(() => window.completedEvents.length === 1, null, { timeout: 5000 });
+  assert.deepEqual(await page.evaluate(() => window.runs), [
+    { name: 'desktop-commander.start_process', params: { command: 'printf fixture', timeout_ms: 1000 }, callId: '13' },
+  ]);
+});

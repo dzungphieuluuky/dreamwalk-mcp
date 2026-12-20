@@ -4,6 +4,8 @@
   "description": "Dreamwalk MCP",
   "license": "MIT",
   "private": true,
+  "bin": "scripts/dreamwalk.mjs",
+  "files": ["scripts/dreamwalk.mjs"],
   "sideEffects": false,
   "repository": {
     "type": "git",
@@ -23,31 +25,32 @@
     "typecheck": "tsc -p tsconfig.base.json && pnpm type-check",
     "test": "node scripts/build-rust.mjs --if-stale && vitest run && playwright test",
     "test:gemini-fixture": "node --test pages/content/tests/gemini-automation.mjs",
+    "test:brave": "pnpm build:chrome && playwright test --config tests/brave/playwright.config.ts",
     "base-build": "pnpm clean:bundle && turbo build",
-    "build": "pnpm set-global-env && pnpm base-build",
+    "build:chrome": "pnpm set-global-env && pnpm base-build",
     "build:firefox": "pnpm set-global-env CLI_CEB_FIREFOX=true && pnpm base-build",
     "base-dev": "pnpm clean:bundle && turbo ready && turbo watch dev --concurrency 20",
     "dev": "pnpm set-global-env CLI_CEB_DEV=true && pnpm base-dev",
     "dev:firefox": "pnpm set-global-env CLI_CEB_DEV=true CLI_CEB_FIREFOX=true && pnpm base-dev",
     "build:eslint": "tsc -b",
-    "zip": "pnpm build && pnpm -F zipper zip",
+    "zip": "pnpm build:chrome && pnpm -F zipper zip",
     "zip:firefox": "pnpm build:firefox && pnpm -F zipper zip",
     "e2e": "pnpm zip && pnpm exec playwright test",
     "e2e:firefox": "pnpm zip:firefox && pnpm exec playwright test",
     "lint": "turbo lint --continue -- --fix --cache --cache-location node_modules/.cache/.eslintcache",
     "lint:fix": "turbo lint:fix --continue -- --fix --cache --cache-location node_modules/.cache/.eslintcache",
     "prettier": "turbo prettier --continue -- --cache --cache-location node_modules/.cache/.prettiercache",
-    "prepare": "husky",
     "update-version": "bash bash-scripts/update_version.sh",
     "copy_env": "bash bash-scripts/copy_env.sh",
     "set-global-env": "bash bash-scripts/set_global_env.sh",
-    "postinstall": "pnpm build:eslint && pnpm copy_env"
+    "setup:extension": "husky && pnpm build:eslint && pnpm copy_env"
   },
   "dependencies": {
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@srbhptl39/mcp-superassistant-proxy": "0.1.9"
   },
   "devDependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "@cfworker/json-schema": "4.1.1",
     "@playwright/test": "^1.51.1",
     "jsdom": "^26.1.0",

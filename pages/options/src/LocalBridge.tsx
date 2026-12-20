@@ -1,43 +1,137 @@
 import { useEffect, useState } from 'react';
+import {
+  migrateLegacyBridgePolicies,
+  type BridgePolicies,
+  type BridgePolicy,
+} from '../../../chrome-extension/src/background/callGate';
 import { Card, buttonClass, inputClass } from './ui';
+
+const EMPTY_POLICY: BridgePolicy = { trusted: false, allowedTools: [] };
 
 export function LocalBridge() {
   const [mode, setMode] = useState('off');
   const [note, setNote] = useState('');
-  const [trusted,setTrusted]=useState<string[]>([]);
-  const [allowed,setAllowed]=useState<string[]>([]);
-  useEffect(()=>{void chrome.storage.local.get("mcpAllowedTools").then(v=>setAllowed(Array.isArray(v.mcpAllowedTools)?v.mcpAllowedTools:[]));},[]);
-  useEffect(()=>{void chrome.storage.local.get("mcpTrustedBridges").then(v=>setTrusted(Array.isArray(v.mcpTrustedBridges)?v.mcpTrustedBridges:[]));},[]);
-  useEffect(() => { void chrome.storage.local.get('mcpBridgeMode').then(data => setMode(typeof data.mcpBridgeMode === 'string' ? data.mcpBridgeMode : 'off')); }, []);
+  const [policies, setPolicies] = useState<BridgePolicies>({});
+  const [legacyRetained, setLegacyRetained] = useState(false);
+
+  useEffect(() => {
+    void chrome.storage.local
+      .get(['mcpBridgeMode', 'mcpBridgePolicies', 'mcpTrustedBridges', 'mcpAllowedTools'])
+      .then(async data => {
+        setMode(typeof data.mcpBridgeMode === 'string' ? data.mcpBridgeMode : 'off');
+        const result = migrateLegacyBridgePolicies(data);
+        setPolicies(result.bridgePolicies);
+        setLegacyRetained(result.legacyRetained);
+        if (result.migrated) {
+          await chrome.storage.local.set({ mcpBridgePolicies: result.bridgePolicies });
+        }
+        if (result.removeLegacyKeys) {
+          await chrome.storage.local.remove(['mcpTrustedBridges', 'mcpAllowedTools']);
+        }
+      });
+  }, []);
+
+  const currentPolicy: BridgePolicy = policies[mode] ?? EMPTY_POLICY;
+
+  async function saveModePolicy(targetMode: string, nextPolicy: BridgePolicy) {
+    const nextPolicies: BridgePolicies = { ...policies, [targetMode]: nextPolicy };
+    setPolicies(nextPolicies);
+    await chrome.storage.local.set({ mcpBridgePolicies: nextPolicies });
+  }
+
+  async function clearLegacyRestrictions() {
+    await chrome.storage.local.remove(['mcpTrustedBridges', 'mcpAllowedTools']);
+    setLegacyRetained(false);
+    setNote('Cleared legacy shared proxy restrictions.');
+  }
+
   async function select(value: string) {
     try {
-      const permission: chrome.permissions.Permissions = value === 'native' ? { permissions: ['nativeMessaging'] } : { origins: ['http://127.0.0.1/*'] };
-      if (value !== 'off' && !(await chrome.permissions.request(permission))) { setNote('Permission was declined.'); return; }
+      const permission: chrome.permissions.Permissions =
+        value === 'native' ? { permissions: ['nativeMessaging'] } : { origins: ['http://127.0.0.1/*'] };
+      if (value !== 'off' && !(await chrome.permissions.request(permission))) {
+        setNote('Permission was declined.');
+        return;
+      }
       await chrome.storage.local.set({ mcpBridgeMode: value });
       setMode(value);
       setNote('');
-    } catch (error) { setNote(String(error)); }
+    } catch (error) {
+      setNote(String(error));
+    }
   }
-  return <Card title="Local MCP bridge" description="Connect the XML tool runner to your configured local server.">
-    <label>Connection <select className={inputClass} value={mode} onChange={e => void select(e.target.value)}>
-      <option value="off">Off</option><option value="loopback">Loopback HTTP · port 3006</option><option value="native">Native Messaging</option>
-    </select></label>
-    {mode !== "off" && <label><input type="checkbox" checked={trusted.includes(mode)} onChange={async e=>{const next=e.target.checked?[...trusted,mode]:trusted.filter(v=>v!==mode); await chrome.storage.local.set({mcpTrustedBridges:next});setTrusted(next);}}/> Trust this bridge for automatic read-only tool calls</label>}
-    {mode === 'loopback' && <button className={buttonClass} onClick={async () => {
-      try {
-        const reply = await chrome.runtime.sendMessage({type:'mcp:protocol', op:'pair'});
-        if (!reply.ok) throw Error(reply.error);
-        await navigator.clipboard.writeText(reply.value);
-        setNote('Token copied. Set token in native.json to pair the loopback proxy.');
-      } catch (error) { setNote(String(error)); }
-    }}>Copy pairing token</button>}
-    {mode !== "off" && <label>Always approve these tools on this bridge (one name per line)
-      <textarea key={mode+allowed.join(",")} className={inputClass} defaultValue={allowed.filter(v=>v.startsWith(mode+":")).map(v=>v.slice(mode.length+1)).join("\n")} onBlur={async e=>{
-        const names=e.target.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean);
-        const next=[...allowed.filter(v=>!v.startsWith(mode+":")),...names.map(n=>mode+":"+n)];
-        await chrome.storage.local.set({mcpAllowedTools:next});setAllowed(next);
-      }}/>
-    </label>}
-    {note && <p role="status">{note}</p>}
-  </Card>;
+
+  return (
+    <Card title="Local MCP bridge" description="Connect the XML tool runner to your configured local server.">
+      <label>
+        Connection{' '}
+        <select className={inputClass} value={mode} onChange={e => void select(e.target.value)}>
+          <option value="off">Off</option>
+          <option value="loopback">Loopback HTTP · port 3006</option>
+          <option value="native">Native Messaging</option>
+        </select>
+      </label>
+      {mode !== 'off' && (
+        <label>
+          <input
+            type="checkbox"
+            checked={currentPolicy.trusted}
+            onChange={async e => {
+              await saveModePolicy(mode, { ...currentPolicy, trusted: e.target.checked });
+            }}
+          />{' '}
+          Trust this bridge for automatic read-only tool calls
+        </label>
+      )}
+      {mode === 'loopback' && (
+        <button
+          className={buttonClass}
+          onClick={async () => {
+            try {
+              const reply = await chrome.runtime.sendMessage({ type: 'mcp:protocol', op: 'pair' });
+              if (!reply.ok) throw Error(reply.error);
+              await navigator.clipboard.writeText(reply.value);
+              setNote('Token copied. Set token in native.json to pair the loopback proxy.');
+            } catch (error) {
+              setNote(String(error));
+            }
+          }}>
+          Copy pairing token
+        </button>
+      )}
+      {mode !== 'off' && (
+        <label>
+          Always approve these tools on this bridge (one name per line)
+          <textarea
+            key={mode + currentPolicy.allowedTools.join(',')}
+            className={inputClass}
+            defaultValue={currentPolicy.allowedTools.join('\n')}
+            onBlur={async e => {
+              const names = [
+                ...new Set(
+                  e.target.value
+                    .split(/\r?\n/)
+                    .map(n => n.trim())
+                    .filter(Boolean),
+                ),
+              ];
+              await saveModePolicy(mode, { ...currentPolicy, allowedTools: names });
+            }}
+          />
+        </label>
+      )}
+      {legacyRetained && (
+        <div>
+          <p role="note">
+            Legacy shared proxy restrictions are still active for standard MCP servers because they could not be
+            scoped automatically.
+          </p>
+          <button className={buttonClass} onClick={() => void clearLegacyRestrictions()}>
+            Clear legacy proxy restrictions
+          </button>
+        </div>
+      )}
+      {note && <p role="status">{note}</p>}
+    </Card>
+  );
 }

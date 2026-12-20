@@ -28,6 +28,7 @@ import {
   analyzeJSONSegment,
   jsonBlockText,
   literalError,
+  hasFinalLiteralError,
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
@@ -376,11 +377,13 @@ const renderCard = (
   const error = format === 'json' && literalError(rawContent);
   let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
   if (error) {
+    const finalError = hasFinalLiteralError(rawContent);
+    if (finalError) blockDiv.classList.remove('function-loading');
     if (!warning) {
       warning = mk('div', 'literal-error');
       blockDiv.appendChild(warning);
     }
-    warning.textContent = `Not runnable. ${error} If finished, resend the complete block.`;
+    warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
   } else warning?.remove();
 
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');

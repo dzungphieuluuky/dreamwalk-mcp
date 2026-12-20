@@ -41,11 +41,13 @@ describe('chromeStateStorage', () => {
     expect(localStorage.getItem('ui-key')).toBeNull();
   });
 
-  it('migrates a legacy localStorage value once, then removes it', async () => {
-    localStorage.setItem('legacy-key', '{"old":true}');
-    expect(await chromeStateStorage.getItem('legacy-key')).toBe('{"old":true}');
-    expect(localStorage.getItem('legacy-key')).toBeNull();
-    expect(backing.get('legacy-key')).toBe('{"old":true}');
+  it('ignores host-page localStorage values instead of migrating them', async () => {
+    localStorage.setItem('legacy-key', '{"poisoned":true}');
+    expect(await chromeStateStorage.getItem('legacy-key')).toBeNull();
+    expect(await loadChromeJson('legacy-key')).toBeUndefined();
+    expect(backing.has('legacy-key')).toBe(false);
+    expect(peekPersistedState('legacy-key')).toBeNull();
+    expect(localStorage.getItem('legacy-key')).toBe('{"poisoned":true}');
   });
 
   it('loadChromeJson/saveChromeJson round-trip objects', async () => {

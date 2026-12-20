@@ -77,54 +77,16 @@ if (process.argv.includes('--http')) {
     process.stdout.write(Buffer.concat([header, body]));
   };
 
-  const OVERSIZE_PEEK_BYTES = 4096;
   let buffer = Buffer.alloc(0);
   let discardRemaining = 0;
-  let oversizePeek = Buffer.alloc(0);
-  let oversizeTail = Buffer.alloc(0);
-  let oversizeReplySent = true;
-  const extractNumericId = (text: string): number | null => {
-    const idMatch = /"id"\s*:\s*(\d+)/.exec(text);
-    return idMatch ? Number(idMatch[1]) : null;
-  };
-  const sendOversizeReply = () => {
-    if (oversizeReplySent) return;
-    oversizeReplySent = true;
-    const id =
-      extractNumericId(oversizePeek.toString('utf8')) ??
-      extractNumericId(oversizeTail.toString('utf8'));
-    oversizePeek = Buffer.alloc(0);
-    oversizeTail = Buffer.alloc(0);
-    writeNativeReply({
-      jsonrpc: '2.0',
-      id,
-      error: { code: -32600, message: `Native message exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit` },
-    });
-  };
   process.stdin.on('end', () => process.exit(0));
   process.stdin.on('data', chunk => {
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length > 0) {
       if (discardRemaining > 0) {
         const drop = Math.min(discardRemaining, buffer.length);
-        const slice = buffer.subarray(0, drop);
-        if (!oversizeReplySent && oversizePeek.length < OVERSIZE_PEEK_BYTES) {
-          const take = Math.min(drop, OVERSIZE_PEEK_BYTES - oversizePeek.length);
-          oversizePeek = Buffer.concat([oversizePeek, slice.subarray(0, take)]);
-          if (extractNumericId(oversizePeek.toString('utf8')) !== null) {
-            sendOversizeReply();
-          }
-        }
-        if (!oversizeReplySent) {
-          // Keep rolling tail bytes in case "id" appears at the end of the JSON object.
-          const combined = Buffer.concat([oversizeTail, slice]);
-          oversizeTail = combined.length > OVERSIZE_PEEK_BYTES
-            ? combined.subarray(combined.length - OVERSIZE_PEEK_BYTES)
-            : combined;
-        }
         buffer = buffer.subarray(drop);
         discardRemaining -= drop;
-        if (discardRemaining === 0 && !oversizeReplySent) sendOversizeReply();
         continue;
       }
       if (buffer.length < 4) return;
@@ -133,9 +95,12 @@ if (process.argv.includes('--http')) {
         console.error('[native-host] Oversize native message header, rejecting and draining payload');
         buffer = buffer.subarray(4);
         discardRemaining = size;
-        oversizePeek = Buffer.alloc(0);
-        oversizeTail = Buffer.alloc(0);
-        oversizeReplySent = false;
+        // Never guess an id from unparsed payload bytes; reply immediately with id: null.
+        writeNativeReply({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: `Native message exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit` },
+        });
         continue;
       }
       if (buffer.length < size + 4) return;
@@ -148,7 +113,7 @@ if (process.argv.includes('--http')) {
         console.error('[native-host] Dropping malformed native message');
         writeNativeReply({
           jsonrpc: '2.0',
-          id: extractNumericId(raw),
+          id: null,
           error: { code: -32700, message: 'Malformed native JSON message' },
         });
         continue;

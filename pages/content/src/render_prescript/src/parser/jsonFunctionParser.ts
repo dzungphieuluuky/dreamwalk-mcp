@@ -40,7 +40,13 @@ interface Row {
 
 // The renderer asks for the raw display, segments, metadata and parameters
 // synchronously. Reuse one snapshot, releasing its strings after this task.
-let snapshot: { content: string; rows: Row[]; error?: string; groups?: ReturnType<typeof callGroups> } | undefined;
+let snapshot: {
+  content: string;
+  rows: Row[];
+  error?: string;
+  finalError?: boolean;
+  groups?: ReturnType<typeof callGroups>;
+} | undefined;
 function rowsFor(content: string): Row[] {
   if (snapshot?.content === content) return snapshot.rows;
   const literal = hasLiteralCommand(content) ? literalRows(content) : undefined;
@@ -74,13 +80,18 @@ function rowsFor(content: string): Row[] {
     queueMicrotask(() => {
       snapshot = undefined;
     });
-  snapshot = { content, rows, error: literal?.error };
+  snapshot = { content, rows, error: literal?.error, finalError: literal?.finalError };
   return rows;
 }
 
 export function literalError(content: string) {
   rowsFor(content);
   return snapshot?.error;
+}
+
+export function hasFinalLiteralError(content: string): boolean {
+  rowsFor(content);
+  return snapshot?.finalError === true;
 }
 
 function groupsFor(content: string) {
@@ -520,5 +531,6 @@ export const extractJSONParameters = (content: string): Record<string, any> => {
  * Check if JSON function call is streaming (incomplete)
  */
 export const isJSONFunctionStreaming = (content: string): boolean => {
+  if (hasFinalLiteralError(content)) return false;
   return !!literalError(content) || groupsFor(content).some(group => !group.complete);
 };

@@ -109,7 +109,7 @@ const styles = `
 }
 
 .mcp-popover {
-  width: 650px;
+  max-width: calc(100vw - 22px);
   background-color: var(--ma-card, #ffffff);
   border-radius: 12px;
   box-shadow: 0 4px 20px rgba(28, 28, 26, 0.10), 0 2px 8px rgba(28, 28, 26, 0.06);
@@ -250,6 +250,11 @@ const styles = `
 
 input:checked + .mcp-toggle-slider {
   background-color: var(--ma-info-foreground);
+}
+
+input:focus-visible + .mcp-toggle-slider {
+  outline: 2px solid var(--ma-ring);
+  outline-offset: 2px;
 }
 
 input:checked + .mcp-toggle-slider:before {
@@ -640,7 +645,7 @@ interface ToggleItemProps {
   label: string;
   checked: boolean;
   disabled: boolean;
-  onChange: (checked: boolean) => void;
+  onChange: (checked: boolean, trusted: boolean) => void;
 }
 
 const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, onChange }) => {
@@ -662,41 +667,88 @@ const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, o
         borderBottom: `1px solid ${toggleTheme.itemBorderColor}`,
         backgroundColor: toggleTheme.itemBackground,
       }}>
-      <div
+      <label
+        htmlFor={id}
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'flex-start',
         }}>
-        <div style={{ width: '36px', marginRight: '10px' }}>
-          <label className="mcp-toggle-checkbox" style={{ display: 'block' }}>
-            <input
-              type="checkbox"
-              id={id}
-              checked={checked}
-              disabled={disabled}
-              onChange={e => onChange(e.target.checked)}
-            />
-            <span
-              className="mcp-toggle-slider"
-              style={{
-                backgroundColor: disabled
-                  ? toggleTheme.toggleBackgroundDisabled
-                  : checked
-                    ? toggleTheme.toggleBackgroundChecked
-                    : toggleTheme.toggleBackground,
-              }}></span>
-          </label>
-        </div>
-        <label
-          htmlFor={id}
+        <span className="mcp-toggle-checkbox">
+          <input
+            type="checkbox"
+            id={id}
+            checked={checked}
+            disabled={disabled}
+            onChange={e => onChange(e.target.checked, e.nativeEvent.isTrusted)}
+          />
+          <span
+            className="mcp-toggle-slider"
+            style={{
+              backgroundColor: disabled
+                ? toggleTheme.toggleBackgroundDisabled
+                : checked
+                  ? toggleTheme.toggleBackgroundChecked
+                  : toggleTheme.toggleBackground,
+            }}></span>
+        </span>
+        <span
           className="mcp-toggle-label"
           style={{
             cursor: disabled ? 'not-allowed' : 'pointer',
             color: toggleTheme.labelColor,
           }}>
           {label}
-        </label>
+        </span>
+      </label>
+    </div>
+  );
+};
+
+const CommandGuardrail = ({ disabled }: { disabled: boolean }) => {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [pending, setPending] = useState(true);
+  const [error, setError] = useState(false);
+
+  const sync = async (next?: boolean) => {
+    setPending(true);
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'mcp:command-guardrail', enabled: next });
+      if (typeof result?.enabled !== 'boolean') throw new Error('Missing guardrail state');
+      setEnabled(result.enabled);
+      setError(false);
+    } catch {
+      setEnabled(undefined);
+      setError(true);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  useEffect(() => {
+    void sync();
+  }, []);
+
+  if (error) return <button type="button" onClick={() => void sync()}>Guardrail unavailable. Retry</button>;
+  if (enabled === undefined) return <span>Checking guardrail…</span>;
+  return (
+    <div>
+      <ToggleItem
+        id="command-guardrail-toggle"
+        label="Command Guardrail"
+        checked={enabled}
+        disabled={pending || (disabled && enabled)}
+        onChange={(next, trusted) => {
+          if (!trusted) return;
+          if (!next && !window.confirm(
+            'Disable Command Guardrail for this site in this tab until you turn it back on or close the tab?' +
+            '\n\nAutomated commands may delete files or overwrite data without approval.',
+          )) return;
+          void sync(next);
+        }}
+      />
+      <div role="status" style={{ fontSize: 12, lineHeight: 1.4, whiteSpace: 'normal', color: 'var(--ma-foreground)' }}>
+        {enabled ? 'Ask before running risky commands.' : <strong>⚠ Destructive commands may run without approval in this tab.</strong>}
       </div>
     </div>
   );
@@ -1227,6 +1279,11 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     handleHoverOverlayEnter();
   }, [cancelTabPanelClose]);
 
+  const closePopover = () => {
+    setIsPopoverOpen(false);
+    buttonRef.current?.focus({ preventScroll: true });
+  };
+
   // Popover show/hide logic
   const containerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1243,6 +1300,10 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     };
 
     if (isPopoverOpen) {
+      setIsHoverOverlayVisible(false);
+      if (buttonRef.current?.matches(':focus-visible')) {
+        popoverRef.current?.querySelector<HTMLButtonElement>('.mcp-close-button')?.focus({ preventScroll: true });
+      }
       // Add a slight delay to avoid immediate trigger
       setTimeout(() => {
         document.addEventListener('mousedown', handleClickOutside);
@@ -1328,6 +1389,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           aria-label={`MCP Settings - ${state.mcpEnabled ? 'Active' : 'Inactive'}`}
           title={`MCP Settings - ${state.mcpEnabled ? 'Sidebar Visible' : 'Sidebar Hidden'}`}
           type="button"
+          aria-expanded={isPopoverOpen}
           ref={buttonRef}
           onClick={() => setIsPopoverOpen(!isPopoverOpen)}>
           {buttonContent}
@@ -1335,7 +1397,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
       </div>
       
       {/* Hover overlay portal */}
-      {isHoverOverlayVisible && createPortal(
+      {!isPopoverOpen && isHoverOverlayVisible && createPortal(
         <div 
           className={`mcp-hover-overlay ${isHoverOverlayVisible ? 'visible' : ''}`}
           ref={hoverOverlayRef}
@@ -1417,6 +1479,12 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
         <div
           className="mcp-popover position-above"
           ref={popoverRef}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !isTabPanelOpen) {
+              event.stopPropagation();
+              closePopover();
+            }
+          }}
           style={{
             display: 'flex',
             flexDirection: 'row',
@@ -1432,7 +1500,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           }}>
           <button
             className="mcp-close-button"
-            onClick={() => setIsPopoverOpen(false)}
+            onClick={closePopover}
             aria-label="Close"
             title="Close"
             type="button"
@@ -1446,7 +1514,8 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
             style={{
               display: 'flex',
               flexDirection: 'column',
-              width: 160,
+              flex: '0 0 230px',
+              overflowY: 'auto',
               padding: '20px 12px',
               gap: 12,
               borderRight: `1px solid ${theme.dividerColor}`,
@@ -1475,6 +1544,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
               disabled={autoExecuteDisabled}
               onChange={handleAutoExecute}
             />
+            <CommandGuardrail disabled={!state.mcpEnabled} />
             <button
               className="mcp-instruction-btn"
               data-mcp-tabs-trigger="true"
@@ -1531,6 +1601,9 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
             </div>
             <div
               className="mcp-instructions-container"
+              role="region"
+              aria-label="Instructions"
+              tabIndex={0}
               style={{
                 flex: 1,
                 minHeight: 180,

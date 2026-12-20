@@ -23,7 +23,7 @@ for (const { file, maxBytes } of BUDGETS) {
   try {
     size = statSync(join(root, file)).size;
   } catch {
-    console.error(`MISSING ${file} — build first (pnpm build)`);
+    console.error(`MISSING ${file} — build first (pnpm build:chrome)`);
     failed = true;
     continue;
   }

@@ -108,6 +108,7 @@ export async function bridgeRequest(
       const desc = catalog.describe_tool({ name: message.name || '' });
       const gateStorage = await chrome.storage.local.get([
         'mcp_tool_enablement',
+        'mcpBridgePolicies',
         'mcpTrustedBridges',
         'mcpAllowedTools',
       ]);
@@ -116,11 +117,13 @@ export async function bridgeRequest(
       const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
       const decision = evaluateCallGate({
         toolName: desc.name,
+        args: message.args,
         automated: !isOptionsSender,
         bridgeMode: mode,
         readOnly: ann?.readOnlyHint === true,
         destructive: ann?.destructiveHint === true,
         storedEnablement: gateStorage.mcp_tool_enablement,
+        bridgePolicies: gateStorage.mcpBridgePolicies,
         trustedBridges: gateStorage.mcpTrustedBridges,
         allowedTools: gateStorage.mcpAllowedTools,
       });

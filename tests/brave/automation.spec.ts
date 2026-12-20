@@ -1,0 +1,231 @@
+import { expect } from '@playwright/test';
+import { call, test, turn } from './fixture';
+
+test.use({ automation: { autoExecute: true } });
+
+test('only a real approval writes the file, and the next write needs its own approval', async ({ lab }, info) => {
+  const { page, calls, note } = lab;
+  await lab.connect();
+  for (const [index, text] of ['first draft', 'second draft'].entries()) {
+    const card = await turn(page, call('write', index + 1, text));
+    await expect(card).toContainText('requires manual approval');
+    const run = card.getByRole('button', { name: 'Run', exact: true });
+    await run.evaluate(button => (button as HTMLButtonElement).click());
+    await page
+      .locator('main > div')
+      .last()
+      .locator('.function-block:not(:visible)')
+      .evaluate(model => {
+        model.querySelector<HTMLButtonElement>('.execute-button')!.click();
+      });
+    await expect(card).toContainText('requires manual approval');
+    expect(calls()).toHaveLength(index);
+    expect(note()).toBe(index ? 'first draft' : undefined);
+    if (index === 0) {
+      await page.screenshot({ path: info.outputPath('approval.png') });
+      await run.click();
+    } else await run.press('Enter');
+    await expect(card.getByRole('status')).toHaveText('sample.write finished');
+    expect(note()).toBe(text);
+  }
+  const read = await turn(page, call('read', 3, ''));
+  await expect(read.locator('.result-pre')).toHaveText('second draft');
+  expect(calls().map(c => c.name)).toEqual(['write', 'write', 'read']);
+});
+
+test('serial calls survive a slow tool and replay of the same assistant block', async ({ lab }) => {
+  await lab.connect();
+  const text = [call('slow', 1, 'one'), call('echo', 2, 'two')].join('\n');
+  const cards = await turn(lab.page, text);
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first().locator('.execute-button')).toBeDisabled();
+  await expect(cards.first().getByRole('status')).toHaveText('sample.slow finished');
+  await expect(cards.last().getByRole('status')).toHaveText('sample.echo finished');
+  await lab.page
+    .locator('main > div')
+    .last()
+    .evaluate((div, text) => {
+      const pre = document.createElement('pre');
+      pre.textContent = text;
+      div.append(pre);
+    }, text);
+  // Allow the 500 ms auto-run delay to elapse on the replayed block.
+  await lab.page.waitForTimeout(1500);
+  const calls = lab.calls();
+  expect(calls.map(c => c.args.message)).toEqual(['one', 'two']);
+  expect(calls[1].start - calls[0].start).toBeGreaterThanOrEqual(1000);
+});
+
+test('fragmented Unicode JSON waits for completion and preserves the exact argument', async ({ lab }) => {
+  const { page, calls } = lab;
+  await lab.connect();
+  const message = 'Xin chào 🦀  "escaped" \\dir\\file\n```json\n{}\n```';
+  const text = call('echo', 1, message);
+  const end = text.lastIndexOf('\n');
+  const card = await turn(page, text.slice(0, 17));
+  const source = page.locator('main > div > pre').first();
+  await source.evaluate(
+    async (pre, partial) => {
+      for (let i = 0; i < partial.length; i += 7) {
+        pre.textContent += partial.slice(i, i + 7);
+        await new Promise(requestAnimationFrame);
+      }
+    },
+    text.slice(17, end),
+  );
+  await page.waitForTimeout(1200);
+  expect(calls()).toEqual([]);
+  await source.evaluate((pre, tail) => {
+    pre.textContent += tail;
+  }, text.slice(end));
+  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  expect(calls().map(c => c.args.message)).toEqual([message]);
+});
+
+test('literal command remains data, embedded calls and incomplete syntax never execute', async ({ lab }) => {
+  await lab.connect();
+  const command = ['printf "%s\\n" "$HOME"', call('write', 9, 'never'), '  echo 🦀'].join('\n');
+  const partial = [
+    '{"type":"function_call_start","name":"sample.start_process","call_id":1}',
+    '{"type":"parameter","key":"timeout_ms","value":5000}',
+    '{"type":"parameter_start","key":"command","delimiter":"END_ONE"}',
+    command,
+  ].join('\n');
+  const card = await turn(lab.page, partial);
+  await lab.page.waitForTimeout(1400);
+  expect(lab.calls()).toEqual([]);
+  await lab.page
+    .locator('main > div > pre')
+    .first()
+    .evaluate(pre => {
+      pre.textContent += '\nEND_ONE\n{"type":"function_call_end","call_id":1}';
+    });
+  await expect(card).toContainText('requires manual approval');
+  expect(lab.calls()).toEqual([]);
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('sample.start_process finished');
+  expect(lab.calls().map(c => c.args)).toEqual([{ command, timeout_ms: 5000 }]);
+  expect(lab.note()).toBeUndefined();
+});
+
+test('XML calls preserve text and a disabled tool stays blocked', async ({ lab }) => {
+  await lab.connect();
+  const { page, calls } = lab;
+  const box = page.getByRole('checkbox', { name: 'Enable echo' });
+  await box.click();
+  await expect(box).not.toBeChecked();
+  const xml = (id: number) =>
+    `<function_calls><invoke name="sample.echo" call_id="${id}"><parameter name="message">two words 🦀</parameter></invoke></function_calls>`;
+  const blocked = await turn(page, xml(7));
+  await expect(blocked).toContainText('disabled');
+  expect(calls()).toEqual([]);
+  await box.click();
+  await expect(box).toBeChecked();
+  const allowed = await turn(page, xml(8));
+  await expect(allowed.getByRole('status')).toHaveText('sample.echo finished');
+  expect(calls().map(c => c.args.message)).toEqual(['two words 🦀']);
+});
+
+test('a mismatched literal end ID stays inert, then a new turn executes', async ({ lab }) => {
+  await lab.connect();
+  await turn(
+    lab.page,
+    [
+      '{"type":"function_call_start","name":"sample.start_process","call_id":5}',
+      '{"type":"parameter","key":"timeout_ms","value":5000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END_BAD"}',
+      'not a command',
+      'END_BAD',
+      '{"type":"function_call_end","call_id":6}',
+    ].join('\n'),
+  );
+  await expect(lab.page.locator('.literal-error:visible')).toBeVisible();
+  await expect(lab.page.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
+  const valid = await turn(lab.page, call('echo', 7, 'fresh call'));
+  await expect(valid.getByRole('status')).toHaveText('sample.echo finished');
+  expect(lab.calls().map(c => c.name)).toEqual(['echo']);
+});
+
+test('start_process checks every command, even after a manual approval', async ({ lab }, info) => {
+  await lab.connect();
+  const block = (id: number, command: string) =>
+    [
+      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: id }),
+      '{"type":"parameter","key":"timeout_ms","value":5000}',
+      '{"type":"parameter_start","key":"command","delimiter":"END_SCRIPT"}',
+      command,
+      'END_SCRIPT',
+      JSON.stringify({ type: 'function_call_end', call_id: id }),
+    ].join('\n');
+  const safe = "echo 'rm -rf is text'\ngit status --short && pnpm test";
+  const first = await turn(lab.page, block(1, safe));
+  await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
+  const risky = 'pwd && ls\nrm -rf example-dir';
+  const second = await turn(lab.page, block(2, risky));
+  await expect(second).toContainText('requires manual approval');
+  await lab.page.screenshot({ path: info.outputPath('command-approval.png') });
+  expect(lab.calls().map(c => c.args.command)).toEqual([safe]);
+  await second.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(second.getByRole('status')).toHaveText('sample.start_process finished');
+  const third = await turn(lab.page, block(3, 'bash script.sh'));
+  await expect(third).toContainText('requires manual approval');
+  const last = await turn(lab.page, block(4, 'npm run build'));
+  await expect(last.getByRole('status')).toHaveText('sample.start_process finished');
+  expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky, 'npm run build']);
+});
+
+test('Command Guardrail requires confirmation and only affects this tab', async ({ lab }, info) => {
+  await lab.connect();
+  const { page, calls } = lab;
+  const open = async (tab = page) => {
+    await tab.getByRole('button', { name: /MCP Settings -/ }).click();
+    return tab.locator('#command-guardrail-toggle');
+  };
+  const toggle = await open();
+  await expect(toggle).toBeChecked();
+  const label = page.getByText('Command Guardrail', { exact: true });
+  await toggle.evaluate((input: HTMLInputElement) => input.click());
+  await expect(toggle).toBeChecked();
+  page.once('dialog', dialog => dialog.dismiss());
+  await label.click();
+  await expect(toggle).toBeChecked();
+  page.once('dialog', dialog => dialog.accept());
+  await label.click();
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByText(/Destructive commands may run/)).toBeVisible();
+  await expect(page.locator('.mcp-hover-overlay')).toHaveCount(0);
+  await page.locator('.mcp-popover').screenshot({ path: info.outputPath('guardrail-off.png'), animations: 'disabled' });
+  await page.reload();
+  await expect(await open()).not.toBeChecked();
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await expect(await open(other)).toBeChecked();
+  other.once('dialog', dialog => dialog.accept());
+  await other.getByText('Command Guardrail', { exact: true }).click();
+  await expect(other.locator('#command-guardrail-toggle')).not.toBeChecked();
+  const exceptions = () => lab.worker.evaluate(async () =>
+    Object.keys(await chrome.storage.session.get()).filter(key => key.startsWith('commandGuardrailOff:')).length);
+  await expect.poll(exceptions).toBe(2);
+  await other.close();
+  await expect.poll(exceptions).toBe(1);
+  await page.locator('.mcp-close-button').click();
+  const draft = page.getByPlaceholder('Message');
+  await draft.pressSequentially('Draft');
+  await draft.press('Control+a');
+  await draft.press('Control+c');
+  await draft.press('End');
+  await draft.press('Control+v');
+  await expect(draft).toHaveValue('DraftDraft');
+  const command = (id: number) => call('start_process', id, 'rm example').replace('"message"', '"command"');
+  await expect((await turn(page, command(1))).getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(await turn(page, call('write', 2, 'blocked'))).toContainText('requires manual approval');
+  await open();
+  await label.click();
+  await expect(toggle).toBeChecked();
+  await page.locator('.mcp-close-button').click();
+  await expect(await turn(page, command(3))).toContainText('requires manual approval');
+  expect(calls().map(c => c.args.command)).toEqual(['rm example']);
+  await expect(draft).toHaveValue('DraftDraft');
+  await expect.poll(exceptions).toBe(0);
+  expect(await page.evaluate(() => window.submissions)).toEqual([]);
+});

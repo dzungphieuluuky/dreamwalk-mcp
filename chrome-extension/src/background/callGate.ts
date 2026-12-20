@@ -1,21 +1,142 @@
+import { canAutoRunProcess } from './processCommand';
+
+export interface BridgePolicy {
+  trusted: boolean;
+  allowedTools: string[];
+}
+
+export type BridgePolicies = Partial<Record<string, BridgePolicy>>;
+
+export const isProcessTool = (name: string) => /(?:^|[._-])start_process$/i.test(name);
+
 export interface CallGateInput {
   toolName: string;
+  args?: { command?: unknown; shell?: unknown };
   automated?: boolean;
+  commandGuardrail?: boolean;
   /** Transport or bridge mode (e.g. 'loopback', 'native', 'websocket', 'sse', 'streamable-http'). */
   bridgeMode?: string;
   readOnly?: boolean;
   destructive?: boolean;
   /** Stored `mcp_tool_enablement` list from `chrome.storage.local` (undefined if never initialized). */
   storedEnablement?: unknown;
-  /** Stored `mcpTrustedBridges` list from `chrome.storage.local`. */
+  /** Explicit per-bridge policies (`mcpBridgePolicies`) from `chrome.storage.local`. */
+  bridgePolicies?: unknown;
+  /** Legacy stored `mcpTrustedBridges` list from `chrome.storage.local`. */
   trustedBridges?: unknown;
-  /** Stored `mcpAllowedTools` list from `chrome.storage.local` (supports plain `tool` or `${mode}:${tool}`). */
+  /** Legacy stored `mcpAllowedTools` list from `chrome.storage.local` (supports plain `tool` or `${mode}:${tool}`). */
   allowedTools?: unknown;
 }
 
 export interface CallGateDecision {
   ok: boolean;
   reason?: string;
+}
+
+const LOCAL_BRIDGE_MODES = new Set(['native', 'loopback']);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function normalizeBridgePolicy(raw: unknown): BridgePolicy | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const trusted = raw.trusted === true;
+  const allowedTools = Array.isArray(raw.allowedTools)
+    ? [...new Set(raw.allowedTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0))]
+    : [];
+  return { trusted, allowedTools };
+}
+
+export interface LegacyBridgeMigrationResult {
+  bridgePolicies: BridgePolicies;
+  /** True when `bridgePolicies` gained at least one local entry from legacy keys. */
+  migrated: boolean;
+  /** True when legacy keys are ambiguous or apply to standard proxies and must stay active. */
+  legacyRetained: boolean;
+  /** True only when legacy keys contained unambiguous non-empty local-only entries and can be removed. */
+  removeLegacyKeys: boolean;
+}
+
+/**
+ * Migrates unambiguous local-bridge entries (`loopback` / `native`) from legacy
+ * shared `mcpTrustedBridges` / `mcpAllowedTools` arrays into per-mode
+ * `mcpBridgePolicies`.
+ *
+ * Preserves legacy keys whenever either array is empty (`[]`, ambiguous with
+ * "revoked all trust") or contains non-local / unprefixed entries, so existing
+ * restrictions on standard proxies are never silently loosened.
+ */
+export function migrateLegacyBridgePolicies(stored: {
+  mcpBridgePolicies?: unknown;
+  mcpTrustedBridges?: unknown;
+  mcpAllowedTools?: unknown;
+}): LegacyBridgeMigrationResult {
+  const bridgePolicies: BridgePolicies = {};
+  if (isPlainObject(stored.mcpBridgePolicies)) {
+    for (const [mode, raw] of Object.entries(stored.mcpBridgePolicies)) {
+      const normalized = normalizeBridgePolicy(raw);
+      if (normalized) bridgePolicies[mode] = normalized;
+    }
+  }
+
+  const hasLegacyTrusted = Array.isArray(stored.mcpTrustedBridges);
+  const hasLegacyAllowed = Array.isArray(stored.mcpAllowedTools);
+  if (!hasLegacyTrusted && !hasLegacyAllowed) {
+    return { bridgePolicies, migrated: false, legacyRetained: false, removeLegacyKeys: false };
+  }
+
+  const legacyTrusted = hasLegacyTrusted ? (stored.mcpTrustedBridges as unknown[]) : [];
+  const legacyAllowed = hasLegacyAllowed ? (stored.mcpAllowedTools as unknown[]) : [];
+
+  const localDraft: Record<string, { trusted: boolean; allowedTools: Set<string> }> = {};
+  const ensureDraft = (mode: string) =>
+    (localDraft[mode] ??= { trusted: false, allowedTools: new Set<string>() });
+
+  let unambiguousLocalOnly = true;
+  if ((hasLegacyTrusted && legacyTrusted.length === 0) || (hasLegacyAllowed && legacyAllowed.length === 0)) {
+    unambiguousLocalOnly = false;
+  }
+
+  for (const entry of legacyTrusted) {
+    if (typeof entry === 'string' && LOCAL_BRIDGE_MODES.has(entry)) {
+      ensureDraft(entry).trusted = true;
+    } else {
+      unambiguousLocalOnly = false;
+    }
+  }
+
+  for (const entry of legacyAllowed) {
+    if (typeof entry === 'string') {
+      const colon = entry.indexOf(':');
+      const prefix = colon > 0 ? entry.slice(0, colon) : '';
+      const tool = colon > 0 ? entry.slice(colon + 1).trim() : '';
+      if (LOCAL_BRIDGE_MODES.has(prefix) && tool) {
+        ensureDraft(prefix).allowedTools.add(tool);
+        continue;
+      }
+    }
+    unambiguousLocalOnly = false;
+  }
+
+  let migrated = false;
+  for (const [mode, draft] of Object.entries(localDraft)) {
+    if (!bridgePolicies[mode]) {
+      bridgePolicies[mode] = {
+        trusted: draft.trusted,
+        allowedTools: [...draft.allowedTools],
+      };
+      migrated = true;
+    }
+  }
+
+  const removeLegacyKeys = unambiguousLocalOnly;
+  return {
+    bridgePolicies,
+    migrated,
+    legacyRetained: !removeLegacyKeys,
+    removeLegacyKeys,
+  };
 }
 
 function isToolAllowlisted(allowedList: unknown[], toolName: string, bridgeMode?: string): boolean {
@@ -62,9 +183,29 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
     const isLocalBridge = input.bridgeMode === 'native' || input.bridgeMode === 'loopback';
     const hasTrustPolicy = Array.isArray(input.trustedBridges) || Array.isArray(input.allowedTools);
     const readOnly = input.readOnly === true;
-    const destructive = input.destructive === true;
+    const processTool = isProcessTool(toolName);
+    if (processTool && !canAutoRunProcess(input.args, input.commandGuardrail)) {
+      return {
+        ok: false,
+        reason: 'This command requires manual approval. Review the full block for destructive or unsupported operations.',
+      };
+    }
+    const destructive = !processTool && input.destructive === true;
+    const scopedPolicy =
+      input.bridgeMode && isPlainObject(input.bridgePolicies)
+        ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode])
+        : undefined;
 
-    if (isLocalBridge || hasTrustPolicy) {
+    if (scopedPolicy) {
+      const allowlisted = isToolAllowlisted(scopedPolicy.allowedTools, toolName, input.bridgeMode);
+      const trusted = scopedPolicy.trusted;
+      if (!(allowlisted || (trusted && readOnly && !destructive))) {
+        return {
+          ok: false,
+          reason: `Automated call to "${toolName}" blocked by approval policy (revoked or not allowlisted).`,
+        };
+      }
+    } else if (isLocalBridge || hasTrustPolicy) {
       const allowedList = Array.isArray(input.allowedTools) ? input.allowedTools : [];
       const trustedList = Array.isArray(input.trustedBridges) ? input.trustedBridges : [];
       const allowlisted = isToolAllowlisted(allowedList, toolName, input.bridgeMode);

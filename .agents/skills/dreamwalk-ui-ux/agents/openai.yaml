@@ -1,0 +1,3 @@
+interface:
+  display_name: "Dreamwalk UI/UX"
+  short_description: "Audit Dreamwalk interfaces and verify changes in Brave"

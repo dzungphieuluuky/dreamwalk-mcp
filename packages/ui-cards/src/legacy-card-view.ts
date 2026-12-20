@@ -27,10 +27,15 @@ function mount(model:HTMLElement){
     [copy,...copy.querySelectorAll('*')].forEach((el,i)=>{if(nodes[i])original.set(el,nodes[i]!);});
     view.replaceChildren(copy);
   }
-  shadow.addEventListener('click',e=>{
+  view.addEventListener('click',e=>{
     const target=e.target instanceof Element ? e.target.closest('button, summary, a, [role=button]') || e.target : null;
     const el=target ? original.get(target) : undefined;
-    if(el instanceof HTMLElement && e.isTrusted){e.stopPropagation();el.click();}
+    if (!(el instanceof HTMLElement) || !e.isTrusted) return;
+    e.stopPropagation();
+    // Run needs the original trusted event to request manual approval. click() synthesizes an untrusted one.
+    if (el instanceof HTMLButtonElement && el.matches('.execute-button, .function-reexecute-button')) {
+      if (!el.disabled) el.onclick?.(e);
+    } else el.click();
   });
   const observer=new MutationObserver(draw);
   observer.observe(model,{attributes:true,subtree:true,childList:true,characterData:true});

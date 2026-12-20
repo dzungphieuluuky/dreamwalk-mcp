@@ -14,7 +14,7 @@ import { buttonClass, Card, Field, inputClass, primaryButtonClass, RadioGroup, S
 import { removeFullAccess, requestDataConsent, requestFullAccess, useDataConsent, useFullAccess } from '@src/access';
 import { getConnectionStatus, getServerConfig, updateServerConfig, type ConnectionType } from '@src/mcp';
 
-const caution = 'text-xs leading-relaxed text-amber-600 dark:text-amber-500';
+const caution = 'text-xs leading-relaxed text-amber-700 dark:text-amber-500';
 
 const useSavedFlash = () => {
   const [saved, setSaved] = useState(false);
@@ -300,7 +300,7 @@ const OptionsInner = () => {
             </div>
           </Field>
           <Field label="Transport">
-            <select className={inputClass} value={ctype} onChange={e => setCtype(e.target.value as ConnectionType)}>
+            <select aria-label="Transport" className={inputClass} value={ctype} onChange={e => setCtype(e.target.value as ConnectionType)}>
               <option value="sse">SSE</option>
               <option value="websocket">WebSocket</option>
               <option value="streamable-http">Streamable HTTP</option>
@@ -334,6 +334,7 @@ const OptionsInner = () => {
           <Field label="Send to">
             <select
               className={inputClass}
+              aria-label="Send to"
               value={settings.defaultAiPlatform}
               onChange={e =>
                 update({ defaultAiPlatform: e.target.value as BrowserBridgeSettings['defaultAiPlatform'] })

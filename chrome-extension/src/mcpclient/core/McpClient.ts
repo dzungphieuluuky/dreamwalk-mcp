@@ -426,6 +426,7 @@ export class McpClient extends EventEmitter<AllEvents> {
       return {
         name: tool.name,
         description: tool.description || '',
+        ...(tool.annotations && { annotations: tool.annotations }),
         input_schema: tool.inputSchema || tool.input_schema || {},
         schema: tool.inputSchema
           ? JSON.stringify(tool.inputSchema)

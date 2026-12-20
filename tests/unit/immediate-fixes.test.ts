@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ResultDedup } from '../../pages/content/src/services/result-markdown';
+import { File as NodeFile } from 'node:buffer';
+import { resultArtifacts } from '../../pages/content/src/services/result-artifacts';
+import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
 import { isDeniedHostname, normalizeHostname } from '../../packages/storage/lib/impl/browserBridgeStorage';
 
 const mockAppInit = vi.hoisted(() => vi.fn());
@@ -88,6 +90,152 @@ describe('ResultDedup non-mutating peekStubFor and record', () => {
 });
 
 describe('AutomationService deferred dedup commit, user-edit grace abort, and cleanup', () => {
+  async function delivery(autoSubmit = false, autoSubmitDelay = 0) {
+    vi.useFakeTimers();
+    vi.stubGlobal('File', NodeFile);
+    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
+    const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
+    const { automationService: service } = await import('../../pages/content/src/services/automation.service');
+    const plugin = {
+      attachFile: vi.fn(async (_file: File) => true),
+      insertText: vi.fn(async (_text: string) => true),
+      submitForm: vi.fn(async () => true),
+    };
+    const addNotification = vi.fn();
+    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+      preferences: { autoInsert: true, autoSubmit, autoSubmitDelay }, addNotification,
+    } as any);
+    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
+      getActiveAdapter: () => ({ status: 'active', plugin }),
+    } as any);
+    await service.initialize();
+    const deliver = (callId: string, result: string) =>
+      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail: { callId, result } }));
+    return { service, deliver, addNotification, ...plugin };
+  }
+
+  it('keeps separate fetch hints when capped results hide different middles', async () => {
+    const { service, deliver, attachFile } = await delivery();
+    try {
+      const bodies = ['marker-A', 'marker-B'].map(marker => 'a'.repeat(30000) + marker + 'b'.repeat(30000));
+      expect(toResultMarkdown(bodies[0])).toBe(toResultMarkdown(bodies[1]));
+      expect(toResultMarkdown(bodies[0], { applyCaps: false })).not.toBe(toResultMarkdown(bodies[1], { applyCaps: false }));
+      deliver('201', bodies[0]);
+      deliver('202', bodies[1]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(2);
+      for (const [i, id] of ['201', '202'].entries()) {
+        const text = await attachFile.mock.calls[i][0].text();
+        expect(text.includes('Duplicate of')).toBe(false);
+        expect(text).toContain(`get_tool_result_range(call_id="${id}"`);
+        expect(resultArtifacts.getRange(id)?.text).toContain(i ? 'marker-B' : 'marker-A');
+      }
+    } finally {
+      resultArtifacts.clear();
+      service.cleanup();
+    }
+  });
+
+  it.each(['success', 'false', 'reject'])('delivers once on attachment %s', async outcome => {
+    const { service, deliver, attachFile, insertText } = await delivery();
+    try {
+      if (outcome === 'false') attachFile.mockResolvedValueOnce(false);
+      if (outcome === 'reject') attachFile.mockRejectedValueOnce(new Error('fixture'));
+      deliver('301', 'fixture body');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(1);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      expect(insertText.mock.calls[0][0]).toContain(outcome === 'success' ? 'File attached successfully' : 'fixture body');
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it('holds the attachment slot after timeout without resuming on late success', async () => {
+    const { service, deliver, attachFile, insertText, submitForm, addNotification } = await delivery(true);
+    let settle!: (ok: boolean) => void;
+    attachFile.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
+    document.body.innerHTML = '<div class="function-results-panel" data-call-id="302"><span class="result-label">Result</span></div>';
+    try {
+      deliver('302', 'late body');
+      await vi.advanceTimersByTimeAsync(16000);
+      expect(insertText).not.toHaveBeenCalled();
+      expect(document.querySelector('.result-label')?.textContent).toMatch(/review/i);
+      service.cleanup();
+      await service.initialize();
+      deliver('303', 'blocked');
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(attachFile).toHaveBeenCalledTimes(1);
+      expect(submitForm).not.toHaveBeenCalled();
+      expect(addNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+      settle(true);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(insertText).not.toHaveBeenCalled();
+      expect(submitForm).not.toHaveBeenCalled();
+      deliver('304', 'late body');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(2);
+      expect(await attachFile.mock.calls[1][0].text()).toBe(toResultMarkdown('late body'));
+      expect(insertText).toHaveBeenCalledTimes(1);
+    } finally {
+      settle(true);
+      service.cleanup();
+    }
+  });
+
+  it.each(['pending', 'streaming', 'during grace'])('expires a busy send at the deadline: %s', async busy => {
+    const { service, deliver, submitForm } = await delivery(true);
+    const blocker = document.createElement('div');
+    blocker.dataset.isStreaming = 'true';
+    vi.spyOn(blocker, 'getClientRects').mockReturnValue(Object.assign([new DOMRect()], { item: () => null }));
+    try {
+      if (busy === 'pending') {
+        delete blocker.dataset.isStreaming;
+        vi.stubGlobal('__mcpExecPending', 1);
+      }
+      document.body.append(blocker);
+      deliver('401', 'busy');
+      if (busy === 'during grace') {
+        await vi.advanceTimersByTimeAsync(59500);
+        blocker.remove();
+        await vi.advanceTimersByTimeAsync(300);
+        document.body.append(blocker);
+      }
+      await vi.advanceTimersByTimeAsync(busy === 'during grace' ? 400 : 60200);
+      expect(submitForm).not.toHaveBeenCalled();
+      blocker.remove();
+      vi.unstubAllGlobals();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(submitForm).not.toHaveBeenCalled();
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it.each([true, false])('submits a ready result only with opt-in: %s', async enabled => {
+    const { service, deliver, submitForm } = await delivery(enabled);
+    try {
+      deliver('402', 'ready');
+      await vi.advanceTimersByTimeAsync(65000);
+      expect(submitForm).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it('respects a configured delay longer than the deadline when ready', async () => {
+    const { service, deliver, submitForm } = await delivery(true, 65);
+    try {
+      deliver('403', 'delayed');
+      await vi.advanceTimersByTimeAsync(66000);
+      expect(submitForm).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(submitForm).toHaveBeenCalledTimes(1);
+    } finally {
+      service.cleanup();
+    }
+  });
+
   it('does not poison dedup/delta when attachFile fails, and retries attach with full body', async () => {
     vi.useFakeTimers();
     const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
@@ -178,7 +326,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     }
   });
 
-  it('aborts auto-submit and skips cap-retry when a trusted beforeinput fires during the 800ms grace delay', async () => {
+  it('aborts auto-submit when a trusted beforeinput fires during the 800ms grace delay', async () => {
     vi.useFakeTimers();
     const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
     const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
@@ -209,7 +357,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
           insertText: async () => true,
           submitForm: async () => {
             submitCount++;
-            return false; // return false so cap-retry would fire if not aborted by user edit
+            return false;
           },
         },
       }),
@@ -228,17 +376,12 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
 
     try {
       expect(capturedBeforeInput).toBeDefined();
-      // Trigger handleAutoSubmit directly with triggeredByCap=true to test both grace abort and cap-retry suppression
-      const submitPromise = (service as any).handleAutoSubmit({ callId: 'cap-1', result: 'ok' }, true) as Promise<boolean>;
-
-      await vi.advanceTimersByTimeAsync(300);
+      await service.triggerTestAutomation({ callId: 'edit-1', result: 'ok' });
+      await vi.advanceTimersByTimeAsync(1300);
       capturedBeforeInput!({ isTrusted: true, target: input } as unknown as Event);
 
       await vi.advanceTimersByTimeAsync(2500);
-      expect(await submitPromise).toBe(false);
       expect(submitCount).toBe(0);
-      expect((service as any).capRetryUsed).toBe(false);
-      expect((service as any).resubmitPendingDetail).toBeNull();
     } finally {
       service.cleanup();
     }
@@ -248,9 +391,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
     const service = AutomationService.getInstance();
     (service as any).submitInFlight = true;
-    (service as any).attachInFlight = true;
     (service as any).pendingCompletions = 3;
-    (service as any).resubmitPendingDetail = { callId: 'x', result: 'y' };
     (service as any).trailerDiagnosesSent.add('diag');
 
     service.cleanup();
@@ -258,7 +399,6 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     expect((service as any).submitInFlight).toBe(false);
     expect((service as any).attachInFlight).toBe(false);
     expect((service as any).pendingCompletions).toBe(0);
-    expect((service as any).resubmitPendingDetail).toBeNull();
     expect((service as any).trailerDiagnosesSent.size).toBe(0);
   });
 });

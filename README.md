@@ -116,57 +116,25 @@ flowchart TD
 
 To connect the Chrome extension to a local server for proxying connections:
 
-#### Run Dreamwalk MCP Proxy via npx:
+#### Run Dreamwalk MCP Proxy via npx
 
-1. Create a `config.json` file with your MCP server details. For example, to use the [Desktop Commander](https://github.com/wonderwhy-er/DesktopCommanderMCP):
+Install Node.js 22.12+ and Git, then run this from any directory.
 
+```bash
+npx -y dzungphieuluuky/dreamwalk-mcp
+```
 
-   **Example config.json:**
-   ```json
-   {
-     "mcpServers": {
-       "desktop-commander": {
-         "command": "npx",
-         "args": [
-           "-y",
-           "@wonderwhy-er/desktop-commander"
-         ]
-       }
-     }
-   }
-   ```
-   config.json also support other MCP server configurations like remote MCP server URLs.
-   Try composio mcp, zappier mcp, or smithery or any other remote MCP server.
+The launcher creates `~/.dreamwalk/config.json` in your home directory on first run and reuses it on subsequent runs. The starter config enables [Desktop Commander](https://github.com/wonderwhy-er/DesktopCommanderMCP), which can read and write files and run shell commands. Review tool requests before approving them.
 
-   **Or use existing config file location from Cursor or other tools:**
-   ```
-   macOS: ~/Library/Application Support/Claude/claude_desktop_config.json
-   Windows: %APPDATA%\Claude\claude_desktop_config.json
-   ```
+Edit the file and restart the proxy to change servers. To use your own config from the start, pass `--config ./config.json`. This skips creation of the default file.
 
-2. Start the Dreamwalk MCP Proxy server using one of the following commands:
+The default transport is SSE on port 3006. With the home config, HTTP CORS defaults to Chrome and Firefox extension origins. Use `--cors` to specify other origins. The launcher forwards proxy options, including custom ports and transports.
 
-   ```bash
-   npx -y @srbhptl39/mcp-superassistant-proxy@latest --config ./config.json --outputTransport sse
-   ```
-   or 
-   ```bash
-   npx -y @srbhptl39/mcp-superassistant-proxy --config ./config.json --outputTransport streamableHttp
-   ```
-   or
-   ```bash
-   npx -y @srbhptl39/mcp-superassistant-proxy --config ./config.json --outputTransport ws
-   ```
-
-   **View all available options:**
-   ```bash
-   npx -y @srbhptl39/mcp-superassistant-proxy@latest --help
-   ```
-   
-   This is useful for:
-   - Proxying remote MCP servers
-   - Adding CORS support to remote servers
-   - Providing health endpoints for monitoring
+```bash
+npx -y dzungphieuluuky/dreamwalk-mcp --outputTransport streamableHttp
+npx -y dzungphieuluuky/dreamwalk-mcp --outputTransport ws --port 3007
+npx -y dzungphieuluuky/dreamwalk-mcp --help
+```
 
 #### Connection Steps:
 
@@ -226,7 +194,7 @@ This page covers the most common issues users encounter with Dreamwalk MCP and p
 
 - Ensure that your MCP server is running and accessible.
 - Check the server URL in the extension settings.
-- First start the npx mcp-SuperAssistant-proxy server and then reload/restart the extension from chrome://extensions/ page.
+- First start the Dreamwalk MCP proxy and then reload/restart the extension from chrome://extensions/ page.
 - Check the proxy server logs for any errors or issues.
 - Ensure that your firewall or antivirus software is not blocking the connection.
 - Make sure the server shows the proper connected status and exposes the `/sse` endpoint.
@@ -266,6 +234,10 @@ END_COMMAND_13
 Use matching positive integer IDs, a positive integer timeout in milliseconds and optionally a string `shell` parameter. Pick a unique delimiter of 1–64 ASCII letters, digits or underscores, starting with a letter or underscore. Put it alone on a line with no extra spaces. The newline before it is structural. CRLF becomes LF. Use a longer Markdown fence if the script contains fences.
 
 The extension rejects incomplete or malformed literal calls and blocks over 1,048,576 characters. Request a fresh complete block if a card reports an error. Review commands before running them. Literal mode preserves shell syntax, including expansions and redirects.
+
+With auto-execute enabled, Dreamwalk checks each `start_process` command before sending the block to MCP. Common inspection commands such as `ls` and `git status`, and builds or tests such as `pnpm build` and `npm test`, can run automatically if your bridge policy permits them. Build and test scripts can execute arbitrary project code. Use auto-execute only in projects you trust.
+
+If any step deletes files, redirects output to a file, runs an unknown script, or uses unsupported shell syntax, the entire block waits for approval, even if the tool is allowlisted. Review the block and click **Run** to approve it once.
 
 ### Manual Installation (Development)
 
@@ -309,7 +281,7 @@ pnpm install
 pnpm dev
 
 # Build for production
-pnpm build
+pnpm build:chrome
 
 # Create zip package for distribution
 pnpm zip
@@ -322,6 +294,16 @@ pnpm zip:firefox
 Settings (MCP server, browser access, page capture and usage statistics) live on the extension's options page.
 
 Usage statistics are sent only when `CEB_POSTHOG_KEY` (PostHog) and/or `CEB_GA_MEASUREMENT_ID` + `CEB_GA_API_SECRET` (Google Analytics 4) are set in `.env`, so local builds and forks send nothing by default. Unpacked installs also stay silent unless you run `chrome.storage.local.set({ telemetryDebug: true })` in the service worker console.
+
+### Brave integration tests
+
+Run `pnpm test:brave` after installing dependencies. It rebuilds the Chrome extension and runs the scenarios in `tests/brave/`. Set `BRAVE_PATH` if Brave is installed somewhere other than `/usr/bin/brave-browser`.
+
+Each test launches headless Brave with a fresh profile and a separate local proxy. A local page simulates chat responses. The extension parses them, runs tools through the proxy, and delivers results to the test composer. Automation settings are seeded in the test profile. No AI account is needed.
+
+The test server records calls and works in a temporary directory. Its terminal tool echoes literal arguments. Only the calculator scenario runs a process, using a fixed Node test and predefined source files.
+
+Inspect `test-results/brave/` for proxy logs, call records, and screenshots. Failed scenarios also save a Playwright trace. To rerun a subset against an existing build, use `pnpm exec playwright test --config tests/brave/playwright.config.ts --grep calculator`.
 
 ## Privacy
 

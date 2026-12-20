@@ -26,7 +26,14 @@ import { getBrowserTools, getBrowserToolAnnotations, executeBrowserTool, listTab
 import { browserBridgeStorage, platformForUrl } from '@extension/storage';
 import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
 import { updateToolEnablement } from './tool-enablement';
-import { evaluateCallGate } from './callGate';
+import { evaluateCallGate, isProcessTool } from './callGate';
+import {
+  ConnectionAttemptController,
+  DEFAULT_CONNECTION_TYPE,
+  DEFAULT_SSE_URL,
+  defaultServerUrlFor,
+  resolveServerConfig,
+} from './connectionLifecycle';
 
 // Import message types for type safety
 import type {
@@ -52,20 +59,15 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('BACKGROUND');
 
-const DEFAULT_SSE_URL = 'http://localhost:3006/sse';
-const DEFAULT_WEBSOCKET_URL = 'ws://localhost:3006/message';
-const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006';
-
 // Connection type management
 type ConnectionType = TransportType;
-const DEFAULT_CONNECTION_TYPE: ConnectionType = 'sse';
 
 // Background script state management with connection type support
 let serverUrl: string = DEFAULT_SSE_URL;
 let connectionType: ConnectionType = DEFAULT_CONNECTION_TYPE;
 let isConnected: boolean = false;
 let connectionCount: number = 0;
-let isInitialized: boolean = false;
+let configReadyPromise: Promise<void> | null = null;
 let mcpToolCount = 0;
 const cachedToolAnnotations = new Map<string, { readOnly: boolean; destructive: boolean }>();
 const manualApprovalTokens = new Map<string, { tabId: number; toolName: string; expiresAt: number }>();
@@ -103,41 +105,36 @@ const connectionChecked = new Promise<void>(resolve => (markConnectionChecked = 
  * Initialize server URL from Chrome storage
  * Replaces mcpInterface initialization functionality
  */
-async function initializeServerConfig(): Promise<void> {
-  try {
-    const result = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>(['mcpServerUrl', 'mcpConnectionType']);
-    
-    // Load connection type first to determine default URL
-    connectionType = (result.mcpConnectionType as ConnectionType) || DEFAULT_CONNECTION_TYPE;
-    const defaultUrl = connectionType === 'websocket' 
-      ? DEFAULT_WEBSOCKET_URL 
-      : connectionType === 'streamable-http'
-        ? DEFAULT_STREAMABLE_HTTP_URL
-        : DEFAULT_SSE_URL;
-    
-    serverUrl = result.mcpServerUrl || defaultUrl;
-    isInitialized = true;
-    
-    logger.debug('[Background] Server config loaded from storage:', {
-      url: serverUrl,
-      type: connectionType
-    });
-  } catch (error) {
-    logger.warn('[Background] Failed to load server config from storage, using defaults:', error);
-    connectionType = DEFAULT_CONNECTION_TYPE;
-    serverUrl = DEFAULT_SSE_URL;
-    isInitialized = true;
-  }
+function initializeServerConfig(force = false): Promise<void> {
+  if (!force && configReadyPromise) return configReadyPromise;
+  configReadyPromise = (async () => {
+    try {
+      const result = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
+        'mcpServerUrl',
+        'mcpConnectionType',
+      ]);
+      const resolved = resolveServerConfig(result, DEFAULT_CONNECTION_TYPE);
+      connectionType = resolved.connectionType;
+      serverUrl = resolved.uri;
+
+      logger.debug('[Background] Server config loaded from storage:', {
+        url: serverUrl,
+        type: connectionType,
+      });
+    } catch (error) {
+      logger.warn('[Background] Failed to load server config from storage, using defaults:', error);
+      connectionType = DEFAULT_CONNECTION_TYPE;
+      serverUrl = defaultServerUrlFor(DEFAULT_CONNECTION_TYPE);
+    }
+  })();
+  return configReadyPromise;
 }
 
 /**
- * Wait for initialization to complete
- * Replaces mcpInterface.waitForInitialization()
+ * Wait for saved server config to finish loading before handling messages or alarms.
  */
-async function waitForInitialization(): Promise<void> {
-  while (!isInitialized) {
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
+function waitForInitialization(): Promise<void> {
+  return initializeServerConfig();
 }
 
 /**
@@ -224,8 +221,7 @@ function decrementConnectionCount(): void {
 }
 
 // Define server connection state
-let isConnecting = false;
-let connectionAttemptCount = 0;
+const connectionAttempts = new ConnectionAttemptController();
 const MAX_CONNECTION_ATTEMPTS = 3;
 
 /**
@@ -332,6 +328,7 @@ async function initializeExtension() {
     let isConnected = false;
     try {
       await tryConnectToServer(serverUrl, connectionType);
+      if (connectionAttempts.isConnecting) return;
       // After connection attempt, check if we're actually connected
       isConnected = await checkMcpServerConnection();
       logger.debug(`Initial connection attempt result: ${isConnected ? 'connected' : 'failed'}`);
@@ -376,47 +373,51 @@ async function initializeExtension() {
  * @param uri - The MCP server URI to connect to
  * @returns Promise that resolves when connection attempt is complete (success or failure)
  */
-async function tryConnectToServer(uri: string, type: ConnectionType = connectionType): Promise<void> {
-  if (isConnecting) {
+async function tryConnectToServer(
+  uri: string,
+  type: ConnectionType = connectionType,
+  resetCounter = false,
+): Promise<void> {
+  const attemptId = connectionAttempts.beginAuto(resetCounter);
+  if (attemptId === null) {
     logger.debug('Connection attempt already in progress, skipping');
     return;
   }
 
-  isConnecting = true;
-  connectionAttemptCount++;
-
   logger.debug(
-    `Attempting to connect to MCP server via ${type} (attempt ${connectionAttemptCount}/${MAX_CONNECTION_ATTEMPTS}): ${uri}`,
+    `Attempting to connect to MCP server via ${type} (attempt ${connectionAttempts.attempts}/${MAX_CONNECTION_ATTEMPTS}): ${uri}`,
   );
 
   try {
     await runWithBackwardsCompatibility(uri, type);
+    if (!connectionAttempts.isCurrent(attemptId)) return;
 
     logger.debug('MCP client connected successfully');
     updateConnectionStatus(true);
     broadcastConnectionStatusToContentScripts(true);
-    
+
     // Also broadcast available tools after successful connection
     try {
       logger.debug('[Background] Connection successful, fetching and broadcasting tools...');
       const primitives = await getPrimitivesWithBackwardsCompatibility(uri, true, type);
+      if (!connectionAttempts.isCurrent(attemptId)) return;
       logger.debug(`Retrieved ${primitives.length} primitives after connection`);
-      
+
       const tools = normalizeTools(primitives);
       logger.debug(`Broadcasting ${tools.length} normalized tools after successful connection`);
-      
+
       broadcastToolsUpdateToContentScripts(tools);
     } catch (toolsError) {
       logger.warn('[Background] Error broadcasting tools after connection:', toolsError);
     }
-    
-    connectionAttemptCount = 0; // Reset counter on success
-    isConnecting = false; // Left true, the periodic check skipped forever and never noticed a lost server.
+
+    connectionAttempts.finish(attemptId, true);
   } catch (error: any) {
+    if (!connectionAttempts.isCurrent(attemptId)) return;
     const errorCategory = categorizeToolError(error instanceof Error ? error : new Error(String(error)));
 
     logger.warn(`MCP server connection failed (${errorCategory.category}): ${error.message || String(error)}`);
-    void telemetry.conn.connectFailed({ transport: type, message: error?.message, attempt: connectionAttemptCount });
+    void telemetry.conn.connectFailed({ transport: type, message: error?.message, attempt: connectionAttempts.attempts });
     logger.debug('Extension will continue to function with limited capabilities');
 
     // Only update connection status for actual connection errors
@@ -429,22 +430,18 @@ async function tryConnectToServer(uri: string, type: ConnectionType = connection
     }
 
     // Schedule another attempt if we haven't reached the limit
-    if (connectionAttemptCount < MAX_CONNECTION_ATTEMPTS) {
-      const delayMs = Math.min(5000 * connectionAttemptCount, 15000); // Exponential backoff with cap
+    if (connectionAttempts.attempts < MAX_CONNECTION_ATTEMPTS) {
+      const delayMs = Math.min(5000 * connectionAttempts.attempts, 15000); // Exponential backoff with cap
       logger.debug(`Scheduling next connection attempt in ${delayMs / 1000} seconds...`);
 
-      setTimeout(() => {
-        isConnecting = false; // Reset connecting flag
-        tryConnectToServer(uri).catch(() => {}); // Try again
-      }, delayMs);
+      connectionAttempts.scheduleRetry(attemptId, delayMs, () => {
+        if (getConnectionStatus() || uri !== getServerUrl() || type !== connectionType) return;
+        tryConnectToServer(uri, type).catch(() => {});
+      });
     } else {
       logger.debug('Maximum connection attempts reached. Will try again during periodic check.');
       // ENHANCED: Don't give up permanently - periodic checks will retry with reset state
-      isConnecting = false;
-    }
-  } finally {
-    if (connectionAttemptCount >= MAX_CONNECTION_ATTEMPTS) {
-      isConnecting = false;
+      connectionAttempts.finish(attemptId);
     }
   }
 }
@@ -456,9 +453,8 @@ function applyStatus(ok: boolean, cause?: DropCause): void {
   logger.debug(`Connection status changed: ${!ok} -> ${ok}`);
   updateConnectionStatus(ok);
   broadcastConnectionStatusToContentScripts(ok);
-  if (!ok && !isConnecting) {
-    connectionAttemptCount = 0;
-    tryConnectToServer(getServerUrl(), connectionType).catch(() => {});
+  if (!ok && !connectionAttempts.isConnecting) {
+    tryConnectToServer(getServerUrl(), connectionType, true).catch(() => {});
   }
 }
 
@@ -494,7 +490,8 @@ function checkHealth(): Promise<boolean> {
 const STATUS_MAX_AGE = 10000;
 const STATUS_WAIT = 4000;
 async function getFreshConnectionStatus(): Promise<boolean> {
-  if (isConnecting || Date.now() - lastHealthCheckAt < STATUS_MAX_AGE) return getConnectionStatus();
+  await waitForInitialization();
+  if (connectionAttempts.isConnecting || Date.now() - lastHealthCheckAt < STATUS_MAX_AGE) return getConnectionStatus();
   const wait = new Promise<boolean>(resolve => setTimeout(() => resolve(getConnectionStatus()), STATUS_WAIT));
   return Promise.race([checkHealth(), wait]);
 }
@@ -503,7 +500,8 @@ async function getFreshConnectionStatus(): Promise<boolean> {
 // alarm, not setInterval — timers die with the ephemeral worker.
 const HEALTH_ALARM = 'mcp-health-check';
 const runPeriodicHealthCheck = async (): Promise<void> => {
-  if (isConnecting) {
+  await waitForInitialization();
+  if (connectionAttempts.isConnecting) {
     return; // Skip if already connecting
   }
 
@@ -526,8 +524,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
 
   // ENHANCED: If not connected and we're not in the middle of connecting, try to connect
   // Reset connection attempt count periodically to allow recovery from permanent failure state
-  if (!isConnected && !isConnecting) {
-    connectionAttemptCount = 0; // Reset counter for periodic checks
+  if (!isConnected && !connectionAttempts.isConnecting) {
     logger.debug('Periodic check: MCP server not connected, attempting to connect');
     const serverUrl = getServerUrl();
     
@@ -540,7 +537,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
       logger.warn('[Background] Error resetting MCP connection state:', error);
     }
     
-    tryConnectToServer(serverUrl, connectionType).catch(() => {});
+    tryConnectToServer(serverUrl, connectionType, true).catch(() => {});
   }
 
   const connectionCount = getConnectionCount();
@@ -664,6 +661,7 @@ initCaptureFlow();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes['browser-bridge-settings']) return;
   (async () => {
+    await waitForInitialization();
     let mcpTools: any[] = [];
     if (isMcpServerConnected()) {
       try {
@@ -689,7 +687,29 @@ let grantWindowId: number | undefined;
 // --- Enhanced Message Handling ---
 
 installTraceInspector();
+const guardrailKey = (tabId: number) => `commandGuardrailOff:${tabId}`;
+chrome.tabs.onRemoved.addListener(tabId => void chrome.storage.session.remove(guardrailKey(tabId)));
+
+async function commandGuardrail(sender: chrome.runtime.MessageSender, enabled?: boolean) {
+  const tabId = sender.tab?.id;
+  const origin = sender.origin;
+  if (sender.id !== chrome.runtime.id || tabId == null || sender.frameId !== 0 || !origin || origin === 'null')
+    return true;
+
+  const key = guardrailKey(tabId);
+  if (enabled === false) await chrome.storage.session.set({ [key]: origin });
+  if (enabled === true) await chrome.storage.session.remove(key);
+  return (await chrome.storage.session.get(key))[key] !== origin;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'mcp:command-guardrail') {
+    void commandGuardrail(sender, message.enabled).then(
+      enabled => sendResponse({ enabled }),
+      error => sendResponse({ error: String(error) }),
+    );
+    return true;
+  }
   if (message.type === 'mcp:tool-enablement') {
     if (sender.id !== chrome.runtime.id) return false;
     void updateToolEnablement(message.change).then(
@@ -870,6 +890,7 @@ async function handleMcpMessage(
   const messageType = message.type as McpMessageType;
   
   try {
+    await waitForInitialization();
     let result: any = null;
     const payload = message.payload || {};
 
@@ -931,16 +952,20 @@ async function handleMcpMessage(
           // Fail-closed background gate: enforce enablement and Options-page trust/allowlist.
           const gateStorage = await chrome.storage.local.get([
             'mcp_tool_enablement',
+            'mcpBridgePolicies',
             'mcpTrustedBridges',
             'mcpAllowedTools',
           ]);
           const gateDecision = evaluateCallGate({
             toolName,
+            args: cachedToolAnnotations.has(toolName) ? args : undefined,
             automated: derivedAutomated,
+            commandGuardrail: derivedAutomated && isProcessTool(toolName) ? await commandGuardrail(sender) : true,
             bridgeMode: connectionType,
             readOnly: derivedHints.readOnly,
             destructive: derivedHints.destructive,
             storedEnablement: gateStorage.mcp_tool_enablement,
+            bridgePolicies: gateStorage.mcpBridgePolicies,
             trustedBridges: gateStorage.mcpTrustedBridges,
             allowedTools: gateStorage.mcpAllowedTools,
           });
@@ -1029,79 +1054,103 @@ async function handleMcpMessage(
       case 'mcp:force-reconnect': {
         logger.debug('[Background] Force reconnect requested via context bridge');
         void telemetry.conn.manualReconnect();
-        
+        const attemptId = connectionAttempts.supersede();
+        const targetUri = getServerUrl();
+        const targetType = connectionType;
+
         try {
           // Broadcast reconnection started status
           broadcastConnectionStatusToContentScripts(false, 'Reconnecting...');
-          
+
           logger.debug('[Background] Starting force reconnection process...');
-          
+
           // ENHANCED: Reset connection state before attempting reconnection
           // This ensures we don't get blocked by consecutive failure limits
           resetMcpConnectionState();
-          
+
           // Set a reasonable timeout for the reconnection process
-          const reconnectionPromise = forceReconnectToMcpServer(getServerUrl(), connectionType);
-          const timeoutPromise = new Promise<void>((_, reject) => 
-            setTimeout(() => reject(new Error('Reconnection timeout after 20 seconds')), 20000)
+          const reconnectionPromise = forceReconnectToMcpServer(targetUri, targetType);
+          const timeoutPromise = new Promise<void>((_, reject) =>
+            setTimeout(() => reject(new Error('Reconnection timeout after 20 seconds')), 20000),
           );
-          
+
           await Promise.race([reconnectionPromise, timeoutPromise]);
+          if (!connectionAttempts.isCurrent(attemptId)) {
+            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+            break;
+          }
           logger.debug('[Background] Force reconnect completed successfully');
-          
+
           // Update connection status
           const isConnected = await checkMcpServerConnection();
+          if (!connectionAttempts.isCurrent(attemptId)) {
+            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+            break;
+          }
           updateConnectionStatus(isConnected);
           pendingConnectReport ||= isConnected; // report the (possibly new) proxy version and tool count
 
           // Broadcast the new status to all content scripts
           broadcastConnectionStatusToContentScripts(isConnected);
-          
+
           // If connected, also refresh and broadcast tools
           if (isConnected) {
             try {
               logger.debug('[Background] Fetching tools after successful reconnection...');
-              const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), true, connectionType);
+              const primitives = await getPrimitivesWithBackwardsCompatibility(targetUri, true, targetType);
+              if (!connectionAttempts.isCurrent(attemptId)) {
+                result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+                break;
+              }
               logger.debug(`Retrieved ${primitives.length} primitives after reconnection`);
-              
+
               const tools = normalizeTools(primitives);
               logger.debug(`Broadcasting ${tools.length} normalized tools after reconnection`);
-              
+
               broadcastToolsUpdateToContentScripts(tools);
             } catch (toolsError) {
               logger.error('[Background] Error fetching tools after reconnect:', toolsError);
             }
           }
-          
+
           result = { isConnected, message: 'Reconnection completed' };
         } catch (error) {
+          if (!connectionAttempts.isCurrent(attemptId)) {
+            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+            break;
+          }
           logger.error('[Background] Force reconnect failed:', error);
           void telemetry.conn.connectFailed({
-            transport: connectionType,
+            transport: targetType,
             message: error instanceof Error ? error.message : String(error),
             attempt: 1,
           });
-          
+
           // Update connection status
           const isConnected = await checkMcpServerConnection();
+          if (!connectionAttempts.isCurrent(attemptId)) {
+            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+            break;
+          }
           updateConnectionStatus(isConnected);
-          
+
           // Broadcast the failure status
           const errorMessage = error instanceof Error ? error.message : String(error);
           broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
-          
+
           result = { isConnected, error: errorMessage };
+        } finally {
+          connectionAttempts.finish(attemptId, true);
         }
         break;
       }
 
       case 'mcp:get-server-config': {
-        const stored = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>(['mcpServerUrl', 'mcpConnectionType']);
-        const defaultUrl = connectionType === 'websocket' ? DEFAULT_WEBSOCKET_URL : DEFAULT_SSE_URL;
-        result = { 
-          uri: stored.mcpServerUrl || defaultUrl,
-          connectionType: stored.mcpConnectionType || connectionType
-        };
+        const stored = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
+          'mcpServerUrl',
+          'mcpConnectionType',
+        ]);
+        result = resolveServerConfig(stored, connectionType);
         break;
       }
 
@@ -1177,21 +1226,25 @@ async function handleMcpMessage(
         broadcastConfigUpdateToContentScripts({ uri: normalizedUri, connectionType: newType });
         
         // Start async reconnection but don't block the response
+        const attemptId = connectionAttempts.supersede();
         const reconnectPromise = (async () => {
           try {
             logger.debug('[Background] Starting async reconnection after config update...');
             void telemetry.conn.manualReconnect();
             await forceReconnectToMcpServer(normalizedUri, newType);
+            if (!connectionAttempts.isCurrent(attemptId)) return;
             const isConnected = await checkMcpServerConnection();
+            if (!connectionAttempts.isCurrent(attemptId)) return;
             updateConnectionStatus(isConnected);
             pendingConnectReport ||= isConnected;
             broadcastConnectionStatusToContentScripts(isConnected);
             logger.debug(`Async reconnection completed, connected: ${isConnected}`);
-            
+
             // If connected, fetch and broadcast tools
             if (isConnected) {
               try {
                 const primitives = await getPrimitivesWithBackwardsCompatibility(normalizedUri, true, newType);
+                if (!connectionAttempts.isCurrent(attemptId)) return;
                 const tools = normalizeTools(primitives);
                 broadcastToolsUpdateToContentScripts(tools);
                 logger.debug(`Broadcasted ${tools.length} normalized tools after config update`);
@@ -1200,6 +1253,7 @@ async function handleMcpMessage(
               }
             }
           } catch (error) {
+            if (!connectionAttempts.isCurrent(attemptId)) return;
             logger.warn('[Background] Async reconnect after config update failed:', error);
             void telemetry.conn.connectFailed({
               transport: newType,
@@ -1207,9 +1261,12 @@ async function handleMcpMessage(
               attempt: 1,
             });
             const isConnected = await checkMcpServerConnection();
+            if (!connectionAttempts.isCurrent(attemptId)) return;
             updateConnectionStatus(isConnected);
             const errorMessage = error instanceof Error ? error.message : String(error);
             broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
+          } finally {
+            connectionAttempts.finish(attemptId, true);
           }
         })();
         

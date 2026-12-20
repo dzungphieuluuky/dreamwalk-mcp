@@ -1,5 +1,5 @@
 import type { ConnectionType } from '../../../types/stores';
-import SetupHelp from './SetupHelp';
+import SetupHelp, { proxyCommand } from './SetupHelp';
 import type React from 'react';
 import { useState, useEffect, useCallback } from 'react';
 import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
@@ -755,7 +755,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                     <strong>To start Dreamwalk MCP Proxy:</strong>
                   </div>
                   <div className="bg-slate-100 dark:bg-slate-800 p-2 rounded-md font-mono text-[11px] border border-slate-200 dark:border-slate-700 break-all">
-                    npx @srbhptl39/mcp-superassistant-proxy@latest --config ./config.json --outputTransport {connectionType === 'sse' ? 'sse' : connectionType === 'websocket' ? 'ws' : 'streamableHttp'}
+                    {proxyCommand(connectionType, serverUri)}
                   </div>
                   <div className="mt-2 text-xs">
                     <div className="mb-1">

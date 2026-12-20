@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  body {
+    margin: 36px;
+    width: min(850px, 65vw);
+    font: 16px system-ui;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  textarea {
+    display: block;
+    width: 95%;
+    height: 80px;
+  }
+</style>
+<main><h2>Dreamwalk local chat</h2></main>
+<form>
+  <textarea id="prompt-textarea" placeholder="Message"></textarea>
+  <button type="button" data-testid="composer-plus-btn">+</button>
+  <input type="file" multiple />
+  <button data-testid="send-button">Send</button>
+</form>
+<script>
+  const form = document.querySelector('form');
+  const draft = form.querySelector('textarea');
+  const upload = form.querySelector('input');
+  window.uploads = [];
+  window.submissions = [];
+  upload.onchange = () => {
+    for (const file of upload.files) window.uploads.push(file);
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    window.submissions.push(draft.value);
+    draft.value = '';
+    upload.value = '';
+  };
+</script>

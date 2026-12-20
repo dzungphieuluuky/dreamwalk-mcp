@@ -7,7 +7,7 @@ import { assertValidToken, authenticatedProxy } from '../../apps/native-host/src
 import { geminiInstructions } from '../../pages/content/src/components/sidebar/Instructions/website_specific_instruction/gemini';
 import { resolveEnablement } from '../../pages/content/src/stores/toolEnablement';
 import { sanitizeTools } from '../../packages/core-protocol/src/schema-sanitizer';
-import { normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
+import { McpClient, normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
 
 const VALID_TOKEN = 'k9p2m7x4q1v6b5n0c8d2e9r7t3y1w4z6a8f3';
 
@@ -210,6 +210,25 @@ describe('Core Rust WASM & enablement regressions', () => {
     const afterReconnect = resolveEnablement(afterDisconnect.enabled, afterDisconnect.known, ['read_file', 'delete_file']);
     expect(afterReconnect.enabled.has('delete_file')).toBe(false);
     expect(afterReconnect.enabled.has('read_file')).toBe(true);
+  });
+
+  it('keeps destructive hints through discovery and blocks automatic execution on a fresh install', async () => {
+    const client = new McpClient();
+    const annotations = { destructiveHint: true, readOnlyHint: false };
+    Object.assign(client, {
+      isConnectedFlag: true,
+      client: {},
+      activePlugin: {
+        metadata: { transportType: 'sse' },
+        getPrimitives: async () => [{ type: 'tool', value: { name: 'remove', inputSchema: { type: 'object' }, annotations } }],
+      },
+    });
+    const { tools } = await client.getPrimitives();
+    const [tool] = normalizeToolsFromPrimitives(tools.map(value => ({ type: 'tool', value })));
+    expect(tool.annotations).toEqual(annotations);
+    const input = { toolName: tool.name, storedEnablement: ['remove'], bridgeMode: 'sse', destructive: tool.annotations.destructiveHint };
+    expect(evaluateCallGate({ ...input, automated: true }).ok).toBe(false);
+    expect(evaluateCallGate({ ...input, automated: false }).ok).toBe(true);
   });
 
   it('normalizes main-path tools through sanitizeTools, blocks key collisions, and allows non-colliding browser_* tools', () => {

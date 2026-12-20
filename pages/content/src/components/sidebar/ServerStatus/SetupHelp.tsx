@@ -3,15 +3,6 @@ import { telemetry } from '../../../utils/telemetry';
 
 const TRANSPORT_FLAG: Record<string, string> = { sse: 'sse', 'streamable-http': 'streamableHttp', websocket: 'ws' };
 
-const CONFIG = `{
-  "mcpServers": {
-    "desktop-commander": {
-      "command": "npx",
-      "args": ["-y", "@wonderwhy-er/desktop-commander@0.3.6"]
-    }
-  }
-}`;
-
 /** The proxy command for the transport and port the extension is set to use. */
 export function proxyCommand(connectionType: string, serverUri: string): string {
   let port = '';
@@ -22,7 +13,7 @@ export function proxyCommand(connectionType: string, serverUri: string): string 
     /* keep the default port */
   }
   const flag = TRANSPORT_FLAG[connectionType] ?? 'sse';
-  return `npx -y @srbhptl39/mcp-superassistant-proxy@latest --config ./config.json --outputTransport ${flag}${port}`;
+  return `npx -y dzungphieuluuky/dreamwalk-mcp${flag === 'sse' ? '' : ' --outputTransport ' + flag}${port}`;
 }
 
 const Step = ({ n, title, code, onCopy }: { n: number; title: string; code?: string; onCopy?: () => void }) => {
@@ -59,7 +50,6 @@ const Step = ({ n, title, code, onCopy }: { n: number; title: string; code?: str
   );
 };
 
-/** Shown while no MCP proxy is reachable: the three steps to start one, with copy buttons. */
 const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serverUri: string }) => {
   const [open, setOpen] = useState(true);
   const copied = () => telemetry('setup_copy');
@@ -75,25 +65,24 @@ const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serv
       {open && (
         <ol className="mt-2 space-y-2">
           <li className="text-slate-500 dark:text-slate-400">
-            Dreamwalk MCP needs a small local proxy that runs your MCP servers. You need Node.js installed.
+            Install Node.js 22.12+ and Git. The first run creates ~/.dreamwalk/config.json with Desktop Commander enabled. It can access files and run commands.
           </li>
-          <Step n={1} title="Save your MCP servers as config.json (example):" code={CONFIG} onCopy={copied} />
           <Step
-            n={2}
-            title="In a terminal, in that folder, run:"
+            n={1}
+            title="Run this command in a terminal"
             code={proxyCommand(connectionType, serverUri)}
             onCopy={copied}
           />
-          <Step n={3} title="Leave it running, then click Reconnect above." />
+          <Step n={2} title="Leave it running, then click Reconnect above." />
           <li>
             <a
               href="https://github.com/dzungphieuluuky/dreamwalk-mcp#readme"
               target="_blank"
               rel="noreferrer"
-              className="text-indigo-600 hover:underline dark:text-indigo-400">
+              className="text-indigo-600 underline dark:text-indigo-400">
               Full setup guide
             </a>
-            {' · '}You can reuse an existing Claude Desktop or Cursor config file.
+            {' · '}Add --config &lt;path&gt; to use an existing config file.
           </li>
         </ol>
       )}

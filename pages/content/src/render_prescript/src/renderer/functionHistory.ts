@@ -209,8 +209,8 @@ export const updateHistoryPanel = (
         // Check for connection-related errors and provide better user feedback
         if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
           errorMessage = 'Connection lost. Please check your MCP server connection.';
-        } else if (errorMessage.includes('timeout')) {
-          errorMessage = 'Request timed out. Please try again.';
+        } else if (/timed? ?out/i.test(errorMessage)) {
+          errorMessage = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
         } else if (errorMessage.includes('server unavailable') || errorMessage.includes('SERVER_UNAVAILABLE')) {
           errorMessage = 'MCP server is unavailable. Please check the server status.';
         }

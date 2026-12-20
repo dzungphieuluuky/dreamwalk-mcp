@@ -496,7 +496,10 @@ class ContextBridge {
       message.includes('requires manual approval') ||
       message.includes('is disabled') ||
       message.includes('is not permitted') ||
-      message.includes('unauthorized')
+      message.includes('unauthorized') ||
+      message.includes('outcome unknown') ||
+      message.includes('do not retry') ||
+      message.includes('ambiguous')
     );
   }
 

@@ -6,6 +6,7 @@
   "private": true,
   "sideEffects": false,
   "scripts": {
+    "postinstall": "pnpm -w setup:extension",
     "clean:node_modules": "pnpm dlx rimraf node_modules",
     "clean:turbo": "rimraf .turbo",
     "clean": "pnpm clean:turbo && pnpm clean:node_modules",

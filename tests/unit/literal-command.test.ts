@@ -132,3 +132,23 @@ it('accepts a closing Markdown fence left in the code by the host, without ignor
   pre.append(button);
   expect(containsJSONFunctionCalls(pre).isComplete).toBe(true);
 });
+
+it('detects the wrong closing ID without treating it as streaming or exposing command parameters', () => {
+  const close = '{"type":"function_call_end","call_id":12}';
+  const prefix = block.slice(0, -end.length);
+  expect(isJSONFunctionStreaming(prefix)).toBe(true);
+  expect(isJSONFunctionStreaming(prefix + close.slice(0, -1))).toBe(true);
+  const malformed = prefix + close;
+  expect(isJSONFunctionStreaming(malformed)).toBe(false);
+  expect(literalError(malformed)).toContain(end);
+  expect(complete(malformed)).toBe(false);
+  expect(extractJSONParameters(malformed)).toEqual({});
+  expect(splitJSONFunctionSegments(malformed).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
+  expect(complete(prefix + end)).toBe(true);
+});
+
+it('allows blank metadata separators while preserving all command whitespace', () => {
+  const text = [start, '', timeout, '  ', header, body, 'END_13', '', end].join('\n');
+  expect(complete(text)).toBe(true);
+  expect(extractJSONParameters(text)).toEqual({ command: body, timeout_ms: 30000 });
+});

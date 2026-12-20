@@ -95,7 +95,7 @@ export const saveSidebarPreferences = async (preferences: Partial<SidebarPrefere
 
 // Permissions persist in chrome.storage (extension-private). The sync API
 // reads an in-memory cache hydrated async on first use (fail-closed: empty
-// until loaded, and legacy localStorage grants migrate on first load).
+// until loaded; host-origin localStorage is never read).
 let permissionsCache: ToolPermission[] | null = null;
 let permissionsLoad: Promise<ToolPermission[]> | null = null;
 

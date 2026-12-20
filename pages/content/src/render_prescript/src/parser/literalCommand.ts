@@ -23,9 +23,9 @@ function metadata(line: string) {
   }
 }
 
-export function literalRows(content: string): { records: string[]; error?: string } {
+export function literalRows(content: string): { records: string[]; error?: string; finalError?: boolean } {
   const records: string[] = [];
-  const reject = (error: string) => ({ records: records.slice(0, 1), error });
+  const reject = (error: string, finalError = false) => ({ records: records.slice(0, 1), error, finalError });
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
   const lines = content.trim().split(/\r?\n/);
@@ -51,12 +51,17 @@ export function literalRows(content: string): { records: string[]; error?: strin
   const keys = new Set<string>();
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i]!;
+    // Ignore blank separators between metadata rows, never inside the literal body.
+    if (!line.trim()) continue;
     const row = metadata(line);
     if (!row) return reject(`Invalid JSON metadata on line ${i + 1}.`);
     if (row.type === 'function_call_end') {
-      if (row.call_id !== start.call_id || Object.keys(row).length !== 2) return reject('Mismatched closing call_id.');
-      if (i !== lines.length - 1) return reject('Expected only one call in this block.');
-      if (!keys.has('command') || !keys.has('timeout_ms')) return reject('Missing command or timeout_ms.');
+      if (i !== lines.length - 1) return reject('Expected only one call in this block.', true);
+      if (!keys.has('command') || !keys.has('timeout_ms')) return reject('Missing command or timeout_ms.', true);
+      if (Object.keys(row).length !== 2 || row.call_id !== start.call_id) {
+        const expected = JSON.stringify({ type: 'function_call_end', call_id: start.call_id });
+        return reject(`Mismatched or invalid closing call_id. Expected ${expected}.`, true);
+      }
       records.push(line);
       return { records };
     }

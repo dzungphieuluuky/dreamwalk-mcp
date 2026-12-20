@@ -364,6 +364,7 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
                   />
                   <input
                     type="checkbox"
+                    aria-label={`Enable all tools from ${serverName}`}
                     checked={groupEnabled}
                     ref={el => {
                       if (el) el.indeterminate = groupPartiallyEnabled;

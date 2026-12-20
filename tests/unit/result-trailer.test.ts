@@ -61,8 +61,8 @@ describe('withResultTrailer', () => {
     expect(withResultTrailer('ok', '  ')).toBe(`ok\n${RESULT_TRAILER}`);
   });
 
-  it('trailer teaches the fenced jsonl format', () => {
-    expect(RESULT_TRAILER).toContain('function_call_start');
-    expect(RESULT_TRAILER).toContain('jsonl');
+  it('preserves inline results with only a short next-step reminder', () => {
+    const result = '<function_result call_id="7">\nhello\n</function_result>';
+    expect(withResultTrailer(result)).toBe(`${result}\nAnswer from the result or make the next tool call.`);
   });
 });

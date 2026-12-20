@@ -162,7 +162,7 @@ function toLineNumber(value: unknown): number | undefined {
 
 const MAX_BATCH_CALLS = 10;
 
-function batchResultText(result: unknown): string {
+export function toolResultText(result: unknown): string {
   if (typeof result === 'string') return result;
   if (result && typeof result === 'object') {
     if ('content' in result && Array.isArray(result.content)) {
@@ -211,7 +211,7 @@ async function executeBatch(
     }
     const subArgs = (item?.arguments ?? {}) as Record<string, unknown>;
     try {
-      const text = batchResultText(await callTool(name, subArgs));
+      const text = toolResultText(await callTool(name, subArgs));
       ok++;
       sections.push(`## ${i + 1}. ${name} — ok\n${text}`);
     } catch (error) {
