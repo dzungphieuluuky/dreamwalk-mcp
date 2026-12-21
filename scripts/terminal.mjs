@@ -75,7 +75,7 @@ export function installTerminal({ quiet, verbose }) {
     const tool = request.method === 'tools/call';
     if (!tool && !verbose) return handle.call(this, request);
     const name = tool && typeof request.params?.name === 'string' ? request.params.name : request.method;
-    event(tool ? 'RUN' : 'RPC', name);
+    if (tool) event('RUN', name);
     const start = performance.now();
     let response;
     try {
@@ -85,7 +85,17 @@ export function installTerminal({ quiet, verbose }) {
       const ms = performance.now() - start;
       const failed = !response || response.error || response.result?.isError;
       const reason = response?.error ? ` · RPC ${response.error.code}` : failed ? ' · check client for details' : '';
-      event(failed ? 'ERROR' : 'OK', name + reason, ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`);
+      const duration = ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(2)}s`;
+      if (tool) {
+        event(failed ? 'ERROR' : 'OK', name + reason, duration);
+      } else {
+        const id = Number.isSafeInteger(request.id) ? `#${request.id}  ` : '';
+        const items = name === 'tools/list' ? response?.result?.tools :
+          name === 'resources/list' ? response?.result?.resources : undefined;
+        const noun = name === 'tools/list' ? 'tool' : 'resource';
+        const count = Array.isArray(items) ? `  ·  ${items.length} ${noun}${items.length === 1 ? '' : 's'}` : '';
+        event(failed ? 'ERROR' : 'RPC', id + name + (failed ? reason : count), duration);
+      }
     }
   };
 }

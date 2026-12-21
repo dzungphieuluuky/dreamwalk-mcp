@@ -13,7 +13,7 @@ if (quiet && verbose) {
 }
 if (args.includes('--help') || args.includes('-h')) {
   console.log(
-    'Dreamwalk MCP\n  --verbose  Include proxy settings and RPC timings\n  --quiet    Only warnings and errors\n',
+    'Dreamwalk MCP\n  --verbose  Show proxy settings, request timings and list counts\n  --quiet    Only warnings and errors\n',
   );
 }
 installTerminal({ quiet, verbose });

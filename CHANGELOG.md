@@ -2,6 +2,8 @@
 
 ## In development
 
+- **Verbose proxy logs** show one line per completed RPC with its numeric ID and duration. Tool and resource listings include counts. Routine requests stay hidden by default.
+
 - **Google Search AI Mode supports manual and automatic tool calls.** Open **MCP** beside the plus button to use your existing settings. Dreamwalk checks the result filename and upload status before sending and cancels pending delivery when you edit the draft or change conversations. Ordinary Search stays inactive.
 
 - **Fixed a hidden MCP button in Google Search AI Mode.** The button now sits beside the plus control so its narrow container cannot clip it. Dreamwalk restores the button when Google redraws the toolbar.

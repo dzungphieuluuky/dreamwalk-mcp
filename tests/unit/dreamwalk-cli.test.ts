@@ -31,6 +31,32 @@ it('creates the home config once and respects explicit config paths', () => {
   }
 });
 
+it('summarizes list requests once each in verbose mode without exposing session or payload data', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { installTerminal } from './scripts/terminal.mjs';
+    import { getLogger } from '@srbhptl39/mcp-superassistant-proxy/dist/lib/getLogger.js';
+    import { McpServerManager } from '@srbhptl39/mcp-superassistant-proxy/dist/lib/mcpServerManager.js';
+    installTerminal({ verbose: true });
+    const logger = getLogger({ logLevel: 'info', outputTransport: 'sse' });
+    const manager = new McpServerManager(logger);
+    manager.servers.set('sample', { connected: true, tools: [{ name: 'private' }], resources: [] });
+    for (const [id, method] of [[140, 'tools/list'], [141, 'resources/list']]) {
+      const request = { jsonrpc: '2.0', id, method };
+      logger.info('POST to SSE transport (session secret)');
+      logger.info('SSE → Servers (session secret): ' + JSON.stringify(request));
+      await manager.handleRequest(request);
+      logger.info('Servers → SSE (session secret):');
+    }
+  `], { encoding: 'utf8' });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe('');
+  expect(result.stderr.trim().split('\n')).toEqual([
+    expect.stringMatching(/RPC +#140 +tools\/list +· +1 tool +\d+ms$/),
+    expect.stringMatching(/RPC +#141 +resources\/list +· +0 resources +\d+ms$/),
+  ]);
+  expect(result.stderr).not.toMatch(/jsonrpc|secret|private|mcp-superassistant-proxy/);
+});
+
 it('keeps terminal modes separate and hides malformed config content', () => {
   const home = mkdtempSync(join(tmpdir(), 'dreamwalk-logs-'));
   const config = join(home, 'config.json');

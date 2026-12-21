@@ -97,6 +97,13 @@ If port 3006 is busy, add `--port 3007` and change the port in the sidebar too. 
 
 The default view shows the endpoint, connected servers, tool counts and timed calls. Add `--verbose` for proxy settings and RPC timings or `--quiet` for warnings and errors only. Set `NO_COLOR=1` to disable color. Dreamwalk writes these logs to stderr and leaves tool arguments and results out of the call summary.
 
+Routine requests such as `tools/list` and `resources/list` stay hidden by default. Run `node scripts/dreamwalk.mjs --verbose` from this checkout to see one line per completed request, including numeric request IDs and list counts.
+
+```text
+  11:04:12  RPC      #140  tools/list  ·  25 tools                     2ms
+  11:04:12  RPC      #141  resources/list  ·  0 resources              1ms
+```
+
 The underlying proxy's `--logLevel debug` prints raw traffic that can include sensitive data. Avoid sharing those logs.
 
 The optional [native and authenticated loopback bridge](apps/native-host/README.md) has its own configuration. The standard setup above needs neither.
