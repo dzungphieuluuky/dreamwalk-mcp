@@ -225,17 +225,14 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
     await Promise.all([reqA, reqB]);
 
     const events = traces.snapshot();
-    const tab10Tools = events
-      .filter(e => e.tabId === 10 && typeof (e.detail as { tool?: string })?.tool === 'string')
-      .map(e => (e.detail as { tool: string }).tool);
-    const tab20Tools = events
-      .filter(e => e.tabId === 20 && typeof (e.detail as { tool?: string })?.tool === 'string')
-      .map(e => (e.detail as { tool: string }).tool);
-
-    expect(tab10Tools.length).toBeGreaterThan(0);
-    expect(tab20Tools.length).toBeGreaterThan(0);
-    expect(tab10Tools.every(t => t === 'tool_a')).toBe(true);
-    expect(tab20Tools.every(t => t === 'tool_b')).toBe(true);
+    for (const tab of [10, 20]) {
+      const rows = events.filter(e => e.tabId === tab);
+      const pair = rows.slice(-2);
+      expect(pair.map(e => e.reason)).toEqual(['request', 'reply']);
+      expect(pair[0].turnId).toBe(pair[1].turnId);
+    }
+    expect(new Set(events.map(e => e.turnId)).size).toBe(3);
+    expect(JSON.stringify(events)).not.toMatch(/tool_a|tool_b|turn-A|turn-B/);
   });
 });
 

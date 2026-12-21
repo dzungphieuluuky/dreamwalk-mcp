@@ -1,3 +1,4 @@
+import {previews} from '../../services/diagnostics';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -131,7 +132,9 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     batch.files.push(file.name);
     target.value = '';
     uploadToInput(target, file);
-    return (await waitForAttachment(file.name, current, composer)) && current();
+    const verified=(await waitForAttachment(file.name, current, composer)) && current();
+    if(verified)previews.add(file);
+    return verified;
   }
 
   async submitForm() {

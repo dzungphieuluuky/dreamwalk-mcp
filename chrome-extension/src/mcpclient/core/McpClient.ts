@@ -322,7 +322,7 @@ export class McpClient extends EventEmitter<AllEvents> {
     this.clearPrimitivesCache();
   }
 
-  async callTool(toolName: string, args: Record<string, any>, adapterName?: string): Promise<any> {
+  async callTool(toolName: string, args: Record<string, any>, adapterName?: string, onStreamLoss?: () => void): Promise<any> {
     if (!this.isConnectedFlag || !this.activePlugin || !this.client) {
       throw new Error('Not connected to any MCP server');
     }
@@ -333,7 +333,7 @@ export class McpClient extends EventEmitter<AllEvents> {
 
     try {
       logger.debug(`Calling tool: ${toolName}`);
-      const result = await this.activePlugin.callTool(this.client, toolName, args);
+      const result = await this.activePlugin.callTool(this.client, toolName, args, onStreamLoss);
 
       const duration = Date.now() - startTime;
       this.emit('tool:call-completed', { toolName, result, duration });

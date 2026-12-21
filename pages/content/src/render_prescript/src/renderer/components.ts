@@ -1,3 +1,4 @@
+import { cardTrace, record, completion, type Context } from '../../../services/diagnostics';
 import { resultFilename } from '../../../services/result-filename';
 import { automationBatch } from '../../../services/automation-batch';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
@@ -165,6 +166,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     const isAutomated = !(ev && ev.isTrusted);
     const batch = automationBatch();
     if (location.hostname === 'www.google.com' && !batch.validTurn) return;
+    const trace = cardTrace(blockDiv.closest('.function-block'), isAutomated ? 'automatic' : 'manual');
+    batch.trace = trace;
     batch.pending++;
     executeButton.disabled = true;
     executeButton.setAttribute('aria-busy', 'true');
@@ -195,6 +198,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     try {
       const mcpClient = (window as any).mcpClient;
       if (!mcpClient || !mcpClient.isReady?.()) {
+        record(trace, 'offline');
         resetButton();
         setStatus('error');
         displayResult(resultsPanel, loadingIndicator, false, mcpClient ? 'Error: MCP client not ready' : 'Error: mcpClient not found');
@@ -208,10 +212,11 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       resultsPanel.appendChild(loadingIndicator);
 
       try {
+        const toolName = isAutomated ? functionName : mcpClient.resolveToolName?.(functionName, trace) ?? functionName;
         let manualApprovalToken: string | undefined;
         if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           try {
-            const minted = await chrome.runtime.sendMessage({ type: 'mcp:mint-manual-approval', payload: { toolName: functionName } });
+            const minted = await chrome.runtime.sendMessage({ type: 'mcp:mint-manual-approval', payload: { toolName } });
             if (minted?.ok && typeof minted.token === 'string') manualApprovalToken = minted.token;
           } catch {
             // fall through
@@ -224,15 +229,21 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
               normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')) {
             resetButton();
             setStatus('error');
+            record(trace, 'invalid');
             displayResult(resultsPanel, loadingIndicator, false, 'Command changed. Request a fresh call.');
             return;
           }
         }
-        if (batch.validTurn && !batch.current) return;
-        const result = await mcpClient.callTool(functionName, parameters, callId, { automated: isAutomated, manualApprovalToken });
+        if (batch.validTurn && !batch.current) {
+          record(trace, 'navigation');
+          return;
+        }
+        const result = await mcpClient.callTool(toolName, parameters, callId, { automated: isAutomated, manualApprovalToken, trace });
         resetButton();
         setStatus('success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current, parameters);
+        const processing = performance.now();
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current, parameters, trace);
+        record(trace, batch.current ? 'processed' : 'navigation', processing);
 
         const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature, batch.url);
         const historyPanel = (blockDiv.querySelector('.function-history-panel') || createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
@@ -251,9 +262,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
 
         if (!batch.current) return;
-        document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-          detail: { callId, fileName: resultFilename(functionName, callId, parameters, true), result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` },
-        }));
+        completion({ callId, fileName: resultFilename(functionName, callId, parameters, true), result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` }, trace);
       }
     } finally {
       batch.pending--;
@@ -424,6 +433,7 @@ export const displayResult = (
   durationMs?: number,
   deliver = true,
   parameters?: Record<string, unknown>,
+  trace?: Context,
 ): void => {
   const callId = resultsPanel.getAttribute('data-call-id') || '';
   const functionName = resultsPanel.getAttribute('data-function-name') || '';
@@ -560,5 +570,5 @@ export const displayResult = (
     clone.querySelectorAll('.function-block').forEach(b => b.remove());
     diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
   }
-  document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail: { callId, fileName, result: wrappedResult, diagnosis } }));
+  completion({ callId, fileName, result: wrappedResult, diagnosis }, trace);
 };

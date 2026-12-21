@@ -29,7 +29,7 @@ export interface ITransportPlugin {
   isHealthy(): Promise<boolean>;
   
   // Tool operations
-  callTool(client: Client, toolName: string, args: any): Promise<any>;
+  callTool(client: Client, toolName: string, args: any, onStreamLoss?: () => void): Promise<any>;
   getPrimitives(client: Client): Promise<any[]>;
 }
 

@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { LoggingMessageNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 
@@ -22,6 +22,7 @@ export class SSEPlugin implements ITransportPlugin {
 
   private config: SSEPluginConfig = {};
   private transport: Transport | null = null;
+  private stream = new EventTarget();
   private isConnectedFlag: boolean = false;
   private connectionPromise: Promise<Transport> | null = null;
 
@@ -58,6 +59,12 @@ export class SSEPlugin implements ITransportPlugin {
 
       // Create SSE transport
       const transport = new SSEClientTransport(url);
+      // The SDK can reconnect the stream while a dispatched call still awaits its response.
+      const stream = new EventTarget();
+      this.stream = stream;
+      transport.onerror = error => {
+        if (error instanceof SseError) stream.dispatchEvent(new Event('lost'));
+      };
 
       // Return the transport without testing
       // The main client will handle the connection test
@@ -132,13 +139,15 @@ export class SSEPlugin implements ITransportPlugin {
     }
   }
 
-  async callTool(client: Client, toolName: string, args: any): Promise<any> {
+  async callTool(client: Client, toolName: string, args: any, onStreamLoss?: () => void): Promise<any> {
     if (!this.isConnected()) {
       throw new Error('SSE Plugin: Not connected');
     }
 
     logger.debug(`Calling tool: ${toolName}`);
 
+    const stream = this.stream;
+    if (onStreamLoss) stream.addEventListener('lost', onStreamLoss, { once: true });
     try {
       const result = await client.callTool({ name: toolName, arguments: args });
       logger.debug(`Tool call completed: ${toolName}`);
@@ -146,6 +155,8 @@ export class SSEPlugin implements ITransportPlugin {
     } catch (error) {
       logger.error(`Tool call failed: ${toolName}`, error);
       throw error;
+    } finally {
+      if (onStreamLoss) stream.removeEventListener('lost', onStreamLoss);
     }
   }
 

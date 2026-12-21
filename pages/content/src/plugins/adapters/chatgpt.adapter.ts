@@ -1,3 +1,4 @@
+import {previews} from '../../services/diagnostics';
 import { BaseAdapterPlugin } from './base.adapter';
 import type { AdapterCapability, PluginContext, ChipAnchors } from '../plugin-types';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -419,6 +420,7 @@ export class ChatGPTAdapter extends BaseAdapterPlugin {
       const previewFound = await this.checkFilePreview();
 
       if (previewFound) {
+        previews.add(file);
         this.emitExecutionCompleted('attachFile', {
           fileName: file.name,
           fileType: file.type,

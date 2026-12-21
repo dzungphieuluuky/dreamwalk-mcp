@@ -1,3 +1,4 @@
+import { record, type Context } from './diagnostics';
 import type { AdapterPlugin } from '../plugins/plugin-types';
 
 const stopSelector = [
@@ -57,6 +58,7 @@ export async function clickWhenReady(
 
 
 export class AutomationBatch {
+  trace?: Context;
   readonly path = location.pathname;
   readonly url = location.href;
   validTurn?: () => boolean;
@@ -95,6 +97,9 @@ export class AutomationBatch {
 let active: AutomationBatch | undefined;
 
 export function cancelAutomation() {
+  if (active?.trace && (active.pending || active.timer)) {
+    record(active.trace, active.url === location.href ? 'cancelled' : 'navigation');
+  }
   clearTimeout(active?.timer);
   active = undefined;
 }

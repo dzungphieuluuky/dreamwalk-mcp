@@ -1,32 +1,191 @@
-import type { TraceEvent } from '../../../../packages/core-automation/src/trace-bus';
+import { key, restore, validate, type StoredTrace } from '../../../../packages/core-automation/src/diagnostics';
 
-export interface StoredTrace extends TraceEvent { tabId:number; sequence:number }
+type Session = Pick<chrome.storage.StorageArea, 'get' | 'set'> & Partial<Pick<chrome.storage.StorageArea, 'remove'>>;
 export class TraceStore {
-  private events:StoredTrace[]=[];
-  private sequence=0;
-  private listeners=new Set<(event:StoredTrace)=>void>();
-  append(tabId:number,event:TraceEvent){
-    const item={...event,tabId,sequence:++this.sequence};
-    this.events.push(item);
-    if(this.events.length>200)this.events.shift();
-    for(const fn of this.listeners)fn(item);
+  private events: StoredTrace[] = [];
+  private sequence = 0;
+  private listeners = new Set<() => void>();
+  private pending?: StoredTrace[];
+  private discardRestore = false;
+  private removeSnapshot = false;
+  private dirty = false;
+  private scheduled = false;
+  private writing = false;
+  notice = '';
+  readonly ready: Promise<void>;
+  constructor(private session?: Session) {
+    this.ready = session ? this.load(session) : Promise.resolve();
   }
-  snapshot(){return this.events.slice();}
-  subscribe(fn:(event:StoredTrace)=>void){this.listeners.add(fn);return ()=>{this.listeners.delete(fn);};}
-}
-export const traces=new TraceStore();
-export function installTraceInspector(){
-  chrome.runtime.onConnect.addListener(port=>{
-    if(port.name!=='mcp-trace-inspector'||port.sender?.url!==chrome.runtime.getURL('options/trace.html'))return;
-    port.postMessage({snapshot:traces.snapshot()});
-    const off=traces.subscribe(event=>port.postMessage({event}));
-    port.onDisconnect.addListener(off);
-    port.onMessage.addListener(async message=>{
-      if(!['submit','abort'].includes(message.action)||!Number.isInteger(message.tabId)||typeof message.turnId!=='string')return;
+  private async load(session: Session) {
+    this.pending = [];
+    try {
+      const { automationTrace: rows } = await session.get('automationTrace');
+      if (!this.discardRestore && Array.isArray(rows)) {
+        this.notice = 'Worker restarted. Recent events may be missing.';
+        for (const row of rows.slice(-200)) {
+          const event = restore(row);
+          if (event && event.sequence > this.sequence) this.add(event);
+        }
+      }
+    } catch {
+      this.failed();
+    }
+    const queued = this.pending;
+    this.pending = undefined;
+    for (const e of queued) this.add({ ...e, sequence: this.sequence + 1 });
+    this.changed();
+  }
+  private failed() {
+    this.notice =
+      'Session storage unavailable. History may be incomplete and changes may not survive a worker restart.';
+  }
+  private add(e: StoredTrace) {
+    if (
+      this.events.some(
+        x =>
+          x.tabId === e.tabId &&
+          x.adapter === e.adapter &&
+          x.turnId === e.turnId &&
+          x.attemptId === e.attemptId &&
+          x.batchId === e.batchId &&
+          x.reason === e.reason,
+      )
+    )
+      return;
+    this.events.push(e);
+    this.sequence = e.sequence;
+    while (this.events.length > 200 || JSON.stringify(this.events).length > 96000) {
+      const groups = new Map<string, Set<string>>();
+      for (const row of this.events) {
+        const id = key(row);
+        if (!groups.has(id)) groups.set(id, new Set());
+        const open = groups.get(id)!;
+        const part = row.attemptId ?? row.batchId ?? 'rpc';
+        if (['candidate', 'request', 'bridge', 'dispatch', 'pending', 'submit', 'attachment'].includes(row.reason))
+          open.add(part);
+        if (
+          [
+            'processed',
+            'inserted',
+            'insertError',
+            'noInsert',
+            'localOk',
+            'localError',
+            'invalid',
+            'skipped',
+            'offline',
+            'disabled',
+            'ambiguous',
+            'denied',
+            'approval',
+            'bridgeError',
+            'reply',
+            'unchecked',
+            'noSubmit',
+            'draft',
+            'navigation',
+            'cancelled',
+          ].includes(row.reason)
+        )
+          open.delete(part);
+      }
+      const closed = [...groups].find(([id, open]) => id !== key(e) && !open.size);
+      if (closed) this.events = this.events.filter(x => key(x) !== closed[0]);
+      else {
+        const removed = this.events.shift()!;
+        const next = this.events.find(x => key(x) === key(removed));
+        if (next) next.truncated = true;
+      }
+    }
+  }
+  append(tabId: number, value: unknown) {
+    const event = validate(value);
+    if (!event || !Number.isInteger(tabId) || tabId < 0 || tabId > 2147483647) return;
+    const row = { ...event, tabId, time: Date.now(), sequence: this.sequence + 1 };
+    if (this.pending) {
+      this.pending.push(row);
+      if (this.pending.length > 200) {
+        this.pending.shift();
+        this.pending[0].truncated = true;
+      }
+      return;
+    }
+    this.add(row);
+    this.changed();
+  }
+  snapshot() {
+    return this.events.slice();
+  }
+  clear() {
+    this.removeSnapshot = true;
+    if (this.pending) {
+      this.pending = [];
+      this.discardRestore = true;
+      return;
+    }
+    this.events = [];
+    this.notice = '';
+    this.changed();
+  }
+  subscribe(fn: () => void) {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+  private notify() {
+    for (const fn of this.listeners)
       try {
-        const reply=await chrome.tabs.sendMessage(message.tabId,{type:'mcp:turn-control',action:message.action,turnId:message.turnId},{frameId:0});
-        port.postMessage({notice:reply?.ok?'Action completed':'The selected turn is no longer actionable'});
-      } catch {port.postMessage({notice:'The selected tab is unavailable'});}
+        fn();
+      } catch {
+        this.listeners.delete(fn);
+      }
+  }
+  private changed() {
+    this.dirty = true;
+    if (this.scheduled) return;
+    this.scheduled = true;
+    setTimeout(() => {
+      this.scheduled = false;
+      this.notify();
+      void this.flush();
+    }, 25);
+  }
+  private async flush() {
+    if (this.writing) return;
+    this.writing = true;
+    while (this.dirty) {
+      this.dirty = false;
+      try {
+        if (this.removeSnapshot && this.session?.remove) {
+          this.removeSnapshot = false;
+          await this.session.remove('automationTrace');
+          if (!this.events.length) continue;
+        }
+        await this.session?.set({ automationTrace: this.snapshot() });
+      } catch {
+        this.failed();
+        this.notify();
+      }
+    }
+    this.writing = false;
+  }
+}
+const session = globalThis.chrome?.storage?.session;
+export const traces = new TraceStore(session);
+export function installTraceInspector() {
+  chrome.runtime.onConnect.addListener(port => {
+    if (port.name !== 'mcp-trace-inspector' || port.sender?.url !== chrome.runtime.getURL('options/trace.html')) return;
+    const send = () =>
+      port.postMessage({
+        snapshot: traces.snapshot(),
+        notice: session ? traces.notice : 'Memory only. History ends when the worker stops.',
+      });
+    const off = traces.subscribe(send);
+    port.onDisconnect.addListener(off);
+    port.onMessage.addListener(message => {
+      if (message?.action === 'clear') traces.clear();
     });
+    void traces.ready.then(send).catch(off);
   });
 }

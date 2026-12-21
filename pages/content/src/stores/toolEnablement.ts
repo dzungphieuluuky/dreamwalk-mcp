@@ -1,3 +1,13 @@
+// Match against the entire catalog so disabling one server cannot redirect a short call.
+export function resolveToolName(name: string, tools: readonly { name: string }[]): string {
+  if (name.includes('.') || name.startsWith('browser_') || tools.some(t => t.name === name)) return name;
+  const matches = tools.filter(t => t.name.slice(t.name.indexOf('.') + 1) === name);
+  if (matches.length > 1) {
+    throw new Error(`Ambiguous tool "${name}". Use the full name: ${matches.map(t => t.name).join(', ')}.`);
+  }
+  return matches[0]?.name ?? name;
+}
+
 /**
  * Which tools are enabled, given what is stored. Tools never seen before start enabled, so a new
  * MCP server (or tools from a newer proxy) are on by default while the user's earlier choices hold.

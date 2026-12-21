@@ -6,12 +6,14 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-type Automation = { autoExecute?: boolean; autoInsert?: boolean; autoSubmit?: boolean };
+type Automation = { ambiguous?: boolean; autoExecute?: boolean; autoInsert?: boolean; autoSubmit?: boolean };
 type ProxyTransport = 'sse' | 'streamable-http' | 'websocket';
 type Call = { name: string; args: Record<string, unknown>; start: number };
 type Lab = {
   page: Page;
-  worker: Awaited<ReturnType<typeof chromium.launchPersistentContext>>['serviceWorkers'] extends () => (infer W)[] ? W : never;
+  worker: Awaited<ReturnType<typeof chromium.launchPersistentContext>>['serviceWorkers'] extends () => (infer W)[]
+    ? W
+    : never;
   origin: string;
   calls(): Call[];
   note(): string | undefined;
@@ -38,7 +40,12 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
       const port = (socket.address() as AddressInfo).port;
       const origin = 'http://127.0.0.1:' + port;
       const config = {
-        mcpServers: { sample: { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] } },
+        mcpServers: Object.fromEntries(
+          (automation.ambiguous ? ['sample', 'second'] : ['sample']).map(name => [
+            name,
+            { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] },
+          ]),
+        ),
       };
       mkdirSync(join(root, '.dreamwalk'));
       writeFileSync(join(root, '.dreamwalk/config.json'), JSON.stringify(config));
@@ -75,9 +82,6 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
               version: 0,
               state: {
                 preferences: {
-                  autoExecute: false,
-                  autoInsert: false,
-                  autoSubmit: false,
                   ...automation,
                   ...delays,
                 },
@@ -85,7 +89,14 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
             }),
           });
         },
-        { origin, automation },
+        {
+          origin,
+          automation: {
+            autoExecute: !!automation.autoExecute,
+            autoInsert: !!automation.autoInsert,
+            autoSubmit: !!automation.autoSubmit,
+          },
+        },
       );
       await context.tracing.start({ screenshots: true, snapshots: true });
       const page = await context.newPage();
@@ -118,7 +129,15 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
             transport === 'streamable-http' ? 'streamableHttp' : transport === 'websocket' ? 'ws' : 'sse';
           proxy = spawn(
             process.execPath,
-            ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port), '--outputTransport', outputTransport],
+            [
+              'scripts/dreamwalk.mjs',
+              '--host',
+              '127.0.0.1',
+              '--port',
+              String(port),
+              '--outputTransport',
+              outputTransport,
+            ],
             { env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH } },
           );
           for (const stream of [proxy.stdout!, proxy.stderr!]) stream.on('data', data => appendFileSync(log, data));
@@ -141,7 +160,7 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
           await page.getByRole('button', { name: 'Save & Reconnect' }).click();
           await expect(page.getByText('Connected', { exact: true })).toBeVisible();
           await page.getByPlaceholder('Search tools...').fill('echo');
-          await expect(page.getByRole('checkbox', { name: 'Enable echo' })).toBeChecked();
+          await expect(page.getByRole('checkbox', { name: 'Enable echo' }).first()).toBeChecked();
         };
         await use({
           page,
@@ -207,4 +226,29 @@ export async function turn(page: Page, text: string) {
     main.append(assistant);
   }, text);
   return page.locator('main > div').last().locator('.function-block:visible');
+}
+
+export async function restartWorker(extension: Page, worker: Lab['worker']) {
+  const cdp = await extension.context().newCDPSession(extension);
+  const registration = new Promise<string>(resolve => {
+    cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      const current = versions.find(v => v.scriptURL === worker.url() && v.runningStatus === 'running');
+      if (current) resolve(current.versionId);
+    });
+  });
+  await cdp.send('ServiceWorker.enable');
+  const versionId = await registration;
+  const stopped = new Promise<void>(resolve => {
+    cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      if (versions.some(v => v.versionId === versionId && v.runningStatus === 'stopped')) resolve();
+    });
+  });
+  await cdp.send('ServiceWorker.stopWorker', { versionId });
+  await stopped;
+  await cdp.detach();
+}
+export async function openTrace({ page, worker }: Lab) {
+  const panel = await page.context().newPage();
+  await panel.goto(new URL('/options/trace.html', worker.url()).href);
+  return panel;
 }

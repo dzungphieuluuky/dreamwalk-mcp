@@ -1,3 +1,4 @@
+import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import 'webextension-polyfill';
@@ -920,8 +921,15 @@ async function handleMcpMessage(
         const dedupeKey = idempotencyKey
           ? `${senderKey}:${toolName}:${idempotencyKey}:${stableArgs(args || {})}`
           : null;
+        const context = validate((payload as { diagnostic?: unknown }).diagnostic);
+        const observe = (reason: Reason, start?: number) => {
+          if (!context || sender.tab?.id === undefined) return;
+          const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
+          traces.append(sender.tab.id, diagnostic(context, reason, elapsed));
+        };
         const inFlight = dedupeKey ? inFlightToolCalls.get(dedupeKey) : undefined;
         if (inFlight) {
+          observe('duplicate');
           result = await inFlight;
           break;
         }
@@ -970,21 +978,32 @@ async function handleMcpMessage(
             allowedTools: gateStorage.mcpAllowedTools,
           });
           if (!gateDecision.ok) {
+            const reason = gateDecision.reason ?? '';
+            observe(reason.includes('requires manual approval') ? 'approval' : reason.includes('is disabled') ? 'disabled' : 'denied');
             throw new Error(gateDecision.reason || `Tool "${toolName}" is not permitted`);
           }
 
+          observe('allowed');
           let callResult: any;
+          const dispatchStart = performance.now();
+          observe(isBrowserTool ? 'local' : 'dispatch');
           try {
             if (isBrowserTool) {
               logger.debug(`Executing local browser tool: ${toolName}`);
               callResult = await executeBrowserTool(toolName, args || {}, sender);
             } else {
               logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
-              callResult = await callToolWithBackwardsCompatibility(getServerUrl(), toolName, args || {}, adapterName);
+              callResult = await callToolWithBackwardsCompatibility(
+                getServerUrl(), toolName, args || {}, adapterName, undefined,
+                context ? () => observe('lost', dispatchStart) : undefined,
+              );
             }
             logger.debug(`Tool call completed: ${toolName}`);
           } catch (error) {
             const reason = failReason(error instanceof Error ? error.message : String(error));
+            const message = error instanceof Error ? error.message : '';
+            const failure = /timed? ?out/i.test(message) ? 'timeout' : /connect|closed|network/i.test(message) ? 'lost' : 'unknown';
+            observe(isBrowserTool ? 'localError' : failure, dispatchStart);
             if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
             void telemetry
               .toolRun(isBrowserTool, false, where)
@@ -992,6 +1011,7 @@ async function handleMcpMessage(
             throw error;
           }
           const toolOk = callResult?.isError !== true;
+          observe(isBrowserTool ? (toolOk ? 'localOk' : 'localError') : (toolOk ? 'response' : 'toolError'), dispatchStart);
           if (!isBrowserTool)
             void telemetry.conn.toolCall({ ok: toolOk, reason: toolOk ? undefined : 'tool_error', ms: Date.now() - callStart });
           void telemetry

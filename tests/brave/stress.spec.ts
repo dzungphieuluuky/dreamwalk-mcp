@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, test, turn,restartWorker } from './fixture';
 
 if (process.env.DW_STRESS) {
   test('50 command guardrail cycles leave no exceptions', async ({ lab }, info) => {
@@ -71,22 +71,7 @@ if (process.env.DW_STRESS) {
 
     const extension = await page.context().newPage();
     await extension.goto(new URL('/options/index.html', worker.url()).href);
-    const cdp = await page.context().newCDPSession(extension);
-    const registration = new Promise<string>(resolve => {
-      cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
-        const current = versions.find(v => v.scriptURL === worker.url() && v.runningStatus === 'running');
-        if (current) resolve(current.versionId);
-      });
-    });
-    await cdp.send('ServiceWorker.enable');
-    const versionId = await registration;
-    const stopped = new Promise<void>(resolve => {
-      cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
-        if (versions.some(v => v.versionId === versionId && v.runningStatus === 'stopped')) resolve();
-      });
-    });
-    await cdp.send('ServiceWorker.stopWorker', { versionId });
-    await stopped;
+    await restartWorker(extension,worker);
     await extension.close();
     await trigger.click();
     await expect(box).not.toBeChecked();

@@ -1,3 +1,4 @@
+import { cardTrace, record } from '../../../services/diagnostics';
 import { activeAutomationBatch } from '../../../services/automation-batch';
 /**
  * Function history component for displaying previously executed functions
@@ -149,12 +150,14 @@ export const updateHistoryPanel = (
     resultsPanel.appendChild(loadingIndicator);
 
     const fnBlock = historyPanel.closest('.function-block');
+    const trace = cardTrace(fnBlock, isAutomated ? 'automatic' : 'rerun');
     fnBlock?.classList.remove('exec-success', 'exec-error');
     fnBlock?.classList.add('exec-running');
     const t0 = performance.now();
 
     try {
       if (!mcpClient) {
+        record(trace, 'offline');
         fnBlock?.classList.replace('exec-running', 'exec-error');
         displayResult(resultsPanel, loadingIndicator, false, 'Error: mcpClient not found');
         return;
@@ -162,6 +165,7 @@ export const updateHistoryPanel = (
 
       // Check if mcpClient is ready
       if (!mcpClient.isReady || !mcpClient.isReady()) {
+        record(trace, 'offline');
         fnBlock?.classList.replace('exec-running', 'exec-error');
         displayResult(resultsPanel, loadingIndicator, false, 'Error: MCP client not ready');
         return;
@@ -170,12 +174,13 @@ export const updateHistoryPanel = (
       logger.debug(`Re-executing function ${executionData.functionName} with arguments:`, executionData.params);
 
       try {
+        const toolName = isAutomated ? executionData.functionName : mcpClient.resolveToolName?.(executionData.functionName, trace) ?? executionData.functionName;
         let manualApprovalToken: string | undefined;
         if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           try {
             const minted = await chrome.runtime.sendMessage({
               type: 'mcp:mint-manual-approval',
-              payload: { toolName: executionData.functionName },
+              payload: { toolName },
             });
             if (minted?.ok && typeof minted.token === 'string') {
               manualApprovalToken = minted.token;
@@ -184,14 +189,18 @@ export const updateHistoryPanel = (
             // Fall through without token
           }
         }
-        if (batch?.validTurn && !batch.current) return;
-        const result = await mcpClient.callTool(executionData.functionName, executionData.params, undefined, {
-          automated: isAutomated,
+        if (batch?.validTurn && !batch.current) {
+          record(trace, 'navigation');
+          return;
+        }
+        const result = await mcpClient.callTool(toolName, executionData.params, undefined, {
+          automated: isAutomated, trace,
           manualApprovalToken,
         });
 
         fnBlock?.classList.replace('exec-running', 'exec-success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch?.current ?? true, executionData.params);
+        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch?.current ?? true, executionData.params, trace);
+        record(trace, batch?.current === false ? 'navigation' : 'processed');
 
         // Update the execution record with new timestamp
         // Always use the current URL context when storing execution data

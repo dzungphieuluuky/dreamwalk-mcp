@@ -1,5 +1,7 @@
+import { record, type Context } from '../services/diagnostics';
 import { contextBridge } from './context-bridge';
 import { useConnectionStore } from '../stores/connection.store';
+import { resolveToolName } from '../stores/toolEnablement';
 import { useToolStore } from '../stores/tool.store';
 import { eventBus } from '../events/event-bus';
 import type { ServerConfig, ConnectionStatus } from '../types/stores';
@@ -381,6 +383,19 @@ class McpClient {
   /* Public API wrappers                                                */
   /* ------------------------------------------------------------------ */
 
+  resolveToolName(name: string, trace?: Context): string {
+    const tools = useToolStore.getState().availableTools;
+    try {
+      const resolved = META_TOOLS.has(name) ? name : resolveToolName(name, tools);
+      const exact = tools.some(t => t.name === name) || META_TOOLS.has(name) || name.startsWith('browser_');
+      record(trace, resolved !== name ? 'short' : exact ? 'exact' : 'missing');
+      return resolved;
+    } catch (error) {
+      record(trace, 'ambiguous');
+      throw error;
+    }
+  }
+
   /**
    * Call a tool on the MCP server with enhanced error handling and validation
    */
@@ -388,7 +403,7 @@ class McpClient {
     toolName: string,
     args: Record<string, unknown>,
     callId?: string,
-    options?: { automated?: boolean; manualApprovalToken?: string },
+    options?: { automated?: boolean; manualApprovalToken?: string; trace?: Context },
   ): Promise<any> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
@@ -398,6 +413,7 @@ class McpClient {
       throw new Error('Tool name is required and must be a string');
     }
 
+    const trace = options?.trace;
     const automated = options?.automated === true;
     const manualApprovalToken = !automated ? options?.manualApprovalToken : undefined;
 
@@ -407,15 +423,35 @@ class McpClient {
     // reach the background/MCP proxy. Same result shape as a real tool call.
     if (META_TOOLS.has(toolName)) {
       logMessage(`[McpClient] Handling meta-tool locally: ${toolName}`);
-      return runMetaTool(toolName, args || {}, (name, subArgs) => this.callTool(name, subArgs, undefined, { automated }));
+      record(trace, 'local');
+      const start = performance.now();
+      try {
+        const result = await runMetaTool(toolName, args || {}, (name, subArgs) => {
+          let child: Context | undefined;
+          if (trace) {
+            child = { ...trace, attemptId: crypto.randomUUID() };
+            record(child, 'candidate');
+            record(child, 'parsed');
+          }
+          return this.callTool(name, subArgs, undefined, { automated, trace: child });
+        });
+        record(trace, result?.isError ? 'localError' : 'localOk', start);
+        return result;
+      } catch (error) {
+        record(trace, 'localError', start);
+        throw error;
+      }
     }
 
+    toolName = this.resolveToolName(toolName, automated || !manualApprovalToken ? trace : undefined);
     // Fail-closed enablement check per call (including every batch_call subcall).
     const toolStore = useToolStore.getState();
     if (!toolStore.isLoadingEnablement && toolStore.availableTools.length > 0 && !toolStore.isToolEnabled(toolName)) {
+      record(trace, 'disabled');
       throw new Error(`Tool "${toolName}" is disabled. Enable it in the Dreamwalk sidebar before calling.`);
     }
 
+    if (!toolStore.isLoadingEnablement && toolStore.availableTools.length) record(trace, 'enabled');
     const toolMeta = toolStore.availableTools.find(t => t.name === toolName) as
       | { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }
       | undefined;
@@ -427,6 +463,7 @@ class McpClient {
     // MCP server connected — only gate real MCP tools on connection status.
     const connectionStore = useConnectionStore.getState();
     if (!toolName.startsWith('browser_') && connectionStore.status !== 'connected') {
+      record(trace, 'offline');
       throw new Error(`Not connected to MCP server. Current status: ${connectionStore.status}. Please check your connection.`);
     }
 
@@ -437,8 +474,11 @@ class McpClient {
     // Generate execution ID for tracking
     const executionId = useToolStore.getState().startToolExecution(toolName, args);
 
+    if (connectionStore.status === 'connected') record(trace, 'ready');
+    const started = performance.now();
     let result;
     try {
+      const diagnostic = record(trace, 'bridge');
       result = await contextBridge.sendMessage(
         'background',
         'mcp:call-tool',
@@ -448,6 +488,7 @@ class McpClient {
           toolName,
           args,
           adapterName,
+          ...(diagnostic ? { diagnostic } : {}),
           idempotencyKey: callId ?? executionId,
           automated,
           readOnly,
@@ -458,7 +499,9 @@ class McpClient {
         // come from the real execution layer instead of cutting off slow tools at 30s.
         { timeout: 305_000 }
       );
+      record(trace, 'received', started);
     } catch (error) {
+      record(trace, 'bridgeError', started);
       const errorMessage = error instanceof Error ? error.message : String(error);
       logMessage(`[McpClient] Tool call failed: ${toolName} - ${errorMessage}`);
 

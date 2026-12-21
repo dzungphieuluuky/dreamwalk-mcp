@@ -1,3 +1,112 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MCP tool trace</title>
-<style>:root{color-scheme:light dark;font:14px system-ui}body{margin:16px}nav{display:flex;gap:12px;align-items:center}button,select{font:inherit}select{max-width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{padding:5px}ol{padding-left:28px}</style></head>
-<body><div id="trace"></div><script type="module" src="./src/trace.tsx"></script></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dreamwalk automation trace</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font: 14px/1.5 system-ui;
+      }
+      body {
+        margin: 0;
+        background: var(--ma-bg);
+        color: var(--ma-foreground);
+      }
+      main {
+        max-width: 42rem;
+        margin: auto;
+        padding: 16px;
+        overflow-wrap: anywhere;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 12px;
+      }
+      h2 {
+        font-size: 16px;
+      }
+      select,
+      button {
+        font: inherit;
+        background: var(--ma-card);
+        color: inherit;
+        border: 1px solid var(--ma-control-border);
+        border-radius: 8px;
+        padding: 8px;
+        cursor: pointer;
+        max-width: 100%;
+      }
+      select {
+        display: block;
+        width: 100%;
+        margin-top: 4px;
+      }
+      header,
+      footer {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 16px 0;
+      }
+      header {
+        justify-content: space-between;
+        align-items: baseline;
+      }
+      button:first-child {
+        background: var(--ma-primary);
+        color: var(--ma-primary-foreground);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 2px solid var(--ma-ring);
+        outline-offset: 3px;
+      }
+      aside {
+        background: var(--ma-bg-subtle);
+        border-left: 3px solid var(--ma-control-border);
+        padding: 12px;
+        margin: 12px 0;
+      }
+      details,
+      section {
+        border-top: 1px solid var(--ma-border);
+      }
+      summary {
+        font-weight: 600;
+        padding: 12px 0;
+        cursor: pointer;
+      }
+      ol {
+        margin: 0 0 12px;
+        padding-left: 24px;
+      }
+      li {
+        padding: 4px 0;
+      }
+      small {
+        display: block;
+        color: var(--ma-muted-foreground);
+        font-size: 13px;
+      }
+      [data-outcome='Blocked'],
+      [data-outcome='Failed'] {
+        color: var(--ma-error-foreground);
+      }
+      [data-outcome='Succeeded'] {
+        color: var(--ma-success-foreground);
+      }
+      [role='status']:not(:empty) {
+        margin-bottom: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="trace"></div>
+    <script type="module" src="./src/trace.tsx"></script>
+  </body>
+</html>

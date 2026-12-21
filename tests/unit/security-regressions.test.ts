@@ -5,7 +5,7 @@ import { autoRun, jsonObjects, stableHash } from '../../packages/core-rust/src';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { assertValidToken, authenticatedProxy } from '../../apps/native-host/src/proxy';
 import { geminiInstructions } from '../../pages/content/src/components/sidebar/Instructions/website_specific_instruction/gemini';
-import { resolveEnablement } from '../../pages/content/src/stores/toolEnablement';
+import { resolveEnablement, resolveToolName } from '../../pages/content/src/stores/toolEnablement';
 import { sanitizeTools } from '../../packages/core-protocol/src/schema-sanitizer';
 import { McpClient, normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
 
@@ -185,6 +185,17 @@ describe('Step 2 regressions: native-host proxy & Gemini prompt rules', () => {
 });
 
 describe('Core Rust WASM & enablement regressions', () => {
+  it('expands only unique short names and preserves exact and reserved names', () => {
+    const tools = [{ name: 'desktop-commander.start_process' }, { name: 'other.browser_read' }];
+    expect(resolveToolName('start_process', tools)).toBe('desktop-commander.start_process');
+    expect(resolveToolName('wrong.start_process', tools)).toBe('wrong.start_process');
+    expect(resolveToolName('browser_read', tools)).toBe('browser_read');
+    tools.push({ name: 'other.start_process' });
+    expect(() => resolveToolName('start_process', tools)).toThrow(/Ambiguous tool/);
+    expect(resolveToolName('other.start_process', tools)).toBe('other.start_process');
+    expect(resolveToolName('start_process', [...tools, { name: 'start_process' }])).toBe('start_process');
+  });
+
   it('extracts JSON objects with escaped quotes and produces stable 16-char hashes', () => {
     const sample = [
       '{"type":"function_call_start","name":"read_file","call_id":1}',

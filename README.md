@@ -128,6 +128,20 @@ AI Mode was tested with a simulated Google page and a real local MCP proxy. File
 - **Tabs and page capture.** Use **Tabs** to select browser context. The default page capture shortcut is **Alt+Shift+A**. In the extension options, choose the destination and whether to send right away. **Browser access** has independent controls for reading and controlling tabs, plus a **Blocked sites** list.
 - **Usage statistics.** Builds configured for PostHog or Google Analytics can report a random installation ID, version, browser, operating system, supported site, feature counts, connection status and error categories. The [telemetry code](chrome-extension/utils/telemetry.ts) excludes chat text, tool arguments and results. Unpacked builds skip reporting unless telemetry debugging is enabled. To opt out, disable **Share anonymous usage statistics** in the extension options.
 
+## Automation trace
+
+Open **Options → Open Trace** to inspect recent activity. Select a turn by site, tab and time. Expand a call for parsing, permissions, dispatch, execution and processing. Batch delivery shows what happened to the results. The settings shown are the ones observed at the time.
+
+- **Blocked** means a check stopped the call. For a manual approval request, review the original card.
+- **Execution in progress** means the call is still awaiting a result. Wait for it to finish. If another card requires approval, review that card separately.
+- **Execution failed** means a tool returned an error. Check for partial effects before taking further action.
+- **Execution unknown** means Trace cannot confirm the outcome. Dispatch alone does not prove the proxy received the command. Check the proxy or actual effects before doing anything that could duplicate work.
+- **Execution succeeded** means the tool returned successfully. Check the attachment and the conversation separately. An upload attempt or Send click cannot confirm delivery.
+
+**Copy diagnostics** copies the selected turn to your clipboard with local call and batch numbers. It excludes chat text, commands, tool names, arguments, results, filenames, URLs and raw errors. Trace has no execution controls and sends no reports.
+
+History is limited to 200 events or 96,000 serialized bytes across tabs. It uses browser session storage where available. A worker restart can lose recent events, and a missing event proves nothing about whether a command ran. **Clear history** clears diagnostics across tabs and inspectors. It leaves execution records, approvals, drafts and chat history alone.
+
 ## Troubleshooting
 
 | Symptom | What to check |

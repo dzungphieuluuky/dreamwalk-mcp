@@ -1,3 +1,4 @@
+import {previews} from '../../services/diagnostics';
 import { waitForAttachment } from '../../../../../packages/host-adapters/src/result-attachments';
 import { BaseAdapterPlugin } from './base.adapter';
 import type { AdapterCapability, PluginContext, ChipAnchors } from '../plugin-types';
@@ -263,6 +264,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       const path = location.pathname;
       const previewFound = await waitForAttachment(file.name, () => location.pathname === path);
       if (previewFound) {
+        previews.add(file);
         this.emitExecutionCompleted(
           'attachFile',
           { fileName: file.name, fileSize: file.size, inputElement: options?.inputElement?.tagName || 'unknown' },

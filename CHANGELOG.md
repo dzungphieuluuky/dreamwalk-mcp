@@ -2,6 +2,8 @@
 
 ## In development
 
+- **Automation trace** groups tool attempts and shared delivery by tab and turn in **Options → Open Trace**. Inspect permission blocks, proxy responses, attachment checks and submission attempts. Copy a redacted report for one turn or clear session history. Diagnostics are read-only and best effort. Missing responses and unconfirmed uploads or submissions remain uncertain.
+
 - **Verbose proxy logs** show one line per completed RPC with its numeric ID and duration. Tool and resource listings include counts. Routine requests stay hidden by default.
 
 - **Google Search AI Mode supports manual and automatic tool calls.** Open **MCP** beside the plus button to use your existing settings. Dreamwalk checks the result filename and upload status before sending and cancels pending delivery when you edit the draft or change conversations. Ordinary Search stays inactive.

@@ -1,3 +1,4 @@
+import { diagnostic } from '../../../../packages/core-automation/src/diagnostics';
 import { traces } from './trace-store';
 import type { RpcTrace } from '../../../../packages/core-protocol/src/client';
 import { McpClient } from '../../../../packages/core-protocol/src/client';
@@ -66,7 +67,16 @@ export async function bridgeRequest(
     throw new Error('Bridge mode changed while connecting; please retry');
   }
   if (mode !== 'native' && mode !== 'loopback') throw new Error('Local bridge is disabled');
-  const trace:RpcTrace=(kind,detail)=>{if(sender.tab?.id!==undefined)traces.append(sender.tab.id,{time:Date.now(),turnId:message.turnId||'connection',kind:'rpc_'+kind,detail});};
+  let turnId: string | undefined;
+  const trace: RpcTrace = kind => {
+    if (sender.tab?.id === undefined) return;
+    if (kind === 'request' || !turnId) turnId = crypto.randomUUID();
+    const context = {
+      turnId, adapter: 'RPC', connection: 'unknown', autoExecute: null, autoInsert: null, autoSubmit: null,
+    } as const;
+    traces.append(sender.tab.id, diagnostic(context, kind === 'request' ? 'request' : 'reply'));
+    if (kind === 'response') turnId = undefined;
+  };
   connection ??= open(mode, modeGeneration, trace).catch(error => {
     if (modeGeneration === generation) { native?.close(); native = undefined; connection = undefined; }
     throw error;

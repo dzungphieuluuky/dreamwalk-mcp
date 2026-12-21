@@ -1,48 +1,231 @@
-import { useEffect, useState } from 'react';
-import type { StoredTrace } from '../background/trace-store';
+import { useEffect, useRef, useState } from 'react';
+import {
+  key,
+  line,
+  report,
+  restore,
+  settings,
+  turns,
+  type StoredTrace,
+  type Turn,
+} from '../../../../packages/core-automation/src/diagnostics';
+import '../../../../packages/shared/lib/tokens.css';
 
-export interface InspectorSource {
-  subscribe(receive:(events:StoredTrace[])=>void,notice:(text:string)=>void):()=>void;
-  act(tabId:number,turnId:string,action:'submit'|'abort'):void;
+function executionResult(call: StoredTrace[]) {
+  return call.find(e => ['response', 'toolError', 'localOk', 'localError'].includes(e.reason));
 }
-export function TraceInspector({source}:{source:InspectorSource}){
-  const [events,setEvents]=useState<StoredTrace[]>([]);
-  const [selection,select]=useState('');
-  const [notice,setNotice]=useState('');
-  useEffect(()=>source.subscribe(setEvents,setNotice),[source]);
-  const choices=new Map(events.map(e=>[JSON.stringify([e.tabId,e.turnId]),e]));
-  const selected=choices.get(selection);
-  const filtered=selected?events.filter(e=>e.tabId===selected.tabId&&e.turnId===selected.turnId):events;
-  const latestGates=[...filtered].reverse().find(e=>e.kind==='gates');
-  return <main>
-    <nav aria-label="Extension"><strong>Trace</strong> <button onClick={()=>void chrome.runtime.openOptionsPage()}>Settings</button></nav>
-    <h1>Tool trace</h1>
-    <label>Turn <select value={selection} onChange={e=>select(e.target.value)}>
-      <option value="">All turns</option>{[...choices].map(([key,e])=><option key={key} value={key}>{e.turnId} · tab {e.tabId}</option>)}
-    </select></label>
-    {selected&&<p>Blocking gates: {latestGates && Array.isArray(latestGates.detail)?latestGates.detail.join(', ')||'none':'awaiting evaluation'}</p>}
-    <p><button disabled={!selected} onClick={()=>selected&&source.act(selected.tabId,selected.turnId,'submit')}>Submit Now</button>{' '}
-      <button disabled={!selected} onClick={()=>selected&&source.act(selected.tabId,selected.turnId,'abort')}>Abort Turn</button>{' '}
-      <button disabled={!filtered.length} onClick={async()=>{try{await navigator.clipboard.writeText(JSON.stringify(filtered,null,2));setNotice('Trace copied');}catch{setNotice('Clipboard unavailable');}}}>Copy JSON</button></p>
-    <p role="status">{notice || (!events.length?'Waiting for tool activity':'')}</p>
-    <ol reversed>{[...filtered].reverse().map(e=><li key={e.sequence}><details><summary>{new Date(e.time).toLocaleTimeString()} · {e.kind}</summary><pre>{JSON.stringify(e.detail,null,2)}</pre></details></li>)}</ol>
-  </main>;
+function status(call: StoredTrace[]) {
+  const execution = executionResult(call);
+  if (execution) return 'Execution ' + execution.outcome.toLowerCase();
+  const block = call.find(e => e.outcome === 'Blocked' && e.reason !== 'busy');
+  if (block) return line(block);
+  if (call.some(e => ['bridgeError', 'received', 'unknown', 'timeout', 'lost'].includes(e.reason)))
+    return 'Execution unknown';
+  if (call.some(e => ['dispatch', 'local', 'duplicate'].includes(e.reason))) return 'Execution in progress';
+  if (call.some(e => e.reason === 'bridge')) return 'Pending';
+  if (call.some(e => e.outcome === 'Skipped')) return 'Skipped';
+  return 'Pending';
 }
-export function chromeInspectorSource():InspectorSource{
-  let port:chrome.runtime.Port|undefined;
-  return {
-    subscribe(receive,notice){
-      let events:StoredTrace[]=[];
-      const connection=chrome.runtime.connect({name:'mcp-trace-inspector'});port=connection;
-      connection.onMessage.addListener(message=>{
-        if(message.snapshot)events=message.snapshot;
-        else if(message.event)events=[...events,message.event].slice(-200);
-        else {if(message.notice)notice(message.notice);return;}
-        receive(events);
-      });
-      connection.onDisconnect.addListener(()=>notice('Trace connection closed. Reopen the panel to reconnect.'));
-      return ()=>{port=undefined;connection.disconnect();};
-    },
-    act(tabId,turnId,action){port?.postMessage({tabId,turnId,action});}
+function guidance(turn: Turn) {
+  const has = (reason: StoredTrace['reason']) => turn.rows.some(e => e.reason === reason);
+  if (turn.gap || turn.calls.some(c => status(c) === 'Execution unknown'))
+    return 'Check the tool or proxy before taking further action. A command may have run.';
+  const updates: string[] = [];
+  let approval = false;
+  let running = false;
+  turn.calls.forEach((call, index) => {
+    const label = 'Call ' + (index + 1);
+    const result = executionResult(call);
+    if (result) updates.push(label + ' ' + result.outcome.toLowerCase() + '.');
+    else if (call.some(e => e.reason === 'approval') && !call.some(e => e.reason === 'superseded')) {
+      approval = true;
+      updates.push(label + ' requires manual approval.');
+    } else if (status(call) === 'Execution in progress') {
+      running = true;
+      updates.push(label + ' is in progress.');
+    }
+  });
+  if (approval) return updates.join(' ') + ' Review the command on its original card before approving it.';
+  if (running) return updates.join(' ') + ' Wait for the result.';
+  if (has('draft')) return 'Your edit stopped automatic submission. Review the draft before sending.';
+  if (has('unchecked')) return 'Submission unconfirmed. Check the conversation before sending again.';
+  if (has('unconfirmed'))
+    return (
+      'Review needed. Check the attachment in the composer before sending.' +
+      (has('response') ? ' The tool already ran.' : '')
+    );
+  if (has('disabled')) return 'Check tool permissions in the sidebar.';
+  if (has('ambiguous') || (has('missing') && !has('response'))) return 'Check the full tool name in the sidebar.';
+  if (has('offline')) return 'Check the connection in server settings.';
+  if (has('invalid')) return 'Review the JSONL block for malformed or repeated calls.';
+  if (has('toolError')) return 'Review the error on the tool card and check for partial effects.';
+  if (has('insertError')) return 'Review the result on the card and check the composer for missing content.';
+  if (has('navigation')) return 'The page changed. Check the original conversation and the proxy before taking action.';
+  if (has('busy')) return 'Wait for the host to finish and check the composer.';
+  if (has('response')) return 'The tool already ran. Check the composer and conversation for delivery.';
+  return 'Check the original card for updates.';
+}
+const delivery = (e: StoredTrace) =>
+  ['Delivery', 'Submission', 'File attachment', 'Preview verification', 'Insertion'].includes(e.stage);
+function Timeline({ events, turn }: { events: StoredTrace[]; turn: Turn }) {
+  return (
+    <ol>
+      {events.map((e, i) => (
+        <li key={e.sequence} data-outcome={e.outcome}>
+          {delivery(e) &&
+            e.attemptId &&
+            'Call ' + (1 + turn.calls.findIndex(c => c[0].attemptId === e.attemptId)) + ' · '}
+          {line(e)}
+          {settings(e) !== settings(events[i - 1] ?? turn.first) && <small>{settings(e)}</small>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+function Details({ turn }: { turn: Turn }) {
+  const ids = [...new Set(turn.rows.map(e => e.batchId))];
+  return (
+    <>
+      <p>{settings(turn.first)}</p>
+      <small>
+        {turn.first.adapter} · Tab {turn.first.tabId} · Turn {turn.first.sequence} ·{' '}
+        {new Date(turn.last.time).toLocaleTimeString()}
+      </small>
+      {turn.gap && <strong>⚠ Incomplete history</strong>}
+      <aside role="status">{guidance(turn)}</aside>
+      {turn.calls.map((call, i) => (
+        <details key={call[0].attemptId} open={i === 0}>
+          <summary>
+            Call {i + 1} · {status(call)}
+          </summary>
+          <Timeline events={call.filter(e => !delivery(e))} turn={turn} />
+        </details>
+      ))}
+      {ids.map((id, i) => {
+        const rows = turn.rows.filter(e => e.batchId === id && (delivery(e) || !e.attemptId));
+        if (!rows.length) return null;
+        const calls = turn.calls.filter(c => c[0].batchId === id);
+        return (
+          <section key={id ?? 'rpc'}>
+            <h2>{id ? 'Batch delivery ' + (i + 1) : 'RPC activity'}</h2>
+            {id && (
+              <small>
+                Known execution outcomes · {calls.filter(executionResult).length} of {calls.length}
+              </small>
+            )}
+            <Timeline events={rows} turn={turn} />
+          </section>
+        );
+      })}
+    </>
+  );
+}
+export function TraceInspector() {
+  const port = useRef<chrome.runtime.Port | undefined>(undefined);
+  const [rows, setRows] = useState<StoredTrace[]>([]);
+  const [selected, select] = useState('');
+  const [notice, setNotice] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)');
+    const theme = () => document.documentElement.classList.toggle('dark', media.matches);
+    theme();
+    media.addEventListener('change', theme);
+    let timer: number;
+    let closed = false;
+    function retry() {
+      setConnected(false);
+      if (!closed) timer = window.setTimeout(connect, 1000);
+    }
+    function connect() {
+      try {
+        const channel = chrome.runtime.connect({ name: 'mcp-trace-inspector' });
+        port.current = channel;
+        channel.onDisconnect.addListener(retry);
+        channel.onMessage.addListener(message => {
+          if (!Array.isArray(message?.snapshot)) return;
+          const next = message.snapshot.map(restore).filter(Boolean) as StoredTrace[];
+          setRows(next);
+          setConnected(true);
+          setNotice(message.notice);
+          select(id => (next.some(e => key(e) === id) ? id : ''));
+        });
+      } catch {
+        retry();
+      }
+    }
+    connect();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      port.current?.disconnect();
+      media.removeEventListener('change', theme);
+    };
+  }, []);
+  const history = turns(rows);
+  const current = history.find(t => key(t.first) === selected) ?? history[0];
+  useEffect(() => setFeedback(''), [current?.first.turnId]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(report(current, chrome.runtime.getManifest().version));
+      setFeedback('Diagnostics copied.');
+    } catch {
+      setFeedback('Clipboard unavailable. Allow clipboard access and try again.');
+    }
   };
+  return (
+    <main>
+      <header>
+        <h1>Automation trace</h1>
+        <button onClick={() => void chrome.runtime.openOptionsPage()}>Settings</button>
+      </header>
+      <div role="status">{!connected ? 'Disconnected. Reconnecting…' : notice}</div>
+      {current ? (
+        <>
+          <label>
+            Recent turns
+            <select
+              value={key(current.first)}
+              onChange={e => {
+                select(e.target.value);
+                setFeedback('');
+              }}>
+              {history.map(({ first, last }) => (
+                <option key={key(first)} value={key(first)}>
+                  {first.adapter} · Tab {first.tabId} · Turn {first.sequence} ·{' '}
+                  {new Date(last.time).toLocaleTimeString()}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Details key={key(current.first)} turn={current} />
+        </>
+      ) : (
+        <p>No recent activity. Tool calls will appear here.</p>
+      )}
+      <footer>
+        <button disabled={!current} onClick={copy}>
+          Copy diagnostics
+        </button>
+        <button
+          disabled={!connected || !current}
+          onClick={() => {
+            try {
+              port.current?.postMessage({ action: 'clear' });
+              setFeedback('');
+            } catch {
+              setFeedback('Clear failed. Reconnect and try again.');
+            }
+          }}>
+          Clear history
+        </button>
+      </footer>
+      <div role="status">{feedback}</div>
+      <small>
+        Local to this browser session. Clearing removes diagnostics for all tabs and open inspectors. It does not cancel
+        calls or erase chat history.
+      </small>
+    </main>
+  );
 }

@@ -1,3 +1,4 @@
+import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';
 import { automationBatch, hostBusy } from '../../../services/automation-batch';
 import { CONFIG, getUserTurnSelector } from '../core/config';
@@ -30,6 +31,7 @@ import {
   jsonBlockText,
   literalError,
   hasFinalLiteralError,
+  isJSONFunctionStreaming,
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
@@ -182,10 +184,12 @@ const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): v
   if (svg) svg.style.transform = expand ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 
-const scheduleAutoExecution = (blockId: string, functionDetails: { functionName: string; callId: string; contentSignature: string }): void => {
+const scheduleAutoExecution = (blockId: string, functionDetails: { functionName: string; callId: string; contentSignature: string }, trace?: Context): void => {
   const batch = automationBatch();
   if (batch.pendingBlocks.has(blockId)) return;
   batch.pendingBlocks.add(blockId);
+  batch.trace = trace;
+  let attempted = false;
   const { functionName, callId, contentSignature } = functionDetails;
   const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
   const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
@@ -223,6 +227,7 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
           executionTracker.markBlockExecuted(blockId);
           telemetry('auto_execute');
           try {
+            attempted = true;
             await execute();
           } catch (execErr) {
             executionTracker.unmarkFunctionExecuted(callId, contentSignature, functionName);
@@ -233,13 +238,17 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
         }
         await wait(250);
       }
-      if (batch.current) throw Error('Tool card or MCP connection unavailable');
+      if (batch.current) {
+        if (!window.mcpClient?.isReady?.()) record(trace, 'offline');
+        throw Error('Tool card or MCP connection unavailable');
+      }
     })
     .catch(error => {
       batch.failed = true;
       logger.error('Auto-execution stopped. Run the card manually.', error);
     })
     .finally(() => {
+      if (!attempted) record(trace, !batch.current ? 'navigation' : batch.interrupted ? 'cancelled' : 'skipped');
       batch.pendingBlocks.delete(blockId);
       batch.pending--;
       if (batch.current) executionTracker.cleanupBlock(blockId);
@@ -376,11 +385,18 @@ const renderCard = (
     block.style.display = 'none';
   }
 
+  const trace = cardTrace(blockDiv);
+  if (format === 'json' && !isComplete && !isJSONFunctionStreaming(rawContent) && !blockDiv.classList.contains('function-complete')) {
+    record(trace, 'invalid');
+  }
   const error = format === 'json' && literalError(rawContent);
   let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
   if (error) {
     const finalError = hasFinalLiteralError(rawContent);
-    if (finalError) blockDiv.classList.remove('function-loading');
+    if (finalError) {
+      record(trace, 'invalid');
+      blockDiv.classList.remove('function-loading');
+    }
     if (!warning) {
       warning = mk('div', 'literal-error');
       blockDiv.appendChild(warning);
@@ -400,6 +416,7 @@ const renderCard = (
   if (isComplete) {
     if (!blockDiv.querySelector('.raw-toggle')) addRawXmlToggle(expandableContent, rawContent);
     if (!blockDiv.querySelector('.execute-button')) {
+      record(trace, error ? 'invalid' : 'parsed');
       addExecuteButton(buttonContainer, rawContent);
       const autoExecuteEnabled = getAutomationState().autoExecute;
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
@@ -410,7 +427,9 @@ const renderCard = (
         autoRun(functionName, autoExecuteEnabled, autoDiscovery) &&
         !executionTracker.isBlockExecuted(cardId)
       ) {
-        scheduleAutoExecution(cardId, { functionName, callId, contentSignature });
+        scheduleAutoExecution(cardId, { functionName, callId, contentSignature }, trace);
+      } else {
+        record(trace, 'skipped');
       }
     }
   }

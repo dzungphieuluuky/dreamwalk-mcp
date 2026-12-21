@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { writeFileSync, readFileSync } from 'node:fs';
-import { call, test, turn } from './fixture';
+import { call, openTrace, test, turn } from './fixture';
 
 if (process.env.DW_AUDIT) {
   test('shared sidebar loads on each simulated adapter origin', async ({ lab }, info) => {
@@ -83,5 +83,13 @@ if (process.env.DW_AUDIT) {
     await expect(options.getByRole('combobox', { name: 'Transport' })).toBeVisible();
     await expect(options.getByRole('combobox', { name: 'Send to' })).toBeVisible();
     await inspect(options, 'options');
+    const panel = await openTrace(lab);
+    await expect(panel.locator('summary')).toContainText('Execution failed');
+    await expect(panel.getByText('Known execution outcomes · 1 of 1')).toBeVisible();
+    await panel.setViewportSize({ width: 360, height: 820 });
+    await inspect(panel, 'trace');
+    await panel.emulateMedia({ colorScheme: 'dark' });
+    await expect(panel.locator('html')).toHaveClass(/dark/);
+    await inspect(panel, 'trace-dark');
   });
 }

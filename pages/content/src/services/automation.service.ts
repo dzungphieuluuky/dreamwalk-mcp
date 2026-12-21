@@ -1,3 +1,4 @@
+import { deliveries, previews, record, type Context } from './diagnostics';
 import { resultFilename } from './result-filename';
 import { createLogger } from '@extension/shared/lib/logger';
 import { useUIStore } from '../stores/ui.store';
@@ -41,6 +42,7 @@ export class AutomationService {
   private eventListener: ((event: Event) => void) | null = null;
   private userEditListener: ((event: Event) => void) | null = null;
   private pendingSubmitTimer: number | null = null;
+  private submission?: Context;
   private submitDeferStart = 0;
   private submitInFlight = false;
   private attachInFlight = false;
@@ -122,7 +124,7 @@ export class AutomationService {
       if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
       this.pendingCompletions++;
       this.completionQueue = this.completionQueue
-        .then(() => batch?.validTurn && !batch.current ? undefined : this.handleToolExecutionComplete(customEvent))
+        .then(() => (batch?.validTurn && !batch.current ? undefined : this.handleToolExecutionComplete(customEvent)))
         .catch(err => logger.error('[AutomationService] Completion queue error:', err))
         .finally(() => {
           this.pendingCompletions = Math.max(0, this.pendingCompletions - 1);
@@ -138,6 +140,7 @@ export class AutomationService {
         event.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
       ) {
         if (this.pendingSubmitTimer !== null) {
+          record(this.submission, 'draft');
           clearTimeout(this.pendingSubmitTimer);
           this.pendingSubmitTimer = null;
         }
@@ -185,6 +188,7 @@ export class AutomationService {
   private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
     const detail = event.detail;
     if (!detail) return;
+    const trace = deliveries.get(detail);
     try {
       const state = this.getAutomationState();
       if (!state) return;
@@ -192,26 +196,38 @@ export class AutomationService {
       if (state.autoInsert && !detail.skipAutoInsertCheck) {
         const inserted = await this.handleAutoInsert(detail);
         if (inserted && state.autoSubmit) {
+          this.submission = trace && { ...trace, attemptId: undefined };
+          record(this.submission, 'pending');
           this.scheduleCoalescedSubmit(state.autoSubmitDelay);
+        } else {
+          record(trace, 'noSubmit');
         }
-      }
+      } else record(trace, 'noInsert');
     } catch (error) {
+      record(trace, 'processingError');
       logger.error('[AutomationService] Error handling tool execution complete:', error);
     }
   }
 
   private async handleAutoInsert(detail: ToolExecutionCompleteDetail): Promise<boolean> {
     const batch = activeAutomationBatch();
+    const trace = deliveries.get(detail);
     const delay = useUIStore.getState().preferences?.autoInsertDelay || 0;
     if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    if (detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) return false;
+    if (detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) {
+      record(trace, batch && !batch.current ? 'navigation' : 'cancelled');
+      return false;
+    }
 
     try {
       const { plugin, insertText, attachFile, isReady } = this.getActiveAdapter();
-      if (!isReady || !plugin) return false;
+      if (!isReady || !plugin) {
+        record(trace, 'insertError');
+        return false;
+      }
 
       if (detail.isFileAttachment && detail.file && attachFile) {
-        const outcome = await this.attachFileWithTimeout(attachFile, detail.file);
+        const outcome = await this.attachFileWithTimeout(attachFile, detail.file, trace);
         if (outcome === 'unknown') return this.reviewAttachment(detail);
         const ok = outcome === 'attached';
         if (ok && detail.confirmationText && insertText) {
@@ -225,9 +241,10 @@ export class AutomationService {
 
       if (detail.result && attachFile) {
         const callId = detail.callId ?? 'result';
-        const fileName = detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
-          ? detail.fileName
-          : resultFilename(detail.functionName ?? 'mcp', callId);
+        const fileName =
+          detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
+            ? detail.fileName
+            : resultFilename(detail.functionName ?? 'mcp', callId);
         tokenLedger.trackPath(globalThis.location?.pathname ?? '');
         const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale() });
         const full = toResultMarkdown(detail.result, { applyCaps: false });
@@ -242,8 +259,11 @@ export class AutomationService {
           }
         }
         const file = new File([body], fileName, { type: 'text/plain' });
-        const outcome = await this.attachFileWithTimeout(attachFile, file);
-        if (batch?.validTurn && (!batch.current || batch.interrupted)) return false;
+        const outcome = await this.attachFileWithTimeout(attachFile, file, trace);
+        if (batch?.validTurn && (!batch.current || batch.interrupted)) {
+          record(trace, !batch.current ? 'navigation' : 'cancelled');
+          return false;
+        }
         if (outcome === 'unknown' || (batch?.validTurn && outcome !== 'attached')) {
           if (batch?.validTurn) batch.failed = true;
           return this.reviewAttachment(detail);
@@ -257,9 +277,13 @@ export class AutomationService {
           if (insertText) {
             await new Promise(resolve => setTimeout(resolve, 100));
             if (batch?.validTurn && !batch.current) return false;
-            const inserted = await insertText(withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)), {
-              source: 'tool-result',
-            }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
+            const inserted = await insertText(
+              withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)),
+              {
+                source: 'tool-result',
+              },
+            ).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
+            record(trace, inserted ? 'inserted' : 'insertError');
             if (batch?.validTurn && !inserted) {
               batch.failed = true;
               return false;
@@ -270,12 +294,16 @@ export class AutomationService {
       }
 
       if (detail.result && insertText) {
-        return await insertText(withResultTrailer(detail.result, this.trailerDiagnosis(detail)), {
+        const inserted = await insertText(withResultTrailer(detail.result, this.trailerDiagnosis(detail)), {
           source: 'tool-result',
         });
+        record(trace, inserted ? 'inserted' : 'insertError');
+        return inserted;
       }
+      record(trace, 'insertError');
       return false;
     } catch (error) {
+      record(trace, 'insertError');
       logger.error('[AutomationService] Error during auto insert:', error);
       return false;
     }
@@ -290,9 +318,14 @@ export class AutomationService {
     }
 
     const batch = activeAutomationBatch();
+    const trace = this.submission;
+    let reportedBusy = false;
     const deadline = this.submitDeferStart + 60_000;
     const check = (graceMs = 800) => {
-      if (batch?.validTurn && !batch.current) return;
+      if (batch?.validTurn && !batch.current) {
+        record(trace, 'navigation');
+        return;
+      }
       const running = !!document.querySelector('.function-block.exec-running');
       const pending =
         (activeAutomationBatch()?.pending ?? 0) > 0 ||
@@ -316,7 +349,14 @@ export class AutomationService {
       });
       this.pendingSubmitTimer = null;
       const remaining = deadline - Date.now();
-      if (running || pending || streaming || done < expected || hostBusy() || this.submitInFlight) {
+      const waiting = running || pending || streaming || done < expected;
+      const busy = !waiting && hostBusy();
+      if (waiting || busy || this.submitInFlight) {
+        if (!reportedBusy && busy) {
+          record(trace, 'busy');
+          reportedBusy = true;
+        }
+        if (remaining <= 0) record(trace, 'noSubmit');
         if (remaining > 0) this.pendingSubmitTimer = window.setTimeout(check, Math.min(500, remaining));
         return;
       }
@@ -326,7 +366,8 @@ export class AutomationService {
         this.pendingSubmitTimer = window.setTimeout(() => check(graceMs - wait), wait);
         return;
       }
-      if (this.getAutomationState()?.autoSubmit) void this.handleAutoSubmit();
+      if (this.getAutomationState()?.autoSubmit) void this.handleAutoSubmit(trace);
+      else record(trace, 'noSubmit');
     };
 
     const delay = 1000 + autoSubmitDelay * 1000;
@@ -361,7 +402,10 @@ export class AutomationService {
 
   private reviewAttachment(detail: ToolExecutionCompleteDetail): false {
     // A previous coalesced send could otherwise include a late attachment.
-    if (this.pendingSubmitTimer !== null) clearTimeout(this.pendingSubmitTimer);
+    if (this.pendingSubmitTimer !== null) {
+      clearTimeout(this.pendingSubmitTimer);
+      record(this.submission, 'noSubmit');
+    }
     this.pendingSubmitTimer = null;
     const message = 'Attachment unconfirmed. Review before sending.';
     const panel = Array.from(document.querySelectorAll('.function-results-panel')).find(
@@ -376,13 +420,19 @@ export class AutomationService {
   private async attachFileWithTimeout(
     attachFile: (file: File) => Promise<boolean>,
     file: File,
-    timeoutMs = 15_000,
+    trace?: Context,
   ): Promise<AttachmentOutcome> {
-    if (this.attachInFlight) return 'unknown';
+    const timeoutMs = 15_000;
+    if (this.attachInFlight) {
+      record(trace, 'unconfirmed');
+      return 'unknown';
+    }
+    const start = performance.now();
+    record(trace, 'attachment');
     this.attachInFlight = true;
     const rawOp = Promise.resolve()
       .then(() => attachFile(file))
-      .then<AttachmentOutcome>(ok => ok ? 'attached' : 'failed')
+      .then<AttachmentOutcome>(ok => (ok ? 'attached' : 'failed'))
       .catch((error): AttachmentOutcome => {
         logger.error('[AutomationService] Error calling attachFile:', error);
         return 'failed';
@@ -390,20 +440,33 @@ export class AutomationService {
       .finally(() => {
         this.attachInFlight = false;
       });
-    return this.runWithTimeout(() => rawOp, timeoutMs, 'unknown', `attachFile(${file.name})`);
+    const outcome = await this.runWithTimeout(() => rawOp, timeoutMs, 'unknown' as const, `attachFile(${file.name})`);
+    record(trace, previews.has(file) ? 'preview' : 'unconfirmed', start);
+    return outcome;
   }
 
-  private async handleAutoSubmit(): Promise<void> {
+  private async handleAutoSubmit(trace?: Context): Promise<void> {
     this.submitInFlight = true;
     try {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
-      if (!isReady || !submitForm) return;
+      if (!isReady || !submitForm) {
+        record(trace, 'noSubmit');
+        return;
+      }
       // Chip-based adapters stage results outside the composer until submit. Text already there belongs to the user.
       const input = plugin?.getChipAnchors?.()?.input;
-      if (input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim()) return;
+      if (input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim()) {
+        record(trace, 'draft');
+        return;
+      }
       this.trailerDiagnosesSent.clear();
+      const start = performance.now();
+      const path = location.pathname;
+      record(trace, 'submit');
       await this.runWithTimeout(() => submitForm(), 15_000, false, 'submitForm');
+      record(trace, path !== location.pathname ? 'navigation' : 'unchecked', start);
     } catch (error) {
+      record(trace, 'unchecked');
       logger.error('[AutomationService] Error during auto submit:', error);
     } finally {
       this.submitInFlight = false;

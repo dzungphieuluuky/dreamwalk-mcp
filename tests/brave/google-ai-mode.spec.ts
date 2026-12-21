@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test } from './fixture';
+import { openTrace, call, test } from './fixture';
 
 const google = 'https://www.google.com';
 const settings = (page: Page) => page.getByRole('button', { name: /MCP Settings -/ });
@@ -269,10 +269,12 @@ test.describe('automatic AI Mode delivery', () => {
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     const input = page.getByPlaceholder('Ask anything');
+    const panel=await openTrace(lab);
     await input.pressSequentially('leave me here');
     await response(page, call('echo', 33, 'bad').replace('"value":"bad"', '"value":'));
     await page.waitForTimeout(1600);
     expect(lab.calls()).toEqual([]);
+    await expect(panel.locator('summary')).toContainText('Invalid JSONL');
     await response(
       page,
       '<function_calls><invoke name="sample.echo" call_id="34"><parameter name="message">hi 🦀</parameter></invoke></function_calls>',
