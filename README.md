@@ -11,7 +11,7 @@ Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, 
 - **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector.
 - **Fast & lightweight:** Works across 15+ AI chat sites with a lazy-mounted sidebar, delegated card events, and one-click **Insert / Attach** straight from the **MCP** hover menu.
 
-[Preview](#preview) · [Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Troubleshooting](#troubleshooting) · [Development](#development)
+[Homepage](https://dzungphieuluuky.github.io/dreamwalk-mcp/) · [Preview](#preview) · [Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Privacy Policy](https://dzungphieuluuky.github.io/dreamwalk-mcp/privacy.html) · [Development](#development)
 
 ## Preview
 

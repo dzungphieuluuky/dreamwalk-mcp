@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy — Dreamwalk MCP</title>
+    <meta name="description" content="Privacy policy for the Dreamwalk MCP browser extension." />
+    <link rel="icon" type="image/png" href="icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container nav">
+        <a class="brand" href="./">
+          <img src="icon.png" alt="Dreamwalk MCP logo" />
+          <span>Dreamwalk MCP</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="./">Home</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp/releases/latest">Releases</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container prose">
+      <h1>Privacy Policy</h1>
+      <p class="meta">Last updated: December 22, 2026</p>
+
+      <p>
+        Dreamwalk MCP is a local-first browser extension that connects supported AI chat websites to a Model Context Protocol (MCP) server running on your own computer. We do not sell user data, run ads, or operate a cloud backend that stores your conversations or tool outputs.
+      </p>
+
+      <h2>What Data Is Stored Locally</h2>
+      <p>The extension stores the following data strictly on your device using browser extension storage:</p>
+      <ul>
+        <li><strong>Preferences:</strong> sidebar visibility, automation toggles (Auto Execute, Auto Attach, Auto Submit, Auto Discovery), prompt mode, custom instructions, theme, and your configured local proxy endpoint.</li>
+        <li><strong>Tool enablement &amp; bridge policies:</strong> which MCP tools are enabled and any permissions you explicitly grant for optional local bridges or tab access.</li>
+        <li><strong>Execution ledger:</strong> local records used to prevent duplicate execution of tool calls across reloads and restarts.</li>
+        <li><strong>Automation Trace (session only):</strong> temporary diagnostic events kept in session storage (capped at 200 events / 96 KB) and cleared when you click <em>Clear history</em> or close the browser.</li>
+      </ul>
+
+      <h2>How Your Chat Content &amp; Tool Results Are Handled</h2>
+      <ul>
+        <li>Dreamwalk connects only to the local proxy address you configure (by default <code>http://localhost:3006/sse</code>).</li>
+        <li>Tool arguments, commands, and results are never sent to Dreamwalk-owned servers.</li>
+        <li>When you choose to insert, attach, or submit a tool result—or share a selected browser tab—that content is sent directly to the AI chat website you are actively using, subject to that website's own privacy policy.</li>
+        <li><strong>Copy diagnostics</strong> in the Trace viewer excludes chat text, commands, tool names, arguments, results, filenames, URLs, and raw error text.</li>
+      </ul>
+
+      <h2>Optional Permissions</h2>
+      <ul>
+        <li><strong>Native messaging</strong> is optional and requested only if you configure the optional local native bridge.</li>
+        <li><strong>Additional site access (<code>&lt;all_urls&gt;</code>)</strong> is optional and requested only if you grant access for the user-initiated Tabs picker or page capture shortcut.</li>
+      </ul>
+
+      <h2>Third-Party Services &amp; Data Sharing</h2>
+      <p>
+        Chrome Web Store builds omit Google Analytics host permissions and do not share your personal data with third parties. If you build Dreamwalk from source with custom analytics keys enabled, you can disable usage reporting anytime in Extension Options under <em>Share anonymous usage statistics</em>.
+      </p>
+
+      <h2>Data Retention and Deletion</h2>
+      <p>
+        You can clear Trace diagnostics at any time via <strong>Options → Open Trace → Clear history</strong>. Removing the extension from Chrome or Brave immediately deletes all locally stored extension settings, tool preferences, and execution records.
+      </p>
+
+      <h2>Changes to This Policy</h2>
+      <p>
+        If data practices change in a future version, we will update this page and bump the <em>Last updated</em> date above.
+      </p>
+
+      <h2>Contact</h2>
+      <p>
+        Questions about privacy or security? Open an issue at
+        <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp/issues">github.com/dzungphieuluuky/dreamwalk-mcp/issues</a>.
+      </p>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-row">
+        <span>MIT License · Built by dzungphieuluuky</span>
+        <div class="footer-links">
+          <a href="./">Home</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp">GitHub</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

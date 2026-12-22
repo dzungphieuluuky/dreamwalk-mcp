@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dreamwalk MCP — Local MCP tools inside every AI chat site</title>
+    <meta
+      name="description"
+      content="Connect ChatGPT, Claude, Gemini, AI Studio, DeepSeek & 15+ AI chat sites to local MCP tools with a zero-dependency proxy, live execution cards, and safety guardrails."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Dreamwalk MCP — Local MCP tools inside every AI chat site" />
+    <meta
+      property="og:description"
+      content="Zero-dependency built-in proxy, live risk badges, cancellable countdowns, duplicate protection, and redacted Trace logs across 15+ AI chat sites."
+    />
+    <meta property="og:url" content="https://dzungphieuluuky.github.io/dreamwalk-mcp/" />
+    <meta property="og:image" content="https://dzungphieuluuky.github.io/dreamwalk-mcp/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Dreamwalk MCP — Local MCP tools inside every AI chat site" />
+    <meta
+      name="twitter:description"
+      content="Connect ChatGPT, Claude, Gemini & 15+ AI chat sites to local MCP tools with inspectable cards, guardrails, and trace logs."
+    />
+    <meta name="twitter:image" content="https://dzungphieuluuky.github.io/dreamwalk-mcp/og-image.png" />
+    <link rel="icon" type="image/png" href="icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container nav">
+        <a class="brand" href="./">
+          <img src="icon.png" alt="Dreamwalk MCP logo" />
+          <span>Dreamwalk MCP</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#preview">Preview</a>
+          <a href="#features">Features</a>
+          <a href="#sites">Sites</a>
+          <a href="#quickstart">Quick Start</a>
+          <a href="privacy.html">Privacy</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="badge"><span class="badge-dot" aria-hidden="true"></span> v0.8.0 · Zero-dependency built-in proxy</div>
+          <h1>Local MCP tools inside every AI chat site.</h1>
+          <p>
+            Connect ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek &amp; 15+ AI chat sites to your local Model Context Protocol tools—with inspectable cards, risk badges, guardrails, and redacted trace logs.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/dzungphieuluuky/dreamwalk-mcp/releases/latest">
+              Download for Chrome / Brave
+            </a>
+            <a class="btn" href="https://github.com/dzungphieuluuky/dreamwalk-mcp">
+              View on GitHub
+            </a>
+          </div>
+          <div class="cmd-box">
+            <code id="install-cmd">npx -y dzungphieuluuky/dreamwalk-mcp</code>
+            <span class="copy">
+              <button
+                type="button"
+                class="copy-button"
+                command="--copy"
+                commandfor="install-cmd"
+                aria-label="Copy proxy launch command"
+              >
+                Copy
+              </button>
+              <span class="tip" role="status"></span>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section id="preview">
+        <div class="container">
+          <h2 class="section-title">Built for clarity and control</h2>
+          <p class="section-sub">
+            Every tool call becomes a clear card you can inspect, cancel, or rerun—without opening a heavy sidebar.
+          </p>
+          <div class="gallery">
+            <figure class="shot-card">
+              <img src="assets/popover.png" alt="MCP popover showing Connected status, 16 tools, Reconnect, Trace, and Show Sidebar buttons" />
+              <figcaption>
+                <strong>Self-sufficient MCP popover</strong>
+                Check live status, reconnect, open Trace, and insert or attach instructions while the sidebar stays hidden.
+              </figcaption>
+            </figure>
+            <figure class="shot-card">
+              <img src="assets/card-dark.png" alt="Dark mode tool card with Read-only risk badge and Completed status" />
+              <figcaption>
+                <strong>Risk badges &amp; live status</strong>
+                See whether a call is Read-only, Modifies state, or a Shell command before it runs.
+              </figcaption>
+            </figure>
+            <figure class="shot-card">
+              <img src="assets/countdown.png" alt="Auto-run countdown progress bar with Cancel button" />
+              <figcaption>
+                <strong>Cancellable countdowns</strong>
+                Opt-in automation displays a live progress bar with one-click Cancel before execution or submission.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section id="features">
+        <div class="container">
+          <h2 class="section-title">Why Dreamwalk MCP</h2>
+          <p class="section-sub">Safe defaults, zero external proxy packages, and a fast runtime across long conversations.</p>
+          <div class="features">
+            <article class="card">
+              <h3>Zero-dependency built-in proxy</h3>
+              <p>Run one command for SSE, Streamable HTTP, and WebSocket transports with sanitized terminal call summaries.</p>
+            </article>
+            <article class="card">
+              <h3>Duplicate execution protection</h3>
+              <p>Persistent execution records survive reloads and restarts. Unknown outcomes require two-step confirmation before rerunning.</p>
+            </article>
+            <article class="card">
+              <h3>Opt-in guardrails &amp; safe defaults</h3>
+              <p>The sidebar starts hidden and all automation switches start off. Enable Command Guardrail per tab anytime.</p>
+            </article>
+            <article class="card">
+              <h3>Redacted Trace inspector</h3>
+              <p>Click the extension toolbar icon or Trace button to inspect each turn's lifecycle and copy redacted diagnostics.</p>
+            </article>
+            <article class="card">
+              <h3>Adapter health &amp; recovery</h3>
+              <p>When a host website updates its controls, Dreamwalk pauses only affected automation and offers Re-check page controls.</p>
+            </article>
+            <article class="card">
+              <h3>Fast &amp; lightweight</h3>
+              <p>Lazy-mounted sidebar, delegated card events (&gt;92% fewer listeners in long chats), and Rust/WASM parsing where allowed.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="sites">
+        <div class="container">
+          <h2 class="section-title">Supported AI chat sites</h2>
+          <p class="section-sub">One extension across the chat interfaces you already use.</p>
+          <div class="sites">
+            <span class="site-pill">ChatGPT</span>
+            <span class="site-pill">Claude</span>
+            <span class="site-pill">Gemini</span>
+            <span class="site-pill">Google AI Studio</span>
+            <span class="site-pill">Google Search AI Mode</span>
+            <span class="site-pill">Perplexity</span>
+            <span class="site-pill">Grok</span>
+            <span class="site-pill">Grok on X</span>
+            <span class="site-pill">GitHub Copilot</span>
+            <span class="site-pill">OpenRouter Chat</span>
+            <span class="site-pill">DeepSeek</span>
+            <span class="site-pill">Mistral</span>
+            <span class="site-pill">Kimi</span>
+            <span class="site-pill">Qwen Chat</span>
+            <span class="site-pill">T3 Chat</span>
+            <span class="site-pill">Z.ai</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="quickstart">
+        <div class="container">
+          <h2 class="section-title">Up and running in 3 steps</h2>
+          <p class="section-sub">Requires Node.js 22.12+ and Chrome or Brave.</p>
+          <ol class="steps">
+            <li>
+              <h3>Load the extension</h3>
+              <p>Download the latest release ZIP, extract it, open <code>chrome://extensions</code> or <code>brave://extensions</code>, enable Developer mode, and select <strong>Load unpacked</strong>.</p>
+            </li>
+            <li>
+              <h3>Start the local proxy</h3>
+              <p>Run <code>npx -y dzungphieuluuky/dreamwalk-mcp</code> in your terminal. Leave it open while using local tools.</p>
+            </li>
+            <li>
+              <h3>Insert instructions &amp; run</h3>
+              <p>Open any supported chat site, hover <strong>MCP</strong> beside the message box, click <strong>Insert</strong> or <strong>Attach</strong>, and run your first tool card.</p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section id="faq">
+        <div class="container">
+          <h2 class="section-title">FAQ</h2>
+          <div class="faq">
+            <details>
+              <summary>Does Dreamwalk send my chat text or tool results to any Dreamwalk server?</summary>
+              <p>No. Dreamwalk connects directly to your local proxy on <code>localhost</code>. Chat messages, tool arguments, and results stay between your computer and the AI chat site you actively use.</p>
+            </details>
+            <details>
+              <summary>Can I use Insert and Attach without opening the sidebar?</summary>
+              <p>Yes. Hover the <strong>MCP</strong> button next to the message box to insert or attach tool instructions directly, or click <strong>MCP</strong> to see live status, reconnect, and open Trace.</p>
+            </details>
+            <details>
+              <summary>Does it run commands automatically by default?</summary>
+              <p>No. Auto Execute, Auto Attach, Auto Submit, and Auto Discovery all start off. Review any tool card and click <strong>Run</strong> manually until you choose to enable automation.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-row">
+        <span>MIT License · Built by dzungphieuluuky</span>
+        <div class="footer-links">
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp/releases/latest">Releases</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp/issues">Issues</a>
+          <a href="https://github.com/dzungphieuluuky/dreamwalk-mcp">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="copy.js" defer></script>
+  </body>
+</html>

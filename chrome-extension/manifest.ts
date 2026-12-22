@@ -30,7 +30,8 @@ const manifest = {
     },
   },
   version: packageJson.version,
-  description: 'Dreamwalk MCP',
+  description:
+    'Connect ChatGPT, Claude, Gemini & 15+ AI chat sites to local MCP tools with inspectable cards, guardrails, and trace logs.',
   host_permissions: [
     '*://*.perplexity.ai/*',
     '*://*.chat.openai.com/*',
@@ -41,7 +42,6 @@ const manifest = {
     '*://*.gemini.google.com/*',
     '*://*.aistudio.google.com/*',
     '*://*.openrouter.ai/*',
-    '*://*.google-analytics.com/*',
     '*://*.chat.deepseek.com/*',
     '*://*.t3.chat/*',
     '*://*.chat.mistral.ai/*',
@@ -73,16 +73,18 @@ const manifest = {
     service_worker: 'background.js',
     type: 'module',
   },
-  // action: {
-  //   default_popup: 'popup/index.html',
-  //   default_icon: 'icon-34.png',
-  // },
-  // chrome_url_overrides: {
-  //   newtab: 'new-tab/index.html',
-  // },
+  action: {
+    default_icon: {
+      16: 'icon-16.png',
+      48: 'icon-48.png',
+      128: 'icon-128.png',
+    },
+    default_title: 'Dreamwalk MCP — Open Trace',
+  },
   icons: {
+    16: 'icon-16.png',
+    48: 'icon-48.png',
     128: 'icon-128.png',
-    34: 'icon-34.png',
   },
   content_scripts: [
     // {

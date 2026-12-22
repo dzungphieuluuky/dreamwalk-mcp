@@ -32,6 +32,8 @@ import {
 } from './browser-tools';
 import { browserBridgeStorage, platformForUrl } from '@extension/storage';
 import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
+
+void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch(() => {});
 import { updateToolEnablement } from './tool-enablement';
 import { evaluateCallGate, isProcessTool } from './callGate';
 import { canAutoRunProcess } from './processCommand';
