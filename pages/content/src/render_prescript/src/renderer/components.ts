@@ -1,6 +1,12 @@
 import { cardTrace, record, completion, type Context } from '../../../services/diagnostics';
 import { resultFilename } from '../../../services/result-filename';
-import { automationBatch, automationMachine, opaqueCallKey } from '../../../services/automation-batch';
+import {
+  armAutomationSession,
+  automationBatch,
+  automationMachine,
+  isAutomationArmed,
+  opaqueCallKey,
+} from '../../../services/automation-batch';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
@@ -219,6 +225,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   const execute = async (ev?: Event) => {
     if (executeButton.disabled) return;
     const isAutomated = !(ev && ev.isTrusted);
+    if (isAutomated && !isAutomationArmed()) return;
     const batch = automationBatch();
     if (location.hostname === 'www.google.com' && !batch.validTurn) return;
     const fnBlock = blockDiv.closest('.function-block') as HTMLElement | null;
@@ -328,6 +335,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
       resultsPanel.style.display = 'block';
       resultsPanel.textContent = '';
+      if (!isAutomated) {
+        armAutomationSession();
+      }
       loadingIndicator.style.display = '';
       resultsPanel.appendChild(loadingIndicator);
 
@@ -394,6 +404,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           return;
         }
         automationMachine.registerCall(callKey, 'detected');
+        if (!isAutomated) automationMachine.reopenSkippedCall(callKey);
         automationMachine.advanceCallTo(callKey, 'approved');
         if (request) {
           const turn = fnBlock?.closest('[data-container-id="main-col"]');

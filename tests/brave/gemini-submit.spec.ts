@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { openTrace, call, test, turn } from './fixture';
+import { openTrace, call, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
   await page.route('https://gemini.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -74,7 +74,8 @@ test('Gemini delivers an MCP failure and a successful follow-up once each', asyn
   await composer(page);
   await enable(page);
   for (const [index, name] of ['fail', 'echo'].entries()) {
-    await turn(page, call(name, index + 1, 'recovered'));
+    if (index === 0) await turnAndRun(page, call(name, index + 1, 'recovered'));
+    else await turn(page, call(name, index + 1, 'recovered'));
     await ready(page);
     await expect.poll(() => sent(page)).toHaveLength(index + 1);
   }
@@ -100,7 +101,7 @@ for (const scenario of [
     const { page } = lab;
     await lab.connect();
     await composer(page, scenario === 'prompt-input');
-    await turn(page, call('echo', 42, 'safe test'));
+    await turnAndRun(page, call('echo', 42, 'safe test'));
     await expect(page.locator('.file-preview')).toBeVisible();
     if (scenario.endsWith('tile')) {
       await page.locator('.file-preview').evaluate(preview => {
@@ -161,7 +162,7 @@ test('an unrecognized Gemini tile leaves one execution for review', async ({ lab
   await lab.connect();
   await composer(page);
   const panel = await openTrace(lab);
-  await turn(page, call('echo', 7, 'secret'));
+  await turnAndRun(page, call('echo', 7, 'secret'));
   await page.locator('.file-preview').evaluate(tile => {
     tile.setAttribute('class', 'unknown');
     tile.textContent = 'Unknown';

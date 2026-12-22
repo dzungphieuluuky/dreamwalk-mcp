@@ -1,12 +1,12 @@
 import { expect } from '@playwright/test';
-import { call, openTrace, restartWorker, test, turn } from './fixture';
+import { call, openTrace, restartWorker, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
 test('1. worker restart + page reload does not re-execute a completed call', async ({ lab }, info) => {
   const { page, worker } = lab;
   await lab.connect();
-  const card = await turn(page, call('echo', 1, 'persist-once'));
+  const card = await turnAndRun(page, call('echo', 1, 'persist-once'));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(lab.calls()).toHaveLength(1);
 
@@ -37,7 +37,7 @@ test('2. DOM rerender + reconnect + replay preserves draft and never duplicates 
   const draft = page.getByPlaceholder('Message');
   await draft.fill('keep my draft');
   const text = call('echo', 2, 'replay-safe');
-  const card = await turn(page, text);
+  const card = await turnAndRun(page, text);
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(lab.calls()).toHaveLength(1);
 
@@ -70,7 +70,7 @@ test('3. repeated model-generated mutating command with new call_id requires man
   await page.locator('.mcp-close-button').click();
 
   const cmd = (id: number) => call('start_process', id, 'rm temp-demo').replace('"message"', '"command"');
-  const first = await turn(page, cmd(1));
+  const first = await turnAndRun(page, cmd(1));
   await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
   expect(lab.calls()).toHaveLength(1);
 
@@ -92,7 +92,7 @@ test('4. unknown outcome after proxy disconnect blocks auto-retry and requires t
   await lab.connect();
   const panel = await openTrace(lab);
   const block = call('slow', 9, 'mid-disconnect');
-  const card = await turn(page, block);
+  const card = await turnAndRun(page, block);
   await expect.poll(lab.calls).toHaveLength(1);
   await lab.stopProxy();
   await expect(panel.locator('summary')).toContainText('Execution unknown');
@@ -127,7 +127,7 @@ test('5. worker killed mid-call sweeps record to unknown and never auto-re-execu
   const { page, worker } = lab;
   await lab.connect();
   const block = call('slow', 11, 'kill-mid-flight');
-  await turn(page, block);
+  await turnAndRun(page, block);
   await expect.poll(lab.calls).toHaveLength(1);
 
   const ext = await page.context().newPage();
@@ -152,7 +152,7 @@ test('6. intentional manual rerun via Run again executes cleanly and Trace marks
   const { page } = lab;
   await lab.connect();
   const panel = await openTrace(lab);
-  const card = await turn(page, call('echo', 15, 'run-twice'));
+  const card = await turnAndRun(page, call('echo', 15, 'run-twice'));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(lab.calls()).toHaveLength(1);
 
@@ -170,7 +170,7 @@ test('7. privacy check keeps secrets out of execution ledger, session trace, Tra
   await lab.connect();
   const panel = await openTrace(lab);
   const sentinel = 'SECRET_LEDGER_SENTINEL';
-  const card = await turn(page, call('echo', 21, sentinel));
+  const card = await turnAndRun(page, call('echo', 21, sentinel));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
 
   const localDump = JSON.stringify(await worker.evaluate(() => chrome.storage.local.get('mcp_execution_ledger_v1')));

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, restartWorker, test, turn } from './fixture';
+import { call, restartWorker, test, turn, turnAndRun } from './fixture';
 
 const CHAT_URL = 'https://chatgpt.com/c/dreamwalk-local';
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
@@ -341,7 +341,8 @@ test.describe('Step 3 delegated listener growth', () => {
       let sample15: { listeners: number; heapBytes: number } | undefined;
 
       for (let t = 1; t <= 15; t++) {
-        await turn(page, call('echo', t, `step3-turn-${t}`));
+        if (t === 1) await turnAndRun(page, call('echo', t, `step3-turn-${t}`));
+        else await turn(page, call('echo', t, `step3-turn-${t}`));
         await expect.poll(() => submissions(page), { timeout: 15_000 }).toHaveLength(t);
         if (t === 3) sample3 = await sampleMetrics();
         if (t === 15) sample15 = await sampleMetrics();

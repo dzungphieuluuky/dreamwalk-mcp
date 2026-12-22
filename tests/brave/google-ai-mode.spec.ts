@@ -11,6 +11,30 @@ async function openGoogle(page: Page, path = '/search?q=fixture') {
   await page.goto(google + path);
 }
 
+async function armGoogle(page: Page, settleSubmit = false) {
+  await response(page, call('echo', 999, 'arm-session'));
+  const card = page.locator('main .function-block:visible').last();
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  if (settleSubmit) {
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect.poll(() => page.evaluate(() => window.submissions.length)).toBeGreaterThanOrEqual(1);
+  }
+  await page.evaluate(() => {
+    window.uploads.length = 0;
+    window.submissions.length = 0;
+    document.querySelectorAll('.iLxK4c').forEach(node => node.remove());
+    document.querySelectorAll<HTMLInputElement>('input[type=file]').forEach(el => {
+      el.value = '';
+    });
+    const input = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask anything"]');
+    if (input) input.value = '';
+    document.querySelector('main > div')?.remove();
+  });
+}
+
 // Use highlighted spans, including line breaks between records, as in the captured JSONL.
 async function response(page: Page, text: string, complete = true) {
   await page.locator('main').evaluate(
@@ -218,6 +242,7 @@ test('saved automation runs and submits after a delayed prompt clear on reload',
   });
   await expect(settings(page)).toBeVisible();
   await expect(page.locator('[data-is-aim-input-menu]')).toHaveCount(0);
+  await armGoogle(page, true);
   await page.getByPlaceholder('Ask anything').fill('new question');
   await page.locator('[aria-label=Send]').evaluate((button: HTMLButtonElement) => {
     const send = button.onclick!;
@@ -232,7 +257,12 @@ test('saved automation runs and submits after a delayed prompt clear on reload',
   await expect
     .poll(() => page.evaluate(() => window.submissions))
     .toEqual(['new question', expect.stringContaining('053-sample-echo.txt')]);
-  expect(lab.calls().map(c => c.args.message)).toEqual(['fresh answer']);
+  expect(
+    lab
+      .calls()
+      .filter(c => c.args.message !== 'arm-session')
+      .map(c => c.args.message),
+  ).toEqual(['fresh answer']);
 });
 
 test.describe('automatic AI Mode delivery', () => {
@@ -243,6 +273,7 @@ test.describe('automatic AI Mode delivery', () => {
     const { page } = lab;
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     await settings(page).click();
     await page.getByText('Command Guardrail', { exact: true }).click();
     await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
@@ -258,7 +289,7 @@ test.describe('automatic AI Mode delivery', () => {
     );
     await expect(page.locator('.function-block:visible')).toHaveCount(2);
     await page.waitForTimeout(1700);
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     await page.getByPlaceholder('Ask anything').fill('fresh prompt');
     await page.locator('[aria-label="Send"]').click();
@@ -272,7 +303,12 @@ test.describe('automatic AI Mode delivery', () => {
     await expect
       .poll(() => page.evaluate(() => window.submissions))
       .toEqual(['fresh prompt', reminder, expect.stringContaining('005-')]);
-    expect(lab.calls().map(c => c.args.command)).toEqual(['pwd']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.args.command),
+    ).toEqual(['pwd']);
   });
 
   test('one correction, one approval and one real result survive replay', async ({ lab }, info) => {
@@ -280,6 +316,7 @@ test.describe('automatic AI Mode delivery', () => {
     const { page } = lab;
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     await settings(page).click();
     await page.getByText('Command Guardrail', { exact: true }).click();
     await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
@@ -289,12 +326,12 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(page.locator('.execute-button, .function-block .spinner')).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('warning.png') });
     await expect.poll(() => page.evaluate(() => window.submissions)).toEqual([reminder]);
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     expect(await page.evaluate(() => window.uploads.length)).toBe(0);
     await response(page, literal);
     const card = page.locator('.function-block:visible');
     await expect(card).toContainText('requires manual approval');
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     await card.getByRole('button', { name: 'Run', exact: true }).click();
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await expect
@@ -313,7 +350,12 @@ test.describe('automatic AI Mode delivery', () => {
     await response(page, incident());
     await page.waitForTimeout(1700);
     expect(await page.evaluate(() => [window.submissions, window.uploads])).toEqual([[], []]);
-    expect(lab.calls().map(c => c.args)).toEqual([{ command: 'bash script.sh', timeout_ms: 5000 }]);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.args),
+    ).toEqual([{ command: 'bash script.sh', timeout_ms: 5000 }]);
   });
 
   for (const change of [
@@ -330,6 +372,7 @@ test.describe('automatic AI Mode delivery', () => {
       const { page } = lab;
       await openGoogle(page);
       await expect(settings(page)).toBeVisible();
+      await armGoogle(page, true);
       const input = page.getByPlaceholder('Ask anything');
       if (change === 'ignored send')
         await page.locator('[aria-label="Send"]').evaluate((node: HTMLButtonElement) => {
@@ -368,7 +411,7 @@ test.describe('automatic AI Mode delivery', () => {
       await page.waitForTimeout(2100);
       if (change === 'draft') await expect(input).toHaveValue('keep this');
       if (change === 'ignored send') await expect(input).toHaveValue('usable');
-      expect(lab.calls()).toEqual([]);
+      expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
       expect(await page.evaluate(() => window.uploads.length)).toBe(0);
       expect(await page.evaluate(() => window.submissions)).toEqual(
         ['draft', 'attachment', 'navigation'].includes(change) ? [] : [reminder],
@@ -403,6 +446,7 @@ test.describe('automatic AI Mode delivery', () => {
       const { page } = lab;
       await openGoogle(page);
       await expect(settings(page)).toBeVisible();
+      await armGoogle(page, true);
       await response(page, call('echo', 11, 'cancelled'));
       const progress = page.getByRole('progressbar', { name: 'Uploading file' });
       await expect(progress).toBeVisible();
@@ -434,12 +478,21 @@ test.describe('automatic AI Mode delivery', () => {
       if (change !== 'remount') await page.locator('.iLxK4c').evaluate(node => node.remove());
       await input.fill('');
       await response(page, call('echo', 12, 'recovered'));
+      if (change === 'navigation') {
+        const card = page.locator('main .function-block:visible').last();
+        await card.getByRole('button', { name: 'Run', exact: true }).click();
+      }
       await expect(progress).toBeVisible();
       await progress.evaluate(node => node.remove());
       await expect
         .poll(() => page.evaluate(() => window.submissions))
         .toEqual([expect.stringContaining('012-sample-echo.txt')]);
-      expect(lab.calls().map(c => c.args.message)).toEqual(['cancelled', 'recovered']);
+      expect(
+        lab
+          .calls()
+          .filter(c => c.args.message !== 'arm-session')
+          .map(c => c.args.message),
+      ).toEqual(['cancelled', 'recovered']);
       expect(await page.evaluate(() => window.uploads.length)).toBe(2);
     });
   }
@@ -503,6 +556,8 @@ test.describe('automatic AI Mode delivery', () => {
     await page.getByPlaceholder('Ask anything').pressSequentially('new prompt');
     await page.locator('[data-xid="input-plate-send-button"]').click();
     await response(page, call('echo', 52, 'new result'));
+    const card = page.locator('main .function-block:visible').last();
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
     expect(lab.calls().map(c => c.args.message)).toEqual(['new result']);
   });
@@ -512,12 +567,13 @@ test.describe('automatic AI Mode delivery', () => {
     await lab.connect();
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     const input = page.getByPlaceholder('Ask anything');
     const panel = await openTrace(lab);
     await input.pressSequentially('leave me here');
     await response(page, call('echo', 33, 'bad').replace('"value":"bad"', '"value":'));
     await page.waitForTimeout(1600);
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     await expect(panel.locator('summary')).toContainText('Invalid JSONL');
     await response(
       page,
@@ -526,7 +582,12 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await page.waitForTimeout(2400);
-    expect(lab.calls().map(c => c.args.message)).toEqual(['hi 🦀']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.args.message),
+    ).toEqual(['hi 🦀']);
     await expect(input).toHaveValue('leave me here');
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     expect(await page.evaluate(() => window.uploads[0].text())).toContain('hi 🦀');
@@ -537,6 +598,7 @@ test.describe('automatic AI Mode delivery', () => {
     const { page } = lab;
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     await response(page, [call('echo', 3, 'first'), call('fail', 4, 'second')].join('\n'));
     for (let i = 0; i < 2; i++) {
       const progress = page.getByRole('progressbar', { name: 'Uploading file' });
@@ -558,7 +620,12 @@ test.describe('automatic AI Mode delivery', () => {
     await expect
       .poll(() => page.evaluate(() => window.submissions))
       .toEqual([expect.stringMatching(/003-sample-echo[\s\S]*004-FAILED-sample-fail/)]);
-    expect(lab.calls().map(c => c.name)).toEqual(['echo', 'fail']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.name),
+    ).toEqual(['echo', 'fail']);
     expect(await page.evaluate(() => Promise.all(window.uploads.map(f => f.text())))).toEqual([
       expect.stringContaining('first'),
       expect.stringContaining('Fixture rejected'),
@@ -570,6 +637,7 @@ test.describe('automatic AI Mode delivery', () => {
     await lab.connect();
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     await response(page, call('echo', 19, 'expected'));
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/019-sample-echo/);
@@ -581,7 +649,7 @@ test.describe('automatic AI Mode delivery', () => {
     await page.waitForTimeout(3000);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     expect(await page.evaluate(() => window.uploads.length)).toBe(1);
-    expect(lab.calls()).toHaveLength(1);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toHaveLength(1);
   });
 
   test('ordinary search results cannot trigger tools or submissions', async ({ lab }) => {
@@ -601,6 +669,7 @@ test.describe('automatic AI Mode delivery', () => {
     const { page } = lab;
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
     await page.locator('main').evaluate(
       (main, text) => {
         main.innerHTML =
@@ -619,7 +688,7 @@ test.describe('automatic AI Mode delivery', () => {
       .evaluate((code, tail) => code.append(tail), text.slice(end));
     // The JSONL can be syntactically complete while Google is still rendering the turn.
     await page.waitForTimeout(1500);
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     await block.evaluate(node => node.setAttribute('data-complete', 'true'));
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
     await page.waitForTimeout(2500);
@@ -630,7 +699,12 @@ test.describe('automatic AI Mode delivery', () => {
       .toEqual([expect.stringContaining('dw-result-009-sample-echo.txt')]);
     await response(page, text);
     await page.waitForTimeout(2000);
-    expect(lab.calls().map(c => c.args.message)).toEqual(['Xin chào 🦀']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.args.message),
+    ).toEqual(['Xin chào 🦀']);
     expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-009-sample-echo.txt']);
     expect(await page.evaluate(() => window.submissions)).toHaveLength(1);
   });

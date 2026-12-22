@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test as base, turn } from './fixture';
+import { call, test as base, turn, turnAndRun } from './fixture';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -318,7 +318,7 @@ test.describe('tool delivery', () => {
     await button(page, 'Delete oldest exchange').click();
     await expect(page.getByText(/Cleanup complete/)).toBeVisible();
     await page.keyboard.press('Escape');
-    await turn(page, call('fail', 71, 'test failure'));
+    await turnAndRun(page, call('fail', 71, 'test failure'));
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
     await turn(page, call('echo', 72, 'recovered'));
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(2);
@@ -334,7 +334,7 @@ test.describe('tool delivery', () => {
     const { page } = lab;
     await open(page);
     await arm(page);
-    await turn(page, call('slow', 7, 'keep'));
+    await turnAndRun(page, call('slow', 7, 'keep'));
     await expect.poll(lab.calls).toHaveLength(1);
     await finish(page, 250000);
     await page.getByLabel('Enter a prompt').fill('my draft');

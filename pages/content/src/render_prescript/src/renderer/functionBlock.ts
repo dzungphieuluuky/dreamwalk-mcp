@@ -6,6 +6,7 @@ import {
   automationMachine,
   cancelAutomation,
   hostBusy,
+  isAutomationArmed,
   opaqueCallKey,
 } from '../../../services/automation-batch';
 import {
@@ -356,6 +357,19 @@ const scheduleAutoExecution = (
           stopExecution = true;
           return true;
         }
+        if (!isAutomationArmed()) {
+          stopExecution = true;
+          automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
+          const pausedCard = findCard();
+          if (pausedCard) {
+            clearCardCountdown(pausedCard);
+            renderLifecyclePill(
+              pausedCard,
+              formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
+            );
+          }
+          return true;
+        }
         if (
           !autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)
         ) {
@@ -446,6 +460,17 @@ const scheduleAutoExecution = (
         }
 
         if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
+        if (!isAutomationArmed()) {
+          automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
+          if (card) {
+            clearCardCountdown(card);
+            renderLifecyclePill(
+              card,
+              formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
+            );
+          }
+          return;
+        }
         if (card) clearCardCountdown(card);
         automationMachine.advanceCallTo(callKey, 'approved');
         executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
@@ -692,18 +717,19 @@ const renderCard = (
       addExecuteButton(buttonContainer, rawContent);
       const autoExecuteEnabled = getAutomationState().autoExecute;
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
-      if (
+      const wantsAuto =
         allowAuto &&
-        contentSignature &&
+        contentSignature !== null &&
         !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
         !isInUserMessage(block) &&
         autoRun(functionName, autoExecuteEnabled, autoDiscovery) &&
-        !executionTracker.isBlockExecuted(cardId)
-      ) {
+        !executionTracker.isBlockExecuted(cardId);
+      const armed = isAutomationArmed();
+      if (wantsAuto && armed) {
         renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
         scheduleAutoExecution(
           cardId,
-          { functionName, callId, contentSignature, args: completeParameters ?? {} },
+          { functionName, callId, contentSignature: contentSignature!, args: completeParameters ?? {} },
           trace,
         );
       } else {
@@ -714,8 +740,12 @@ const renderCard = (
             formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'invalid_jsonl' }),
           );
         } else {
-          automationMachine.settleCall(callKey, 'skipped', 'auto_execute_skipped');
-          renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
+          const skipReason = wantsAuto && !armed ? 'awaiting_manual_start' : 'auto_execute_skipped';
+          automationMachine.settleCall(callKey, 'skipped', skipReason);
+          renderLifecyclePill(
+            blockDiv,
+            formatLifecycleStatus({ stage: 'detected', outcome: 'skipped', reason: skipReason }),
+          );
         }
         if (contentSignature && !isInUserMessage(block)) {
           void hydrateCardLedgerStatus(blockDiv, functionName, callId, contentSignature, completeParameters ?? {});

@@ -131,6 +131,8 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
   const service = AutomationService.getInstance();
   service.cleanup();
   await service.initialize();
+  const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+  armAutomationSession();
 
   try {
     // Hold submit while host stop button is visible

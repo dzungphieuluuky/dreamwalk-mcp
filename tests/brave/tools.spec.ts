@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 test('setup, copy, connect, manual execution, attachment and persisted disablement', async ({ lab }, info) => {
   const { page, calls } = lab;
@@ -201,7 +201,7 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
   if (await expand.isVisible()) await expand.click();
   await lab.connect();
 
-  const card = await turn(page, call('echo', 1, 'sse-still-works'));
+  const card = await turnAndRun(page, call('echo', 1, 'sse-still-works'));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(calls().map(c => c.name)).toEqual(['echo']);
 
@@ -281,7 +281,7 @@ test('unambiguous local-only legacy keys migrate automatically without restricti
   if (await expand.isVisible()) await expand.click();
   await lab.connect();
 
-  const card = await turn(page, call('echo', 1, 'migrated-ok'));
+  const card = await turnAndRun(page, call('echo', 1, 'migrated-ok'));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(calls().map(c => c.name)).toEqual(['echo']);
 });

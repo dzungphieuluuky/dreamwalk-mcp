@@ -256,7 +256,9 @@ describe('Pillar 1 — delegatedEvents & card handlers', () => {
     rawBtn.click();
     expect(rawBtn.getAttribute('aria-expanded')).toBe('true');
 
-    // Execute button still works
+    // Execute button still works (armed session for untrusted jsdom click)
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
     execBtn.click();
     await vi.waitFor(() => {
       expect(callTool).toHaveBeenCalledTimes(1);

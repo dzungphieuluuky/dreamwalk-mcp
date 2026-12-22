@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, openTrace, test, turn } from './fixture';
+import { call, openTrace, test, turn, turnAndRun } from './fixture';
 
 type CapabilityStatus = 'healthy' | 'degraded_fallback' | 'broken' | 'unsupported';
 type HealthCapability = 'composer' | 'attachment' | 'submit';
@@ -97,7 +97,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
       send.setAttribute('aria-label', 'Send prompt');
     });
 
-    await turn(page, call('echo', 1, 'fallback-recovery'));
+    await turnAndRun(page, call('echo', 1, 'fallback-recovery'));
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     expect(lab.calls()).toHaveLength(1);
     expect(await uploads(page)).toEqual([expect.stringContaining('fallback-recovery')]);
@@ -135,7 +135,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
       send.remove();
     });
 
-    await turn(page, call('echo', 1, 'broken-submit-turn'));
+    await turnAndRun(page, call('echo', 1, 'broken-submit-turn'));
     await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
     await expect.poll(() => uploads(page), { timeout: 12000 }).toHaveLength(1);
     await page.waitForTimeout(1500);
@@ -195,7 +195,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
         .forEach(el => el.remove());
     });
 
-    await turn(page, call('echo', 1, 'text-fallback-result'));
+    await turnAndRun(page, call('echo', 1, 'text-fallback-result'));
     await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     expect(await uploads(page)).toEqual([]);
@@ -267,7 +267,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
       document.body.append(iframe);
     });
 
-    await turn(page, call('echo', 1, 'blocked-by-captcha'));
+    await turnAndRun(page, call('echo', 1, 'blocked-by-captcha'));
     await page.waitForTimeout(1500);
     expect(await submissions(page)).toEqual([]);
 
@@ -423,7 +423,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
     }, secret);
     await page.getByPlaceholder('Message').fill(secret);
 
-    await turn(page, call('echo', 1, secret));
+    await turnAndRun(page, call('echo', 1, secret));
     await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
     await expect(panel.getByText(/Page control not found/)).toBeVisible();
 

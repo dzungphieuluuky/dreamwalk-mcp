@@ -92,6 +92,11 @@ test.describe('auto-execute countdown bar & cancel', () => {
 
     await lab.connect();
 
+    // Arm the session via a real manual Run click so the next turn triggers auto-execute countdown.
+    const armCard = await turn(page, call('echo', 999, 'arm-session'));
+    await armCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(armCard.getByRole('status')).toHaveText('sample.echo finished');
+
     const card = await turn(page, call('echo', 1, 'should-be-cancelled'));
     const bar = card.locator('.dw-countdown-bar');
     const progress = bar.locator('progress.dw-countdown-progress');
@@ -106,7 +111,7 @@ test.describe('auto-execute countdown bar & cancel', () => {
     await expect(bar).toHaveCount(0);
     await expect(card.locator('.dw-lifecycle-pill')).toContainText('Cancelled');
     await page.waitForTimeout(800);
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
 
     await page.screenshot({ path: info.outputPath('step4a-cancelled.png'), animations: 'disabled' });
   });

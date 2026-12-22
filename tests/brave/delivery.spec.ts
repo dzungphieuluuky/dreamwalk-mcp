@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 declare global {
   interface Window {
@@ -22,13 +22,11 @@ for (const autoExecute of [false, true]) {
           const sends = autoInsert && autoSubmit;
           if (!sends) await draft.fill('Unsent draft');
           const card = await turn(page, call('echo', 1, 'unique result'));
-          if (!autoExecute) {
-            const run = card.getByRole('button', { name: 'Run', exact: true });
-            await expect(run).toBeVisible();
-            await page.waitForTimeout(900);
-            expect(calls()).toEqual([]);
-            await run.click();
-          }
+          const run = card.getByRole('button', { name: 'Run', exact: true });
+          await expect(run).toBeVisible();
+          await page.waitForTimeout(900);
+          expect(calls()).toEqual([]);
+          await run.click();
           await expect(card.getByRole('status')).toHaveText('sample.echo finished');
           if (autoInsert) await expect.poll(() => uploads(page)).toEqual([expect.stringContaining('unique result')]);
           if (sends)
@@ -52,7 +50,7 @@ test.describe('automatic conversation', () => {
   test('two turns deliver three files, one submission per turn', async ({ lab }) => {
     await lab.connect();
     const { page, calls } = lab;
-    await turn(page, call('echo', 1, 'first result'));
+    await turnAndRun(page, call('echo', 1, 'first result'));
     await expect.poll(() => submissions(page)).toHaveLength(1);
     await turn(page, [call('slow', 2, 'second result'), call('echo', 3, 'third result')].join('\n'));
     await expect.poll(() => submissions(page), { timeout: 14000 }).toHaveLength(2);
@@ -69,7 +67,7 @@ test.describe('automatic conversation', () => {
   test('typing during the submit delay keeps the draft and cancels submission', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;
-    await turn(page, call('echo', 1, 'pause'));
+    await turnAndRun(page, call('echo', 1, 'pause'));
     await expect(page.locator('.chip').filter({ hasText: 'Tool result' })).toBeVisible();
     const draft = page.getByPlaceholder('Message');
     await draft.pressSequentially('Wait for me');
@@ -83,7 +81,7 @@ test.describe('automatic conversation', () => {
     const { page } = lab;
     const draft = page.getByPlaceholder('Message');
     await draft.fill('Private draft');
-    await turn(page, call('echo', 1, 'staged result'));
+    await turnAndRun(page, call('echo', 1, 'staged result'));
     await expect.poll(() => uploads(page)).toHaveLength(1);
     await page.waitForTimeout(3500);
     expect(await submissions(page)).toEqual([]);
@@ -98,7 +96,7 @@ test.describe('automatic conversation', () => {
       .evaluate(main =>
         main.insertAdjacentHTML('beforeend', '<button data-testid="stop-button">Stop generating</button>'),
       );
-    await turn(page, call('echo', 1, 'wait for stream'));
+    await turnAndRun(page, call('echo', 1, 'wait for stream'));
     await expect.poll(() => uploads(page)).toHaveLength(1);
     await page.waitForTimeout(3500);
     expect(await submissions(page)).toEqual([]);

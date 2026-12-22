@@ -20,9 +20,12 @@ import {
   activeAutomationBatch,
   automationMachine,
   cancelAutomation,
+  disarmAutomationSession,
   hostBusy,
+  isAutomationArmed,
   opaqueCallKey,
   retireAutomationBatch,
+  syncAutomationArmingForUrl,
 } from './automation-batch';
 import {
   clearCardCountdown,
@@ -229,6 +232,7 @@ export class AutomationService {
   }
 
   private checkConversation(): boolean {
+    syncAutomationArmingForUrl();
     const activeTurn = this.machine.activeTurn;
     if (!activeTurn || activeTurn.outcome) return false;
     const nextKey = normalizeConversationKey(location.href);
@@ -291,6 +295,7 @@ export class AutomationService {
     this.resultDelta = new ResultDeltaTracker();
     resultArtifacts.clear();
     retireAutomationBatch();
+    disarmAutomationSession();
     this.machine.reset();
     (window as any).__mcpAutomationSnapshot = null;
     if (!this.isInitialized) return;
@@ -373,6 +378,7 @@ export class AutomationService {
       window.removeEventListener('hashchange', this.navListener);
     }
     this.navListener = () => {
+      syncAutomationArmingForUrl();
       this.checkConversation();
     };
     window.addEventListener('popstate', this.navListener);
@@ -385,7 +391,10 @@ export class AutomationService {
         nav.removeEventListener?.('navigatesuccess', this.navApiListener);
       }
       this.navApiListener = () => {
-        setTimeout(() => this.checkConversation(), 0);
+        setTimeout(() => {
+          syncAutomationArmingForUrl();
+          this.checkConversation();
+        }, 0);
       };
       nav.addEventListener('navigate', this.navApiListener);
       nav.addEventListener('navigatesuccess', this.navApiListener);
@@ -448,6 +457,10 @@ export class AutomationService {
     try {
       const state = this.getAutomationState();
       if (!state) return;
+      if (!isAutomationArmed()) {
+        record(trace, 'noInsert');
+        return;
+      }
       await this.exposeAutomationStateToWindow();
       if (state.autoInsert && !detail.skipAutoInsertCheck) {
         const inserted = await this.handleAutoInsert(detail, callKey);

@@ -36,6 +36,7 @@ import {
 
 // Import the automation service
 import { initializeAllServices, cleanupAllServices } from './services';
+import { EPHEMERAL_SCOPE_PATHS, syncAutomationArmingForUrl } from './services/automation-batch';
 import { receiveCapture } from './services/capture-receiver';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -138,15 +139,6 @@ function startChat() {
 
   // Watch ephemeral new-chat -> concrete conversation SPA transitions and promote ledger scope.
   let lastScopeHref = location.href;
-  const EPHEMERAL_SCOPE_PATHS = new Set([
-    '/',
-    '/new',
-    '/new/',
-    '/app',
-    '/app/',
-    '/prompts/new_chat',
-    '/prompts/new_chat/',
-  ]);
   let scopeWatchTimer: number | null = null;
   const stopScopeFallback = (): void => {
     if (scopeWatchTimer !== null) {
@@ -171,6 +163,7 @@ function startChat() {
     }
     const prevHref = lastScopeHref;
     lastScopeHref = nextHref;
+    syncAutomationArmingForUrl(nextHref);
     try {
       const prevPath = new URL(prevHref).pathname;
       const nextPath = new URL(nextHref).pathname;

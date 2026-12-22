@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, openTrace, test, turn } from './fixture';
+import { call, openTrace, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -174,7 +174,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await page1.getByPlaceholder('Search tools...').fill('echo');
     await expect(page1.getByRole('checkbox', { name: 'Enable echo' }).first()).toBeChecked();
 
-    const firstCard = await turn(page1, call('echo', 1, 'persisted-before-restart'));
+    const firstCard = await turnAndRun(page1, call('echo', 1, 'persisted-before-restart'));
     await expect(firstCard.getByRole('status')).toHaveText('sample.echo finished');
     expect(readCalls()).toHaveLength(1);
 
@@ -200,7 +200,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await page2.waitForTimeout(1200);
     expect(readCalls()).toHaveLength(1);
 
-    const fresh = await turn(page2, call('echo', 2, 'fresh-after-restart'));
+    const fresh = await turnAndRun(page2, call('echo', 2, 'fresh-after-restart'));
     await expect(fresh.getByRole('status')).toHaveText('sample.echo finished');
     await page2.screenshot({ path: info.outputPath('browser-restart.png') });
     expect(readCalls()).toHaveLength(2);
@@ -226,7 +226,7 @@ test.describe('Phase 5 reliability and stress', () => {
     await lab.connect();
     const panel = await openTrace(lab);
 
-    await turn(page, call('slow', 1, 'mid-flight-drop'));
+    await turnAndRun(page, call('slow', 1, 'mid-flight-drop'));
     await expect.poll(() => lab.calls().length, { timeout: 10_000 }).toBe(1);
     await lab.stopProxy();
 
@@ -252,7 +252,7 @@ test.describe('Phase 5 reliability and stress', () => {
     // Replay is blocked without dispatching or submitting a second result.
     expect(await submissions(page)).toHaveLength(1);
 
-    await turn(page, call('echo', 2, 'after-reconnect'));
+    await turnAndRun(page, call('echo', 2, 'after-reconnect'));
     await expect.poll(() => submissions(page), { timeout: 12_000 }).toHaveLength(2);
     await page.screenshot({ path: info.outputPath('network-reconnect.png') });
     expect(lab.calls()).toHaveLength(2);
@@ -278,7 +278,7 @@ test.describe('Phase 5 reliability and stress', () => {
         const step = steps[i]!;
         await page.evaluate(route => window.history.pushState({}, '', route), step.route);
         await session.send('Emulation.setFocusEmulationEnabled', { enabled: i % 2 === 0 });
-        await turn(page, call('echo', step.id, step.marker));
+        await turnAndRun(page, call('echo', step.id, step.marker));
         await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
 
         await expect.poll(() => submissions(page), { timeout: 12_000 }).toHaveLength(i + 1);
@@ -382,7 +382,8 @@ test.describe('Phase 5 reliability and stress', () => {
           } else {
             const id = nextCallId++;
             expectedCalls += 1;
-            await turn(page, call('echo', id, `turn-${t}`));
+            if (t === 1) await turnAndRun(page, call('echo', id, `turn-${t}`));
+            else await turn(page, call('echo', id, `turn-${t}`));
           }
 
           await expect.poll(() => submissions(page), { timeout: 15_000 }).toHaveLength(t);

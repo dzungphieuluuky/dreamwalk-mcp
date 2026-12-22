@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 const url = 'https://aistudio.google.com/prompts/disposable-preview';
 
@@ -116,7 +116,7 @@ test.describe('release tool delivery', () => {
     await expect(page.getByText(/Trigger reached/)).toBeVisible();
     await page.keyboard.press('Escape');
     expect(await page.evaluate(() => [window.submissions, window.uploads])).toEqual([[], []]);
-    await turn(page, call('fail', 71, 'test failure'));
+    await turnAndRun(page, call('fail', 71, 'test failure'));
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
     await turn(page, call('echo', 72, 'recovered'));
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(2);

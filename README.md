@@ -8,7 +8,7 @@
 Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and more) to local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools. Every tool call becomes an inspectable card inside the chat—review the arguments, run it manually or with guardrails, and decide what goes back to the model.
 
 - **Zero-dependency built-in proxy:** Run `npx -y dzungphieuluuky/dreamwalk-mcp` for SSE, Streamable HTTP, and WebSocket with no external proxy package.
-- **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector.
+- **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector. Automation always starts paused when opening or reloading a chat so old tool calls never auto-run — click **Run** on any tool card to start the auto chain for that conversation.
 - **Fast & lightweight:** Works across 15+ AI chat sites with a lazy-mounted sidebar, delegated card events, and one-click **Insert / Attach** straight from the **MCP** hover menu.
 
 [Homepage](https://dzungphieuluuky.github.io/dreamwalk-mcp/) · [Preview](#preview) · [Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Privacy Policy](https://dzungphieuluuky.github.io/dreamwalk-mcp/privacy.html) · [Development](#development)

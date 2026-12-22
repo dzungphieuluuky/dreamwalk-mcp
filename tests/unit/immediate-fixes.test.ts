@@ -15,7 +15,7 @@ vi.mock('../../pages/content/src/core/main-initializer', () => ({
   applicationCleanup: mockAppCleanup,
 }));
 
-vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', async (importOriginal) => {
+vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
@@ -103,12 +103,15 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     };
     const addNotification = vi.fn();
     vi.spyOn(useUIStore, 'getState').mockReturnValue({
-      preferences: { autoInsert: true, autoSubmit, autoSubmitDelay }, addNotification,
+      preferences: { autoInsert: true, autoSubmit, autoSubmitDelay },
+      addNotification,
     } as any);
     vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
       getActiveAdapter: () => ({ status: 'active', plugin }),
     } as any);
     await service.initialize();
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
     const deliver = (callId: string, result: string) =>
       document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail: { callId, result } }));
     return { service, deliver, addNotification, ...plugin };
@@ -119,7 +122,9 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     try {
       const bodies = ['marker-A', 'marker-B'].map(marker => 'a'.repeat(30000) + marker + 'b'.repeat(30000));
       expect(toResultMarkdown(bodies[0])).toBe(toResultMarkdown(bodies[1]));
-      expect(toResultMarkdown(bodies[0], { applyCaps: false })).not.toBe(toResultMarkdown(bodies[1], { applyCaps: false }));
+      expect(toResultMarkdown(bodies[0], { applyCaps: false })).not.toBe(
+        toResultMarkdown(bodies[1], { applyCaps: false }),
+      );
       deliver('201', bodies[0]);
       deliver('202', bodies[1]);
       await vi.advanceTimersByTimeAsync(500);
@@ -145,7 +150,9 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       await vi.advanceTimersByTimeAsync(500);
       expect(attachFile).toHaveBeenCalledTimes(1);
       expect(insertText).toHaveBeenCalledTimes(1);
-      expect(insertText.mock.calls[0][0]).toContain(outcome === 'success' ? 'File attached successfully' : 'fixture body');
+      expect(insertText.mock.calls[0][0]).toContain(
+        outcome === 'success' ? 'File attached successfully' : 'fixture body',
+      );
     } finally {
       service.cleanup();
     }
@@ -154,8 +161,13 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
   it('holds the attachment slot after timeout without resuming on late success', async () => {
     const { service, deliver, attachFile, insertText, submitForm, addNotification } = await delivery(true);
     let settle!: (ok: boolean) => void;
-    attachFile.mockReturnValueOnce(new Promise(resolve => { settle = resolve; }));
-    document.body.innerHTML = '<div class="function-results-panel" data-call-id="302"><span class="result-label">Result</span></div>';
+    attachFile.mockReturnValueOnce(
+      new Promise(resolve => {
+        settle = resolve;
+      }),
+    );
+    document.body.innerHTML =
+      '<div class="function-results-panel" data-call-id="302"><span class="result-label">Result</span></div>';
     try {
       deliver('302', 'late body');
       await vi.advanceTimersByTimeAsync(16000);
@@ -163,6 +175,8 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       expect(document.querySelector('.result-label')?.textContent).toMatch(/review/i);
       service.cleanup();
       await service.initialize();
+      const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+      armAutomationSession();
       deliver('303', 'blocked');
       await vi.advanceTimersByTimeAsync(3000);
       expect(attachFile).toHaveBeenCalledTimes(1);
@@ -266,14 +280,15 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
           name: 'TestAdapter',
           attachFile: async (file: File) => {
             if (!shouldSucceed) return false;
-            const text = typeof file.text === 'function'
-              ? await file.text()
-              : await new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(String(reader.result ?? ''));
-                  reader.onerror = () => reject(reader.error);
-                  reader.readAsText(file);
-                });
+            const text =
+              typeof file.text === 'function'
+                ? await file.text()
+                : await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result ?? ''));
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsText(file);
+                  });
             attachedBodies.push({ name: file.name, text });
             return true;
           },
@@ -290,24 +305,32 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     service.cleanup();
     (service as any).resultDedup = new ResultDedup();
     await service.initialize();
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
 
     try {
       const uniqueLine = `unique-payload-${Date.now()}`;
-      const longBody = Array.from({ length: 40 }, (_, i) => `${uniqueLine} line ${i} padding text for delta gate`).join('\n');
+      const longBody = Array.from({ length: 40 }, (_, i) => `${uniqueLine} line ${i} padding text for delta gate`).join(
+        '\n',
+      );
 
       // First attempt: attachFile fails -> falls back to insertText, must NOT record in dedup/delta
-      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-        detail: { callId: '101', functionName: 'read_file', result: longBody },
-      }));
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '101', functionName: 'read_file', result: longBody },
+        }),
+      );
       await vi.advanceTimersByTimeAsync(500);
       expect(attachedBodies).toHaveLength(0);
       expect(insertedTexts.some(t => t.includes(uniqueLine))).toBe(true);
 
       // Second attempt with identical body: attachFile succeeds -> must receive FULL body, not a duplicate stub
       shouldSucceed = true;
-      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-        detail: { callId: '102', functionName: 'read_file', result: longBody },
-      }));
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '102', functionName: 'read_file', result: longBody },
+        }),
+      );
       await vi.advanceTimersByTimeAsync(500);
       expect(attachedBodies).toHaveLength(1);
       expect(attachedBodies[0].text).toContain(uniqueLine);
@@ -315,9 +338,11 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       expect(attachedBodies[0].text).not.toContain('Near-duplicate of');
 
       // Third attempt with identical body after a SUCCESSFUL attach -> deduplicates to stub
-      document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-        detail: { callId: '103', functionName: 'read_file', result: longBody },
-      }));
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '103', functionName: 'read_file', result: longBody },
+        }),
+      );
       await vi.advanceTimersByTimeAsync(500);
       expect(attachedBodies).toHaveLength(2);
       expect(attachedBodies[1].text).toContain(`Duplicate of \`${attachedBodies[0].name}\` (call_id 102)`);
@@ -373,6 +398,8 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     const service = AutomationService.getInstance();
     service.cleanup();
     await service.initialize();
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
 
     try {
       expect(capturedBeforeInput).toBeDefined();
@@ -405,9 +432,8 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
 
 describe('renderer/components card button safety and JSON callId fallback', () => {
   it('uses ancestor .function-block data-block-id for JSON calls missing call_id and sets button a11y attributes', async () => {
-    const { addExecuteButton, addRawXmlToggle } = await import(
-      '../../pages/content/src/render_prescript/src/renderer/components'
-    );
+    const { addExecuteButton, addRawXmlToggle } =
+      await import('../../pages/content/src/render_prescript/src/renderer/components');
 
     const fnBlock = document.createElement('div');
     fnBlock.className = 'function-block';
@@ -427,7 +453,10 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     let resolveCall!: (v: unknown) => void;
     (window as any).mcpClient = {
       isReady: () => true,
-      callTool: () => new Promise(resolve => { resolveCall = resolve; }),
+      callTool: () =>
+        new Promise(resolve => {
+          resolveCall = resolve;
+        }),
     };
 
     addRawXmlToggle(buttons, jsonCall);
@@ -447,6 +476,8 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     expect(execBtn.getAttribute('type')).toBe('button');
     expect(resultsPanel.getAttribute('data-call-id')).toBe('card-123');
 
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
     execBtn.click();
     await vi.waitFor(() => {
       expect(execBtn.getAttribute('aria-busy')).toBe('true');
@@ -491,10 +522,7 @@ describe('normalizeHostname and isDeniedHostname', () => {
 
 describe('Sidebar hook safety, polling removal, and Shadow DOM focus', () => {
   it('has no conditional hook inside catch, no 2s polling interval, and focuses via getRootNode()', () => {
-    const src = readFileSync(
-      resolve(process.cwd(), 'pages/content/src/components/sidebar/Sidebar.tsx'),
-      'utf8',
-    );
+    const src = readFileSync(resolve(process.cwd(), 'pages/content/src/components/sidebar/Sidebar.tsx'), 'utf8');
     expect(src).not.toMatch(/try\s*\{[\s\S]{0,120}useMcpCommunication/);
     expect(src).not.toMatch(/React\.useEffect\s*\(/);
     expect(src).not.toContain('checkActiveSidebarManager');

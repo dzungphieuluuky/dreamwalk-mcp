@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 
@@ -20,6 +20,15 @@ test('AI Studio delivers a streamed call once without animation frames', async (
       '<ms-run-button><button>Run</button></ms-run-button>';
   });
   await expect(page.getByTitle('Expand sidebar').or(page.getByTitle('Server settings')).first()).toBeVisible();
+  // Arm the session with a real manual Run click before suspending animation frames.
+  const bootstrap = await turnAndRun(page, call('echo', 999, 'arm-session'));
+  await expect(bootstrap.getByRole('status')).toHaveText('sample.echo finished');
+  await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
+  await page.evaluate(() => {
+    window.uploads.length = 0;
+    window.submissions.length = 0;
+    document.querySelector('main > div')?.remove();
+  });
   await page.screenshot({ path: info.outputPath('before.png') });
   const session = await page.context().newCDPSession(page);
   let contextId = 0;
@@ -46,14 +55,21 @@ test('AI Studio delivers a streamed call once without animation frames', async (
     .locator('main > div > pre')
     .first()
     .evaluate((pre, text) => (pre.textContent = text), content);
-  await expect.poll(lab.calls, { timeout: 12000 }).toHaveLength(1);
+  await expect
+    .poll(() => lab.calls().filter(c => c.args.message !== 'arm-session'), { timeout: 12000 })
+    .toHaveLength(1);
   await expect.poll(() => page.evaluate(() => window.submissions), { timeout: 12000 }).toHaveLength(1);
   expect(await unfocused()).toBe(true);
   expect(await page.locator('main .param-value').allTextContents()).toContain('background');
   await session.send('Runtime.evaluate', { contextId, expression: 'delete window.requestAnimationFrame' });
   await page.bringToFront();
   await page.waitForTimeout(2500);
-  expect(lab.calls().map(c => c.args.message)).toEqual(['background']);
+  expect(
+    lab
+      .calls()
+      .filter(c => c.args.message !== 'arm-session')
+      .map(c => c.args.message),
+  ).toEqual(['background']);
   expect(await page.evaluate(() => window.submissions)).toEqual([
     expect.stringContaining('File attached successfully:'),
   ]);

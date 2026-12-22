@@ -1,4 +1,4 @@
-import { test, turn, call, openTrace, restartWorker } from './fixture';
+import { test, turn, turnAndRun, call, openTrace, restartWorker } from './fixture';
 import { expect } from '@playwright/test';
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 test('Trace records a shared delivery without exposing content', async ({ lab }, info) => {
@@ -6,14 +6,24 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   await panel.setViewportSize({ width: 360, height: 780 });
   await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
   await lab.connect();
+  const arm = await turnAndRun(lab.page, call('echo', 999, 'arm-session'));
+  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect.poll(() => lab.page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
+  await lab.page.evaluate(() => {
+    window.uploads.length = 0;
+    window.submissions.length = 0;
+    document.querySelector('main > div')?.remove();
+  });
+  await panel.getByRole('button', { name: 'Clear history' }).click();
+  await expect(panel.getByText(/No recent activity/)).toBeVisible();
   await turn(lab.page, call('echo', 1, 'SECRET_TRACE') + '\n' + call('echo', 2, 'SECOND'));
-  await expect.poll(() => lab.calls().length).toBe(2);
+  await expect.poll(() => lab.calls().filter(c => c.args.message !== 'arm-session').length).toBe(2);
   await expect.poll(() => lab.page.evaluate(() => window.submissions.length), { timeout: 14000 }).toBe(1);
   expect(await lab.page.evaluate(() => window.uploads.length)).toBe(2);
   await expect(panel.locator('summary')).toHaveText(['Call 1 · Execution succeeded', 'Call 2 · Execution succeeded']);
   await expect(panel.locator('li').filter({ hasText: /Submission unconfirmed/ })).toBeVisible();
   await panel.screenshot({ path: info.outputPath('panel.png'), fullPage: true });
-  await info.attach('counts', { body: String(lab.calls().length) });
+  await info.attach('counts', { body: String(lab.calls().filter(c => c.args.message !== 'arm-session').length) });
   await expect(panel.getByText(/Batch delivery/)).toHaveCount(1);
   await expect(panel.locator('body')).not.toContainText('SECRET_TRACE');
   expect(JSON.stringify(await lab.worker.evaluate(() => chrome.storage.session.get('automationTrace')))).not.toMatch(
@@ -62,21 +72,21 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   await expect(panel.getByText(/No recent activity/)).toBeVisible();
   await panel.reload();
   await expect(panel.getByText(/No recent activity/)).toBeVisible();
-  expect(lab.calls()).toHaveLength(2);
+  expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toHaveLength(2);
 });
 
 test('two tabs reuse an ID, retain selection through restart, and preserve a draft', async ({ lab }) => {
   const { page, worker } = lab;
   await lab.connect();
   const panel = await openTrace(lab);
-  await turn(page, call('echo', 7, 'first'));
+  await turnAndRun(page, call('echo', 7, 'first'));
   await expect(page.locator('.chip').first()).toBeVisible();
   await page.getByPlaceholder('Message').pressSequentially('keep this');
   await expect(panel.getByText(/User draft protected/)).toBeVisible();
   const other = await page.context().newPage();
   await other.goto(page.url());
   await expect(other.getByTitle('Server settings', { exact: true })).toBeVisible();
-  await turn(other, call('echo', 7, 'other'));
+  await turnAndRun(other, call('echo', 7, 'other'));
   await expect(panel.locator('option')).toHaveCount(2);
   await panel.locator('select').selectOption({ index: 1 });
   await expect.poll(() => other.evaluate(() => window.submissions.length)).toBe(1);
@@ -99,7 +109,7 @@ test.describe('execution guidance', () => {
   test('slow execution stays in progress until the response', async ({ lab }, info) => {
     await lab.connect();
     const panel = await openTrace(lab);
-    await turn(lab.page, call('slow', 1, 'slow'));
+    await turnAndRun(lab.page, call('slow', 1, 'slow'));
     await expect.poll(lab.calls).toHaveLength(1);
     await expect(panel.getByText(/Proxy dispatch/)).toBeVisible();
     await panel.screenshot({ path: info.outputPath('running.png') });
@@ -112,22 +122,40 @@ test.describe('execution guidance', () => {
   test('a successful call cannot hide another call awaiting approval', async ({ lab }, info) => {
     await lab.connect();
     const panel = await openTrace(lab);
+    const arm = await turnAndRun(lab.page, call('echo', 998, 'arm-session'));
+    await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+    await lab.page
+      .locator('main > div')
+      .first()
+      .evaluate(el => el.remove());
+    await panel.getByRole('button', { name: 'Clear history' }).click();
+    await expect(panel.getByText(/No recent activity/)).toBeVisible();
     const cards = await turn(lab.page, [call('echo', 1, 'ok'), call('write', 2, 'approved')].join('\n'));
     await expect(panel.locator('summary').last()).toContainText('Manual approval required');
     await panel.screenshot({ path: info.outputPath('mixed.png') });
     await expect(panel.locator('aside')).toContainText('Call 1 succeeded. Call 2 requires manual approval.');
-    expect(lab.calls().map(c => c.name)).toEqual(['echo']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.name),
+    ).toEqual(['echo']);
     await cards.last().getByRole('button', { name: 'Run', exact: true }).click();
     await expect(panel.locator('summary').last()).toContainText('Execution succeeded');
     await expect(panel.locator('aside')).not.toContainText('requires manual approval');
-    expect(lab.calls().map(c => c.name)).toEqual(['echo', 'write']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.name),
+    ).toEqual(['echo', 'write']);
   });
 });
 
 test('disconnect after proxy dispatch never reports success', async ({ lab }) => {
   await lab.connect();
   const panel = await openTrace(lab);
-  await turn(lab.page, call('slow', 9, 'secret'));
+  await turnAndRun(lab.page, call('slow', 9, 'secret'));
   await expect.poll(lab.calls).toHaveLength(1);
   await expect(panel.locator('summary')).toContainText('Execution in progress');
   await lab.stopProxy();
@@ -144,13 +172,11 @@ test.describe('ambiguous catalog', () => {
   test('AI Studio keeps ambiguous short names local', async ({ lab }) => {
     const { page } = lab;
     await lab.connect();
-    await page.route('https://aistudio.google.com/**', route =>
-      route.fulfill({ path: 'tests/brave/chat.html' }),
-    );
+    await page.route('https://aistudio.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
     await page.goto('https://aistudio.google.com/prompts/ambiguous');
     await expect(page.getByTitle('Server settings', { exact: true })).toBeVisible();
     const panel = await openTrace(lab);
-    await turn(
+    await turnAndRun(
       page,
       call('start_process', 3, 'pwd')
         .replace('sample.start_process', 'start_process')
@@ -175,7 +201,7 @@ test('a failed tool and recovery stay separate when session writes fail', async 
       },
     });
   });
-  await turn(page, call('fail', 30, 'SECRET_ARGS'));
+  await turnAndRun(page, call('fail', 30, 'SECRET_ARGS'));
   await expect(panel.locator('summary')).toContainText('Execution failed');
   await expect(panel.getByText(/Session storage unavailable/)).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
@@ -201,7 +227,7 @@ test('Options opens the standalone Trace fallback and copies only the selected t
   const panel = await opened;
   await expect(panel.getByText(/No recent activity/)).toBeVisible();
   await lab.connect();
-  await turn(page, call('fail', 81, 'secret'));
+  await turnAndRun(page, call('fail', 81, 'secret'));
   await expect(panel.locator('summary')).toContainText('Execution failed');
   await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
   await turn(page, call('echo', 82, 'another'));

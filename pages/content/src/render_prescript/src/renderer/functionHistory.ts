@@ -1,5 +1,5 @@
 import { cardTrace, record } from '../../../services/diagnostics';
-import { activeAutomationBatch } from '../../../services/automation-batch';
+import { activeAutomationBatch, armAutomationSession, isAutomationArmed } from '../../../services/automation-batch';
 /**
  * Function history component for displaying previously executed functions
  * This module provides functionality to display and re-execute previously run functions
@@ -211,6 +211,7 @@ export const updateHistoryPanel = (
     const batch = activeAutomationBatch();
     if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
     const isAutomated = !(ev && ev.isTrusted);
+    if (isAutomated && !isAutomationArmed()) return;
     const fnBlock = historyPanel.closest('.function-block') as HTMLElement | null;
     const confirmUnknown = !isAutomated && reExecuteBtn.dataset.confirmUnknown === 'true';
 
@@ -270,6 +271,9 @@ export const updateHistoryPanel = (
       }
 
       logger.debug(`Re-executing function ${executionData.functionName} with arguments:`, executionData.params);
+      if (!isAutomated) {
+        armAutomationSession();
+      }
 
       try {
         const toolName = isAutomated

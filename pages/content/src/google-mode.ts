@@ -12,7 +12,13 @@ import {
   isExecutionHistoryHydrated,
   waitForExecutionHistory,
 } from './render_prescript/src/mcpexecute/storage';
-import { automationBatch } from './services/automation-batch';
+import {
+  armAutomationSession,
+  automationBatch,
+  disarmAutomationSession,
+  isAutomationArmed,
+  syncAutomationArmingForUrl,
+} from './services/automation-batch';
 import { automationService } from './services/automation.service';
 import { initializeAllServices, cleanupAllServices } from './services';
 
@@ -84,8 +90,10 @@ function observeAnswers(
       if (!batch.current || !turn) return;
       const request = session.request;
       batch.googleRequest = request;
-      const automatic = !request.restored && isExecutionHistoryHydrated();
-      const fresh = automatic && !request.navigated && texts.every(text => !history.has(text));
+      const hydrated = !request.restored && isExecutionHistoryHydrated();
+      const armed = isAutomationArmed();
+      const automatic = hydrated && armed;
+      const fresh = hydrated && !request.navigated && texts.every(text => !history.has(text));
       const pre = blocks[0]!;
       const { allow, trailing } = request.inspect(blocks.map(jsonBlockText), fresh);
       for (const source of blocks)
@@ -108,7 +116,7 @@ function observeAnswers(
       warning.setAttribute('role', 'status');
       warning.textContent = 'Command not run. The block contains extra text or another call. Send one clean call.';
       request.reviewed.add(turn);
-      if (!trailing.repeated || batch.interrupted) return;
+      if (!trailing.repeated || batch.interrupted || !isAutomationArmed()) return;
       void request
         .correct(trailing.id, trailing.tool, () => adapter.requestCorrection())
         .catch(error => {
@@ -186,8 +194,12 @@ export function watchGoogleMode() {
     const next = googleInput();
     if (next === input && (!input || url === location.href)) return;
     const previous = input;
+    const preserveArmed = Boolean(previous) && url === location.href && isAutomationArmed(location.href);
     input = next;
-    if (url && url !== location.href) session.request.navigated = true;
+    if (url && url !== location.href) {
+      session.request.navigated = true;
+      syncAutomationArmingForUrl(location.href);
+    }
     url = location.href;
     const here = url;
     stop?.();
@@ -213,6 +225,7 @@ export function watchGoogleMode() {
         Object.assign(window, { mcpClient, pluginRegistry });
         await Promise.all([applicationInit(), waitForExecutionHistory()]);
         await initializeAllServices();
+        if (preserveArmed) armAutomationSession(here);
         const adapter = pluginRegistry.getActivePlugin();
         if (next !== googleInput() || location.href !== here || !(adapter instanceof GoogleAIModeAdapter)) return;
         startThemeMonitoring();
@@ -226,12 +239,14 @@ export function watchGoogleMode() {
   window.setInterval(sync, 200);
   window.addEventListener('popstate', () => {
     session.request.restored = true;
+    disarmAutomationSession();
     sync();
   });
   window.addEventListener('pagehide', () => {
     stop?.();
     stop = undefined;
     session.request.restored = true;
+    disarmAutomationSession();
     url = '';
   });
   window.addEventListener('pageshow', sync);

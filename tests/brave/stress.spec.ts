@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn, restartWorker } from './fixture';
+import { call, test, turn, turnAndRun, restartWorker } from './fixture';
 
 if (process.env.DW_STRESS) {
   test('50 command guardrail cycles leave no exceptions', async ({ lab }, info) => {
@@ -98,7 +98,8 @@ if (process.env.DW_SOAK) {
         const wait = start + i * 30_000 - Date.now();
         if (wait > 0) await page.waitForTimeout(wait);
         const text = 'echo turn ' + i + ' complete';
-        await turn(page, call('echo', i + 1, text));
+        if (i === 0) await turnAndRun(page, call('echo', i + 1, text));
+        else await turn(page, call('echo', i + 1, text));
         await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 15000 }).toBe(i + 1);
         expect(lab.calls()).toHaveLength(i + 1);
         expect(await page.evaluate(() => window.uploads.length)).toBe(i + 1);

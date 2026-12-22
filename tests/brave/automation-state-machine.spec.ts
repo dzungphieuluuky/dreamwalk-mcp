@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, openTrace, test, turn } from './fixture';
+import { call, openTrace, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -54,7 +54,7 @@ test.describe('Phase 3 automation state machine', () => {
     const { readSnapshot } = await getContentContext(page);
 
     // Single-call turn
-    await turn(page, call('echo', 1, 'single-lifecycle'));
+    await turnAndRun(page, call('echo', 1, 'single-lifecycle'));
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
 
@@ -100,12 +100,25 @@ test.describe('Phase 3 automation state machine', () => {
     const { page } = lab;
     const { readSnapshot } = await getContentContext(page);
 
+    const armCard = await turnAndRun(page, call('echo', 999, 'arm-session'));
+    await expect(armCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
+    await page.evaluate(() => {
+      window.uploads.length = 0;
+      window.submissions.length = 0;
+      document.querySelector('main > div')?.remove();
+    });
     await turn(page, [call('slow', 1, 'slow-item'), call('echo', 2, 'fast-item')].join('\n'));
     await expect.poll(() => submissions(page), { timeout: 14000 }).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
     await page.waitForTimeout(1500);
 
-    expect(lab.calls().map(c => c.name)).toEqual(['slow', 'echo']);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.name),
+    ).toEqual(['slow', 'echo']);
     const uploadedTexts = await uploads(page);
     expect(uploadedTexts).toHaveLength(2);
     expect(uploadedTexts).toEqual([expect.stringContaining('slow-item'), expect.stringContaining('fast-item')]);
@@ -125,7 +138,7 @@ test.describe('Phase 3 automation state machine', () => {
     const draft = page.getByPlaceholder('Message');
 
     // Mid-execution switch
-    await turn(page, call('slow', 1, 'mid-exec-nav'));
+    await turnAndRun(page, call('slow', 1, 'mid-exec-nav'));
     await expect.poll(() => lab.calls().length).toBe(1);
     await page.evaluate(() => window.history.pushState({}, '', '/c/other-conversation'));
     await expect
@@ -142,7 +155,7 @@ test.describe('Phase 3 automation state machine', () => {
     await page.screenshot({ path: info.outputPath('cancelled.png') });
 
     // Fresh call in new conversation succeeds
-    await turn(page, call('echo', 2, 'after-nav-exec'));
+    await turnAndRun(page, call('echo', 2, 'after-nav-exec'));
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     expect((await uploads(page)).some(t => t.includes('after-nav-exec'))).toBe(true);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
@@ -164,7 +177,7 @@ test.describe('Phase 3 automation state machine', () => {
 
     // Fresh call in third conversation succeeds
     await draft.fill('');
-    await turn(page, call('echo', 4, 'third-conv-ok'));
+    await turnAndRun(page, call('echo', 4, 'third-conv-ok'));
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(2);
     expect((await uploads(page)).some(t => t.includes('third-conv-ok'))).toBe(true);
   });
@@ -194,7 +207,7 @@ test.describe('Phase 3 automation state machine', () => {
     const unfocused = () => page.evaluate(() => !document.hasFocus());
     await expect.poll(unfocused).toBe(true);
 
-    await turn(page, call('slow', 1, 'background-resilient'));
+    await turnAndRun(page, call('slow', 1, 'background-resilient'));
     await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
     await page.waitForTimeout(1800);
 
@@ -233,7 +246,7 @@ test.describe('Phase 3 automation state machine', () => {
     await sendButton.evaluate(btn => {
       (btn as HTMLButtonElement).disabled = true;
     });
-    await turn(page, call('echo', 1, 'disabled-send'));
+    await turnAndRun(page, call('echo', 1, 'disabled-send'));
     await expect.poll(() => uploads(page)).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.outcome, { timeout: 12000 }).toBe('review_needed');
     expect(await submissions(page)).toEqual([]);
@@ -283,7 +296,7 @@ test.describe('Phase 3 automation state machine', () => {
     const { readSnapshot } = await getContentContext(page);
     const draft = page.getByPlaceholder('Message');
 
-    await turn(page, call('echo', 1, 'pause-for-edit'));
+    await turnAndRun(page, call('echo', 1, 'pause-for-edit'));
     await expect(page.locator('.chip').filter({ hasText: 'Tool result' })).toBeVisible();
     await draft.pressSequentially('My unsent draft');
     await expect
@@ -313,7 +326,7 @@ test.describe('Phase 3 automation state machine', () => {
     const { page } = lab;
     const { readSnapshot } = await getContentContext(page);
 
-    await turn(page, call('echo', 1, secret));
+    await turnAndRun(page, call('echo', 1, secret));
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
 

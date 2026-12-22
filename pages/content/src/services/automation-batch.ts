@@ -11,6 +11,67 @@ import type { AdapterPlugin } from '../plugins/plugin-types';
 
 export const automationMachine = new AutomationStateMachine();
 
+export const EPHEMERAL_SCOPE_PATHS = new Set([
+  '/',
+  '/new',
+  '/new/',
+  '/app',
+  '/app/',
+  '/prompts/new_chat',
+  '/prompts/new_chat/',
+]);
+
+interface ArmedSession {
+  key: string;
+  origin: string;
+  pathname: string;
+}
+
+// Strictly in-memory per content-script tab — never persisted to storage.
+let armedSession: ArmedSession | null = null;
+
+function parseUrlParts(href: string): ArmedSession {
+  try {
+    const parsed = new URL(href);
+    return { key: normalizeConversationKey(href), origin: parsed.origin, pathname: parsed.pathname };
+  } catch {
+    return {
+      key: normalizeConversationKey(href),
+      origin: typeof location !== 'undefined' ? location.origin : '',
+      pathname: typeof location !== 'undefined' ? location.pathname : '/',
+    };
+  }
+}
+
+export function armAutomationSession(href = typeof location !== 'undefined' ? location.href : ''): void {
+  armedSession = parseUrlParts(href);
+}
+
+export function disarmAutomationSession(): void {
+  armedSession = null;
+}
+
+export function syncAutomationArmingForUrl(href = typeof location !== 'undefined' ? location.href : ''): boolean {
+  if (!armedSession) return false;
+  const next = parseUrlParts(href);
+  if (next.key === armedSession.key) return true;
+  if (
+    next.origin === armedSession.origin &&
+    EPHEMERAL_SCOPE_PATHS.has(armedSession.pathname) &&
+    !EPHEMERAL_SCOPE_PATHS.has(next.pathname) &&
+    next.pathname.length > 1
+  ) {
+    armedSession = next;
+    return true;
+  }
+  armedSession = null;
+  return false;
+}
+
+export function isAutomationArmed(href = typeof location !== 'undefined' ? location.href : ''): boolean {
+  return syncAutomationArmingForUrl(href);
+}
+
 export function opaqueCallKey(rawId: string): string {
   const input = String(rawId || 'unknown');
   let hash = 0x811c9dc5;
@@ -163,6 +224,7 @@ export function cancelAutomation(reason?: CancelReason) {
       ? active.conversationKey !== normalizeConversationKey(location.href) || active.url !== location.href
       : false;
     const cancelReason: CancelReason = reason ?? (navigated ? 'navigation' : 'user_abort');
+    if (cancelReason === 'navigation') syncAutomationArmingForUrl();
     if (active?.trace && (active.pending || active.timer || !active.signal.aborted)) {
       record(active.trace, cancelReason === 'navigation' ? 'navigation' : 'cancelled');
     }

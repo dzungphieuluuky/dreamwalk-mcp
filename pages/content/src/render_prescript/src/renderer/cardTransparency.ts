@@ -163,8 +163,9 @@ export function formatLifecycleStatus(
   call?: { stage: CallStage; outcome?: TerminalOutcome; reason?: string },
   turn?: Pick<TurnSnapshot, 'deliveryStage' | 'outcome' | 'reason'>,
 ): CardLifecycleDisplay {
-  const outcome = turn?.outcome ?? call?.outcome;
-  const reason = turn?.reason ?? call?.reason;
+  // A call that was intentionally skipped (e.g. awaiting manual start) must never inherit a sibling turn's 'completed' pill.
+  const outcome = call?.outcome === 'skipped' ? 'skipped' : (turn?.outcome ?? call?.outcome);
+  const reason = call?.outcome === 'skipped' ? call.reason : (turn?.reason ?? call?.reason);
 
   if (outcome === 'cancelled') {
     return { tone: 'warning', label: 'Cancelled', detail: cancelledDetail(reason) };
@@ -182,6 +183,13 @@ export function formatLifecycleStatus(
     return { tone: 'success', label: 'Completed' };
   }
   if (outcome === 'skipped') {
+    if (reason === 'awaiting_manual_start') {
+      return {
+        tone: 'neutral',
+        label: 'Paused · Click Run',
+        detail: 'Auto-run paused on page open — click Run on any tool to start automation',
+      };
+    }
     return { tone: 'neutral', label: 'Ready' };
   }
 

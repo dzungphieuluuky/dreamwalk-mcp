@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { call, test, turn } from './fixture';
+import { call, test, turnAndRun } from './fixture';
 
 type AdapterHealthReport = {
   overall: 'healthy' | 'degraded' | 'broken' | 'restricted';
@@ -182,7 +182,7 @@ test.describe('DeclarativeHostAdapter Brave smoke tests', () => {
 
       // Run sample.echo and confirm single execution + attachment or text insertion + submission
       const marker = `declarative-${host.slug}`;
-      await turn(page, call('echo', 1, marker));
+      await turnAndRun(page, call('echo', 1, marker));
       await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
       expect(lab.calls()[0].args.message).toBe(marker);
 

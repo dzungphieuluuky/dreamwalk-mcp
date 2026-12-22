@@ -358,6 +358,14 @@ export class AutomationStateMachine {
     return true;
   }
 
+  reopenSkippedCall(callKey: string): void {
+    const call = this.currentTurn?.calls.get(callKey);
+    if (call?.outcome === 'skipped') {
+      delete call.outcome;
+      delete call.reason;
+    }
+  }
+
   advanceCallTo(callKey: string, target: CallStage, reason?: string): boolean {
     const order: readonly CallStage[] = ['detected', 'parsed', 'validated', 'approved', 'executed', 'processed'];
     const turn = this.currentTurn;

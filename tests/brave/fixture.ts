@@ -243,6 +243,12 @@ export async function turn(page: Page, text: string) {
   return page.locator('main > div').last().locator('.function-block:visible');
 }
 
+export async function turnAndRun(page: Page, text: string) {
+  const cards = await turn(page, text);
+  await cards.first().getByRole('button', { name: 'Run', exact: true }).click();
+  return cards;
+}
+
 export async function restartWorker(extension: Page, worker: Lab['worker']) {
   const cdp = await extension.context().newCDPSession(extension);
   const registration = new Promise<string>(resolve => {
