@@ -31,7 +31,7 @@ Download the extension ZIP from the [latest GitHub Release](https://github.com/d
 
 ### 2. Start the local proxy
 
-Install Node.js 22.12 or newer and Git. Run this command in a terminal from any directory.
+Install Node.js 22.12 or newer and Git. The built extension and local proxy run on Linux, macOS, and Windows (Windows `.cmd`/`.bat` shims such as `npx.cmd` are resolved automatically). Run this command in a terminal from any directory.
 
 ```sh
 npx -y dzungphieuluuky/dreamwalk-mcp
@@ -201,7 +201,7 @@ Use one JSON record per line, matching positive integer call IDs and a positive 
 
 ## Development
 
-Use Node.js 24 (see [`.nvmrc`](.nvmrc)), Git and pnpm 9.15.1. From a terminal, run the following commands.
+Use Node.js 24 (see [`.nvmrc`](.nvmrc)), Git and pnpm 9.15.1. On Windows, building from source requires Git Bash or WSL because the build scripts invoke `bash`. From a terminal, run the following commands.
 
 ```sh
 git clone https://github.com/dzungphieuluuky/dreamwalk-mcp.git

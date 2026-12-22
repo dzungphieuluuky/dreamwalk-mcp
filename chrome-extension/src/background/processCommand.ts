@@ -1,5 +1,10 @@
-// Accept a small static subset of Bash. Unknown syntax or a single unsafe stage
+// Accept a small static subset of POSIX shell / PowerShell. Unknown syntax or a single unsafe stage
 // sends the entire original command to manual review. Never rewrite the command.
+const isPosixShell = (shell: string): boolean => /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh$/.test(shell);
+const isPowerShell = (shell: string): boolean =>
+  /^(?:[a-z]:\\windows\\system32\\(?:windowspowershell\\v1\.0\\)?)?(?:powershell|pwsh)(?:\.exe)?$/i.test(shell);
+const isCmdShell = (shell: string): boolean => /^(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?$/i.test(shell);
+
 function automaticStage([program, ...args]: string[]): boolean {
   const name = program.replace(/^\/(?:usr\/)?bin\//, '');
   switch (name) {
@@ -67,16 +72,19 @@ export function canAutoRunProcess(args: { command?: unknown; shell?: unknown } |
   if (typeof command !== 'string' || !command.trim() || command.includes('\0')) return false;
   if (
     args?.shell !== undefined &&
-    (typeof args.shell !== 'string' || !/^(?:\/(?:usr\/)?bin\/)?(?:ba)?sh$/.test(args.shell))
+    (typeof args.shell !== 'string' ||
+      (!isPosixShell(args.shell) && !isPowerShell(args.shell) && !isCmdShell(args.shell)))
   )
     return false;
 
   if (!guardrail) return true;
+  if (typeof args?.shell === 'string' && isCmdShell(args.shell)) return false;
 
   // Sticky matching stops at unsupported syntax (substitution, redirection,
   // unbalanced quotes, etc.) instead of silently skipping it.
+  // Reject \" inside double quotes because PowerShell treats it as closing the quote.
   const token =
-    /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\.|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
+    /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
   let words: string[] = [];
   let seen = false;
   while (token.lastIndex < command.length) {

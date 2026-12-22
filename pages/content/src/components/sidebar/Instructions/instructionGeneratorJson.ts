@@ -1,12 +1,19 @@
 // pages/content/src/components/sidebar/Instructions/instructionGeneratorJson.ts
 import { chatgptInstructions } from './website_specific_instruction/chatgpt';
-import { catalogHash, commandFormat, filterPromptTools } from './instructionGeneratorCompact';
+import {
+  catalogHash,
+  commandFormat,
+  detectHostOs,
+  filterPromptTools,
+  type HostOs,
+} from './instructionGeneratorCompact';
 import { geminiInstructions } from './website_specific_instruction/gemini';
 
 export const generateInstructionsJson = (
   tools: Array<{ name: string; schema: string; description: string }>,
   customInstructions?: string,
   customInstructionsEnabled?: boolean,
+  hostOs: HostOs = detectHostOs(),
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
@@ -14,6 +21,13 @@ export const generateInstructionsJson = (
 
   const kept = filterPromptTools(tools);
   const primaryName = kept[0]?.name || 'start_process';
+  const isWin = hostOs === 'windows';
+  const rule1 = isWin
+    ? '1. Unify ALL file reads, writes, edits, searches, builds, and tests into PowerShell commands (the user is on Windows) unless explicitly specifying "shell": "bash".'
+    : '1. Unify ALL file reads, writes, edits, searches, builds, and tests into bash commands.';
+  const rule2 = isWin
+    ? `2. ALWAYS batch all necessary terminal commands for a step into ONE single ${primaryName} call (using ; or $ErrorActionPreference = 'Stop'). NEVER invoke multiple tool calls in one response.`
+    : `2. ALWAYS batch all necessary terminal commands for a step into ONE single ${primaryName} call (using &&, ;, or heredocs). NEVER invoke multiple tool calls in one response.`;
 
   let instructions = `[Dreamwalk Operational Instructions][IMPORTANT]
 
@@ -21,13 +35,13 @@ export const generateInstructionsJson = (
 You are Dreamwalk. Execute all local tasks by writing a single fenced jsonl code block on a new line, then STOP and wait for <function_result>.
 
 Rules:
-1. Unify ALL file reads, writes, edits, searches, builds, and tests into bash commands.
-2. ALWAYS batch all necessary terminal commands for a step into ONE single ${primaryName} call (using &&, ;, or heredocs). NEVER invoke multiple tool calls in one response.
+${rule1}
+${rule2}
 3. Include all required parameters (command, timeout_ms) and increment call_id by 1 per call.
 4. NEVER invent or mock <function_result>, and NEVER use python/tool_code wrappers.
 5. Do not refer to tool names when speaking to the user.
 
-${commandFormat(primaryName)}
+${commandFormat(primaryName, undefined, hostOs)}
 `;
 
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';

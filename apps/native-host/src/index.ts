@@ -6,6 +6,7 @@ import { homedir, endianness } from 'node:os';
 import { createInterface } from 'node:readline';
 import { authenticatedProxy } from './proxy';
 import { isRecord } from '../../../packages/core-protocol/src/schema-sanitizer';
+import { resolveSpawnSpec, terminateChildProcess } from '../../../scripts/proxy/spawn-spec.mjs';
 
 const path = process.env.MCP_NATIVE_CONFIG || join(homedir(), '.dreamwalk', 'native.json');
 const config: unknown = JSON.parse(readFileSync(path, 'utf8'));
@@ -17,7 +18,12 @@ if (
 ) {
   throw new Error('Native configuration requires a command and an array of string arguments');
 }
-const child = spawn(config.command, config.args, { shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+const spec = resolveSpawnSpec(config.command, config.args);
+const child = spawn(spec.command, spec.args, {
+  windowsHide: true,
+  ...spec.options,
+  stdio: ['pipe', 'pipe', 'inherit'],
+});
 const REQUEST_TIMEOUT_MS = 300_000;
 const pending = new Map<
   number,
@@ -59,7 +65,7 @@ createInterface({ input: child.stdout }).on('line', line => {
   entry.resolve(reply);
   pending.delete(reply.id);
 });
-process.on('exit', () => child.kill());
+process.on('exit', () => terminateChildProcess(child));
 child.once('exit', code => process.exit(code ?? 1));
 process.on('SIGTERM', () => process.exit(0));
 

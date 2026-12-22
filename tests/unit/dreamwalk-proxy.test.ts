@@ -931,3 +931,108 @@ describe('transports.mjs (createProxyServer)', () => {
     expect(oversizedStatus).toBe(413);
   });
 });
+
+describe('spawn-spec.mjs (cross-platform command resolution)', () => {
+  async function loadSpawnSpec() {
+    return (await import(pathToFileURL(resolve('scripts/proxy/spawn-spec.mjs')).href)) as {
+      escapeWinBatchArg(arg: string): string;
+      resolveSpawnSpec(
+        command: string,
+        args?: string[],
+        opts?: {
+          platform?: string;
+          env?: Record<string, string | undefined>;
+          cwd?: string;
+          existsSync?: (p: string) => boolean;
+          statSync?: (p: string) => { isFile(): boolean };
+        },
+      ): { command: string; args: string[]; options: { shell: boolean; windowsVerbatimArguments?: boolean } };
+    };
+  }
+
+  function makeFakeFs(files: string[]) {
+    const normalized = new Set(files.map(f => f.toLowerCase()));
+    return {
+      existsSync: (p: string) => normalized.has(p.toLowerCase()),
+      statSync: (p: string) => ({ isFile: () => normalized.has(p.toLowerCase()) }),
+    };
+  }
+
+  it('keeps command and args unchanged with shell: false on linux and darwin', async () => {
+    const { resolveSpawnSpec } = await loadSpawnSpec();
+    for (const platform of ['linux', 'darwin']) {
+      expect(resolveSpawnSpec('npx', ['-y', 'pkg'], { platform })).toEqual({
+        command: 'npx',
+        args: ['-y', 'pkg'],
+        options: { shell: false },
+      });
+    }
+  });
+
+  it('resolves npx to npx.cmd ahead of the extensionless POSIX shim on win32', async () => {
+    const { resolveSpawnSpec } = await loadSpawnSpec();
+    const fakeFs = makeFakeFs(['C:\\Program Files\\nodejs\\npx', 'C:\\Program Files\\nodejs\\npx.cmd']);
+    const spec = resolveSpawnSpec('npx', ['-y', '@wonderwhy-er/desktop-commander@0.3.6', '--no-onboarding'], {
+      platform: 'win32',
+      env: {
+        Path: '"C:\\Program Files\\nodejs";C:\\Windows\\System32',
+        PathExt: '.COM;.EXE;.BAT;.CMD',
+        ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      },
+      ...fakeFs,
+    });
+
+    expect(spec.command).toBe('C:\\Windows\\System32\\cmd.exe');
+    expect(spec.options).toEqual({ shell: false, windowsVerbatimArguments: true });
+    expect(spec.args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+    expect(spec.args[3]).toContain('C:\\Program Files\\nodejs\\npx.cmd');
+    expect(spec.args[3]).not.toMatch(/\\npx"/);
+  });
+
+  it('runs .exe directly without cmd.exe on win32, including multiline args', async () => {
+    const { resolveSpawnSpec } = await loadSpawnSpec();
+    const fakeFs = makeFakeFs(['C:\\Program Files\\nodejs\\node.exe']);
+    const script = 'console.log(1);\nconsole.log(2);';
+    const spec = resolveSpawnSpec('node', ['-e', script], {
+      platform: 'win32',
+      env: { PATH: 'C:\\Program Files\\nodejs' },
+      ...fakeFs,
+    });
+
+    expect(spec).toEqual({
+      command: 'C:\\Program Files\\nodejs\\node.exe',
+      args: ['-e', script],
+      options: { shell: false },
+    });
+  });
+
+  it('returns raw command with shell: false when missing on win32 instead of invoking cmd.exe', async () => {
+    const { resolveSpawnSpec } = await loadSpawnSpec();
+    const fakeFs = makeFakeFs([]);
+    expect(
+      resolveSpawnSpec('missing-tool', ['--flag'], {
+        platform: 'win32',
+        env: { PATH: 'C:\\Windows\\System32' },
+        ...fakeFs,
+      }),
+    ).toEqual({
+      command: 'missing-tool',
+      args: ['--flag'],
+      options: { shell: false },
+    });
+  });
+
+  it('escapes Windows batch arguments safely and rejects newlines and NUL bytes', async () => {
+    const { escapeWinBatchArg } = await loadSpawnSpec();
+    expect(escapeWinBatchArg('')).toBe('^"^"');
+    expect(escapeWinBatchArg('a b')).toBe('^"a b^"');
+    expect(escapeWinBatchArg('say "hi"\\')).toBe('^"say \\^"hi\\^"\\\\^"');
+    const escapedMeta = escapeWinBatchArg('a&b|c<d>e^f%g!h(i)j');
+    for (const ch of ['&', '|', '<', '>', '%', '!', '(', ')']) {
+      expect(escapedMeta).toContain(`^${ch}`);
+    }
+    expect(() => escapeWinBatchArg('a\nb')).toThrow(/newlines or NUL/);
+    expect(() => escapeWinBatchArg('a\rb')).toThrow(/newlines or NUL/);
+    expect(() => escapeWinBatchArg('a\0b')).toThrow(/newlines or NUL/);
+  });
+});

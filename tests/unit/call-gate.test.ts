@@ -151,6 +151,28 @@ describe('start_process command approval', () => {
     expect(evaluateCallGate({ ...call, trustedBridges: [] }).ok).toBe(false);
     expect(evaluateCallGate({ ...call, bridgeMode: 'native' }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell: '/tmp/custom' } }).ok).toBe(false);
+    expect(
+      evaluateCallGate({ ...input, args: { command: 'pwd', shell: 'C:\\Temp\\evil.exe' }, commandGuardrail: false }).ok,
+    ).toBe(false);
+    for (const shell of ['zsh', '/bin/zsh', '/usr/bin/zsh']) {
+      expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
+    }
+    for (const shell of [
+      'powershell',
+      'pwsh',
+      'powershell.exe',
+      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ]) {
+      expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...input, args: { command: 'npm test', shell } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"', shell } }).ok).toBe(false);
+    }
+    expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"' } }).ok).toBe(false);
+    expect(evaluateCallGate({ ...input, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(false);
+    expect(evaluateCallGate({ ...input, commandGuardrail: false, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(
+      true,
+    );
     for (const name of ['start_process', 'mcp__desktop__start_process', 'server-start_process']) {
       expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name] }).ok).toBe(true);
     }

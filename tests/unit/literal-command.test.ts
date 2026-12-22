@@ -166,6 +166,23 @@ it.each([generateInstructionsCompact, generateInstructionsJson])('parses the gen
   expect(lines[endIdx - 1]).toBe(delimiter);
 });
 
+it.each([generateInstructionsCompact, generateInstructionsJson])(
+  'emits PowerShell instructions on windows and keeps Bash on unix',
+  generate => {
+    const tools = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
+    const unixPrompt = generate(tools, undefined, false, 'unix');
+    expect(unixPrompt).toContain('Bash');
+    expect(unixPrompt).toContain("cd /repo && grep -rn 'foo' src/ && npm test");
+
+    const winPrompt = generate(tools, undefined, false, 'windows');
+    expect(winPrompt).toContain('PowerShell');
+    expect(winPrompt).toContain('Windows');
+    const example = winPrompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
+    expect(complete(example)).toBe(true);
+    expect(extractJSONParameters(example).command).toContain('npm test');
+  },
+);
+
 it('accepts a closing Markdown fence left in the code by the host, without ignoring more records', () => {
   for (const text of [block + '\n```', block + '\n``` 방', '```jsonl\n' + block + '\n``` 방']) {
     expect(complete(text)).toBe(true);

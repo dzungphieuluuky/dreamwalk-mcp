@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 
@@ -81,13 +82,16 @@ export class DreamwalkServerManager {
 
     const args = Array.isArray(config.args) ? config.args.map(String) : [];
     const env = config.env && typeof config.env === 'object' ? { ...process.env, ...config.env } : process.env;
+    const cwd = typeof config.cwd === 'string' ? config.cwd : undefined;
 
     let child;
     try {
-      child = spawn(config.command, args, {
+      const spec = resolveSpawnSpec(config.command, args, { env, cwd });
+      child = spawn(spec.command, spec.args, {
         env,
-        cwd: typeof config.cwd === 'string' ? config.cwd : undefined,
-        shell: false,
+        cwd,
+        windowsHide: true,
+        ...spec.options,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
@@ -141,7 +145,12 @@ export class DreamwalkServerManager {
       }
     };
 
-    child.once('error', () => handleDisconnect());
+    child.once('error', err => {
+      if (entry.child === child) {
+        this.logger?.error?.(`Failed to start server ${name}`, err);
+      }
+      handleDisconnect();
+    });
     child.once('exit', () => handleDisconnect());
 
     try {
@@ -173,7 +182,7 @@ export class DreamwalkServerManager {
       entry.connected = false;
       this._rejectAllPending(entry, err instanceof Error ? err : new Error(String(err)));
       try {
-        child.kill();
+        terminateChildProcess(child);
       } catch {
         // ignore
       }
@@ -484,7 +493,7 @@ export class DreamwalkServerManager {
             };
             const force = setTimeout(() => {
               try {
-                child.kill('SIGKILL');
+                terminateChildProcess(child, { force: true });
               } catch {
                 // ignore
               }
@@ -493,7 +502,7 @@ export class DreamwalkServerManager {
             force.unref?.();
             child.once('exit', done);
             try {
-              child.kill();
+              terminateChildProcess(child);
             } catch {
               done();
             }
