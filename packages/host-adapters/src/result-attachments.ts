@@ -1,6 +1,7 @@
 // An adapter may report success as soon as it dispatches a drop. Require the host
 // to render the unique filename before treating the result as ready to send.
 const previews = [
+  'gem-attachment',
   'uploader-file-preview',
   '.file-preview-container',
   '.uploader-preview-container',
@@ -46,10 +47,17 @@ export function attachmentsReady(names: string[], container?: HTMLElement | null
   };
   if (container?.matches('.esoFne')) {
     const chips = Array.from(container.querySelectorAll<HTMLElement>('.iLxK4c')).filter(visible);
-    if (Array.from(container.querySelectorAll(blocked + ', [role="progressbar"], progress')).some(visible)) return false;
-    return names.every(name => chips.some(chip =>
-      Array.from(chip.querySelectorAll('.zrI2ad, [aria-label]')).some(node =>
-        visible(node) && (node.textContent?.trim() === name || node.getAttribute('aria-label') === 'Remove ' + name))));
+    if (Array.from(container.querySelectorAll(blocked + ', [role="progressbar"], progress')).some(visible))
+      return false;
+    return names.every(name =>
+      chips.some(chip =>
+        Array.from(chip.querySelectorAll('.zrI2ad, [aria-label]')).some(
+          node =>
+            visible(node) &&
+            (node.textContent?.trim() === name || node.getAttribute('aria-label') === 'Remove ' + name),
+        ),
+      ),
+    );
   }
   const roots = Array.from(document.querySelectorAll<HTMLElement>(previews));
   if (container && container !== document.body) roots.push(container);
@@ -61,15 +69,27 @@ export function attachmentsReady(names: string[], container?: HTMLElement | null
       );
     return [el.innerText, ...labels].join(' ');
   };
+  // Gemini Lumi displays the filename stem and extension in separate spans.
+  const matchesFile = (el: HTMLElement, name: string) => {
+    if (!el.matches('gem-attachment')) return extractText(el).includes(name);
+    const stem = el.querySelector('.gem-attachment-text');
+    const ext = el.querySelector('.gem-attachment-extension-label');
+    return (
+      !!stem &&
+      !!ext &&
+      visible(stem) &&
+      visible(ext) &&
+      stem.textContent?.trim() + '.' + ext.textContent?.trim().toLowerCase() === name
+    );
+  };
   const seen = new Set<string>();
   for (const root of roots) {
     if (!visible(root) || root.closest('.function-block, user-query, model-response')) continue;
-    const text = extractText(root);
-    const matches = names.filter(name => text.includes(name));
+    const matches = names.filter(name => matchesFile(root, name));
     if (!matches.length) continue;
     // Only defer to a visible descendant preview when that descendant itself carries the filename.
     const descendants = Array.from(root.querySelectorAll<HTMLElement>(previews)).filter(visible);
-    const ownMatches = matches.filter(name => !descendants.some(child => extractText(child).includes(name)));
+    const ownMatches = matches.filter(name => !descendants.some(child => matchesFile(child, name)));
     if (!ownMatches.length) continue;
     if (root.matches(blocked) || Array.from(root.querySelectorAll(blocked)).some(visible)) return false;
     for (const name of ownMatches) seen.add(name);
@@ -90,11 +110,7 @@ export function uploadToInput(input: HTMLInputElement, file: File) {
   return true;
 }
 
-export async function waitForAttachment(
-  name: string,
-  current: () => boolean,
-  container?: HTMLElement | null,
-) {
+export async function waitForAttachment(name: string, current: () => boolean, container?: HTMLElement | null) {
   const deadline = Date.now() + 30000;
   while (current() && Date.now() < deadline) {
     if (attachmentsReady([name], container)) return true;

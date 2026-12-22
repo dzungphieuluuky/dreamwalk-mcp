@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn,restartWorker } from './fixture';
+import { call, test, turn, restartWorker } from './fixture';
 
 if (process.env.DW_STRESS) {
   test('50 command guardrail cycles leave no exceptions', async ({ lab }, info) => {
@@ -11,14 +11,14 @@ if (process.env.DW_STRESS) {
     page.on('dialog', dialog => dialog.accept());
     for (let i = 0; i < 50; i++) {
       await label.click();
-      await expect(box).not.toBeChecked();
-      await label.click();
       await expect(box).toBeChecked();
+      await label.click();
+      await expect(box).not.toBeChecked();
     }
     await page.screenshot({ path: info.outputPath('protected.png'), animations: 'disabled' });
     expect(
       await lab.worker.evaluate(async () =>
-        Object.keys(await chrome.storage.session.get()).filter(k => k.startsWith('commandGuardrailOff:')),
+        Object.keys(await chrome.storage.session.get()).filter(k => k.startsWith('commandGuardrailOn:')),
       ),
     ).toEqual([]);
     expect(lab.calls()).toEqual([]);
@@ -63,20 +63,20 @@ if (process.env.DW_STRESS) {
     const trigger = page.getByRole('button', { name: /MCP Settings -/ });
     await trigger.click();
     const box = page.getByRole('checkbox', { name: 'Command Guardrail' });
-    await expect(box).toBeChecked();
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByText('Command Guardrail', { exact: true }).click();
     await expect(box).not.toBeChecked();
+    await page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(box).toBeChecked();
     await page.locator('.mcp-close-button').click();
 
     const extension = await page.context().newPage();
     await extension.goto(new URL('/options/index.html', worker.url()).href);
-    await restartWorker(extension,worker);
+    await restartWorker(extension, worker);
     await extension.close();
     await trigger.click();
-    await expect(box).not.toBeChecked();
-    await page.getByText('Command Guardrail', { exact: true }).click();
     await expect(box).toBeChecked();
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(box).not.toBeChecked();
     await page.locator('.mcp-close-button').click();
     const card = await turn(page, call('slow', 1, 'once'));
     await card.getByRole('button', { name: 'Run', exact: true }).dblclick();

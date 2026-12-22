@@ -13,7 +13,7 @@ const browser = await chromium.launchPersistentContext('', {
 try {
   const worker = browser.serviceWorkers()[0] ?? await browser.waitForEvent('serviceworker');
   await worker.evaluate(() => chrome.storage.local.set({
-    'mcp-super-assistant-ui-store': JSON.stringify({
+    'dreamwalk-ui-store': JSON.stringify({
       state: { preferences: { autoInsert: true, autoInsertDelay: 0, autoSubmit: false, autoSubmitDelay: 0, autoExecute: false } },
       version: 0,
     }),

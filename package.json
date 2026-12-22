@@ -1,13 +1,27 @@
 {
   "name": "dreamwalk-mcp",
-  "version": "0.7.3",
-  "description": "Dreamwalk MCP",
+  "version": "0.8.0",
+  "description": "Connect AI chat websites (ChatGPT, Claude, Gemini, AI Studio, DeepSeek & more) to local MCP tools with a zero-dependency proxy, live execution cards, and safety guardrails.",
+  "homepage": "https://github.com/dzungphieuluuky/dreamwalk-mcp#readme",
+  "author": "dzungphieuluuky",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "chrome-extension",
+    "brave",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "ai-agents",
+    "browser-extension"
+  ],
   "license": "MIT",
   "private": true,
   "bin": "scripts/dreamwalk.mjs",
   "files": [
     "scripts/dreamwalk.mjs",
-    "scripts/terminal.mjs"
+    "scripts/terminal.mjs",
+    "scripts/proxy"
   ],
   "sideEffects": false,
   "repository": {
@@ -29,6 +43,8 @@
     "test": "node scripts/build-rust.mjs --if-stale && vitest run && playwright test",
     "test:gemini-fixture": "node --test pages/content/tests/gemini-automation.mjs",
     "test:brave": "pnpm build:chrome && playwright test --config tests/brave/playwright.config.ts",
+    "test:stress": "pnpm build:chrome && DW_STRESS=1 playwright test --config tests/brave/playwright.config.ts tests/brave/stress.spec.ts tests/brave/reliability-stress.spec.ts",
+    "verify:release": "node scripts/verify-release.mjs",
     "base-build": "pnpm clean:bundle && turbo build",
     "build:chrome": "pnpm set-global-env && pnpm base-build",
     "build:firefox": "pnpm set-global-env CLI_CEB_FIREFOX=true && pnpm base-build",
@@ -48,9 +64,7 @@
     "set-global-env": "bash bash-scripts/set_global_env.sh",
     "setup:extension": "husky && pnpm build:eslint && pnpm copy_env"
   },
-  "dependencies": {
-    "@srbhptl39/mcp-superassistant-proxy": "0.1.9"
-  },
+  "dependencies": {},
   "devDependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1",

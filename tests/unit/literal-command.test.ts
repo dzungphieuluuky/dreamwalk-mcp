@@ -11,6 +11,16 @@ import {
 import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
 
+import { incident, literal } from '../google-literal';
+
+it.each([literal, literal.replace('script.sh', 'other.sh')])('rejects a repeated fenced call %#', repeat => {
+  const text = incident(repeat);
+  expect(complete(text)).toBe(false);
+  expect(literalError(text)).toContain('only one call');
+  expect(extractJSONParameters(text)).toEqual({});
+  expect(isJSONFunctionStreaming(text)).toBe(false);
+});
+
 const start = '{"type":"function_call_start","name":"desktop.start_process","call_id":13}';
 const timeout = '{"type":"parameter","key":"timeout_ms","value":30000}';
 const header = '{"type":"parameter_start","key":"command","delimiter":"END_13"}';
@@ -23,6 +33,7 @@ const body = [
   start,
   timeout,
   end,
+  '```',
   '<invoke name="foo">',
   ' EOF ',
   'EOF',
@@ -113,6 +124,8 @@ it('keeps legacy inline commands and multiple groups', () => {
 
 it.each([generateInstructionsCompact, generateInstructionsJson])('parses the generated shell example', generate => {
   const prompt = generate([{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }]);
+  expect(prompt).toContain('Always use the exact function name "desktop.start_process"');
+  expect(prompt).toContain('Never shorten it to "start_process"');
   const example = prompt.match(/```jsonl[\s\S]*?```/)![0];
   expect(complete(example)).toBe(true);
   expect(extractJSONParameters(example).command).toContain('npm test');

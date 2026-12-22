@@ -1,5 +1,25 @@
+import {
+  AutomationStateMachine,
+  normalizeConversationKey,
+  waitForCondition,
+  type CancelReason,
+  type TurnSession,
+} from '../../../../packages/core-automation/src/automation-machine';
 import { record, type Context } from './diagnostics';
+import type { GoogleRequest } from '../google-request';
 import type { AdapterPlugin } from '../plugins/plugin-types';
+
+export const automationMachine = new AutomationStateMachine();
+
+export function opaqueCallKey(rawId: string): string {
+  const input = String(rawId || 'unknown');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `call-${(hash >>> 0).toString(16)}`;
+}
 
 const stopSelector = [
   'button[data-xid="ljhwxf"]',
@@ -39,29 +59,49 @@ export async function clickWhenReady(
   input: HTMLElement,
   timeout: number,
   current: () => boolean = () => !hostBusy(),
+  signal?: AbortSignal,
 ) {
   const path = location.pathname;
-  const deadline = Date.now() + timeout;
   const draft = () => (input instanceof HTMLTextAreaElement ? input.value : input.textContent);
   const initial = draft();
-  while (input.isConnected && location.pathname === path && draft() === initial && current()) {
-    const button = find();
-    if (button && enabled(button) && !hostBusy()) {
-      button.click();
-      return true;
-    }
-    if (Date.now() >= deadline) break;
-    await new Promise(resolve => window.setTimeout(resolve, 200));
-  }
-  return false;
-}
+  let clicked = false;
+  let stopped = false;
 
+  const outcome = await waitForCondition({
+    timeoutMs: timeout,
+    pollMs: 200,
+    pauseWhileHidden: true,
+    signal,
+    observeTarget: input.closest('form') ?? document.body,
+    check: () => {
+      if (!input.isConnected || location.pathname !== path || draft() !== initial || !current()) {
+        stopped = true;
+        return true;
+      }
+      const button = find();
+      if (button && enabled(button) && !hostBusy()) {
+        button.click();
+        clicked = true;
+        return true;
+      }
+      return false;
+    },
+  });
+
+  return outcome === 'met' && clicked && !stopped;
+}
 
 export class AutomationBatch {
   trace?: Context;
   readonly path = location.pathname;
   readonly url = location.href;
+  readonly conversationKey = normalizeConversationKey(location.href);
+  readonly controller: AbortController;
+  readonly signal: AbortSignal;
+  readonly generation: number;
+  readonly session?: TurnSession;
   validTurn?: () => boolean;
+  googleRequest?: GoogleRequest;
   receipt = '';
   readonly pendingBlocks = new Set<string>();
   pending = 0;
@@ -74,8 +114,21 @@ export class AutomationBatch {
   writes = Promise.resolve();
   executions = Promise.resolve();
 
+  constructor(session?: TurnSession) {
+    this.session = session;
+    this.controller = session?.controller ?? new AbortController();
+    this.signal = this.controller.signal;
+    this.generation = session?.generation ?? 0;
+  }
+
   get current() {
-    return active === this && this.path === location.pathname && (this.validTurn?.() ?? true);
+    return (
+      active === this &&
+      !this.signal.aborted &&
+      this.path === location.pathname &&
+      this.conversationKey === normalizeConversationKey(location.href) &&
+      (this.validTurn?.() ?? true)
+    );
   }
 
   get busy() {
@@ -95,13 +148,43 @@ export class AutomationBatch {
 }
 
 let active: AutomationBatch | undefined;
+let cancelling = false;
 
-export function cancelAutomation() {
-  if (active?.trace && (active.pending || active.timer)) {
-    record(active.trace, active.url === location.href ? 'cancelled' : 'navigation');
-  }
+export function retireAutomationBatch() {
   clearTimeout(active?.timer);
   active = undefined;
+}
+
+export function cancelAutomation(reason?: CancelReason) {
+  if (cancelling) return;
+  cancelling = true;
+  try {
+    const navigated = active
+      ? active.conversationKey !== normalizeConversationKey(location.href) || active.url !== location.href
+      : false;
+    const cancelReason: CancelReason = reason ?? (navigated ? 'navigation' : 'user_abort');
+    if (active?.trace && (active.pending || active.timer || !active.signal.aborted)) {
+      record(active.trace, cancelReason === 'navigation' ? 'navigation' : 'cancelled');
+    }
+    clearTimeout(active?.timer);
+    const prev = active;
+    active = undefined;
+    if (prev && !prev.controller.signal.aborted) {
+      if (
+        automationMachine.activeTurn &&
+        automationMachine.activeTurn === prev.session &&
+        !automationMachine.activeTurn.outcome
+      ) {
+        automationMachine.cancelTurn(cancelReason);
+      } else {
+        prev.controller.abort(cancelReason);
+      }
+    } else if (reason && automationMachine.activeTurn && !automationMachine.activeTurn.outcome) {
+      automationMachine.cancelTurn(reason);
+    }
+  } finally {
+    cancelling = false;
+  }
 }
 
 export function activeAutomationBatch(): AutomationBatch | undefined {
@@ -110,9 +193,16 @@ export function activeAutomationBatch(): AutomationBatch | undefined {
 
 export function automationBatch() {
   if (!active?.current) {
-    cancelAutomation();
-    active = new AutomationBatch();
+    if (active) cancelAutomation();
+    const existing = automationMachine.activeTurn;
+    const session =
+      existing &&
+      !existing.outcome &&
+      !existing.signal.aborted &&
+      existing.conversationKey === normalizeConversationKey(location.href)
+        ? existing
+        : automationMachine.beginTurn(normalizeConversationKey(location.href));
+    active = new AutomationBatch(session);
   }
   return active;
 }
-

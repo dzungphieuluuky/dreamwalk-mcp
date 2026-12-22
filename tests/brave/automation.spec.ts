@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { openTrace, call, test, turn } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
@@ -84,6 +84,10 @@ test('fragmented Unicode JSON waits for completion and preserves the exact argum
 
 test('literal command remains data, embedded calls and incomplete syntax never execute', async ({ lab }) => {
   await lab.connect();
+  await lab.page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await lab.page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(lab.page.locator('#command-guardrail-toggle')).toBeChecked();
+  await lab.page.locator('.mcp-close-button').click();
   const command = ['printf "%s\\n" "$HOME"', call('write', 9, 'never'), '  echo 🦀'].join('\n');
   const partial = [
     '{"type":"function_call_start","name":"sample.start_process","call_id":1}',
@@ -168,8 +172,47 @@ test('a mismatched literal end ID stays inert, then a new turn executes', async 
   expect(lab.calls().map(c => c.name)).toEqual(['echo']);
 });
 
+test('AI Studio resolves short tool names before checking permissions and manual approval', async ({ lab }, info) => {
+  const { page, calls } = lab;
+  await lab.connect();
+  await page.route('https://aistudio.google.com/**', route =>
+    route.fulfill({ path: 'tests/brave/ai-studio-cleanup.html' }),
+  );
+  await page.goto('https://aistudio.google.com/prompts/short-name');
+  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+  await page.locator('.mcp-close-button').click();
+  const panel = await openTrace(lab);
+  const command = (id: number, text: string) =>
+    call('start_process', id, text).replace('sample.start_process', 'start_process').replace('"message"', '"command"');
+  await page.getByPlaceholder('Search tools...').fill('start_process');
+  const toggle = page.getByRole('checkbox', { name: 'Enable start_process' });
+  await expect(toggle).toBeChecked();
+  await expect((await turn(page, command(1, 'pwd'))).getByRole('status')).toHaveText('start_process finished');
+  await expect(panel.getByText(/Unique short name/)).toBeVisible();
+  await toggle.uncheck();
+  await expect(await turn(page, command(2, 'pwd'))).toContainText('Tool "sample.start_process" is disabled');
+  await expect(panel.locator('summary')).toContainText('Tool disabled');
+  await toggle.check();
+  const risky = await turn(page, command(3, 'bash script.sh'));
+  await expect(risky).toContainText('requires manual approval');
+  await expect(panel.locator('summary')).toContainText('Manual approval required');
+  expect(calls().map(c => c.args.command)).toEqual(['pwd']);
+  await risky.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(risky.getByRole('status')).toHaveText('start_process finished');
+  await expect(panel.locator('summary').last()).toContainText('Execution succeeded');
+  await panel.screenshot({ path: info.outputPath('approval-trace.png') });
+  await page.screenshot({ path: info.outputPath('short-name.png') });
+  expect(calls().map(c => c.args.command)).toEqual(['pwd', 'bash script.sh']);
+});
+
 test('start_process checks every command, even after a manual approval', async ({ lab }, info) => {
   await lab.connect();
+  await lab.page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await lab.page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(lab.page.locator('#command-guardrail-toggle')).toBeChecked();
+  await lab.page.locator('.mcp-close-button').click();
   const block = (id: number, command: string) =>
     [
       JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: id }),
@@ -196,7 +239,9 @@ test('start_process checks every command, even after a manual approval', async (
   expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky, 'npm run build']);
 });
 
-test('Command Guardrail requires confirmation and only affects this tab', async ({ lab }, info) => {
+test('Command Guardrail is off by default, requires confirmation to turn off, and only affects this tab', async ({
+  lab,
+}, info) => {
   await lab.connect();
   const { page, calls } = lab;
   const open = async (tab = page) => {
@@ -204,32 +249,33 @@ test('Command Guardrail requires confirmation and only affects this tab', async 
     return tab.locator('#command-guardrail-toggle');
   };
   const toggle = await open();
-  await expect(toggle).toBeChecked();
-  const label = page.getByText('Command Guardrail', { exact: true });
-  await toggle.evaluate((input: HTMLInputElement) => input.click());
-  await expect(toggle).toBeChecked();
-  page.once('dialog', dialog => dialog.dismiss());
-  await label.click();
-  await expect(toggle).toBeChecked();
-  page.once('dialog', dialog => dialog.accept());
-  await label.click();
   await expect(toggle).not.toBeChecked();
   await expect(page.getByText(/Destructive commands may run/)).toBeVisible();
   await expect(page.locator('.mcp-hover-overlay')).toHaveCount(0);
   await page.locator('.mcp-popover').screenshot({ path: info.outputPath('guardrail-off.png'), animations: 'disabled' });
+  const label = page.getByText('Command Guardrail', { exact: true });
+  await toggle.evaluate((input: HTMLInputElement) => input.click());
+  await expect(toggle).not.toBeChecked();
+  await label.click();
+  await expect(toggle).toBeChecked();
+  page.once('dialog', dialog => dialog.dismiss());
+  await label.click();
+  await expect(toggle).toBeChecked();
   await page.reload();
-  await expect(await open()).not.toBeChecked();
+  await expect(await open()).toBeChecked();
   const other = await page.context().newPage();
   await other.goto(page.url());
-  await expect(await open(other)).toBeChecked();
-  other.once('dialog', dialog => dialog.accept());
+  await expect(await open(other)).not.toBeChecked();
   await other.getByText('Command Guardrail', { exact: true }).click();
-  await expect(other.locator('#command-guardrail-toggle')).not.toBeChecked();
-  const exceptions = () => lab.worker.evaluate(async () =>
-    Object.keys(await chrome.storage.session.get()).filter(key => key.startsWith('commandGuardrailOff:')).length);
-  await expect.poll(exceptions).toBe(2);
+  await expect(other.locator('#command-guardrail-toggle')).toBeChecked();
+  const guardrails = () =>
+    lab.worker.evaluate(
+      async () =>
+        Object.keys(await chrome.storage.session.get()).filter(key => key.startsWith('commandGuardrailOn:')).length,
+    );
+  await expect.poll(guardrails).toBe(2);
   await other.close();
-  await expect.poll(exceptions).toBe(1);
+  await expect.poll(guardrails).toBe(1);
   await page.locator('.mcp-close-button').click();
   const draft = page.getByPlaceholder('Message');
   await draft.pressSequentially('Draft');
@@ -239,15 +285,16 @@ test('Command Guardrail requires confirmation and only affects this tab', async 
   await draft.press('Control+v');
   await expect(draft).toHaveValue('DraftDraft');
   const command = (id: number) => call('start_process', id, 'rm example').replace('"message"', '"command"');
-  await expect((await turn(page, command(1))).getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(await turn(page, command(1))).toContainText('requires manual approval');
   await expect(await turn(page, call('write', 2, 'blocked'))).toContainText('requires manual approval');
   await open();
+  page.once('dialog', dialog => dialog.accept());
   await label.click();
-  await expect(toggle).toBeChecked();
+  await expect(toggle).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
-  await expect(await turn(page, command(3))).toContainText('requires manual approval');
+  await expect((await turn(page, command(3))).getByRole('status')).toHaveText('sample.start_process finished');
   expect(calls().map(c => c.args.command)).toEqual(['rm example']);
   await expect(draft).toHaveValue('DraftDraft');
-  await expect.poll(exceptions).toBe(0);
+  await expect.poll(guardrails).toBe(0);
   expect(await page.evaluate(() => window.submissions)).toEqual([]);
 });

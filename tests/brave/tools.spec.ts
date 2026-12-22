@@ -62,25 +62,30 @@ test('a large result is expandable and the manual attachment contains the entire
 test('host-page localStorage cannot seed extension settings or auto-execute', async ({ lab }, info) => {
   const { page, worker, calls } = lab;
   await worker.evaluate(async () => {
-    await chrome.storage.local.remove(['mcp-super-assistant-ui-store', 'mcpDelaySettings', 'mcp_tool_permissions']);
+    await chrome.storage.local.remove([
+      'dreamwalk-ui-store',
+      'mcp-super-assistant-ui-store',
+      'mcpDelaySettings',
+      'mcp_tool_permissions',
+    ]);
   });
   await page.evaluate(() => {
-    localStorage.setItem(
-      'mcp-super-assistant-ui-store',
-      JSON.stringify({
-        version: 0,
-        state: {
-          preferences: {
-            autoExecute: true,
-            autoInsert: true,
-            autoSubmit: true,
-            autoExecuteDelay: 0,
-            autoInsertDelay: 0,
-            autoSubmitDelay: 0,
-          },
+    const poisoned = JSON.stringify({
+      version: 0,
+      state: {
+        sidebar: { isVisible: true, isMinimized: false, position: 'left', width: 320 },
+        preferences: {
+          autoExecute: true,
+          autoInsert: true,
+          autoSubmit: true,
+          autoExecuteDelay: 0,
+          autoInsertDelay: 0,
+          autoSubmitDelay: 0,
         },
-      }),
-    );
+      },
+    });
+    localStorage.setItem('dreamwalk-ui-store', poisoned);
+    localStorage.setItem('mcp-super-assistant-ui-store', poisoned);
     localStorage.setItem(
       'mcpDelaySettings',
       JSON.stringify({ autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 }),
@@ -100,6 +105,11 @@ test('host-page localStorage cannot seed extension settings or auto-execute', as
   });
 
   await page.reload();
+  const trigger = page.getByRole('button', { name: /MCP Settings -/ });
+  await expect(trigger).toBeVisible();
+  await expect(page.locator('#mcp-sidebar-shadow-host')).not.toBeVisible();
+  await trigger.hover();
+  await page.getByRole('button', { name: /Show Sidebar/i }).click();
   const expand = page.getByTitle('Expand sidebar', { exact: true });
   const settings = page.getByTitle('Server settings', { exact: true });
   await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
@@ -112,18 +122,21 @@ test('host-page localStorage cannot seed extension settings or auto-execute', as
   expect(calls()).toHaveLength(0);
 
   const stored = await worker.evaluate(async () =>
-    chrome.storage.local.get(['mcp-super-assistant-ui-store', 'mcpDelaySettings', 'mcp_tool_permissions']),
+    chrome.storage.local.get([
+      'dreamwalk-ui-store',
+      'mcp-super-assistant-ui-store',
+      'mcpDelaySettings',
+      'mcp_tool_permissions',
+    ]),
   );
   expect(stored['mcp_tool_permissions']).toBeUndefined();
-  const uiStore =
-    typeof stored['mcp-super-assistant-ui-store'] === 'string'
-      ? JSON.parse(stored['mcp-super-assistant-ui-store'])
-      : undefined;
+  const rawUi = stored['dreamwalk-ui-store'] ?? stored['mcp-super-assistant-ui-store'];
+  const uiStore = typeof rawUi === 'string' ? JSON.parse(rawUi) : undefined;
   expect(uiStore?.state?.preferences?.autoExecute).not.toBe(true);
   expect(uiStore?.state?.preferences?.autoSubmit).not.toBe(true);
 
   const pageLocal = await page.evaluate(() => ({
-    ui: localStorage.getItem('mcp-super-assistant-ui-store'),
+    ui: localStorage.getItem('dreamwalk-ui-store'),
     perms: localStorage.getItem('mcp_tool_permissions'),
   }));
   expect(pageLocal.ui).toContain('"autoExecute":true');
@@ -140,9 +153,10 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
   await worker.evaluate(async () => {
     await chrome.storage.local.set({
       mcpBridgeMode: 'loopback',
-      'mcp-super-assistant-ui-store': JSON.stringify({
+      'dreamwalk-ui-store': JSON.stringify({
         version: 0,
         state: {
+          sidebar: { isVisible: true, isMinimized: false, position: 'left', width: 320 },
           preferences: {
             autoExecute: true,
             autoInsert: false,
@@ -227,9 +241,10 @@ test('unambiguous local-only legacy keys migrate automatically without restricti
       mcpBridgeMode: 'loopback',
       mcpTrustedBridges: ['loopback'],
       mcpAllowedTools: ['loopback:sample.echo'],
-      'mcp-super-assistant-ui-store': JSON.stringify({
+      'dreamwalk-ui-store': JSON.stringify({
         version: 0,
         state: {
+          sidebar: { isVisible: true, isMinimized: false, position: 'left', width: 320 },
           preferences: {
             autoExecute: true,
             autoInsert: false,

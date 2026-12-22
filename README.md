@@ -1,16 +1,29 @@
 # Dreamwalk MCP
 
-Dreamwalk connects AI chat websites to [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools on your computer. The browser extension turns a tool call in an assistant reply into a card. You can inspect the arguments, run the tool and decide what to share back with the chat.
+[![Build Extension](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml)
+[![Brave Regression](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node >= 22.12](https://img.shields.io/badge/node-%3E%3D22.12-green.svg)](.nvmrc)
 
-The extension and the local proxy are separate. **Install the extension once, then start the proxy whenever you want to use local tools.** You can use the sidebar to check the connection and choose which tools are available.
+Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and more) to local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools. Every tool call becomes an inspectable card inside the chat—review the arguments, run it manually or with guardrails, and decide what goes back to the model.
 
-[Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Troubleshooting](#troubleshooting) · [Development](#development)
+- **Zero-dependency built-in proxy:** Run `npx -y dzungphieuluuky/dreamwalk-mcp` for SSE, Streamable HTTP, and WebSocket with no external proxy package.
+- **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector.
+- **Fast & lightweight:** Works across 15+ AI chat sites with a lazy-mounted sidebar, delegated card events, and one-click **Insert / Attach** straight from the **MCP** hover menu.
+
+[Preview](#preview) · [Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Troubleshooting](#troubleshooting) · [Development](#development)
+
+## Preview
+
+| Self-sufficient MCP popover | Live tool card (dark mode) | Cancellable countdown |
+| --- | --- | --- |
+| ![MCP popover showing Connected status, tool count, Reconnect, Trace, and Insert/Attach](assets/screenshots/popover.png) | ![Dark mode tool card with Read-only risk badge and Completed status](assets/screenshots/card-dark.png) | ![Auto-run countdown progress bar with one-click Cancel button](assets/screenshots/countdown.png) |
 
 ## Quick start
 
 ### 1. Load the extension
 
-For Brave or Chrome, download the build artifact from a successful [extension build on `main`](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml?query=branch%3Amain) and extract it. If you prefer to build from source, follow [Development](#development).
+Download the extension ZIP from the [latest GitHub Release](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases/latest) and extract it. (If no release ZIP is published yet, you can grab a build artifact from [extension builds on `main`](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml?query=branch%3Amain) while signed into GitHub, or build from source in [Development](#development).)
 
 1. Open `brave://extensions` or `chrome://extensions` and enable **Developer mode**.
 2. Click **Load unpacked** and select the extracted folder containing `manifest.json`. For a local build, select `dist/`.
@@ -24,7 +37,7 @@ Install Node.js 22.12 or newer and Git. Run this command in a terminal from any 
 npx -y dzungphieuluuky/dreamwalk-mcp
 ```
 
-Leave the terminal open. The default endpoint is `http://localhost:3006/sse`. Press **Ctrl+C** in that terminal to stop the proxy.
+The launcher runs Dreamwalk's built-in, zero-dependency Node.js proxy (supporting SSE, Streamable HTTP, and WebSocket). Leave the terminal open. The default endpoint is `http://localhost:3006/sse`. Press **Ctrl+C** in that terminal to stop the proxy.
 
 > **Before your first run**
 >
@@ -32,20 +45,19 @@ Leave the terminal open. The default endpoint is `http://localhost:3006/sse`. Pr
 
 ### 3. Connect and run a first command
 
-1. Expand the **Dreamwalk MCP** sidebar. If it shows **Disconnected**, click **Reconnect**. To change the endpoint, open **Server settings**, choose **Server-Sent Events (SSE)**, enter `http://localhost:3006/sse` under **Server URI** and click **Save & Reconnect**.
-2. Once the sidebar shows **Connected**, open **Tools** and search for `start_process`. Check that the Desktop Commander tool is enabled.
-3. Start a new chat. Click **MCP** beside the message box and choose **Insert** to add the tool instructions. Add the following request and send the message.
+1. Click **MCP** beside the message box to see the live connection status (`Connected · N tools`) and **Reconnect** without opening the sidebar. Opening the sidebar (**Show Sidebar**) is optional—use it anytime to browse/toggle tools or change **Server settings** (e.g., SSE at `http://localhost:3006/sse`).
+2. Start a new chat. Hover **MCP** beside the message box and click **Insert** (or **Attach**) to add the tool instructions—this works immediately even while the sidebar is hidden. Add the following request and send the message.
 
    > Use the local terminal to print “Hello from Dreamwalk” and wait for the result.
 
-4. Expand the tool card in the assistant's reply. Check that the command only prints the greeting, then click **Run**.
-5. Review the result. Choose **Insert** to add the output to your draft or **Attach File** to upload it on sites that support attachments. Send the message when you're ready.
+3. Expand the tool card in the assistant's reply. Check the risk badge and that the command only prints the greeting, then click **Run**.
+4. Review the result. Choose **Insert** to add the output to your draft or **Attach File** to upload it on sites that support attachments. Send the message when you're ready.
 
 The generated instructions focus on `start_process`. The **Tools** list can contain more tools than the model sees in that prompt. Insert the instructions again when you start a new conversation or change the available tools.
 
 ## Automation and approvals
 
-Open **MCP** beside the message box. The three automation switches start off. **Command Guardrail** starts on.
+Open **MCP** beside the message box. All automation switches (**Auto Execute**, **Auto Attach**, **Auto Submit**, and **Auto Discovery**) and **Command Guardrail** start **off**, and the sidebar starts hidden.
 
 | Control | What happens when enabled |
 | --- | --- |
@@ -56,9 +68,20 @@ Open **MCP** beside the message box. The three automation switches start off. **
 
 For a first session, leave automation off. To review the output before it goes to the AI provider, keep **Auto Submit** off. If the output may contain private data, keep **Auto Attach** off too. Uploads can happen before you press Send.
 
-**Turning off Command Guardrail** requires confirmation and applies to the current site in the current tab. The exception survives a reload. Turn the switch back on or close the tab to clear it. Other tabs keep their own settings. Turning the guardrail off does not enable Auto Execute or override disabled tools and bridge permissions.
+**Command Guardrail** is opt-in per site and tab. Turning it on applies to the current site in the current tab and survives reloads until you turn it back off (which asks for confirmation) or close the tab. Other tabs keep their own settings. Turning the guardrail off does not enable Auto Execute or override disabled tools and bridge permissions.
 
 The guardrail checks command syntax. It cannot tell what a project's build or test scripts will do. Review unfamiliar projects before allowing automatic execution.
+
+- **Duplicate execution protection:** Persistent execution records survive page reloads and service worker restarts. Repeated model-generated mutating commands require manual approval. Calls with unknown outcomes (for example after a disconnect, timeout, or worker restart mid-call) are never auto-retried and require two-step confirmation (**Confirm rerun**) before running again.
+- **Adapter health & recovery:** When a chat website changes its controls or shows a restriction (such as a CAPTCHA, sign-in gate, or read-only conversation), Dreamwalk pauses only the affected automation capabilities and shows recovery guidance with a **Re-check page controls** button in the **MCP** popover.
+
+## Preview context cleanup in Google AI Studio
+
+In a saved conversation on `aistudio.google.com`, open **MCP Settings → Context management**. Enter a trigger and a lower target in tokens. For example, use 250,000 and 200,000. Choose how many recent exchanges to keep (five by default) and select **Preview cleanup**. A successful preview saves these numbers. The preview may briefly scroll to load older turns.
+
+Dreamwalk lists up to three exchanges, oldest first, with the number of parts in each. It keeps the first exchange, recent history, system instructions and pinned content. If it cannot verify the counter, history or parts, check the conversation and preview again. Changing settings or conversations invalidates the preview.
+
+**This release only previews cleanup.** AI Studio removes individual parts from saved history immediately. Dreamwalk cannot undo a deletion. If a manual deletion is interrupted, inspect the remaining parts before continuing.
 
 ## Configure the proxy
 
@@ -104,7 +127,7 @@ Routine requests such as `tools/list` and `resources/list` stay hidden by defaul
   11:04:12  RPC      #141  resources/list  ·  0 resources              1ms
 ```
 
-The underlying proxy's `--logLevel debug` prints raw traffic that can include sensitive data. Avoid sharing those logs.
+Dreamwalk's built-in proxy logs only sanitized event summaries to stderr without tool arguments, results, or raw JSON-RPC traffic.
 
 The optional [native and authenticated loopback bridge](apps/native-host/README.md) has its own configuration. The standard setup above needs neither.
 
@@ -118,9 +141,11 @@ Dreamwalk has adapters for the following sites. Tool cards, file uploads and aut
 - [GitHub Copilot](https://github.com/copilot), [OpenRouter Chat](https://openrouter.ai/chat) and [T3 Chat](https://t3.chat/)
 - [DeepSeek](https://chat.deepseek.com/), [Mistral](https://chat.mistral.ai/), [Kimi](https://www.kimi.com/), [Qwen Chat](https://chat.qwen.ai/) and [Z.ai](https://chat.z.ai/)
 
-In Google Search AI Mode, look for **MCP** next to **+**. Ordinary Search stays inactive. After a reload, restored calls are available to run manually. Submit a new prompt to resume automatic calls. If Dreamwalk cannot confirm an upload, check the file preview before sending or retrying.
+In Google Search AI Mode, look for **MCP** next to **+**. Ordinary Search stays inactive. After a reload, restored calls are available to run manually. Submit a new prompt to resume automatic calls. For hands-free delivery, enable **Auto Execute**, **Auto Attach** and **Auto Submit**. If Dreamwalk cannot confirm an upload, check the file preview before sending or retrying.
 
-AI Mode was tested with a simulated Google page and a real local MCP proxy. File uploads currently require the English **Add files** menu item. AI Mode is unavailable as a Browser Bridge destination because it shares a hostname with ordinary Search.
+If AI Mode repeats a literal command inside one block, Dreamwalk rejects the block. With **Auto Submit** on and an empty composer, Dreamwalk can ask once for a clean replacement when both copies match. The reminder contains no command text. The replacement must match the original tool and call ID and still goes through command approval. Conflicting copies, drafts and attachments stop automatic recovery.
+
+Tests used simulated Google Search and AI Mode pages, including the composer and upload picker, with a real local MCP proxy. A live signed-in Google response was not verified. File uploads recognize **Add files** in English and **Thêm tệp** in Vietnamese. AI Mode is unavailable as a Browser Bridge destination because it shares a hostname with ordinary Search.
 
 ## Browser access and privacy
 
@@ -147,7 +172,8 @@ History is limited to 200 events or 96,000 serialized bytes across tabs. It uses
 | Symptom | What to check |
 | --- | --- |
 | MCP button missing in Google Search AI Mode | Confirm the **Ask anything** composer is visible on `www.google.com`. If you rebuilt the unpacked extension, open `brave://extensions` or `chrome://extensions`, click **Reload** on Dreamwalk MCP, then refresh the AI Mode tab. Look beside **+**. |
-| No sidebar or MCP button | Confirm the extension is enabled and reload the chat tab. Check that the site is supported. |
+| No sidebar or MCP button | The sidebar starts hidden by default—hover **MCP** beside the message box and click **Show Sidebar**. If the **MCP** button is missing, confirm the extension is enabled, check that the site is supported, and reload the chat tab. |
+| Page control not found or website restricted | Open the **MCP** popover to see which capability was paused. Clear any sign-in gate or verification challenge, then click **Re-check page controls**. Manual **Run** and copying results still work while affected automation is paused. |
 | Disconnected | Check the terminal for startup errors. Verify the transport, port and path, then click **Save & Reconnect**. |
 | Connected but no terminal tool | Check which configuration file the proxy loaded. Search **Tools** for `start_process` and check its switch. Restart the proxy after editing the file. |
 | The assistant replies with text instead of a card | Use **MCP → Copy** to paste the full instructions into the chat and request a fresh, complete call. Check the [example](#tool-call-format) below. |

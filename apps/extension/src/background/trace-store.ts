@@ -78,13 +78,20 @@ export class TraceStore {
             'ambiguous',
             'denied',
             'approval',
+            'duplicateCompleted',
+            'duplicateUnknown',
+            'duplicateRepeat',
             'bridgeError',
             'reply',
+            'submitConfirmed',
             'unchecked',
+            'stageTimeout',
             'noSubmit',
             'draft',
             'navigation',
             'cancelled',
+            'selectorBroken',
+            'hostRestricted',
           ].includes(row.reason)
         )
           open.delete(part);

@@ -22,6 +22,9 @@ const stages = {
   denied: ['Permission', 'Blocked', 'Policy denied'],
   allowed: ['Permission', 'Allowed'],
   duplicate: ['Dispatch', 'Skipped', 'Joined in-flight call'],
+  duplicateCompleted: ['Deduplication', 'Skipped', 'Already executed'],
+  duplicateUnknown: ['Deduplication', 'Blocked', 'Previous outcome unknown'],
+  duplicateRepeat: ['Deduplication', 'Blocked', 'Repeated model call'],
   dispatch: ['Proxy dispatch', 'Attempted'],
   local: ['Local execution', 'Started'],
   response: ['Execution', 'Succeeded', 'Proxy response'],
@@ -44,11 +47,16 @@ const stages = {
   draft: ['Submission', 'Skipped', 'User draft protected'],
   noSubmit: ['Submission', 'Skipped'],
   submit: ['Submission', 'Attempted'],
+  submitConfirmed: ['Submission', 'Confirmed'],
   unchecked: ['Submission', 'Unknown', 'Submission unconfirmed'],
+  stageTimeout: ['Automation', 'Failed', 'Stage timed out'],
   navigation: ['Delivery', 'Skipped', 'Navigation'],
   cancelled: ['Delivery', 'Skipped', 'Cancelled'],
   request: ['RPC request', 'Attempted'],
   reply: ['RPC response', 'Received'],
+  selectorFallback: ['Adapter health', 'Degraded', 'Fallback selector used'],
+  selectorBroken: ['Adapter health', 'Blocked', 'Page control not found'],
+  hostRestricted: ['Adapter health', 'Blocked', 'Website restricted automation'],
 } as const;
 export type Reason = keyof typeof stages;
 const adapters = [
@@ -125,7 +133,12 @@ export function validate(value: unknown) {
     return;
   const rpc = reason === 'request' || reason === 'reply';
   if (rpc !== (adapter === 'RPC')) return;
-  if (rpc ? attemptId || batchId : !batchId || (!attemptId && stage !== 'Submission' && stage !== 'Delivery')) return;
+  if (
+    rpc
+      ? attemptId || batchId
+      : !batchId || (!attemptId && stage !== 'Submission' && stage !== 'Delivery' && stage !== 'Adapter health')
+  )
+    return;
   return diagnostic(
     { turnId, attemptId, batchId, adapter, connection, autoExecute, autoInsert, autoSubmit },
     reason,

@@ -4,7 +4,14 @@ import type { RpcTrace } from '../../../../packages/core-protocol/src/client';
 import { McpClient } from '../../../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
 import { NativeMessagingTransport, installationToken } from './native-transport';
-import { evaluateCallGate } from '../../../../chrome-extension/src/background/callGate';
+import { evaluateCallGate, isProcessTool } from '../../../../chrome-extension/src/background/callGate';
+import { canAutoRunProcess } from '../../../../chrome-extension/src/background/processCommand';
+import {
+  executionLedger,
+  computeExecutionKeys,
+  type ExecutionMode,
+  type UnknownReason,
+} from '../../../../chrome-extension/src/background/executionLedger';
 
 type BridgeMode = 'native' | 'loopback';
 let connection: Promise<Awaited<ReturnType<typeof open>>> | undefined;
@@ -14,14 +21,15 @@ let native: NativeMessagingTransport | undefined;
 let generation = 0;
 async function open(mode: BridgeMode, modeGeneration: number, trace: RpcTrace) {
   let createdNative: NativeMessagingTransport | undefined;
-  const transport = mode === 'native'
-    ? (createdNative = new NativeMessagingTransport(() => {
-        if (modeGeneration === generation && native === createdNative) {
-          native = undefined;
-          connection = undefined;
-        }
-      }))
-    : new StreamableHttpTransport('http://127.0.0.1:3006/mcp', installationToken);
+  const transport =
+    mode === 'native'
+      ? (createdNative = new NativeMessagingTransport(() => {
+          if (modeGeneration === generation && native === createdNative) {
+            native = undefined;
+            connection = undefined;
+          }
+        }))
+      : new StreamableHttpTransport('http://127.0.0.1:3006/mcp', installationToken);
   if (modeGeneration !== generation) {
     createdNative?.close();
     throw new Error('Bridge mode changed while connecting; please retry');
@@ -49,11 +57,26 @@ async function open(mode: BridgeMode, modeGeneration: number, trace: RpcTrace) {
   }
 }
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.mcpBridgeMode) { generation++; native?.close(); native = undefined; connection = undefined; }
+  if (area === 'local' && changes.mcpBridgeMode) {
+    generation++;
+    native?.close();
+    native = undefined;
+    connection = undefined;
+  }
 });
 
 export async function bridgeRequest(
-  message: { op: string; turnId?: string; name?: string; args?: Record<string, unknown>; automated?: boolean },
+  message: {
+    op: string;
+    turnId?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+    automated?: boolean;
+    idempotencyKey?: string;
+    scopeUrl?: string;
+    executionMode?: ExecutionMode;
+    confirmUnknown?: boolean;
+  },
   sender: chrome.runtime.MessageSender,
 ) {
   if (sender.id !== chrome.runtime.id) throw new Error('Unknown extension sender');
@@ -72,13 +95,22 @@ export async function bridgeRequest(
     if (sender.tab?.id === undefined) return;
     if (kind === 'request' || !turnId) turnId = crypto.randomUUID();
     const context = {
-      turnId, adapter: 'RPC', connection: 'unknown', autoExecute: null, autoInsert: null, autoSubmit: null,
+      turnId,
+      adapter: 'RPC',
+      connection: 'unknown',
+      autoExecute: null,
+      autoInsert: null,
+      autoSubmit: null,
     } as const;
     traces.append(sender.tab.id, diagnostic(context, kind === 'request' ? 'request' : 'reply'));
     if (kind === 'response') turnId = undefined;
   };
   connection ??= open(mode, modeGeneration, trace).catch(error => {
-    if (modeGeneration === generation) { native?.close(); native = undefined; connection = undefined; }
+    if (modeGeneration === generation) {
+      native?.close();
+      native = undefined;
+      connection = undefined;
+    }
     throw error;
   });
   const { client, catalog, warnings } = await connection;
@@ -86,7 +118,8 @@ export async function bridgeRequest(
     throw new Error('Bridge mode changed while connecting; please retry');
   }
   switch (message.op) {
-    case 'list': return { manifest: catalog.manifest(), warnings };
+    case 'list':
+      return { manifest: catalog.manifest(), warnings };
     case 'describe': {
       const targetName = message.name || '';
       const gateStorage = await chrome.storage.local.get('mcp_tool_enablement');
@@ -113,7 +146,7 @@ export async function bridgeRequest(
           throw new Error(enabledDecision.reason || `Tool "${targetName}" is disabled`);
         }
         const tool = catalog.describe_tool({ name: targetName });
-        return {result: {content: [{type:'text', text: JSON.stringify(tool)}]}, isToolError: false};
+        return { result: { content: [{ type: 'text', text: JSON.stringify(tool) }] }, isToolError: false };
       }
       const desc = catalog.describe_tool({ name: message.name || '' });
       const gateStorage = await chrome.storage.local.get([
@@ -125,13 +158,43 @@ export async function bridgeRequest(
       const ann = (desc as { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }).annotations;
       // Derive automated from trusted sender URL, never from caller payload.
       const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
+      const derivedAutomated = !isOptionsSender;
+      const readOnly = ann?.readOnlyHint === true;
+      const destructive = ann?.destructiveHint === true;
+      const mutating = isProcessTool(desc.name)
+        ? !canAutoRunProcess(message.args as { command?: unknown; shell?: unknown } | undefined, true)
+        : !readOnly || destructive;
+      const scopeUrl =
+        typeof message.scopeUrl === 'string' && message.scopeUrl
+          ? message.scopeUrl
+          : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+      const effectiveCallId = message.idempotencyKey || crypto.randomUUID();
+      await executionLedger.ready;
+      const keys = await computeExecutionKeys({
+        scopeUrl,
+        callId: effectiveCallId,
+        toolName: desc.name,
+        args: message.args || {},
+      });
+      const priorExact = message.idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
+      if (derivedAutomated && priorExact) {
+        if (priorExact.status === 'succeeded' || priorExact.status === 'tool_error') {
+          throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+        }
+        if (priorExact.status === 'unknown' || priorExact.status === 'dispatched') {
+          throw new Error(
+            'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+          );
+        }
+      }
+      const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
       const decision = evaluateCallGate({
         toolName: desc.name,
         args: message.args,
-        automated: !isOptionsSender,
+        automated: derivedAutomated,
         bridgeMode: mode,
-        readOnly: ann?.readOnlyHint === true,
-        destructive: ann?.destructiveHint === true,
+        readOnly,
+        destructive,
         storedEnablement: gateStorage.mcp_tool_enablement,
         bridgePolicies: gateStorage.mcpBridgePolicies,
         trustedBridges: gateStorage.mcpTrustedBridges,
@@ -140,14 +203,44 @@ export async function bridgeRequest(
       if (!decision.ok) {
         throw new Error(decision.reason || `Tool "${desc.name}" is not permitted`);
       }
+      if (derivedAutomated && mutating && priorSemantic) {
+        throw new Error(
+          `Repeated model command blocked — identical command already ran (${priorSemantic.status}). This call requires manual approval.`,
+        );
+      }
       // Recheck generation after the gate storage await so a mode switch or disable
       // never lets an in-flight call run on the old bridge.
       if (modeGeneration !== generation) {
         throw new Error('Bridge mode changed before tool call; please retry');
       }
+      const ledgerRecord = executionLedger.claim({
+        ...keys,
+        mutating,
+        mode: isOptionsSender ? 'manual' : 'automatic',
+        tabId: sender.tab?.id,
+        callId: message.idempotencyKey || undefined,
+      });
+      const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
+      if (!persisted && mutating && derivedAutomated) {
+        await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+        throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
+      }
+      if (modeGeneration !== generation) {
+        await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+        throw new Error('Bridge mode changed before tool call; please retry');
+      }
       try {
-        return await client.callTool(desc.name, message.args || {}, trace);
+        const out = await client.callTool(desc.name, message.args || {}, trace);
+        await executionLedger.markSettled(ledgerRecord.recordId, out?.isToolError ? 'tool_error' : 'succeeded');
+        return out;
       } catch (error) {
+        const errMessage = error instanceof Error ? error.message : '';
+        const unknownReason: UnknownReason = /timed? ?out/i.test(errMessage)
+          ? 'timeout'
+          : /connect|closed|network|fetch failed|transport|unavailable|lost/i.test(errMessage)
+            ? 'transport_lost'
+            : 'other';
+        await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
         // Loopback HTTP has no disconnect event; evict the cached client on failure
         // so the next call reconnects cleanly once the loopback host is back.
         if (mode === 'loopback' && modeGeneration === generation) {
@@ -156,6 +249,7 @@ export async function bridgeRequest(
         throw error;
       }
     }
-    default: throw new Error('Unknown bridge operation');
+    default:
+      throw new Error('Unknown bridge operation');
   }
 }

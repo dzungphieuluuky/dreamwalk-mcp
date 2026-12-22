@@ -15,11 +15,34 @@ export interface Transport {
 }
 
 export class ProtocolError extends Error {
-  constructor(message: string, readonly code?: number) { super(message); }
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message);
+  }
 }
 
-export type RpcTrace = (kind:'request'|'response',message:unknown)=>void;
+export type RpcTrace = (kind: 'request' | 'response', message: unknown) => void;
 
+export interface ServerInfo {
+  name?: string;
+  version?: string;
+}
+
+export interface McpClientOptions {
+  acceptCompatVersions?: boolean;
+  skipDiscover?: boolean;
+  requestTimeoutMs?: number;
+}
+
+export interface RawToolResult {
+  content: unknown[];
+  isError?: boolean;
+  [key: string]: unknown;
+}
+
+const COMPAT_VERSIONS = [MODERN, '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const REQUEST_TIMEOUT_MS = 300_000;
 
 /** Bound every exchange: a hanging transport must not poison the shared
@@ -30,7 +53,10 @@ async function exchangeWithTimeout(promise: Promise<unknown>, timeoutMs = REQUES
     return await Promise.race([
       promise,
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new ProtocolError(`MCP request timed out after ${timeoutMs}ms`)), timeoutMs);
+        timer = setTimeout(
+          () => reject(new ProtocolError(`MCP request timed out after ${timeoutMs}ms`, -32001)),
+          timeoutMs,
+        );
       }),
     ]);
   } finally {
@@ -41,21 +67,52 @@ export class McpClient {
   private sequence = 0;
   private version: Version = MODERN;
   private connected = false;
-  constructor(readonly server: string, private readonly transport: Transport, private readonly trace?: RpcTrace) {}
+  private serverInfo?: ServerInfo;
+  constructor(
+    readonly server: string,
+    private readonly transport: Transport,
+    private readonly trace?: RpcTrace,
+    private readonly opts: McpClientOptions = {},
+  ) {}
 
-  private async request(method: string, params: Record<string, unknown> = {}, trace = this.trace) {
+  isConnected(): boolean {
+    return this.connected;
+  }
+
+  getServerInfo(): ServerInfo | undefined {
+    return this.serverInfo ? { ...this.serverInfo } : undefined;
+  }
+
+  private captureServerInfo(result: Record<string, unknown>) {
+    if (!isRecord(result.serverInfo)) return;
+    this.serverInfo = {
+      ...(typeof result.serverInfo.name === 'string' ? { name: result.serverInfo.name } : {}),
+      ...(typeof result.serverInfo.version === 'string' ? { version: result.serverInfo.version } : {}),
+    };
+  }
+
+  private async request(
+    method: string,
+    params: Record<string, unknown> = {},
+    trace = this.trace,
+    timeoutMs = this.opts.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+  ) {
     const id = ++this.sequence;
     const message: RpcRequest = { jsonrpc: '2.0', id, method, params };
     if (this.version === MODERN) {
-      message.params = { ...params, _meta: {
-        'io.modelcontextprotocol/protocolVersion': MODERN,
-        'io.modelcontextprotocol/clientCapabilities': {},
-      } };
+      message.params = {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': MODERN,
+          'io.modelcontextprotocol/clientCapabilities': {},
+        },
+      };
     }
-    trace?.('request',message);
-    const reply = await exchangeWithTimeout(this.transport.exchange(message, this.version));
-    trace?.('response',reply);
-    if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id) throw new ProtocolError('Mismatched JSON-RPC response');
+    trace?.('request', message);
+    const reply = await exchangeWithTimeout(this.transport.exchange(message, this.version), timeoutMs);
+    trace?.('response', reply);
+    if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id)
+      throw new ProtocolError('Mismatched JSON-RPC response');
     if (isRecord(reply.error)) throw new ProtocolError(String(reply.error.message), Number(reply.error.code));
     if (!isRecord(reply.result)) throw new ProtocolError('Missing result object');
     return reply.result;
@@ -63,22 +120,40 @@ export class McpClient {
 
   async connect(trace = this.trace) {
     this.connected = false;
+    this.serverInfo = undefined;
     this.version = MODERN;
-    try {
-      const result = await this.request('server/discover', {}, trace);
-      if (!Array.isArray(result.supportedVersions)) throw new ProtocolError('Missing supportedVersions');
-      if (result.supportedVersions.includes(MODERN)) { this.connected = true; return; }
-      if (!result.supportedVersions.includes(LEGACY)) throw new ProtocolError('No shared protocol version');
-    } catch (error) {
-      if (!(error instanceof ProtocolError) || ![-32601, -32600].includes(error.code ?? 0)) throw error;
+    if (!this.opts.skipDiscover) {
+      try {
+        const result = await this.request('server/discover', {}, trace);
+        if (!Array.isArray(result.supportedVersions)) throw new ProtocolError('Missing supportedVersions');
+        this.captureServerInfo(result);
+        if (result.supportedVersions.includes(MODERN)) {
+          this.connected = true;
+          return;
+        }
+        if (!result.supportedVersions.includes(LEGACY)) throw new ProtocolError('No shared protocol version');
+      } catch (error) {
+        if (!(error instanceof ProtocolError) || ![-32601, -32600].includes(error.code ?? 0)) throw error;
+      }
     }
 
     this.version = LEGACY;
-    const result = await this.request('initialize', { protocolVersion: LEGACY, capabilities: {},
-      clientInfo: { name: 'MCP SuperAssistant', version: '0.7.3' } }, trace);
-    if (result.protocolVersion !== LEGACY) throw new ProtocolError('Unsupported handshake version');
+    const result = await this.request(
+      'initialize',
+      { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: 'Dreamwalk MCP', version: '0.8.0' } },
+      trace,
+    );
+    const accepted = this.opts.acceptCompatVersions
+      ? typeof result.protocolVersion === 'string' && COMPAT_VERSIONS.includes(result.protocolVersion)
+      : result.protocolVersion === LEGACY;
+    if (!accepted) throw new ProtocolError('Unsupported handshake version');
+    this.captureServerInfo(result);
     await this.transport.exchange({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, LEGACY);
     this.connected = true;
+  }
+
+  async ping(timeoutMs = 8000): Promise<void> {
+    await this.request('ping', {}, this.trace, timeoutMs);
   }
 
   async listTools(trace = this.trace) {
@@ -90,7 +165,8 @@ export class McpClient {
       const page = await this.request('tools/list', cursor ? { cursor } : {}, trace);
       if (!Array.isArray(page.tools)) throw new ProtocolError('Missing tool list');
       raw.push(...page.tools);
-      if (page.nextCursor !== undefined && typeof page.nextCursor !== 'string') throw new ProtocolError('Invalid tools cursor');
+      if (page.nextCursor !== undefined && typeof page.nextCursor !== 'string')
+        throw new ProtocolError('Invalid tools cursor');
       cursor = page.nextCursor;
       if (cursor && cursors.has(cursor)) throw new ProtocolError('Repeated tools cursor');
       if (cursor) cursors.add(cursor);
@@ -99,10 +175,37 @@ export class McpClient {
     return { catalog: new ToolCatalog(this.server, tools), warnings };
   }
 
-  async callTool(name: string, args: Record<string, unknown>, trace = this.trace) {
+  async listResources(trace = this.trace): Promise<unknown[]> {
+    if (!this.connected) throw new ProtocolError('Connect before listing resources');
+    try {
+      const page = await this.request('resources/list', {}, trace);
+      return Array.isArray(page.resources) ? page.resources : [];
+    } catch (error) {
+      if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) return [];
+      throw error;
+    }
+  }
+
+  async listPrompts(trace = this.trace): Promise<unknown[]> {
+    if (!this.connected) throw new ProtocolError('Connect before listing prompts');
+    try {
+      const page = await this.request('prompts/list', {}, trace);
+      return Array.isArray(page.prompts) ? page.prompts : [];
+    } catch (error) {
+      if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) return [];
+      throw error;
+    }
+  }
+
+  async callToolRaw(name: string, args: Record<string, unknown>, trace = this.trace): Promise<RawToolResult> {
     if (!this.connected) throw new ProtocolError('Connect before executing tools');
-    const result = await this.request('tools/call', { name, arguments: args },trace);
+    const result = await this.request('tools/call', { name, arguments: args }, trace);
     if (!Array.isArray(result.content)) throw new ProtocolError('Missing tool result content');
+    return result as RawToolResult;
+  }
+
+  async callTool(name: string, args: Record<string, unknown>, trace = this.trace) {
+    const result = await this.callToolRaw(name, args, trace);
     return { result, isToolError: result.isError === true };
   }
 }

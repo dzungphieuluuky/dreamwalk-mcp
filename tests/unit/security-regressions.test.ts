@@ -146,7 +146,12 @@ describe('Step 2 regressions: native-host proxy & Gemini prompt rules', () => {
       }
 
       // Web Origin headers (including prefix-spoofed localhost.evil.com) -> 403
-      for (const origin of ['https://evil.com', 'https://chatgpt.com', 'http://localhost.evil.com', 'http://127.0.0.1.nip.io']) {
+      for (const origin of [
+        'https://evil.com',
+        'https://chatgpt.com',
+        'http://localhost.evil.com',
+        'http://127.0.0.1.nip.io',
+      ]) {
         const res = await post(port, '/mcp', { Host: `127.0.0.1:${port}`, Origin: origin, ...auth }, rpc);
         expect(res.status, `Origin=${origin}`).toBe(403);
       }
@@ -172,7 +177,12 @@ describe('Step 2 regressions: native-host proxy & Gemini prompt rules', () => {
       expect((await post(port, '/mcp', { Host: `127.0.0.1:${port}`, ...auth }, notif)).status).toBe(202);
 
       // > 4 MiB body -> 413
-      const huge = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'x', params: { pad: 'A'.repeat(4 * 1024 * 1024 + 64) } });
+      const huge = JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'x',
+        params: { pad: 'A'.repeat(4 * 1024 * 1024 + 64) },
+      });
       expect((await post(port, '/mcp', { Host: `127.0.0.1:${port}`, ...auth }, huge)).status).toBe(413);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
@@ -218,7 +228,10 @@ describe('Core Rust WASM & enablement regressions', () => {
     const afterDisconnect = resolveEnablement(stored, known, ['read_file']);
     expect(afterDisconnect.enabled.has('delete_file')).toBe(false);
 
-    const afterReconnect = resolveEnablement(afterDisconnect.enabled, afterDisconnect.known, ['read_file', 'delete_file']);
+    const afterReconnect = resolveEnablement(afterDisconnect.enabled, afterDisconnect.known, [
+      'read_file',
+      'delete_file',
+    ]);
     expect(afterReconnect.enabled.has('delete_file')).toBe(false);
     expect(afterReconnect.enabled.has('read_file')).toBe(true);
   });
@@ -226,18 +239,30 @@ describe('Core Rust WASM & enablement regressions', () => {
   it('keeps destructive hints through discovery and blocks automatic execution on a fresh install', async () => {
     const client = new McpClient();
     const annotations = { destructiveHint: true, readOnlyHint: false };
+    const { ToolCatalog } = await import('../../packages/core-protocol/src/meta-tools');
     Object.assign(client, {
       isConnectedFlag: true,
-      client: {},
-      activePlugin: {
-        metadata: { transportType: 'sse' },
-        getPrimitives: async () => [{ type: 'tool', value: { name: 'remove', inputSchema: { type: 'object' }, annotations } }],
+      activeType: 'sse',
+      coreClient: {
+        listTools: async () => ({
+          catalog: new ToolCatalog('test', [
+            { name: 'remove', description: '', inputSchema: { type: 'object' }, annotations },
+          ]),
+          warnings: [],
+        }),
+        listResources: async () => [],
+        listPrompts: async () => [],
       },
     });
     const { tools } = await client.getPrimitives();
     const [tool] = normalizeToolsFromPrimitives(tools.map(value => ({ type: 'tool', value })));
     expect(tool.annotations).toEqual(annotations);
-    const input = { toolName: tool.name, storedEnablement: ['remove'], bridgeMode: 'sse', destructive: tool.annotations.destructiveHint };
+    const input = {
+      toolName: tool.name,
+      storedEnablement: ['remove'],
+      bridgeMode: 'sse',
+      destructive: tool.annotations.destructiveHint,
+    };
     expect(evaluateCallGate({ ...input, automated: true }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, automated: false }).ok).toBe(true);
   });

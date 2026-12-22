@@ -14,11 +14,101 @@ import {
   getPreviousExecution,
 } from '../mcpexecute/storage';
 import { displayResult } from './components';
+import { openTraceViewer } from './cardTransparency';
+import { onDelegatedClick } from './delegatedEvents';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Add type declaration for global mcpClient access
 
 const logger = createLogger('FunctionHistory');
+
+export interface ExecutionStatusItem {
+  callId: string;
+  status: 'none' | 'dispatched' | 'succeeded' | 'tool_error' | 'unknown';
+  unknownReason?: string;
+  mutatingRepeat: boolean;
+  mutatingUnknown: boolean;
+}
+
+export const isDuplicateCompletedError = (msg: string): boolean => /Already executed:/i.test(msg);
+export const isDuplicateUnknownError = (msg: string): boolean =>
+  /Execution outcome unknown:|Previous execution outcome is unknown/i.test(msg);
+export const isDuplicateRepeatError = (msg: string): boolean => /Repeated model command blocked/i.test(msg);
+
+export const showLedgerBanner = (
+  fnBlock: Element | null | undefined,
+  kind: 'completed' | 'warning',
+  text: string,
+): void => {
+  if (!fnBlock) return;
+  let banner = fnBlock.querySelector<HTMLDivElement>(':scope > .ledger-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.setAttribute('role', 'note');
+    const results = fnBlock.querySelector(':scope > .function-results-panel:not(.xml-results-panel)');
+    if (results) fnBlock.insertBefore(banner, results);
+    else fnBlock.appendChild(banner);
+  }
+  banner.className = `ledger-banner ledger-banner--${kind}`;
+  banner.textContent = '';
+  const textEl = document.createElement('span');
+  textEl.className = 'ledger-banner-text';
+  textEl.textContent = `${kind === 'warning' ? '⚠ ' : '✓ '}${text}`;
+  banner.appendChild(textEl);
+  if (kind === 'warning') {
+    const traceBtn = document.createElement('button');
+    traceBtn.type = 'button';
+    traceBtn.className = 'dw-action-btn dw-action-btn--secondary ledger-trace-button';
+    traceBtn.textContent = 'Open Trace';
+    onDelegatedClick(traceBtn, ev => {
+      ev.stopPropagation();
+      void openTraceViewer();
+    });
+    banner.appendChild(traceBtn);
+  }
+};
+
+export const clearLedgerBanner = (fnBlock: Element | null | undefined): void => {
+  fnBlock?.querySelector(':scope > .ledger-banner')?.remove();
+};
+
+export const setButtonLabel = (btn: HTMLButtonElement, label: string): void => {
+  const span = btn.querySelector('span');
+  if (span) span.textContent = label;
+  else btn.textContent = label;
+};
+
+export const armUnknownConfirm = (
+  btn: HTMLButtonElement,
+  fnBlock: Element | null | undefined,
+  liveRegion?: HTMLElement | null,
+): void => {
+  btn.dataset.confirmUnknown = 'true';
+  setButtonLabel(btn, 'Confirm rerun');
+  showLedgerBanner(fnBlock, 'warning', 'Outcome unknown — check side effects, click Confirm rerun to run again');
+  if (liveRegion) liveRegion.textContent = 'Outcome unknown. Check side effects, click Confirm rerun to run again.';
+};
+
+export const resetUnknownConfirm = (btn: HTMLButtonElement, label: string): void => {
+  delete btn.dataset.confirmUnknown;
+  setButtonLabel(btn, label);
+};
+
+export async function queryExecutionStatus(
+  calls: Array<{ callId: string; toolName: string; args: Record<string, unknown> }>,
+): Promise<ExecutionStatusItem[] | null> {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage || !calls.length) return null;
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'mcp:get-execution-status',
+      payload: { scopeUrl: location.href, calls },
+    });
+    const statuses = resp?.payload?.statuses ?? resp?.statuses;
+    return Array.isArray(statuses) ? (statuses as ExecutionStatusItem[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 declare global {
   interface Window {
@@ -116,10 +206,19 @@ export const updateHistoryPanel = (
   }
 
   // Handle re-execution with async mcpClient
-  reExecuteBtn.onclick = async (ev?: MouseEvent) => {
+  onDelegatedClick(reExecuteBtn, async (ev?: MouseEvent) => {
+    if (reExecuteBtn.disabled) return;
     const batch = activeAutomationBatch();
     if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
     const isAutomated = !(ev && ev.isTrusted);
+    const fnBlock = historyPanel.closest('.function-block') as HTMLElement | null;
+    const confirmUnknown = !isAutomated && reExecuteBtn.dataset.confirmUnknown === 'true';
+
+    if (!isAutomated && fnBlock?.dataset.ledgerStatus === 'unknown' && !confirmUnknown) {
+      armUnknownConfirm(reExecuteBtn, fnBlock);
+      return;
+    }
+
     // Create results panel if it doesn't exist
     let resultsPanel = historyPanel.parentElement?.querySelector(
       `.function-results-panel[data-call-id="${executionData.callId}"]`,
@@ -149,7 +248,6 @@ export const updateHistoryPanel = (
     loadingIndicator.textContent = 'Executing...';
     resultsPanel.appendChild(loadingIndicator);
 
-    const fnBlock = historyPanel.closest('.function-block');
     const trace = cardTrace(fnBlock, isAutomated ? 'automatic' : 'rerun');
     fnBlock?.classList.remove('exec-success', 'exec-error');
     fnBlock?.classList.add('exec-running');
@@ -174,13 +272,15 @@ export const updateHistoryPanel = (
       logger.debug(`Re-executing function ${executionData.functionName} with arguments:`, executionData.params);
 
       try {
-        const toolName = isAutomated ? executionData.functionName : mcpClient.resolveToolName?.(executionData.functionName, trace) ?? executionData.functionName;
+        const toolName = isAutomated
+          ? executionData.functionName
+          : (mcpClient.resolveToolName?.(executionData.functionName, trace) ?? executionData.functionName);
         let manualApprovalToken: string | undefined;
         if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           try {
             const minted = await chrome.runtime.sendMessage({
               type: 'mcp:mint-manual-approval',
-              payload: { toolName },
+              payload: { toolName, mode: 'rerun', ...(confirmUnknown ? { confirmUnknown: true } : {}) },
             });
             if (minted?.ok && typeof minted.token === 'string') {
               manualApprovalToken = minted.token;
@@ -193,13 +293,30 @@ export const updateHistoryPanel = (
           record(trace, 'navigation');
           return;
         }
-        const result = await mcpClient.callTool(toolName, executionData.params, undefined, {
-          automated: isAutomated, trace,
+        if (confirmUnknown) resetUnknownConfirm(reExecuteBtn, 'Run again');
+        const result = await mcpClient.callTool(toolName, executionData.params, executionData.callId, {
+          automated: isAutomated,
+          trace,
           manualApprovalToken,
+          executionMode: isAutomated ? 'automatic' : 'rerun',
+          ...(confirmUnknown ? { confirmUnknown: true } : {}),
         });
 
-        fnBlock?.classList.replace('exec-running', 'exec-success');
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch?.current ?? true, executionData.params, trace);
+        if (fnBlock) {
+          fnBlock.dataset.ledgerStatus = 'succeeded';
+          clearLedgerBanner(fnBlock);
+          fnBlock.classList.replace('exec-running', 'exec-success');
+        }
+        displayResult(
+          resultsPanel,
+          loadingIndicator,
+          true,
+          result,
+          performance.now() - t0,
+          batch?.current ?? true,
+          executionData.params,
+          trace,
+        );
         record(trace, batch?.current === false ? 'navigation' : 'processed');
 
         // Update the execution record with new timestamp
@@ -214,11 +331,29 @@ export const updateHistoryPanel = (
 
         // Update the history panel with the new timestamp
         updateHistoryPanel(historyPanel, updatedExecutionData, mcpClient);
-        
       } catch (toolError: any) {
         // Enhanced error handling for different error types
         let errorMessage = toolError instanceof Error ? toolError.message : String(toolError);
-        
+        if (isDuplicateUnknownError(errorMessage)) {
+          if (fnBlock) {
+            fnBlock.dataset.ledgerStatus = 'unknown';
+            fnBlock.classList.remove('exec-running');
+          }
+          if (!isAutomated) armUnknownConfirm(reExecuteBtn, fnBlock);
+          else showLedgerBanner(fnBlock, 'warning', 'Outcome unknown — check side effects before rerunning');
+          resultsPanel.style.display = 'none';
+          return;
+        }
+        if (isDuplicateCompletedError(errorMessage)) {
+          if (fnBlock) {
+            fnBlock.dataset.ledgerStatus = 'succeeded';
+            fnBlock.classList.remove('exec-running');
+          }
+          showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
+          resultsPanel.style.display = 'none';
+          return;
+        }
+
         // Check for connection-related errors and provide better user feedback
         if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
           errorMessage = 'Connection lost. Please check your MCP server connection.';
@@ -227,25 +362,18 @@ export const updateHistoryPanel = (
         } else if (errorMessage.includes('server unavailable') || errorMessage.includes('SERVER_UNAVAILABLE')) {
           errorMessage = 'MCP server is unavailable. Please check the server status.';
         }
-        
+
         fnBlock?.classList.replace('exec-running', 'exec-error');
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
       }
-
     } catch (error: any) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.error('Re-execute error:', error);
 
       fnBlock?.classList.replace('exec-running', 'exec-error');
-      displayResult(
-        resultsPanel,
-        loadingIndicator,
-        false,
-        `Unexpected error: ${errorMessage}`,
-        performance.now() - t0,
-      );
+      displayResult(resultsPanel, loadingIndicator, false, `Unexpected error: ${errorMessage}`, performance.now() - t0);
     }
-  };
+  });
 
   historyPanel.appendChild(reExecuteBtn);
 

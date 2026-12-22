@@ -1,15 +1,45 @@
 import { cardTrace, record, completion, type Context } from '../../../services/diagnostics';
 import { resultFilename } from '../../../services/result-filename';
-import { automationBatch } from '../../../services/automation-batch';
+import { automationBatch, automationMachine, opaqueCallKey } from '../../../services/automation-batch';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
-import { checkAndDisplayFunctionHistory, createHistoryPanel, updateHistoryPanel } from './functionHistory';
+import {
+  armUnknownConfirm,
+  checkAndDisplayFunctionHistory,
+  clearLedgerBanner,
+  createHistoryPanel,
+  isDuplicateCompletedError,
+  isDuplicateRepeatError,
+  isDuplicateUnknownError,
+  resetUnknownConfirm,
+  showLedgerBanner,
+  updateHistoryPanel,
+} from './functionHistory';
 import { hasLiteralCommand } from '../parser/literalCommand';
-import { jsonBlockText, normalizeJSONLines, literalError, extractJSONFunctionInfo, extractJSONParameters, extractCleanContent } from '../parser/jsonFunctionParser';
+import {
+  jsonBlockText,
+  normalizeJSONLines,
+  literalError,
+  extractJSONFunctionInfo,
+  extractJSONParameters,
+  extractCleanContent,
+} from '../parser/jsonFunctionParser';
 import { extractParameters } from '../parser/parameterParser';
 import { extractInvokeInfo, readTagAttribute } from '../parser/functionParser';
+import { onDelegatedClick } from './delegatedEvents';
+import {
+  clearActionStrip,
+  clearCardCountdown,
+  formatLifecycleStatus,
+  isAdapterControlError,
+  openTraceViewer,
+  registerCardCallKey,
+  renderLifecyclePill,
+  showActionStrip,
+} from './cardTransparency';
+import { useAdapterStore } from '../../../stores/adapter.store';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('AdapterAccess');
@@ -42,9 +72,11 @@ function adapterSupportsCapability(capability: string): boolean {
   const adapter = getCurrentAdapter();
   if (!adapter) return false;
   if (Array.isArray(adapter.capabilities)) return adapter.capabilities.includes(capability);
-  if (capability === 'text-insertion' || capability === 'dom-manipulation') return typeof adapter.insertText === 'function';
+  if (capability === 'text-insertion' || capability === 'dom-manipulation')
+    return typeof adapter.insertText === 'function';
   if (capability === 'form-submission') return typeof adapter.submitForm === 'function';
-  if (capability === 'file-attachment') return typeof adapter.attachFile === 'function' && adapter.supportsFileUpload?.() === true;
+  if (capability === 'file-attachment')
+    return typeof adapter.attachFile === 'function' && adapter.supportsFileUpload?.() === true;
   return false;
 }
 
@@ -52,7 +84,10 @@ const MAX_INSERT_LENGTH = 39000;
 const MAX_RESULT_DISPLAY_CHARS = 20000;
 const formatDuration = (ms: number): string => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 const WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK = ['perplexity'];
-const websiteName = window.location.hostname.toLowerCase().replace(/^www\./i, '').split('.')[0];
+const websiteName = window.location.hostname
+  .toLowerCase()
+  .replace(/^www\./i, '')
+  .split('.')[0];
 
 const CDATA_REGEX = /<!\[CDATA\[([\s\S]*?)\]\]>/;
 const NUMBER_REGEX = /^-?\d+(\.\d+)?$/;
@@ -61,10 +96,14 @@ const BOOLEAN_REGEX = /^(true|false)$/i;
 const ICONS = {
   CODE: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z" fill="currentColor"/></svg>',
   PLAY: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>',
-  INSERT: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16 12l-7-7v4H2v6h7v4l7-7z" fill="currentColor"/></svg>',
-  ATTACH: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="2" width="16" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 6h8M8 10h8M8 14h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-  SPINNER: '<svg width="16" height="16" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-dasharray="31.4 31.4" transform="rotate(-90 25 25)"><animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="0.8s" repeatCount="indefinite"/></circle></svg>',
-  CHEVRON: '<svg class="result-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  INSERT:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M16 12l-7-7v4H2v6h7v4l7-7z" fill="currentColor"/></svg>',
+  ATTACH:
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="2" width="16" height="20" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 6h8M8 10h8M8 14h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  SPINNER:
+    '<svg width="16" height="16" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-dasharray="31.4 31.4" transform="rotate(-90 25 25)"><animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="0.8s" repeatCount="indefinite"/></circle></svg>',
+  CHEVRON:
+    '<svg class="result-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 const el = <K extends keyof HTMLElementTagNameMap>(
@@ -101,7 +140,14 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
   rawXmlContainer.appendChild(
     el('pre', {
       textContent: rawContent,
-      styles: { whiteSpace: 'pre-wrap', margin: '0', padding: '12px', fontFamily: 'inherit', fontSize: '13px', lineHeight: '1.5' },
+      styles: {
+        whiteSpace: 'pre-wrap',
+        margin: '0',
+        padding: '12px',
+        fontFamily: 'inherit',
+        fontSize: '13px',
+        lineHeight: '1.5',
+      },
     }),
   );
   const toggleBtn = el('button', {
@@ -112,16 +158,18 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
   });
   const textSpan = toggleBtn.querySelector('span')!;
   let isVisible = false;
-  toggleBtn.onclick = () => {
+  onDelegatedClick(toggleBtn, () => {
     isVisible = !isVisible;
     toggleBtn.setAttribute('aria-expanded', String(isVisible));
     requestAnimationFrame(() => {
       rawXmlContainer.style.display = isVisible ? 'block' : 'none';
       textSpan.textContent = isVisible ? 'Hide raw' : 'View raw';
     });
-  };
+  });
 
-  const targetParent = blockDiv.classList.contains('function-buttons') ? blockDiv.closest('.function-block') || blockDiv : blockDiv;
+  const targetParent = blockDiv.classList.contains('function-buttons')
+    ? blockDiv.closest('.function-block') || blockDiv
+    : blockDiv;
   blockDiv.appendChild(toggleBtn);
   targetParent.appendChild(rawXmlContainer);
 };
@@ -157,7 +205,14 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   const loadingIndicator = el('div', { className: 'function-results-loading', textContent: 'Running…' });
   const liveRegion = el('div', {
     attributes: { role: 'status', 'aria-atomic': 'true' },
-    styles: { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' },
+    styles: {
+      position: 'absolute',
+      width: '1px',
+      height: '1px',
+      overflow: 'hidden',
+      clip: 'rect(0 0 0 0)',
+      whiteSpace: 'nowrap',
+    },
   });
   const buttonText = executeButton.querySelector('span')!;
 
@@ -166,24 +221,80 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
     const isAutomated = !(ev && ev.isTrusted);
     const batch = automationBatch();
     if (location.hostname === 'www.google.com' && !batch.validTurn) return;
-    const trace = cardTrace(blockDiv.closest('.function-block'), isAutomated ? 'automatic' : 'manual');
+    const fnBlock = blockDiv.closest('.function-block') as HTMLElement | null;
+    const confirmUnknown = !isAutomated && executeButton.dataset.confirmUnknown === 'true';
+    if (!isAutomated && fnBlock?.dataset.ledgerStatus === 'unknown' && !confirmUnknown) {
+      armUnknownConfirm(executeButton, fnBlock, liveRegion);
+      return;
+    }
+
+    const trace = cardTrace(fnBlock, isAutomated ? 'automatic' : confirmUnknown ? 'rerun' : 'manual');
     batch.trace = trace;
+    const request = batch.googleRequest;
+    if (request && !request.canDispatch(callId, isAutomated)) {
+      record(trace, 'skipped');
+      return;
+    }
     batch.pending++;
     executeButton.disabled = true;
     executeButton.setAttribute('aria-busy', 'true');
     buttonText.style.display = 'none';
 
-    const fnBlock = blockDiv.closest('.function-block') as HTMLElement | null;
     const setStatus = (s: 'running' | 'success' | 'error') => {
       if (s !== 'running') liveRegion.textContent = `${functionName} ${s === 'success' ? 'finished' : 'failed'}`;
       if (!fnBlock) return;
       fnBlock.classList.remove('exec-running', 'exec-success', 'exec-error');
       fnBlock.classList.add(`exec-${s}`);
     };
+    const buildActionButtons = (msg: string) => {
+      const actions: Array<{ label: string; kind?: 'primary' | 'secondary'; onClick: () => void }> = [];
+      if (isAdapterControlError(msg)) {
+        actions.push({
+          label: 'Re-check page controls',
+          kind: 'primary',
+          onClick: () => {
+            useAdapterStore.getState().recheckAdapterHealth?.();
+          },
+        });
+      }
+      actions.push({
+        label: 'Open Trace',
+        kind: 'secondary',
+        onClick: () => {
+          void openTraceViewer();
+        },
+      });
+      return actions;
+    };
+
+    const callKey = opaqueCallKey(callId);
+    if (fnBlock) {
+      clearCardCountdown(fnBlock);
+      clearActionStrip(fnBlock);
+      registerCardCallKey(fnBlock, callKey);
+      renderLifecyclePill(fnBlock, { tone: 'info', label: 'Running' });
+    }
     setStatus('running');
     const t0 = performance.now();
+    let elapsedTimer: number | undefined;
+    const stopElapsedTimer = () => {
+      if (elapsedTimer !== undefined) {
+        window.clearInterval(elapsedTimer);
+        elapsedTimer = undefined;
+      }
+    };
+    if (fnBlock) {
+      elapsedTimer = window.setInterval(() => {
+        const secs = ((performance.now() - t0) / 1000).toFixed(1);
+        renderLifecyclePill(fnBlock, { tone: 'info', label: `Running (${secs}s)` });
+      }, 500);
+    }
 
-    const spinner = el('span', { className: 'execute-spinner', innerHTML: ICONS.SPINNER, styles: { display: 'inline-flex', marginLeft: '8px' } });
+    const spinner = el('span', {
+      className: 'execute-spinner',
+      innerHTML: ICONS.SPINNER,
+      styles: { display: 'inline-flex', marginLeft: '8px' },
+    });
     executeButton.appendChild(spinner);
     resultsPanel.style.display = 'none';
     resultsPanel.textContent = '';
@@ -199,9 +310,18 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       const mcpClient = (window as any).mcpClient;
       if (!mcpClient || !mcpClient.isReady?.()) {
         record(trace, 'offline');
+        stopElapsedTimer();
         resetButton();
+        const offlineMsg = mcpClient ? 'Error: MCP client not ready' : 'Error: mcpClient not found';
         setStatus('error');
-        displayResult(resultsPanel, loadingIndicator, false, mcpClient ? 'Error: MCP client not ready' : 'Error: mcpClient not found');
+        if (fnBlock) {
+          renderLifecyclePill(
+            fnBlock,
+            formatLifecycleStatus({ stage: 'executed', outcome: 'failed', reason: offlineMsg }),
+          );
+          showActionStrip(fnBlock, { tone: 'error', message: offlineMsg, actions: buildActionButtons(offlineMsg) });
+        }
+        displayResult(resultsPanel, loadingIndicator, false, offlineMsg);
         resultsPanel.style.display = 'block';
         return;
       }
@@ -212,11 +332,20 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       resultsPanel.appendChild(loadingIndicator);
 
       try {
-        const toolName = isAutomated ? functionName : mcpClient.resolveToolName?.(functionName, trace) ?? functionName;
+        const toolName = isAutomated
+          ? functionName
+          : (mcpClient.resolveToolName?.(functionName, trace) ?? functionName);
         let manualApprovalToken: string | undefined;
         if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
           try {
-            const minted = await chrome.runtime.sendMessage({ type: 'mcp:mint-manual-approval', payload: { toolName } });
+            const minted = await chrome.runtime.sendMessage({
+              type: 'mcp:mint-manual-approval',
+              payload: {
+                toolName,
+                mode: confirmUnknown ? 'rerun' : 'manual',
+                ...(confirmUnknown ? { confirmUnknown: true } : {}),
+              },
+            });
             if (minted?.ok && typeof minted.token === 'string') manualApprovalToken = minted.token;
           } catch {
             // fall through
@@ -225,32 +354,153 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         if (hasLiteralCommand(rawContent)) {
           const source = fnBlock?._mcpSource;
           const current = source?.isConnected ? jsonBlockText(source) : '';
-          if (!hasLiteralCommand(current) || literalError(current) ||
-              normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')) {
+          if (
+            !hasLiteralCommand(current) ||
+            literalError(current) ||
+            normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')
+          ) {
+            stopElapsedTimer();
             resetButton();
             setStatus('error');
+            if (fnBlock) {
+              const changedMsg = 'Command changed. Request a fresh call.';
+              renderLifecyclePill(
+                fnBlock,
+                formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: changedMsg }),
+              );
+              showActionStrip(fnBlock, {
+                tone: 'warning',
+                message: changedMsg,
+                actions: buildActionButtons(changedMsg),
+              });
+            }
             record(trace, 'invalid');
             displayResult(resultsPanel, loadingIndicator, false, 'Command changed. Request a fresh call.');
             return;
           }
         }
         if (batch.validTurn && !batch.current) {
+          stopElapsedTimer();
+          resetButton();
+          fnBlock?.classList.remove('exec-running');
+          if (fnBlock) {
+            renderLifecyclePill(
+              fnBlock,
+              formatLifecycleStatus({ stage: 'approved', outcome: 'cancelled', reason: 'navigation' }),
+            );
+          }
+          resultsPanel.style.display = 'none';
           record(trace, 'navigation');
           return;
         }
-        const result = await mcpClient.callTool(toolName, parameters, callId, { automated: isAutomated, manualApprovalToken, trace });
+        automationMachine.registerCall(callKey, 'detected');
+        automationMachine.advanceCallTo(callKey, 'approved');
+        if (request) {
+          const turn = fnBlock?.closest('[data-container-id="main-col"]');
+          if (turn) request.reviewed.add(turn);
+          request.calls.set(callId, 'pending');
+        }
+        if (confirmUnknown) resetUnknownConfirm(executeButton, 'Run');
+        const result = await mcpClient.callTool(toolName, parameters, callId, {
+          automated: isAutomated,
+          manualApprovalToken,
+          executionMode: isAutomated ? 'automatic' : confirmUnknown ? 'rerun' : 'manual',
+          ...(confirmUnknown ? { confirmUnknown: true } : {}),
+          trace,
+        });
+        stopElapsedTimer();
         resetButton();
+        if (!batch.current || batch.signal.aborted) {
+          fnBlock?.classList.remove('exec-running');
+          if (fnBlock) {
+            const cancelReason = batch.signal.reason === 'navigation' || !batch.current ? 'navigation' : 'user_abort';
+            renderLifecyclePill(
+              fnBlock,
+              formatLifecycleStatus({ stage: 'executed', outcome: 'cancelled', reason: cancelReason }),
+            );
+          }
+          resultsPanel.style.display = 'none';
+          record(trace, batch.signal.reason === 'navigation' || !batch.current ? 'navigation' : 'cancelled');
+          return;
+        }
+        automationMachine.advanceCallTo(callKey, 'executed');
+        if (request) {
+          request.calls.set(callId, 'finished');
+          if (batch.current) request.correction = undefined;
+        }
+        if (fnBlock) {
+          fnBlock.dataset.ledgerStatus = 'succeeded';
+          clearLedgerBanner(fnBlock);
+        }
+        const elapsedMs = performance.now() - t0;
+        const elapsedSec = (elapsedMs / 1000).toFixed(1);
         setStatus('success');
         const processing = performance.now();
-        displayResult(resultsPanel, loadingIndicator, true, result, performance.now() - t0, batch.current, parameters, trace);
+        displayResult(resultsPanel, loadingIndicator, true, result, elapsedMs, batch.current, parameters, trace);
+        automationMachine.advanceCallTo(callKey, 'processed');
+        if (fnBlock) {
+          renderLifecyclePill(fnBlock, { tone: 'success', label: `Completed (${elapsedSec}s)` });
+        }
         record(trace, batch.current ? 'processed' : 'navigation', processing);
 
         const executionData = storeExecutedFunction(functionName, callId, parameters, contentSignature, batch.url);
-        const historyPanel = (blockDiv.querySelector('.function-history-panel') || createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
+        const historyPanel = (blockDiv.querySelector('.function-history-panel') ||
+          createHistoryPanel(blockDiv, callId, contentSignature)) as HTMLDivElement;
         updateHistoryPanel(historyPanel, executionData, mcpClient);
       } catch (toolError: any) {
+        stopElapsedTimer();
         resetButton();
         let errorMessage = toolError instanceof Error ? toolError.message : String(toolError);
+        if (isDuplicateCompletedError(errorMessage)) {
+          if (fnBlock) {
+            fnBlock.dataset.ledgerStatus = 'succeeded';
+            fnBlock.classList.remove('exec-running');
+            renderLifecyclePill(fnBlock, { tone: 'success', label: 'Completed' });
+            showActionStrip(fnBlock, {
+              tone: 'info',
+              message: 'Already executed — use Run again to rerun.',
+              actions: buildActionButtons(errorMessage),
+            });
+            if (!fnBlock.classList.contains('exec-success')) {
+              resultsPanel.style.display = 'none';
+            }
+          }
+          showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
+          return;
+        }
+        if (isDuplicateUnknownError(errorMessage)) {
+          if (fnBlock) {
+            fnBlock.dataset.ledgerStatus = 'unknown';
+            fnBlock.classList.remove('exec-running');
+            renderLifecyclePill(fnBlock, formatLifecycleStatus({ stage: 'executed', outcome: 'review_needed' }));
+            showActionStrip(fnBlock, {
+              tone: 'warning',
+              message: 'Outcome unknown — inspect trace before rerunning.',
+              actions: buildActionButtons(errorMessage),
+            });
+          }
+          resultsPanel.style.display = 'none';
+          if (!isAutomated) {
+            armUnknownConfirm(executeButton, fnBlock, liveRegion);
+          } else {
+            showLedgerBanner(fnBlock, 'warning', 'Outcome unknown — check side effects before rerunning');
+          }
+          return;
+        }
+        if (isDuplicateRepeatError(errorMessage)) {
+          showLedgerBanner(fnBlock, 'warning', 'Repeated model command blocked — requires manual approval');
+          if (fnBlock) {
+            renderLifecyclePill(
+              fnBlock,
+              formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'guardrail_denied' }),
+            );
+            showActionStrip(fnBlock, {
+              tone: 'warning',
+              message: 'Repeated model command blocked — requires manual approval.',
+              actions: buildActionButtons(errorMessage),
+            });
+          }
+        }
         if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
           errorMessage = 'Connection lost. Please check your MCP server connection.';
         } else if (/timed? ?out/i.test(errorMessage)) {
@@ -259,21 +509,52 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           errorMessage = 'MCP server is unavailable. Please check the server status.';
         }
         setStatus('error');
+        if (fnBlock && !isDuplicateRepeatError(errorMessage)) {
+          const isBlocked = /requires manual approval|guardrail/i.test(errorMessage);
+          renderLifecyclePill(
+            fnBlock,
+            formatLifecycleStatus({
+              stage: 'executed',
+              outcome: isBlocked ? 'blocked' : 'failed',
+              reason: isBlocked ? 'guardrail_denied' : errorMessage,
+            }),
+          );
+          showActionStrip(fnBlock, {
+            tone: isBlocked ? 'warning' : 'error',
+            message: errorMessage,
+            actions: buildActionButtons(errorMessage),
+          });
+        }
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
 
+        if (request && isAutomated && errorMessage.includes('requires manual approval')) {
+          request.calls.set(callId, 'approval');
+          if (request.correction) return;
+        }
         if (!batch.current) return;
-        completion({ callId, fileName: resultFilename(functionName, callId, parameters, true), result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>` }, trace);
+        automationMachine.advanceCallTo(callKey, 'processed');
+        completion(
+          {
+            callId,
+            fileName: resultFilename(functionName, callId, parameters, true),
+            result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
+          },
+          trace,
+        );
       }
     } finally {
+      stopElapsedTimer();
       batch.pending--;
     }
   };
 
   executeActions.set(executeButton, execute);
-  executeButton.onclick = execute;
+  onDelegatedClick(executeButton, execute);
 
   blockDiv.append(executeButton, liveRegion);
-  const targetParent = blockDiv.classList.contains('function-buttons') ? blockDiv.closest('.function-block') || blockDiv : blockDiv;
+  const targetParent = blockDiv.classList.contains('function-buttons')
+    ? blockDiv.closest('.function-block') || blockDiv
+    : blockDiv;
   targetParent.appendChild(resultsPanel);
   checkAndDisplayFunctionHistory(blockDiv, functionName, callId, contentSignature);
 };
@@ -320,7 +601,11 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
       if (cdataMatch) value = cdataMatch[1].trim();
 
       if (type === 'json') {
-        try { value = JSON.parse(value); } catch (e) { logger.warn(`Failed to parse JSON for parameter '${name}'.`, e); }
+        try {
+          value = JSON.parse(value);
+        } catch (e) {
+          logger.warn(`Failed to parse JSON for parameter '${name}'.`, e);
+        }
       } else if (type === 'number') {
         const num = parseFloat(value);
         if (!isNaN(num)) value = num;
@@ -331,7 +616,11 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
       } else if (BOOLEAN_REGEX.test(value)) {
         value = value.toLowerCase() === 'true';
       } else if ((value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']'))) {
-        try { value = JSON.parse(value); } catch { if (CONFIG.debug) logger.debug(`Keeping string for ${name}`); }
+        try {
+          value = JSON.parse(value);
+        } catch {
+          if (CONFIG.debug) logger.debug(`Keeping string for ${name}`);
+        }
       }
     }
     parameters[name] = value;
@@ -339,7 +628,14 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
   return parameters;
 };
 
-const flashButton = (btn: HTMLButtonElement, icon: string, label: string, cls: string, restoreLabel: string, disable = false) => {
+const flashButton = (
+  btn: HTMLButtonElement,
+  icon: string,
+  label: string,
+  cls: string,
+  restoreLabel: string,
+  disable = false,
+) => {
   btn.innerHTML = `${icon}<span>${label}</span>`;
   btn.classList.add(cls);
   btn.disabled = disable;
@@ -358,7 +654,9 @@ const insertConfirmationText = async (adapter: any, text: string): Promise<boole
   if (typeof adapter.insertText === 'function') {
     try {
       if (await adapter.insertText(text)) return true;
-    } catch { /* fall through */ }
+    } catch {
+      /* fall through */
+    }
   }
   if (typeof adapter.insertTextIntoInput === 'function') {
     try {
@@ -401,7 +699,14 @@ const attachResultAsFile = async (
     flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', restoreLabel, true);
     if (adapter.name === 'google-ai-mode-adapter') return { success: true, message: null };
     await insertConfirmationText(adapter, confirmationText);
-    dispatchCompletion({ file, result: confirmationText, isFileAttachment: true, fileName, confirmationText, skipAutoInsertCheck });
+    dispatchCompletion({
+      file,
+      result: confirmationText,
+      isFileAttachment: true,
+      fileName,
+      confirmationText,
+      skipAutoInsertCheck,
+    });
     return { success: true, message: confirmationText };
   } catch (e) {
     logger.error('File attachment error:', e);
@@ -439,34 +744,62 @@ export const displayResult = (
   const functionName = resultsPanel.getAttribute('data-function-name') || '';
 
   if (loadingIndicator.parentNode === resultsPanel) resultsPanel.removeChild(loadingIndicator);
-  resultsPanel.querySelectorAll('.function-result-success, .function-result-error, .result-header').forEach(n => n.remove());
-  if (resultsPanel.nextElementSibling?.classList.contains('insert-button-container')) resultsPanel.nextElementSibling.remove();
+  resultsPanel
+    .querySelectorAll('.function-result-success, .function-result-error, .result-header')
+    .forEach(n => n.remove());
+  if (resultsPanel.nextElementSibling?.classList.contains('insert-button-container'))
+    resultsPanel.nextElementSibling.remove();
   loadingIndicator.style.display = 'none';
   resultsPanel.classList.add('collapsed');
 
-  const makeSummaryHeader = (ok: boolean, copyText: string, charCount: number, errorInline?: string): HTMLDivElement => {
+  const makeSummaryHeader = (
+    ok: boolean,
+    copyText: string,
+    charCount: number,
+    errorInline?: string,
+  ): HTMLDivElement => {
     const header = el('div', { className: 'result-header' });
     const left = el('span', { className: 'result-header-left' });
-    left.append(el('span', { className: `result-status-dot ${ok ? 'ok' : 'err'}` }), el('span', { className: 'result-label', textContent: ok ? 'Result' : 'Error' }));
+    left.append(
+      el('span', { className: `result-status-dot ${ok ? 'ok' : 'err'}` }),
+      el('span', { className: 'result-label', textContent: ok ? 'Result' : 'Error' }),
+    );
     if (callId) left.appendChild(el('span', { className: 'result-callid', textContent: `#${callId}` }));
-    if (!ok && errorInline) left.appendChild(el('span', { className: 'result-error-inline', textContent: errorInline }));
-    const meta = [`${charCount.toLocaleString()} chars`, ...(typeof durationMs === 'number' ? [formatDuration(durationMs)] : [])];
+    if (!ok && errorInline)
+      left.appendChild(el('span', { className: 'result-error-inline', textContent: errorInline }));
+    const meta = [
+      `${charCount.toLocaleString()} chars`,
+      ...(typeof durationMs === 'number' ? [formatDuration(durationMs)] : []),
+    ];
     left.appendChild(el('span', { className: 'result-meta', textContent: meta.join(' · ') }));
 
     const right = el('span', { className: 'result-header-right' });
-    const copyBtn = el('button', { className: 'result-copy-button', textContent: 'Copy', attributes: { title: 'Copy result to clipboard', type: 'button' } });
-    copyBtn.onclick = async e => {
+    const copyBtn = el('button', {
+      className: 'result-copy-button',
+      textContent: 'Copy',
+      attributes: { title: 'Copy result to clipboard', type: 'button' },
+    });
+    onDelegatedClick(copyBtn, async e => {
       e.stopPropagation();
-      try { await navigator.clipboard.writeText(copyText); copyBtn.textContent = 'Copied'; } catch { copyBtn.textContent = 'Failed'; }
+      try {
+        await navigator.clipboard.writeText(copyText);
+        copyBtn.textContent = 'Copied';
+      } catch {
+        copyBtn.textContent = 'Failed';
+      }
       setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
-    };
-    const toggleBtn = el('button', { className: 'result-toggle', innerHTML: ICONS.CHEVRON, attributes: { title: 'Show details', type: 'button' } });
+    });
+    const toggleBtn = el('button', {
+      className: 'result-toggle',
+      innerHTML: ICONS.CHEVRON,
+      attributes: { title: 'Show details', type: 'button' },
+    });
     const toggle = (e: Event) => {
       e.stopPropagation();
       toggleBtn.title = resultsPanel.classList.toggle('collapsed') ? 'Show details' : 'Hide details';
     };
-    toggleBtn.onclick = toggle;
-    header.onclick = toggle;
+    onDelegatedClick(toggleBtn, toggle);
+    onDelegatedClick(header, toggle);
     right.append(copyBtn, toggleBtn);
     header.append(left, right);
     return header;
@@ -475,7 +808,10 @@ export const displayResult = (
   if (!success) {
     const errorMessage = formatErrorMessage(result);
     const inline = errorMessage.length > 120 ? errorMessage.slice(0, 120) + '…' : errorMessage;
-    resultsPanel.append(makeSummaryHeader(false, errorMessage, errorMessage.length, inline), el('div', { className: 'function-result-error', textContent: errorMessage }));
+    resultsPanel.append(
+      makeSummaryHeader(false, errorMessage, errorMessage.length, inline),
+      el('div', { className: 'function-result-error', textContent: errorMessage }),
+    );
     return;
   }
 
@@ -493,16 +829,30 @@ export const displayResult = (
   let displayText = rawResultText;
   const trimmed = rawResultText.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try { displayText = JSON.stringify(JSON.parse(trimmed), null, 2); } catch { /* keep as-is */ }
+    try {
+      displayText = JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      /* keep as-is */
+    }
   }
 
   const resultContent = el('div', { className: 'function-result-success' });
   const isTruncated = displayText.length > MAX_RESULT_DISPLAY_CHARS;
-  const pre = el('pre', { className: 'result-pre', textContent: isTruncated ? displayText.slice(0, MAX_RESULT_DISPLAY_CHARS) : displayText });
+  const pre = el('pre', {
+    className: 'result-pre',
+    textContent: isTruncated ? displayText.slice(0, MAX_RESULT_DISPLAY_CHARS) : displayText,
+  });
   resultContent.appendChild(pre);
   if (isTruncated) {
-    const showAll = el('button', { className: 'result-show-all', textContent: `Show all (${displayText.length.toLocaleString()} chars)`, attributes: { type: 'button' } });
-    showAll.onclick = () => { pre.textContent = displayText; showAll.remove(); };
+    const showAll = el('button', {
+      className: 'result-show-all',
+      textContent: `Show all (${displayText.length.toLocaleString()} chars)`,
+      attributes: { type: 'button' },
+    });
+    onDelegatedClick(showAll, () => {
+      pre.textContent = displayText;
+      showAll.remove();
+    });
     resultContent.appendChild(showAll);
   }
   resultsPanel.append(makeSummaryHeader(true, rawResultText, displayText.length), resultContent);
@@ -518,10 +868,11 @@ export const displayResult = (
     attributes: { 'data-result-id': `result-${callId}-${Date.now()}` },
   });
 
-  insertButton.onclick = async () => {
+  onDelegatedClick(insertButton, async () => {
     const adapter = getCurrentAdapter();
     if (!adapter) return flashButton(insertButton, ICONS.INSERT, 'Failed (No Adapter)', 'insert-error', 'Insert');
-    if (!adapterSupportsCapability('text-insertion')) return flashButton(insertButton, ICONS.INSERT, 'Not Supported', 'insert-error', 'Insert');
+    if (!adapterSupportsCapability('text-insertion'))
+      return flashButton(insertButton, ICONS.INSERT, 'Not Supported', 'insert-error', 'Insert');
 
     const wrapperText = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
     if (rawResultText.length > MAX_INSERT_LENGTH && WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK.includes(websiteName)) {
@@ -535,16 +886,20 @@ export const displayResult = (
     if (typeof adapter.insertText === 'function') {
       try {
         if (await adapter.insertText(wrapperText)) return markInserted();
-      } catch (err) { logger.error('Adapter insertText failed:', err); }
+      } catch (err) {
+        logger.error('Adapter insertText failed:', err);
+      }
     }
     if (typeof adapter.insertTextIntoInput === 'function') {
       try {
         if ((await adapter.insertTextIntoInput(wrapperText)) !== false) return markInserted();
-      } catch (err) { logger.error('Adapter insertTextIntoInput failed:', err); }
+      } catch (err) {
+        logger.error('Adapter insertTextIntoInput failed:', err);
+      }
     }
     const failure = adapter.name === 'google-ai-mode-adapter' ? 'Check length or attach file' : 'Failed';
     flashButton(insertButton, ICONS.INSERT, failure, 'insert-error', 'Insert');
-  };
+  });
 
   buttonContainer.appendChild(insertButton);
   if (getCurrentAdapter() && adapterSupportsCapability('file-attachment')) {
@@ -554,16 +909,18 @@ export const displayResult = (
       styles: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' },
       attributes: { 'data-result-id': `attach-${callId}-${Date.now()}` },
     });
-    attachButton.onclick = async () => {
+    onDelegatedClick(attachButton, async () => {
       await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, true);
-    };
+    });
     buttonContainer.appendChild(attachButton);
   }
   resultsPanel.parentNode?.insertBefore(buttonContainer, resultsPanel.nextSibling);
 
   if (!deliver) return;
   const wrappedResult = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
-  const turnElement = resultsPanel.closest('model-response, [data-role="assistant"], [data-message-author-role="assistant"]');
+  const turnElement = resultsPanel.closest(
+    'model-response, [data-role="assistant"], [data-message-author-role="assistant"]',
+  );
   let diagnosis: string | undefined;
   if (turnElement) {
     const clone = turnElement.cloneNode(true) as Element;

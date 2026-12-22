@@ -17,17 +17,33 @@ import {
   normalizeToolsFromPrimitives as normalizeTools,
   createMcpClient,
   type TransportType,
-  type ConnectionRequest
+  type ConnectionRequest,
 } from '../mcpclient/index';
 import { telemetry, TELEMETRY_ALARM, HEARTBEAT_EVERY_MINUTES } from '../../utils/telemetry';
 import { failReason, msBucket, proxyVersion, serverCount } from '../../utils/telemetry-core';
 import type { DropCause } from '../../utils/telemetry-core';
 import { telemetryStorage } from '@extension/storage';
-import { getBrowserTools, getBrowserToolAnnotations, executeBrowserTool, listTabsRaw, readTabRaw } from './browser-tools';
+import {
+  getBrowserTools,
+  getBrowserToolAnnotations,
+  executeBrowserTool,
+  listTabsRaw,
+  readTabRaw,
+} from './browser-tools';
 import { browserBridgeStorage, platformForUrl } from '@extension/storage';
 import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
 import { updateToolEnablement } from './tool-enablement';
 import { evaluateCallGate, isProcessTool } from './callGate';
+import { canAutoRunProcess } from './processCommand';
+import {
+  executionLedger,
+  canonicalJson,
+  computeExecutionKeys,
+  normalizeExecutionScope,
+  type ExecutionMode,
+  type ExecutionStatusEntry,
+  type UnknownReason,
+} from './executionLedger';
 import {
   ConnectionAttemptController,
   DEFAULT_CONNECTION_TYPE,
@@ -52,7 +68,7 @@ import type {
   ConnectionStatusChangedBroadcast,
   ToolUpdateBroadcast,
   ServerConfigUpdatedBroadcast,
-  HeartbeatResponseBroadcast
+  HeartbeatResponseBroadcast,
 } from '../../../pages/content/src/types/messages';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -71,7 +87,10 @@ let connectionCount: number = 0;
 let configReadyPromise: Promise<void> | null = null;
 let mcpToolCount = 0;
 const cachedToolAnnotations = new Map<string, { readOnly: boolean; destructive: boolean }>();
-const manualApprovalTokens = new Map<string, { tabId: number; toolName: string; expiresAt: number }>();
+const manualApprovalTokens = new Map<
+  string,
+  { tabId: number; toolName: string; mode: 'manual' | 'rerun'; confirmUnknown: boolean; expiresAt: number }
+>();
 const MANUAL_TOKEN_TTL_MS = 10_000;
 
 function recordToolAnnotations(mcpTools: any[]): void {
@@ -87,17 +106,33 @@ function recordToolAnnotations(mcpTools: any[]): void {
   }
 }
 
-function consumeManualApprovalToken(token: unknown, tabId: number | undefined, toolName: string): boolean {
-  if (typeof token !== 'string' || !token || tabId == null) return false;
+function isMutatingTool(
+  toolName: string,
+  args: { command?: unknown; shell?: unknown } | undefined,
+  hints: { readOnly: boolean; destructive: boolean },
+): boolean {
+  if (isProcessTool(toolName)) {
+    return !canAutoRunProcess(args, true);
+  }
+  return !hints.readOnly || hints.destructive;
+}
+
+function consumeManualApprovalToken(
+  token: unknown,
+  tabId: number | undefined,
+  toolName: string,
+): { valid: boolean; mode: 'manual' | 'rerun'; confirmUnknown: boolean } {
+  const invalid = { valid: false, mode: 'manual' as const, confirmUnknown: false };
+  if (typeof token !== 'string' || !token || tabId == null) return invalid;
   const now = Date.now();
   for (const [k, v] of manualApprovalTokens) {
     if (v.expiresAt <= now) manualApprovalTokens.delete(k);
   }
   const entry = manualApprovalTokens.get(token);
-  if (!entry) return false;
-  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.expiresAt <= now) return false;
+  if (!entry) return invalid;
+  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.expiresAt <= now) return invalid;
   manualApprovalTokens.delete(token); // Single-use token
-  return true;
+  return { valid: true, mode: entry.mode, confirmUnknown: entry.confirmUnknown };
 }
 let markConnectionChecked!: () => void;
 const connectionChecked = new Promise<void>(resolve => (markConnectionChecked = resolve));
@@ -227,11 +262,11 @@ const MAX_CONNECTION_ATTEMPTS = 3;
 
 /**
  * Enhanced error categorization for better tool vs connection error distinction
- * 
+ *
  * This function analyzes error messages to determine whether an error indicates
  * a connection problem (server unavailable) or a tool-specific issue (tool not found, invalid args, etc.)
  * This helps prevent unnecessary disconnection states when only tool execution fails.
- * 
+ *
  * @param error - The error to categorize
  * @returns Object containing categorization flags and category string
  */
@@ -283,14 +318,14 @@ function categorizeToolError(error: Error): { isConnectionError: boolean; isTool
 
 /**
  * Initialize the extension
- * 
+ *
  * This function is called once when the extension starts and handles:
  * - Theme initialization
  * - Server URL loading from storage
  * - Initial connection status check and broadcast
  * - Asynchronous server connection attempt if needed
  * - Initial tools fetching and broadcast if connected
- * 
+ *
  * The initialization is designed to be non-blocking and resilient to failures.
  */
 async function initializeExtension() {
@@ -322,9 +357,9 @@ async function initializeExtension() {
   // After initialization is complete, attempt connection and broadcast initial status immediately
   const checkInitialConnectionStatus = async () => {
     const serverUrl = getServerUrl();
-    
+
     logger.debug(`Attempting initial connection to ${serverUrl} with transport: ${connectionType}`);
-    
+
     // Try to connect to the server immediately
     let isConnected = false;
     try {
@@ -337,40 +372,40 @@ async function initializeExtension() {
       logger.debug(`Initial connection attempt failed: ${error instanceof Error ? error.message : String(error)}`);
       isConnected = false;
     }
-    
+
     // Update and broadcast the actual connection status
     updateConnectionStatus(isConnected);
     broadcastConnectionStatusToContentScripts(isConnected);
-    
+
     logger.debug(`Initial connection status broadcast: ${isConnected ? 'connected' : 'disconnected'}`);
-    
+
     // If connected, also broadcast tools
     if (isConnected) {
       try {
         logger.debug('[Background] Server connected, fetching and broadcasting initial tools...');
         const primitives = await getPrimitivesWithBackwardsCompatibility(serverUrl, false, connectionType);
         logger.debug(`Retrieved ${primitives.length} primitives for initial broadcast`);
-        
+
         const tools = normalizeTools(primitives);
         logger.debug(`Broadcasting ${tools.length} normalized initial tools`);
-        
+
         broadcastToolsUpdateToContentScripts(tools);
       } catch (error) {
         logger.warn('[Background] Error broadcasting initial tools:', error);
       }
     }
   };
-  
+
   // Run the initial connection attempt immediately; the telemetry heartbeat waits for it
   checkInitialConnectionStatus().finally(markConnectionChecked);
 }
 
 /**
  * Try to connect to the MCP server with retry logic
- * 
+ *
  * This function is separated from extension initialization to prevent blocking
  * and includes comprehensive error handling and retry logic with exponential backoff.
- * 
+ *
  * @param uri - The MCP server URI to connect to
  * @returns Promise that resolves when connection attempt is complete (success or failure)
  */
@@ -418,7 +453,11 @@ async function tryConnectToServer(
     const errorCategory = categorizeToolError(error instanceof Error ? error : new Error(String(error)));
 
     logger.warn(`MCP server connection failed (${errorCategory.category}): ${error.message || String(error)}`);
-    void telemetry.conn.connectFailed({ transport: type, message: error?.message, attempt: connectionAttempts.attempts });
+    void telemetry.conn.connectFailed({
+      transport: type,
+      message: error?.message,
+      attempt: connectionAttempts.attempts,
+    });
     logger.debug('Extension will continue to function with limited capabilities');
 
     // Only update connection status for actual connection errors
@@ -528,7 +567,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
   if (!isConnected && !connectionAttempts.isConnecting) {
     logger.debug('Periodic check: MCP server not connected, attempting to connect');
     const serverUrl = getServerUrl();
-    
+
     // Reset the client's failure state periodically to prevent permanent disconnection
     // This is critical to fix the issue where only browser restart would work
     try {
@@ -537,7 +576,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
     } catch (error) {
       logger.warn('[Background] Error resetting MCP connection state:', error);
     }
-    
+
     tryConnectToServer(serverUrl, connectionType, true).catch(() => {});
   }
 
@@ -583,7 +622,6 @@ chrome.runtime.onInstalled.addListener(async details => {
     logger.debug('Performing first-time installation setup.');
 
     await chrome.storage.local.set({ installDate, version: currentVersion });
-
   } else if (details.reason === 'update') {
     const previousVersion = details.previousVersion || 'unknown';
     logger.debug(`Extension updated from ${previousVersion} to ${currentVersion}`);
@@ -592,24 +630,26 @@ chrome.runtime.onInstalled.addListener(async details => {
     await chrome.storage.local.set({
       version: currentVersion,
       previousVersion: previousVersion,
-      lastUpdateDate: new Date().toISOString()
+      lastUpdateDate: new Date().toISOString(),
     });
 
     // Broadcast version update to content scripts
     setTimeout(() => {
-      chrome.tabs.query({}, (tabs) => {
+      chrome.tabs.query({}, tabs => {
         tabs.forEach(tab => {
           if (tab.id) {
-            chrome.tabs.sendMessage(tab.id, {
-              type: 'app:version-updated',
-              data: {
-                oldVersion: previousVersion,
-                newVersion: currentVersion,
-                timestamp: Date.now()
-              }
-            }).catch(() => {
-              // Ignore errors for tabs that can't receive messages
-            });
+            chrome.tabs
+              .sendMessage(tab.id, {
+                type: 'app:version-updated',
+                data: {
+                  oldVersion: previousVersion,
+                  newVersion: currentVersion,
+                  timestamp: Date.now(),
+                },
+              })
+              .catch(() => {
+                // Ignore errors for tabs that can't receive messages
+              });
           }
         });
       });
@@ -639,7 +679,9 @@ initializeExtension()
 
 // --- Telemetry: daily heartbeat + rollup, once the initial connection check has settled ---
 const telemetryTick = () =>
-  connectionChecked.then(() => telemetry.tick({ connected: isConnected, transport: connectionType, tools: mcpToolCount }));
+  connectionChecked.then(() =>
+    telemetry.tick({ connected: isConnected, transport: connectionType, tools: mcpToolCount }),
+  );
 void telemetryTick();
 void telemetry.setUninstallUrl();
 telemetryStorage.subscribe(() => void telemetry.setUninstallUrl());
@@ -688,22 +730,44 @@ let grantWindowId: number | undefined;
 // --- Enhanced Message Handling ---
 
 installTraceInspector();
-const guardrailKey = (tabId: number) => `commandGuardrailOff:${tabId}`;
+const guardrailKey = (tabId: number) => `commandGuardrailOn:${tabId}`;
 chrome.tabs.onRemoved.addListener(tabId => void chrome.storage.session.remove(guardrailKey(tabId)));
 
 async function commandGuardrail(sender: chrome.runtime.MessageSender, enabled?: boolean) {
   const tabId = sender.tab?.id;
   const origin = sender.origin;
   if (sender.id !== chrome.runtime.id || tabId == null || sender.frameId !== 0 || !origin || origin === 'null')
-    return true;
+    return false;
 
   const key = guardrailKey(tabId);
-  if (enabled === false) await chrome.storage.session.set({ [key]: origin });
-  if (enabled === true) await chrome.storage.session.remove(key);
-  return (await chrome.storage.session.get(key))[key] !== origin;
+  if (enabled === true) await chrome.storage.session.set({ [key]: origin });
+  if (enabled === false) await chrome.storage.session.remove(key);
+  return (await chrome.storage.session.get(key))[key] === origin;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'mcp:open-trace') {
+    if (sender.id !== chrome.runtime.id) return false;
+    void (async () => {
+      const windowId = sender.tab?.windowId;
+      try {
+        if (windowId !== undefined && typeof chrome.sidePanel?.open === 'function') {
+          await chrome.sidePanel.open({ windowId });
+        } else {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+        }
+        sendResponse({ ok: true });
+      } catch {
+        try {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+          sendResponse({ ok: true });
+        } catch {
+          sendResponse({ ok: false });
+        }
+      }
+    })();
+    return true;
+  }
   if (message.type === 'mcp:command-guardrail') {
     void commandGuardrail(sender, message.enabled).then(
       enabled => sendResponse({ enabled }),
@@ -719,12 +783,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     return true;
   }
-  if (message.type === "mcp:trace") {
-    if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === "string") traces.append(sender.tab.id,message.event);
-    sendResponse({ok:true}); return false;
+  if (message.type === 'mcp:trace') {
+    if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === 'string')
+      traces.append(sender.tab.id, message.event);
+    sendResponse({ ok: true });
+    return false;
   }
-  if (message.type === "mcp:protocol") {
-    void bridgeRequest(message, sender).then(value => sendResponse({ ok: true, value }), error => sendResponse({ ok: false, error: String(error) }));
+  if (message.type === 'mcp:protocol') {
+    void bridgeRequest(message, sender).then(
+      value => sendResponse({ ok: true, value }),
+      error => sendResponse({ ok: false, error: String(error) }),
+    );
     return true;
   }
   // Enhanced logging for debugging
@@ -733,7 +802,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     origin: message.origin || 'unknown',
     id: message.id,
     hasPayload: !!message.payload,
-    from: sender.tab ? `tab-${sender.tab.id}` : 'extension'
+    from: sender.tab ? `tab-${sender.tab.id}` : 'extension',
   });
 
   // Browser Bridge: content script announcing it's ready to receive a queued capture
@@ -810,8 +879,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const width = 420;
       const height = 280;
       const parent = sender.tab ? await chrome.windows.get(sender.tab.windowId) : undefined;
-      const left = parent?.left !== undefined ? Math.round(parent.left + ((parent.width ?? width) - width) / 2) : undefined;
-      const top = parent?.top !== undefined ? Math.round(parent.top + ((parent.height ?? height) - height) / 3) : undefined;
+      const left =
+        parent?.left !== undefined ? Math.round(parent.left + ((parent.width ?? width) - width) / 2) : undefined;
+      const top =
+        parent?.top !== undefined ? Math.round(parent.top + ((parent.height ?? height) - height) / 3) : undefined;
       const win = await chrome.windows.create({
         url: chrome.runtime.getURL(`options/index.html${page}`),
         type: 'popup',
@@ -855,8 +926,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     for (const [k, v] of manualApprovalTokens) {
       if (v.expiresAt <= now) manualApprovalTokens.delete(k);
     }
+    const mode: 'manual' | 'rerun' = message.payload?.mode === 'rerun' ? 'rerun' : 'manual';
+    const confirmUnknown = message.payload?.confirmUnknown === true;
     const token = crypto.randomUUID();
-    manualApprovalTokens.set(token, { tabId: sender.tab.id, toolName, expiresAt: now + MANUAL_TOKEN_TTL_MS });
+    manualApprovalTokens.set(token, {
+      tabId: sender.tab.id,
+      toolName,
+      mode,
+      confirmUnknown,
+      expiresAt: now + MANUAL_TOKEN_TTL_MS,
+    });
     sendResponse({ ok: true, token });
     return false;
   }
@@ -877,19 +956,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 /**
  * Enhanced MCP message handler with proper error handling, type safety, and response formatting
- * 
+ *
  * @param message - The message received from the content script
  * @param sender - Chrome runtime message sender information
  * @param sendResponse - Callback function to send response back to sender
  */
 async function handleMcpMessage(
-  message: RequestMessage, 
-  sender: chrome.runtime.MessageSender, 
-  sendResponse: (response: ResponseMessage) => void
+  message: RequestMessage,
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response: ResponseMessage) => void,
 ) {
   const startTime = Date.now();
   const messageType = message.type as McpMessageType;
-  
+
   try {
     await waitForInitialization();
     let result: any = null;
@@ -899,27 +978,29 @@ async function handleMcpMessage(
 
     switch (messageType) {
       case 'mcp:call-tool': {
-        const { toolName, args, adapterName, idempotencyKey, manualApprovalToken } =
+        const { toolName, args, adapterName, idempotencyKey, manualApprovalToken, scopeUrl } =
           payload as CallToolRequest & {
             adapterName?: string;
             idempotencyKey?: string;
             manualApprovalToken?: string;
+            scopeUrl?: string;
+            executionMode?: ExecutionMode;
+            confirmUnknown?: boolean;
           };
         if (!toolName) {
           throw new Error('Tool name is required');
         }
 
-        // Compute dedupe key and check/claim in-flight slot synchronously BEFORE the first await
-        // so concurrent identical calls cannot race past the check.
-        const stableArgs = (v: unknown): string => {
-          if (v === null || typeof v !== 'object') return JSON.stringify(v);
-          if (Array.isArray(v)) return `[${v.map(stableArgs).join(',')}]`;
-          const entries = Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b));
-          return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${stableArgs(val)}`).join(',')}}`;
-        };
+        const effectiveScopeUrl =
+          typeof scopeUrl === 'string' && scopeUrl
+            ? scopeUrl
+            : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+        const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
         const senderKey = sender.tab?.id != null ? `tab:${sender.tab.id}` : (sender.url ?? 'ext');
-        const dedupeKey = idempotencyKey
-          ? `${senderKey}:${toolName}:${idempotencyKey}:${stableArgs(args || {})}`
+        // Compute sync dedupe key and check/claim in-flight slot synchronously BEFORE the first await
+        // so concurrent identical calls / double-clicks collapse to one execution.
+        const syncKey = idempotencyKey
+          ? `${senderKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
           : null;
         const context = validate((payload as { diagnostic?: unknown }).diagnostic);
         const observe = (reason: Reason, start?: number) => {
@@ -927,7 +1008,7 @@ async function handleMcpMessage(
           const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
           traces.append(sender.tab.id, diagnostic(context, reason, elapsed));
         };
-        const inFlight = dedupeKey ? inFlightToolCalls.get(dedupeKey) : undefined;
+        const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
         if (inFlight) {
           observe('duplicate');
           result = await inFlight;
@@ -938,12 +1019,30 @@ async function handleMcpMessage(
         const isBrowserTool = toolName.startsWith('browser_');
         // Derive automated from trusted extension context or a single-use manual click token bound to (tabId, toolName).
         const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
-        const hasValidManualToken = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName);
-        const derivedAutomated = !(isOptionsSender || hasValidManualToken);
+        const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName);
+        const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
+        const effectiveMode: ExecutionMode = isOptionsSender
+          ? 'manual'
+          : tokenInfo.valid
+            ? tokenInfo.mode
+            : 'automatic';
+        const effectiveCallId = idempotencyKey || crypto.randomUUID();
         const where = sender.url ?? sender.tab?.url;
         const callStart = Date.now();
-        const callCtx = () => ({ transport: connectionType, proxy_version: lastProxyVersion, duration: msBucket(Date.now() - callStart) });
+        const callCtx = () => ({
+          transport: connectionType,
+          proxy_version: lastProxyVersion,
+          duration: msBucket(Date.now() - callStart),
+        });
         const execution = (async (): Promise<any> => {
+          const keys = await computeExecutionKeys({
+            scopeUrl: effectiveScopeUrl,
+            callId: effectiveCallId,
+            toolName,
+            args: args || {},
+          });
+          await executionLedger.ready;
+
           // Ensure annotation cache is populated even if no broadcast has happened since worker wake.
           if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
             try {
@@ -956,8 +1055,43 @@ async function handleMcpMessage(
           const derivedHints = isBrowserTool
             ? (getBrowserToolAnnotations(toolName) ?? { readOnly: false, destructive: true })
             : (cachedToolAnnotations.get(toolName) ?? { readOnly: false, destructive: true });
+          const mutating = isMutatingTool(
+            toolName,
+            args as { command?: unknown; shell?: unknown } | undefined,
+            derivedHints,
+          );
 
-          // Fail-closed background gate: enforce enablement and Options-page trust/allowlist.
+          // Step 3: Exact callKey persistent dedupe for automated calls.
+          const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
+          if (derivedAutomated && priorExact) {
+            if (priorExact.status === 'succeeded' || priorExact.status === 'tool_error') {
+              observe('duplicateCompleted');
+              throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+            }
+            if (priorExact.status === 'unknown' || priorExact.status === 'dispatched') {
+              observe('duplicateUnknown');
+              throw new Error(
+                'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+              );
+            }
+          }
+
+          // Step 4: Unknown-outcome guard on manual click without explicit confirmation.
+          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+          if (!derivedAutomated && !isOptionsSender) {
+            const unknownPrior =
+              priorExact?.status === 'unknown'
+                ? priorExact
+                : mutating && priorSemantic?.status === 'unknown'
+                  ? priorSemantic
+                  : undefined;
+            if (unknownPrior && !tokenInfo.confirmUnknown) {
+              observe('duplicateUnknown');
+              throw new Error('Previous execution outcome is unknown. Check side effects and confirm rerun.');
+            }
+          }
+
+          // Step 5: Fail-closed background gate: enforce enablement, guardrail, and bridge policy.
           const gateStorage = await chrome.storage.local.get([
             'mcp_tool_enablement',
             'mcpBridgePolicies',
@@ -979,8 +1113,41 @@ async function handleMcpMessage(
           });
           if (!gateDecision.ok) {
             const reason = gateDecision.reason ?? '';
-            observe(reason.includes('requires manual approval') ? 'approval' : reason.includes('is disabled') ? 'disabled' : 'denied');
+            observe(
+              reason.includes('requires manual approval')
+                ? 'approval'
+                : reason.includes('is disabled')
+                  ? 'disabled'
+                  : 'denied',
+            );
             throw new Error(gateDecision.reason || `Tool "${toolName}" is not permitted`);
+          }
+
+          // Step 6: Repeated model-generated mutating command protection (cross-turn semanticKey).
+          if (derivedAutomated && mutating && priorSemantic) {
+            observe(priorSemantic.status === 'unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
+            throw new Error(
+              `Repeated model command blocked — identical command already ran (${priorSemantic.status}). This call requires manual approval.`,
+            );
+          }
+
+          // Step 7: WAL claim & persist dispatched BEFORE calling proxy.
+          const rerunOf = !derivedAutomated
+            ? (priorExact?.recordId ?? (mutating ? priorSemantic?.recordId : undefined))
+            : undefined;
+          const ledgerRecord = executionLedger.claim({
+            ...keys,
+            mutating,
+            mode: effectiveMode,
+            rerunOf,
+            tabId: sender.tab?.id,
+            callId: idempotencyKey || undefined,
+          });
+          const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
+          if (!persisted && mutating && derivedAutomated) {
+            await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+            observe('denied');
+            throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
           }
 
           observe('allowed');
@@ -994,15 +1161,29 @@ async function handleMcpMessage(
             } else {
               logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
               callResult = await callToolWithBackwardsCompatibility(
-                getServerUrl(), toolName, args || {}, adapterName, undefined,
-                context ? () => observe('lost', dispatchStart) : undefined,
+                getServerUrl(),
+                toolName,
+                args || {},
+                adapterName,
+                undefined,
+                () => {
+                  observe('lost', dispatchStart);
+                  void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
+                },
               );
             }
             logger.debug(`Tool call completed: ${toolName}`);
           } catch (error) {
             const reason = failReason(error instanceof Error ? error.message : String(error));
-            const message = error instanceof Error ? error.message : '';
-            const failure = /timed? ?out/i.test(message) ? 'timeout' : /connect|closed|network/i.test(message) ? 'lost' : 'unknown';
+            const errMessage = error instanceof Error ? error.message : '';
+            const unknownReason: UnknownReason = /timed? ?out/i.test(errMessage)
+              ? 'timeout'
+              : /connect|closed|network|fetch failed|transport|unavailable|lost/i.test(errMessage)
+                ? 'transport_lost'
+                : 'other';
+            await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
+            const failure =
+              unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
             observe(isBrowserTool ? 'localError' : failure, dispatchStart);
             if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
             void telemetry
@@ -1011,20 +1192,30 @@ async function handleMcpMessage(
             throw error;
           }
           const toolOk = callResult?.isError !== true;
-          observe(isBrowserTool ? (toolOk ? 'localOk' : 'localError') : (toolOk ? 'response' : 'toolError'), dispatchStart);
+          await executionLedger.markSettled(ledgerRecord.recordId, toolOk ? 'succeeded' : 'tool_error');
+          observe(
+            isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError',
+            dispatchStart,
+          );
           if (!isBrowserTool)
-            void telemetry.conn.toolCall({ ok: toolOk, reason: toolOk ? undefined : 'tool_error', ms: Date.now() - callStart });
+            void telemetry.conn.toolCall({
+              ok: toolOk,
+              reason: toolOk ? undefined : 'tool_error',
+              ms: Date.now() - callStart,
+            });
           void telemetry
             .toolRun(isBrowserTool, toolOk, where)
-            .then(() => (toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx())));
+            .then(() =>
+              toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx()),
+            );
           return callResult;
         })();
-        if (dedupeKey) {
-          inFlightToolCalls.set(dedupeKey, execution);
+        if (syncKey) {
+          inFlightToolCalls.set(syncKey, execution);
           try {
             result = await execution;
           } finally {
-            inFlightToolCalls.delete(dedupeKey);
+            inFlightToolCalls.delete(syncKey);
           }
         } else {
           result = await execution;
@@ -1032,16 +1223,88 @@ async function handleMcpMessage(
         break;
       }
 
+      case 'mcp:get-execution-status': {
+        const { scopeUrl, calls } = payload as {
+          scopeUrl?: string;
+          calls?: Array<{ callId: string; toolName: string; args?: Record<string, unknown> }>;
+        };
+        const effectiveScopeUrl =
+          typeof scopeUrl === 'string' && scopeUrl
+            ? scopeUrl
+            : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+        await executionLedger.ready;
+        const list = Array.isArray(calls) ? calls.slice(0, 50) : [];
+        const entries: ExecutionStatusEntry[] = [];
+        for (const item of list) {
+          if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
+          const keys = await computeExecutionKeys({
+            scopeUrl: effectiveScopeUrl,
+            callId: item.callId,
+            toolName: item.toolName,
+            args: item.args || {},
+          });
+          const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
+          const isBrowser = item.toolName.startsWith('browser_');
+          const hints = isBrowser
+            ? (getBrowserToolAnnotations(item.toolName) ?? { readOnly: false, destructive: true })
+            : (cachedToolAnnotations.get(item.toolName) ?? { readOnly: false, destructive: true });
+          const mutating = isMutatingTool(
+            item.toolName,
+            item.args as { command?: unknown; shell?: unknown } | undefined,
+            hints,
+          );
+          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+          const status =
+            priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
+              ? priorExact.status
+              : 'none';
+          entries.push({
+            callId: item.callId,
+            status,
+            ...(priorExact?.unknownReason ? { unknownReason: priorExact.unknownReason } : {}),
+            mutatingRepeat: Boolean(priorSemantic),
+            mutatingUnknown: priorSemantic?.status === 'unknown',
+          });
+        }
+        result = { statuses: entries };
+        break;
+      }
+
+      case 'mcp:promote-execution-scope': {
+        if (sender.id !== chrome.runtime.id || sender.tab?.id == null) {
+          throw new Error('Unauthorized execution scope promotion');
+        }
+        const { oldUrl, newUrl } = payload as { oldUrl?: string; newUrl?: string };
+        if (typeof oldUrl !== 'string' || typeof newUrl !== 'string') {
+          throw new Error('oldUrl and newUrl are required');
+        }
+        const promoted = await executionLedger.promoteScope(oldUrl, newUrl, sender.tab.id);
+        result = { promoted };
+        break;
+      }
+
+      case 'mcp:clear-execution-ledger': {
+        const senderUrl = sender.url ?? '';
+        const isExtensionPage =
+          sender.id === chrome.runtime.id && sender.tab == null && senderUrl.startsWith(chrome.runtime.getURL(''));
+        if (!isExtensionPage) {
+          throw new Error('Unauthorized execution ledger clear request');
+        }
+        await executionLedger.clear();
+        result = { ok: true };
+        break;
+      }
+
       case 'mcp:get-connection-status': {
         logger.debug('[Background] Getting current connection status');
-        
+
         // Double-check the connection status to ensure accuracy
         const actualStatus = await getFreshConnectionStatus(); // applies and broadcasts a change itself
-        
-        result = { 
+
+        result = {
           status: actualStatus ? 'connected' : 'disconnected',
           isConnected: actualStatus,
-          timestamp: Date.now()
+          timestamp: Date.now(),
         };
         break;
       }
@@ -1052,12 +1315,28 @@ async function handleMcpMessage(
 
         let mcpTools: any[] = [];
         try {
-          const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), forceRefresh, connectionType);
+          const primitives = await getPrimitivesWithBackwardsCompatibility(
+            getServerUrl(),
+            forceRefresh,
+            connectionType,
+          );
           logger.debug(`Retrieved ${primitives.length} primitives from server`);
 
           // Use the helper function to normalize tools with proper schema handling
           mcpTools = normalizeTools(primitives);
           recordToolAnnotations(mcpTools);
+          if (
+            !getConnectionStatus() &&
+            isMcpServerConnected() &&
+            (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
+          ) {
+            if (connectionAttempts.isWaitingRetry) {
+              const syncedId = connectionAttempts.supersede();
+              connectionAttempts.finish(syncedId, true);
+            }
+            lastHealthCheckAt = Date.now();
+            applyStatus(true);
+          }
           logger.debug(`Returning ${mcpTools.length} normalized tools to content script`);
         } catch (error) {
           logger.error('[Background] Error getting tools:', error);
@@ -1226,25 +1505,28 @@ async function handleMcpMessage(
         const allowedConnectionTypes = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
         let newType: ConnectionType;
         if (config.connectionType !== undefined && config.connectionType !== null && config.connectionType !== '') {
-          if (typeof config.connectionType !== 'string' || !allowedConnectionTypes.has(config.connectionType as ConnectionType)) {
+          if (
+            typeof config.connectionType !== 'string' ||
+            !allowedConnectionTypes.has(config.connectionType as ConnectionType)
+          ) {
             throw new Error(`Invalid server connectionType: ${String(config.connectionType)}`);
           }
           newType = config.connectionType as ConnectionType;
         } else {
-          newType = (parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:') ? 'websocket' : 'sse';
+          newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
         }
         logger.debug(`Updating server config to: ${normalizedUri} (${newType})`);
-        
+
         // Update storage and background script state
-        await chrome.storage.local.set({ 
+        await chrome.storage.local.set({
           mcpServerUrl: normalizedUri,
-          mcpConnectionType: newType
+          mcpConnectionType: newType,
         });
         updateServerConfig(normalizedUri, newType);
-        
+
         // Broadcast config update immediately
         broadcastConfigUpdateToContentScripts({ uri: normalizedUri, connectionType: newType });
-        
+
         // Start async reconnection but don't block the response
         const attemptId = connectionAttempts.supersede();
         const reconnectPromise = (async () => {
@@ -1289,12 +1571,12 @@ async function handleMcpMessage(
             connectionAttempts.finish(attemptId, true);
           }
         })();
-        
+
         // Don't await the reconnection, just start it
         reconnectPromise.catch(error => {
           logger.error('[Background] Unhandled error in async reconnection:', error);
         });
-        
+
         result = { success: true };
         break;
       }
@@ -1303,28 +1585,30 @@ async function handleMcpMessage(
         // Handle heartbeat from content script
         const { timestamp } = payload;
         const isConnected = await getFreshConnectionStatus();
-        
+
         result = {
           timestamp: Date.now(),
           isConnected,
-          receivedTimestamp: timestamp
+          receivedTimestamp: timestamp,
         };
 
         // Also broadcast heartbeat response via context bridge
         if (message.id) {
           // Send heartbeat response event to all tabs
           setTimeout(() => {
-            chrome.tabs.query({}, (tabs) => {
+            chrome.tabs.query({}, tabs => {
               tabs.forEach(tab => {
                 if (tab.id) {
-                  chrome.tabs.sendMessage(tab.id, {
-                    type: 'mcp:heartbeat-response',
-                    payload: { timestamp: Date.now(), isConnected },
-                    origin: 'background',
-                    timestamp: Date.now()
-                  }).catch(() => {
-                    // Ignore errors for tabs that can't receive messages
-                  });
+                  chrome.tabs
+                    .sendMessage(tab.id, {
+                      type: 'mcp:heartbeat-response',
+                      payload: { timestamp: Date.now(), isConnected },
+                      origin: 'background',
+                      timestamp: Date.now(),
+                    })
+                    .catch(() => {
+                      // Ignore errors for tabs that can't receive messages
+                    });
                 }
               });
             });
@@ -1342,59 +1626,58 @@ async function handleMcpMessage(
     logger.debug(`MCP message ${messageType} processed in ${processingTime}ms`);
 
     // Send successful response with proper structure
-    sendResponse({ 
+    sendResponse({
       type: `${messageType}:response`,
       payload: result,
       success: true,
       timestamp: Date.now(),
       processingTime,
       origin: 'background',
-      id: message.id
+      id: message.id,
     });
-    
   } catch (error) {
     const processingTime = Date.now() - startTime;
     const errorMessage = error instanceof Error ? error.message : String(error);
-    
+
     logger.error(`MCP message handling error (${processingTime}ms):`, error);
-    
+
     // Send error response with proper structure
-    sendResponse({ 
+    sendResponse({
       type: `${messageType}:response`,
       error: errorMessage,
       success: false,
       timestamp: Date.now(),
       processingTime,
       origin: 'background',
-      id: message.id
+      id: message.id,
     });
   }
 }
 
 /**
  * Broadcast connection status to all content scripts via context bridge
- * 
+ *
  * @param isConnected - Whether the MCP server is connected
  * @param error - Optional error message if connection failed
  */
 function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?: string) {
-  const status = error ? 'error' : (isConnected ? 'connected' : 'disconnected');
-  
+  const status = error ? 'error' : isConnected ? 'connected' : 'disconnected';
+
   logger.debug(`Broadcasting connection status: ${status} (connected: ${isConnected})`);
-  
+
   const broadcastMessage: BaseMessage & { payload: ConnectionStatusChangedBroadcast } = {
     type: 'connection:status-changed',
     payload: {
       status: status as any, // Type assertion needed due to status calculation
       error: error || undefined,
       isConnected,
-      timestamp: Date.now()
+      timestamp: Date.now(),
     },
     origin: 'background',
-    timestamp: Date.now()
+    timestamp: Date.now(),
   };
-  
-  chrome.tabs.query({}, (tabs) => {
+
+  chrome.tabs.query({}, tabs => {
     tabs.forEach(tab => {
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
@@ -1409,7 +1692,7 @@ function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?:
 
 /**
  * Broadcast tools update to all content scripts via context bridge
- * 
+ *
  * @param tools - Array of available MCP tools
  */
 async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
@@ -1435,13 +1718,13 @@ async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
   const broadcastMessage: BaseMessage & { payload: ToolUpdateBroadcast } = {
     type: 'mcp:tool-update',
     payload: {
-      tools
+      tools,
     },
     origin: 'background',
-    timestamp: Date.now()
+    timestamp: Date.now(),
   };
 
-  chrome.tabs.query({}, (tabs) => {
+  chrome.tabs.query({}, tabs => {
     tabs.forEach(tab => {
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
@@ -1456,22 +1739,22 @@ async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
 
 /**
  * Broadcast server config update to all content scripts via context bridge
- * 
+ *
  * @param config - The updated server configuration
  */
 function broadcastConfigUpdateToContentScripts(config: { uri: string; connectionType?: string }) {
   logger.debug(`Broadcasting config update to content scripts: ${config.uri}`);
-  
+
   const broadcastMessage: BaseMessage & { payload: ServerConfigUpdatedBroadcast } = {
     type: 'mcp:server-config-updated',
     payload: {
-      config: config as any // Type assertion due to partial config structure
+      config: config as any, // Type assertion due to partial config structure
     },
     origin: 'background',
-    timestamp: Date.now()
+    timestamp: Date.now(),
   };
-  
-  chrome.tabs.query({}, (tabs) => {
+
+  chrome.tabs.query({}, tabs => {
     tabs.forEach(tab => {
       if (tab.id) {
         chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
@@ -1486,9 +1769,8 @@ function broadcastConfigUpdateToContentScripts(config: { uri: string; connection
 
 /**
  * Enhanced Remote Config message handler
- * 
+ *
  * @param message - The message received from the content script
  * @param sender - Chrome runtime message sender information
  * @param sendResponse - Callback function to send response back to sender
  */
-

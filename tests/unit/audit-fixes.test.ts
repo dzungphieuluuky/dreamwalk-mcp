@@ -2,7 +2,7 @@
 // @vitest-environment-options { "url": "https://chat.deepseek.com/" }
 import { describe, expect, it } from 'vitest';
 
-import { WebSocketTransport } from '../../chrome-extension/src/mcpclient/plugins/websocket/WebSocketTransport';
+import { WebSocketTransport } from '../../packages/core-protocol/src/ws-transport';
 import { getUserTurnSelector } from '../../pages/content/src/render_prescript/src/core/config';
 import { stableCallIdFallback } from '../../pages/content/src/render_prescript/src/renderer/components';
 

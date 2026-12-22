@@ -3,6 +3,7 @@ export type { DetectedTool };
 // EventMap, EventCallback, UnsubscribeFunction will be imported from '../../events/index.ts'
 // which exports them from '../../events/event-types.ts'
 import type { EventMap, TypedEventCallback, UnsubscribeFunction } from '../events';
+import type { AdapterHealthReport, AdapterHealthSpec } from '../../../../packages/host-adapters/src/health';
 
 // Interface for the EventBus that will be part of PluginContext
 // This defines the contract the plugin expects from an event bus.
@@ -24,18 +25,14 @@ export type AdapterCapability =
   | 'screenshot-capture'
   | 'dom-manipulation';
 
-export type PluginType = 
-  | 'sidebar'
-  | 'website-adapter'
-  | 'core-ui'
-  | 'extension';
+export type PluginType = 'sidebar' | 'website-adapter' | 'core-ui' | 'extension';
 
 export interface PluginContext {
   eventBus: PluginEventBus; // Use the defined PluginEventBus interface
-  stores: { 
+  stores: {
     // These 'any' types are placeholders as per original spec.
     // In a fully typed system, these would be specific store instances or slices.
-    app: any; 
+    app: any;
     connection: any;
     tool: any;
     ui: any;
@@ -60,7 +57,11 @@ export interface PluginContext {
 }
 
 export interface PluginUtils {
-  createElement: <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, any>, children?: (Node | string)[]) => HTMLElementTagNameMap[K];
+  createElement: <K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    attrs?: Record<string, any>,
+    children?: (Node | string)[],
+  ) => HTMLElementTagNameMap[K];
   waitForElement: (selector: string, timeout?: number, root?: Document | Element) => Promise<HTMLElement | null>;
   injectCSS: (css: string, id?: string) => HTMLStyleElement;
   observeChanges: (targetNode: Node, callback: MutationCallback, options: MutationObserverInit) => MutationObserver;
@@ -89,10 +90,17 @@ export interface AdapterPlugin {
   cleanup(): Promise<void>;
 
   // Core functionality
-  insertText?(text: string, options?: { targetElement?: HTMLElement; source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown'; label?: string }): Promise<boolean>;
+  insertText?(
+    text: string,
+    options?: {
+      targetElement?: HTMLElement;
+      source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
+      label?: string;
+    },
+  ): Promise<boolean>;
   /** Pilot adapters return anchors for the input-chip UI; null/undefined = no chip support (raw insert). */
   getChipAnchors?(): ChipAnchors | null;
-  submitForm?(options?: { formElement?: HTMLFormElement }): Promise<boolean>;
+  submitForm?(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean>;
   attachFile?(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean>;
 
   // Optional capabilities
@@ -104,6 +112,8 @@ export interface AdapterPlugin {
   // Utility methods
   isSupported(): boolean | Promise<boolean>;
   getStatus(): 'active' | 'inactive' | 'error' | 'initializing' | 'disabled' | 'pending';
+  getHealthSpec?(): AdapterHealthSpec;
+  probeHealth?(): AdapterHealthReport | null;
 
   // Event handlers
   onToolDetected?(tools: DetectedTool[]): void;

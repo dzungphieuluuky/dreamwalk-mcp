@@ -162,7 +162,7 @@ test('connectFail maps messages to fixed codes', () => {
 });
 
 test('proxyVersion only names our proxy; serverCount ignores browser tools', () => {
-  assert.equal(t.proxyVersion('mcp-superassistant-proxy-unified', '0.1.9'), '0.1.9');
+  assert.equal(t.proxyVersion('dreamwalk-proxy', '0.7.3'), '0.7.3');
   assert.equal(t.proxyVersion('my-secret-server', '2.0'), 'other');
   assert.equal(t.proxyVersion(undefined, undefined), 'unknown');
   assert.equal(t.serverCount(['github.create_issue', 'github.list', 'fs.read', 'browser_click', 'plain']), 2);

@@ -70,14 +70,14 @@ if (process.env.DW_AUDIT) {
     await expect(card.getByRole('status')).toHaveText('sample.fail failed');
     await inspect(page, 'error-card', 'main > div');
     await page.getByRole('button', { name: /MCP Settings -/ }).click();
-    await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
-    await inspect(page, 'popover', '.mcp-popover');
-    page.once('dialog', dialog => dialog.accept());
-    await page.getByText('Command Guardrail', { exact: true }).click();
     await expect(page.locator('#command-guardrail-toggle')).not.toBeChecked();
     await page.emulateMedia({ colorScheme: 'dark' });
     await expect(page.locator('html')).toHaveAttribute('data-ma-theme', 'dark');
     await inspect(page, 'warning-dark', '.mcp-popover');
+    await page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await inspect(page, 'popover', '.mcp-popover');
     const options = await page.context().newPage();
     await options.goto(new URL('/options/index.html', worker.url()).href);
     await expect(options.getByRole('combobox', { name: 'Transport' })).toBeVisible();

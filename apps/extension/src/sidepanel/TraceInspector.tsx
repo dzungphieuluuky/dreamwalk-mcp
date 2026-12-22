@@ -28,16 +28,22 @@ function status(call: StoredTrace[]) {
 }
 function guidance(turn: Turn) {
   const has = (reason: StoredTrace['reason']) => turn.rows.some(e => e.reason === reason);
+  if (has('duplicateUnknown'))
+    return 'Previous execution outcome is unknown. Check the tool or proxy for side effects before running again.';
   if (turn.gap || turn.calls.some(c => status(c) === 'Execution unknown'))
     return 'Check the tool or proxy before taking further action. A command may have run.';
   const updates: string[] = [];
   let approval = false;
   let running = false;
+  let repeated = false;
   turn.calls.forEach((call, index) => {
     const label = 'Call ' + (index + 1);
     const result = executionResult(call);
     if (result) updates.push(label + ' ' + result.outcome.toLowerCase() + '.');
-    else if (call.some(e => e.reason === 'approval') && !call.some(e => e.reason === 'superseded')) {
+    else if (call.some(e => e.reason === 'duplicateRepeat') && !call.some(e => e.reason === 'superseded')) {
+      repeated = true;
+      updates.push(label + ' was blocked as a repeated command.');
+    } else if (call.some(e => e.reason === 'approval') && !call.some(e => e.reason === 'superseded')) {
       approval = true;
       updates.push(label + ' requires manual approval.');
     } else if (status(call) === 'Execution in progress') {
@@ -46,8 +52,12 @@ function guidance(turn: Turn) {
     }
   });
   if (approval) return updates.join(' ') + ' Review the command on its original card before approving it.';
+  if (repeated)
+    return 'A repeated command was blocked automatically. Review the card and run manually only if intended.';
   if (running) return updates.join(' ') + ' Wait for the result.';
   if (has('draft')) return 'Your edit stopped automatic submission. Review the draft before sending.';
+  if (has('stageTimeout')) return 'A stage timed out. Check the composer and tool card before retrying.';
+  if (has('submitConfirmed')) return 'Submission confirmed by host.';
   if (has('unchecked')) return 'Submission unconfirmed. Check the conversation before sending again.';
   if (has('unconfirmed'))
     return (
@@ -61,12 +71,22 @@ function guidance(turn: Turn) {
   if (has('toolError')) return 'Review the error on the tool card and check for partial effects.';
   if (has('insertError')) return 'Review the result on the card and check the composer for missing content.';
   if (has('navigation')) return 'The page changed. Check the original conversation and the proxy before taking action.';
+  if (has('hostRestricted'))
+    return 'The website restricted automation (sign-in, verification challenge, read-only view, or unsupported mode). Resolve it on the page, then click Re-check page controls.';
+  if (has('selectorBroken'))
+    return 'A required page control could not be found. Check the composer and tool card, then click Re-check page controls after reloading or updating the page.';
   if (has('busy')) return 'Wait for the host to finish and check the composer.';
+  if (has('duplicateCompleted'))
+    return 'This command already ran. Use Run again on the card if you want to execute it intentionally.';
   if (has('response')) return 'The tool already ran. Check the composer and conversation for delivery.';
+  if (has('selectorFallback'))
+    return 'Automation continued using fallback page selectors. Click Re-check page controls if the page layout changes.';
   return 'Check the original card for updates.';
 }
 const delivery = (e: StoredTrace) =>
-  ['Delivery', 'Submission', 'File attachment', 'Preview verification', 'Insertion'].includes(e.stage);
+  ['Delivery', 'Submission', 'File attachment', 'Preview verification', 'Insertion', 'Adapter health'].includes(
+    e.stage,
+  );
 function Timeline({ events, turn }: { events: StoredTrace[]; turn: Turn }) {
   return (
     <ol>

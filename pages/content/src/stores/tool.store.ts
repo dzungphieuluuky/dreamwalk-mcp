@@ -1,10 +1,9 @@
 import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { withDevtools } from './withDevtools';
 import { eventBus } from '../events';
 import { toolDefinitionHash } from '../../../../packages/core-protocol/src/schema-sanitizer';
 import type { Tool, DetectedTool, ToolExecution } from '../types/stores';
 import { createLogger } from '@extension/shared/lib/logger';
-
 
 const logger = createLogger('useToolStore');
 
@@ -18,7 +17,7 @@ export interface ToolState {
   enabledTools: Set<string>; // Set of enabled tool names
   enablementError: string | null;
   isLoadingEnablement: boolean; // Loading state for tool enablement
-  
+
   // Actions
   setAvailableTools: (tools: Tool[]) => void;
   addDetectedTool: (tool: DetectedTool) => void;
@@ -33,7 +32,19 @@ export interface ToolState {
   loadToolEnablementState: () => Promise<void>;
 }
 
-const initialState: Omit<ToolState, 'setAvailableTools' | 'addDetectedTool' | 'clearDetectedTools' | 'startToolExecution' | 'updateToolExecution' | 'completeToolExecution' | 'getToolExecution' | 'setToolsEnabled' | 'isToolEnabled' | 'loadToolEnablementState'> = {
+const initialState: Omit<
+  ToolState,
+  | 'setAvailableTools'
+  | 'addDetectedTool'
+  | 'clearDetectedTools'
+  | 'startToolExecution'
+  | 'updateToolExecution'
+  | 'completeToolExecution'
+  | 'getToolExecution'
+  | 'setToolsEnabled'
+  | 'isToolEnabled'
+  | 'loadToolEnablementState'
+> = {
   availableTools: [],
   detectedTools: [],
   toolExecutions: {},
@@ -55,7 +66,7 @@ async function saveEnablement(change: { names: string[]; enabled: boolean } | { 
 }
 
 export const useToolStore = create<ToolState>()(
-  devtools(
+  withDevtools(
     (set, get) => ({
       ...initialState,
 
@@ -63,7 +74,7 @@ export const useToolStore = create<ToolState>()(
         set({ availableTools: tools });
         logger.debug('[ToolStore] Available tools updated:', tools);
         eventBus.emit('tool:list-updated', { tools });
-        
+
         // Load tool enablement state from storage
         get().loadToolEnablementState();
       },
@@ -113,13 +124,13 @@ export const useToolStore = create<ToolState>()(
           });
           logger.debug(`Execution updated (ID: ${id}):`, updatedExecution);
           if (updatedExecution.status === 'success' || updatedExecution.status === 'error') {
-             eventBus.emit('tool:execution-completed', { execution: updatedExecution });
+            eventBus.emit('tool:execution-completed', { execution: updatedExecution });
           }
         } else {
           logger.warn(`Attempted to update non-existent execution (ID: ${id})`);
         }
       },
-      
+
       completeToolExecution: (id: string, result: any, status: 'success' | 'error', error?: string) => {
         const execution = get().toolExecutions[id];
         if (execution) {
@@ -137,7 +148,11 @@ export const useToolStore = create<ToolState>()(
           logger.debug(`Execution ${status} (ID: ${id}):`, completedExecution);
           eventBus.emit('tool:execution-completed', { execution: completedExecution });
           if (status === 'error') {
-            eventBus.emit('tool:execution-failed', { toolName: execution.toolName, error: error || 'Unknown execution error', callId: id });
+            eventBus.emit('tool:execution-failed', {
+              toolName: execution.toolName,
+              error: error || 'Unknown execution error',
+              callId: id,
+            });
           }
         } else {
           logger.warn(`Attempted to complete non-existent execution (ID: ${id})`);
@@ -177,8 +192,8 @@ export const useToolStore = create<ToolState>()(
         }
       },
     }),
-    { name: 'ToolStore', store: 'tool' }
-  )
+    { name: 'ToolStore', store: 'tool' },
+  ),
 );
 
 if (typeof chrome !== 'undefined') {

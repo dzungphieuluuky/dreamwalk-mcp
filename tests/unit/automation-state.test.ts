@@ -57,7 +57,7 @@ describe('AutomationService state exposure after async hydration', () => {
     // Pre-hydration: defaults were exposed (autoExecute off).
     expect((window as any).__mcpAutomationState?.autoExecute).toBe(false);
 
-    resolveGet({ 'mcp-super-assistant-ui-store': blob });
+    resolveGet({ 'dreamwalk-ui-store': blob });
     await hydrated;
     // Subscription listener re-exposes async (dynamic import already loaded).
     for (let i = 0; i < 50 && (window as any).__mcpAutomationState?.autoExecute !== true; i++) {
@@ -65,5 +65,24 @@ describe('AutomationService state exposure after async hydration', () => {
     }
     expect((window as any).__mcpAutomationState?.autoExecute).toBe(true);
     service.cleanup();
+  });
+
+  it('defaults sidebar hidden and all autos off for first-time users', async () => {
+    (globalThis as any).chrome = {
+      storage: {
+        local: {
+          get: async () => ({}),
+          set: async () => {},
+          remove: async () => {},
+        },
+        onChanged: { addListener: () => {} },
+      },
+    };
+    const { useUIStore, initialUserPreferences } = await import('../../pages/content/src/stores/ui.store');
+    expect(useUIStore.getState().sidebar.isVisible).toBe(false);
+    expect(initialUserPreferences.autoInsert).toBe(false);
+    expect(initialUserPreferences.autoSubmit).toBe(false);
+    expect(initialUserPreferences.autoExecute).toBe(false);
+    expect(initialUserPreferences.autoDiscovery).toBe(false);
   });
 });

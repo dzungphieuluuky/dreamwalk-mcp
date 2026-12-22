@@ -1,4 +1,11 @@
-import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+export interface ToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+  [key: string]: unknown;
+}
 
 export type PrimitiveType = 'resource' | 'tool' | 'prompt';
 
@@ -8,9 +15,9 @@ export interface PrimitiveValue {
   annotations?: ToolAnnotations;
   uri?: string;
   inputSchema?: any;
-  input_schema?: any;  // snake_case variant for compatibility
+  input_schema?: any; // snake_case variant for compatibility
   arguments?: any[];
-  schema?: string;     // JSON string representation for legacy compatibility
+  schema?: string; // JSON string representation for legacy compatibility
 }
 
 export interface Primitive {

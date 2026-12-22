@@ -1,0 +1,855 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  LEGACY,
+  McpClient,
+  MODERN,
+  ProtocolError,
+  type RpcRequest,
+  type RpcTrace,
+  type Transport,
+  type Version,
+} from '../../packages/core-protocol/src/client';
+import { StreamableHttpTransport } from '../../packages/core-protocol/src/streamable-http';
+
+// Narrow local contracts for Stage B modules not yet created (avoids TS2307 before Stage B).
+const SSE_TRANSPORT_MODULE = '../../packages/core-protocol/src/sse-transport';
+const WS_TRANSPORT_MODULE = '../../packages/core-protocol/src/ws-transport';
+
+interface SseTransportOptions {
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+}
+
+interface SseTransportInstance extends Transport {
+  connect(): Promise<void>;
+  exchange(request: RpcRequest, version: Version): Promise<unknown>;
+  onStreamLoss(listener: () => void): () => void;
+  onClose(listener: () => void): () => void;
+  isConnected(): boolean;
+  close(): Promise<void>;
+}
+
+interface SseTransportModule {
+  SseTransport: new (endpoint: string, opts?: SseTransportOptions) => SseTransportInstance;
+}
+
+interface WsTransportOptions {
+  protocols?: string[];
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  binaryType?: BinaryType;
+}
+
+interface WsTransportInstance extends Transport {
+  connect(): Promise<void>;
+  send(message: RpcRequest | Record<string, unknown>): Promise<void>;
+  exchange(request: RpcRequest, version: Version): Promise<unknown>;
+  onClose(listener: () => void): () => void;
+  onError(listener: (err: Error) => void): () => void;
+  isConnected(): boolean;
+  close(): Promise<void>;
+}
+
+interface WsTransportModule {
+  WebSocketTransport: new (url: string, options?: WsTransportOptions) => WsTransportInstance;
+}
+
+// Narrow local views for Stage B additions on existing StreamableHttpTransport and McpClient.
+type StreamableHttpCtorStageB = new (
+  endpoint: string,
+  getToken?: () => Promise<string>,
+) => StreamableHttpTransport & {
+  close(): Promise<void>;
+  isConnected(): boolean;
+};
+
+interface McpClientStageBOptions {
+  acceptCompatVersions?: boolean;
+  skipDiscover?: boolean;
+  requestTimeoutMs?: number;
+}
+
+interface ServerInfo {
+  name?: string;
+  version?: string;
+}
+
+interface RawToolResult {
+  content: unknown[];
+  isError?: boolean;
+  [key: string]: unknown;
+}
+
+type McpClientStageBCtor = new (
+  server: string,
+  transport: Transport,
+  trace?: RpcTrace,
+  opts?: McpClientStageBOptions,
+) => McpClient & {
+  getServerInfo(): ServerInfo | undefined;
+  isConnected(): boolean;
+  ping(timeoutMs?: number): Promise<void>;
+  listResources(trace?: RpcTrace): Promise<unknown[]>;
+  listPrompts(trace?: RpcTrace): Promise<unknown[]>;
+  callToolRaw(name: string, args: Record<string, unknown>, trace?: RpcTrace): Promise<RawToolResult>;
+};
+
+const StreamableHttpTransportStageB = StreamableHttpTransport as unknown as StreamableHttpCtorStageB;
+const McpClientStageB = McpClient as unknown as McpClientStageBCtor;
+
+async function loadSseTransport(): Promise<SseTransportModule> {
+  return (await import(SSE_TRANSPORT_MODULE)) as SseTransportModule;
+}
+
+async function loadWsTransport(): Promise<WsTransportModule> {
+  return (await import(WS_TRANSPORT_MODULE)) as WsTransportModule;
+}
+
+// Local types for Dreamwalk's proxy helpers.
+interface ProxyLogger {
+  info: (...args: unknown[]) => void;
+  warn: (...args: unknown[]) => void;
+  error: (...args: unknown[]) => void;
+}
+
+interface DreamwalkServerManagerInstance {
+  startAll(
+    mcpServers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>,
+  ): Promise<void>;
+  handleRequest(request: Record<string, unknown>): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+interface ProxyServerHandle {
+  start(): Promise<{ host: string; port: number; endpoint: string }>;
+  close(): Promise<void>;
+}
+
+interface StartedProxyFixture {
+  endpoint: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+const activeFixtures: StartedProxyFixture[] = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  while (activeFixtures.length > 0) {
+    const fixture = activeFixtures.pop()!;
+    await fixture.close();
+  }
+});
+
+async function startProxyFixture(outputTransport: 'sse' | 'ws' | 'streamableHttp'): Promise<StartedProxyFixture> {
+  const { DreamwalkServerManager } = (await import(
+    pathToFileURL(resolve('scripts/proxy/server-manager.mjs')).href
+  )) as {
+    DreamwalkServerManager: new (opts?: { logger?: ProxyLogger; version?: string }) => DreamwalkServerManagerInstance;
+  };
+  const { createProxyServer } = (await import(pathToFileURL(resolve('scripts/proxy/transports.mjs')).href)) as {
+    createProxyServer(opts: {
+      manager: DreamwalkServerManagerInstance;
+      host?: string;
+      port?: number;
+      outputTransport: 'sse' | 'ws' | 'streamableHttp';
+      logger?: ProxyLogger;
+    }): ProxyServerHandle;
+  };
+
+  const noop = () => {};
+  const logger: ProxyLogger = { info: noop, warn: noop, error: noop };
+  const root = mkdtempSync(join(tmpdir(), `dw-proto-${outputTransport}-`));
+  const manager = new DreamwalkServerManager({ logger, version: '0.7.3' });
+  await manager.startAll({
+    sample: { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] },
+  });
+
+  const proxy = createProxyServer({ manager, host: '127.0.0.1', port: 0, outputTransport, logger });
+  const { endpoint, port } = await proxy.start();
+
+  const fixture: StartedProxyFixture = {
+    endpoint,
+    port,
+    async close() {
+      await proxy.close();
+      await manager.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+  activeFixtures.push(fixture);
+  return fixture;
+}
+
+// Helper for mock SSE ReadableStreams.
+function createControllableSseStream() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let closed = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+    },
+    cancel() {
+      closed = true;
+    },
+  });
+  return {
+    stream,
+    pushEvent(event: string, data: string) {
+      if (closed) return;
+      controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      controller.close();
+    },
+    error(err: Error) {
+      if (closed) return;
+      closed = true;
+      controller.error(err);
+    },
+  };
+}
+
+// Controllable FakeWebSocket for deterministic WebSocketTransport unit tests.
+class FakeWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  static instances: FakeWebSocket[] = [];
+  static autoOpen = true;
+  static closeBeforeOpen = false;
+  static errorBeforeOpen = false;
+
+  readonly sent: string[] = [];
+  readyState = FakeWebSocket.CONNECTING;
+  binaryType: BinaryType = 'blob';
+  onopen: (() => void) | null = null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+
+  constructor(
+    public readonly url: string,
+    public readonly protocols?: string | string[],
+  ) {
+    FakeWebSocket.instances.push(this);
+    if (FakeWebSocket.closeBeforeOpen) {
+      queueMicrotask(() => {
+        this.readyState = FakeWebSocket.CLOSED;
+        this.onclose?.({ code: 1006, reason: 'closed before open' });
+      });
+    } else if (FakeWebSocket.errorBeforeOpen) {
+      queueMicrotask(() => {
+        this.onerror?.(new Event('error'));
+        this.readyState = FakeWebSocket.CLOSED;
+        this.onclose?.({ code: 1006, reason: 'connection failed' });
+      });
+    } else if (FakeWebSocket.autoOpen) {
+      queueMicrotask(() => {
+        if (this.readyState !== FakeWebSocket.CONNECTING) return;
+        this.readyState = FakeWebSocket.OPEN;
+        this.onopen?.();
+      });
+    }
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  receive(payload: unknown) {
+    this.onmessage?.({ data: typeof payload === 'string' ? payload : JSON.stringify(payload) });
+  }
+
+  close(code = 1000, reason = 'normal') {
+    if (this.readyState === FakeWebSocket.CLOSED) return;
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code, reason });
+  }
+
+  static reset() {
+    FakeWebSocket.instances = [];
+    FakeWebSocket.autoOpen = true;
+    FakeWebSocket.closeBeforeOpen = false;
+    FakeWebSocket.errorBeforeOpen = false;
+  }
+}
+
+function withFakeWebSocket<T>(run: () => Promise<T>): Promise<T> {
+  const OriginalWebSocket = globalThis.WebSocket;
+  FakeWebSocket.reset();
+  (globalThis as unknown as { WebSocket: typeof FakeWebSocket }).WebSocket = FakeWebSocket;
+  return run().finally(() => {
+    (globalThis as unknown as { WebSocket: typeof WebSocket }).WebSocket = OriginalWebSocket;
+  });
+}
+
+describe('SseTransport', () => {
+  it('connects via GET /sse, resolves relative event: endpoint URL, exchanges over SSE, and handles notifications', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+    const fetchCalls: Array<{ url: string; method: string; headers: Headers; body?: string }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        fetchCalls.push({ url, method, headers, body: typeof init?.body === 'string' ? init.body : undefined });
+
+        if (method === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=abc-123'));
+          return new Response(sse.stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+
+        const parsed = JSON.parse(String(init?.body)) as RpcRequest;
+        if (parsed.id === 1) {
+          queueMicrotask(() => {
+            // Deliver reply for id 2 before id 1 to verify id-based correlation.
+            sse.pushEvent('message', JSON.stringify({ jsonrpc: '2.0', id: 2, result: { order: 'second' } }));
+            sse.pushEvent('message', JSON.stringify({ jsonrpc: '2.0', id: 1, result: { order: 'first' } }));
+          });
+        }
+        return new Response('Accepted', { status: 202, headers: { 'Content-Type': 'text/plain' } });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    expect(transport.isConnected()).toBe(false);
+
+    await transport.connect();
+    expect(transport.isConnected()).toBe(true);
+    expect(fetchCalls[0]?.method).toBe('GET');
+    expect(fetchCalls[0]?.url).toBe('http://127.0.0.1:4100/sse');
+    expect(fetchCalls[0]?.headers.get('Accept')).toContain('text/event-stream');
+
+    const [first, second] = await Promise.all([
+      transport.exchange({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'a' } }, LEGACY),
+      transport.exchange({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'b' } }, LEGACY),
+    ]);
+    expect(fetchCalls[1]?.url).toBe('http://127.0.0.1:4100/message?sessionId=abc-123');
+    expect(fetchCalls[1]?.method).toBe('POST');
+    expect(fetchCalls[1]?.headers.get('Content-Type')).toContain('application/json');
+    expect(first).toEqual({ jsonrpc: '2.0', id: 1, result: { order: 'first' } });
+    expect(second).toEqual({ jsonrpc: '2.0', id: 2, result: { order: 'second' } });
+
+    const notifResult = await transport.exchange(
+      { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+      LEGACY,
+    );
+    expect(notifResult).toBeUndefined();
+
+    await transport.close();
+    expect(transport.isConnected()).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('supports inline HTTP 200 application/json responses', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/rpc'));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 7, result: { inline: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    await transport.connect();
+    const reply = await transport.exchange({ jsonrpc: '2.0', id: 7, method: 'ping', params: {} }, LEGACY);
+    expect(reply).toEqual({ jsonrpc: '2.0', id: 7, result: { inline: true } });
+
+    await transport.close();
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects exchange() before connect() and after close()', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=s1'));
+        return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      /not connected/i,
+    );
+
+    await transport.connect();
+    await transport.close();
+
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      /not connected/i,
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('fires onStreamLoss immediately when SSE stream closes unexpectedly mid-call', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=loss'));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        return new Response('Accepted', { status: 202, headers: { 'Content-Type': 'text/plain' } });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    const onLoss = vi.fn();
+    const unsub = transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    // Let POST settle before dropping the stream.
+    await new Promise(r => setTimeout(r, 15));
+    sse.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(onLoss).toHaveBeenCalledTimes(1);
+    expect(transport.isConnected()).toBe(false);
+
+    unsub();
+    await transport.close();
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects pending calls with ProtocolError on explicit close() without firing onStreamLoss', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=close'));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        return new Response('Accepted', { status: 202, headers: { 'Content-Type': 'text/plain' } });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 42, method: 'tools/call', params: { name: 'hang' } },
+      LEGACY,
+    );
+    await new Promise(r => setTimeout(r, 15));
+    await transport.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(transport.isConnected()).toBe(false);
+    expect(onLoss).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('completes a real end-to-end round-trip against createProxyServer({ outputTransport: "sse" })', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const fixture = await startProxyFixture('sse');
+    const transport = new SseTransport(fixture.endpoint);
+    const client = new McpClientStageB('sse-proxy', transport, undefined, { acceptCompatVersions: true });
+
+    try {
+      await transport.connect();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(client.getServerInfo()).toMatchObject({ name: 'dreamwalk-proxy', version: '0.7.3' });
+
+      await expect(client.ping(5000)).resolves.toBeUndefined();
+
+      const { catalog } = await client.listTools();
+      expect(catalog.manifest().map(t => t.toolName)).toContain('sample.echo');
+
+      const echo = await client.callToolRaw('sample.echo', { message: 'hello-sse' });
+      expect(echo.isError).toBe(false);
+      expect(echo.content).toEqual([{ type: 'text', text: 'hello-sse' }]);
+
+      const fail = await client.callToolRaw('sample.fail', {});
+      expect(fail.isError).toBe(true);
+    } finally {
+      await transport.close();
+    }
+  });
+});
+
+describe('WebSocketTransport', () => {
+  it('defaults protocols to ["mcp-v1"] and shares the exact same in-flight connect() Promise', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    await withFakeWebSocket(async () => {
+      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
+      expect(transport.isConnected()).toBe(false);
+
+      const first = transport.connect();
+      const second = transport.connect();
+      expect(second).toBe(first);
+
+      await first;
+      expect(transport.isConnected()).toBe(true);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(FakeWebSocket.instances[0]?.protocols).toEqual(['mcp-v1']);
+
+      await transport.close();
+      expect(transport.isConnected()).toBe(false);
+    });
+  });
+
+  it('rejects cleanly on close-before-open instead of hanging', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    await withFakeWebSocket(async () => {
+      FakeWebSocket.closeBeforeOpen = true;
+      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
+      await expect(transport.connect()).rejects.toThrow(/closed before open/i);
+      expect(transport.isConnected()).toBe(false);
+    });
+  });
+
+  it('rejects send() before connect() and after close() without queuing for replay on reconnect', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    await withFakeWebSocket(async () => {
+      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
+
+      await expect(transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call' })).rejects.toThrow(/not connected/i);
+
+      await transport.connect();
+      const firstSocket = FakeWebSocket.instances[0]!;
+      expect(firstSocket.sent).toEqual([]);
+
+      await transport.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+      expect(firstSocket.sent).toHaveLength(1);
+
+      await transport.close();
+      await expect(transport.send({ jsonrpc: '2.0', id: 3, method: 'tools/call' })).rejects.toThrow(/not connected/i);
+
+      await transport.connect();
+      const secondSocket = FakeWebSocket.instances[1]!;
+      expect(secondSocket.sent).toEqual([]);
+      await transport.close();
+    });
+  });
+
+  it('correlates out-of-order exchange() replies by id and returns undefined for notifications', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    await withFakeWebSocket(async () => {
+      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
+      await transport.connect();
+      const ws = FakeWebSocket.instances[0]!;
+
+      const p1 = transport.exchange({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'a' } }, LEGACY);
+      const p2 = transport.exchange({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'b' } }, LEGACY);
+
+      // Reply out of order.
+      ws.receive({ jsonrpc: '2.0', id: 11, result: { value: 'B' } });
+      ws.receive({ jsonrpc: '2.0', id: 10, result: { value: 'A' } });
+
+      await expect(p1).resolves.toEqual({ jsonrpc: '2.0', id: 10, result: { value: 'A' } });
+      await expect(p2).resolves.toEqual({ jsonrpc: '2.0', id: 11, result: { value: 'B' } });
+
+      const notif = await transport.exchange(
+        { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+        LEGACY,
+      );
+      expect(notif).toBeUndefined();
+
+      await transport.close();
+    });
+  });
+
+  it('rejects pending exchange() calls with ProtocolError on close()', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    await withFakeWebSocket(async () => {
+      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
+      await transport.connect();
+
+      const pending = transport.exchange(
+        { jsonrpc: '2.0', id: 55, method: 'tools/call', params: { name: 'slow' } },
+        LEGACY,
+      );
+      await transport.close();
+
+      await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+      expect(transport.isConnected()).toBe(false);
+    });
+  });
+
+  it('completes a real end-to-end round-trip against createProxyServer({ outputTransport: "ws" })', async () => {
+    const { WebSocketTransport } = await loadWsTransport();
+    const fixture = await startProxyFixture('ws');
+    const transport = new WebSocketTransport(fixture.endpoint);
+    const client = new McpClientStageB('ws-proxy', transport, undefined, { acceptCompatVersions: true });
+
+    try {
+      await transport.connect();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(client.getServerInfo()).toMatchObject({ name: 'dreamwalk-proxy', version: '0.7.3' });
+
+      await expect(client.ping(5000)).resolves.toBeUndefined();
+
+      const { catalog } = await client.listTools();
+      expect(catalog.manifest().map(t => t.toolName)).toContain('sample.echo');
+
+      const echo = await client.callToolRaw('sample.echo', { message: 'hello-ws' });
+      expect(echo.isError).toBe(false);
+      expect(echo.content).toEqual([{ type: 'text', text: 'hello-ws' }]);
+    } finally {
+      await transport.close();
+    }
+  });
+});
+
+describe('StreamableHttpTransport', () => {
+  it('connects to an unauthenticated local proxy when getToken is omitted and clears session on close()', async () => {
+    const fixture = await startProxyFixture('streamableHttp');
+    const transport = new StreamableHttpTransportStageB(fixture.endpoint);
+    const client = new McpClientStageB('http-proxy', transport, undefined, { acceptCompatVersions: true });
+
+    await client.connect();
+    expect(client.isConnected()).toBe(true);
+    expect(transport.isConnected()).toBe(true);
+    expect(client.getServerInfo()).toMatchObject({ name: 'dreamwalk-proxy', version: '0.7.3' });
+
+    await expect(client.ping(5000)).resolves.toBeUndefined();
+    const { catalog } = await client.listTools();
+    expect(catalog.manifest().map(t => t.toolName)).toContain('sample.echo');
+
+    const echo = await client.callToolRaw('sample.echo', { message: 'hello-http' });
+    expect(echo.isError).toBe(false);
+    expect(echo.content).toEqual([{ type: 'text', text: 'hello-http' }]);
+
+    await transport.close();
+    expect(transport.isConnected()).toBe(false);
+  });
+
+  it('drops stale Mcp-Session-Id after close()', async () => {
+    const seenSessions: Array<string | null> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        seenSessions.push(headers.get('Mcp-Session-Id'));
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: LEGACY } }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Mcp-Session-Id': 'sess-abc',
+          },
+        });
+      }),
+    );
+
+    const transport = new StreamableHttpTransportStageB('http://127.0.0.1:4200/mcp');
+    await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, LEGACY);
+    expect(transport.isConnected()).toBe(true);
+
+    await transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY);
+    expect(seenSessions[1]).toBe('sess-abc');
+
+    await transport.close();
+    expect(transport.isConnected()).toBe(false);
+
+    await transport.exchange({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }, LEGACY);
+    expect(seenSessions[2]).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it('still rejects authenticated loopback mode when getToken returns an empty string', async () => {
+    const transport = new StreamableHttpTransportStageB('http://127.0.0.1:4200/mcp', async () => '');
+    await expect(
+      transport.exchange({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }, MODERN),
+    ).rejects.toThrow(/pair the loopback proxy/i);
+  });
+
+  it('still rejects non-HTTPS non-loopback HTTP URLs', () => {
+    expect(() => new StreamableHttpTransportStageB('http://example.com/mcp')).toThrow(/HTTPS or loopback HTTP/i);
+  });
+});
+
+describe('McpClient extensions', () => {
+  it('captures serverInfo from initialize and tracks isConnected()', async () => {
+    const client = new McpClientStageB('info-server', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
+        }
+        if (request.method === 'initialize') {
+          return {
+            jsonrpc: '2.0',
+            id: request.id,
+            result: { protocolVersion: LEGACY, serverInfo: { name: 'demo-srv', version: '1.2.3' } },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    expect(client.isConnected()).toBe(false);
+    expect(client.getServerInfo()).toBeUndefined();
+
+    await client.connect();
+    expect(client.isConnected()).toBe(true);
+    expect(client.getServerInfo()).toEqual({ name: 'demo-srv', version: '1.2.3' });
+  });
+
+  it('ping() succeeds on {} result and throws ProtocolError(-32001) on timeout', async () => {
+    let hang = false;
+    const client = new McpClientStageB('ping-server', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+        }
+        if (request.method === 'ping') {
+          if (hang) return new Promise(() => {});
+          return { jsonrpc: '2.0', id: request.id, result: {} };
+        }
+        return undefined;
+      },
+    });
+
+    await client.connect();
+    await expect(client.ping(500)).resolves.toBeUndefined();
+
+    hang = true;
+    try {
+      await client.ping(30);
+      expect.unreachable('expected ping timeout');
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProtocolError);
+      expect((err as ProtocolError).code).toBe(-32001);
+    }
+  });
+
+  it('listResources() and listPrompts() return [] gracefully on -32601', async () => {
+    const client = new McpClientStageB('no-optional-caps', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+        }
+        if (request.method === 'resources/list' || request.method === 'prompts/list') {
+          return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
+        }
+        return undefined;
+      },
+    });
+
+    await client.connect();
+    await expect(client.listResources()).resolves.toEqual([]);
+    await expect(client.listPrompts()).resolves.toEqual([]);
+  });
+
+  it('callToolRaw() returns the full tool result object', async () => {
+    const client = new McpClientStageB('raw-tool-server', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+        }
+        if (request.method === 'tools/call') {
+          return {
+            jsonrpc: '2.0',
+            id: request.id,
+            result: {
+              content: [{ type: 'text', text: 'ok' }],
+              isError: false,
+              structuredContent: { count: 3 },
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+
+    await client.connect();
+    const raw = await client.callToolRaw('sample', { x: 1 });
+    expect(raw).toEqual({
+      content: [{ type: 'text', text: 'ok' }],
+      isError: false,
+      structuredContent: { count: 3 },
+    });
+  });
+
+  it('acceptCompatVersions accepts 2025-03-26 and 2024-11-05 while default rejects mismatched versions', async () => {
+    for (const version of ['2025-03-26', '2024-11-05'] as const) {
+      const makeTransport = (): Transport => ({
+        async exchange(request) {
+          if (request.method === 'server/discover') {
+            return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unknown method' } };
+          }
+          if (request.method === 'initialize') {
+            return { jsonrpc: '2.0', id: request.id, result: { protocolVersion: version } };
+          }
+          return undefined;
+        },
+      });
+
+      const strictClient = new McpClientStageB('strict', makeTransport());
+      await expect(strictClient.connect(), `default strict should reject ${version}`).rejects.toBeInstanceOf(
+        ProtocolError,
+      );
+
+      const compatClient = new McpClientStageB('compat', makeTransport(), undefined, { acceptCompatVersions: true });
+      await expect(compatClient.connect(), `acceptCompatVersions should accept ${version}`).resolves.toBeUndefined();
+      expect(compatClient.isConnected()).toBe(true);
+    }
+  });
+});
+
+describe('package hygiene', () => {
+  it('chrome-extension/package.json excludes legacy SDK, Zod, JSON schema, and node polyfill packages', () => {
+    const pkg = JSON.parse(readFileSync(resolve('chrome-extension/package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>;
+    };
+    const allDeps = {
+      ...pkg.dependencies,
+      ...pkg.devDependencies,
+      ...pkg.optionalDependencies,
+      ...pkg.peerDependencies,
+    };
+    for (const forbidden of [
+      '@modelcontextprotocol/sdk',
+      'zod',
+      '@cfworker/json-schema',
+      'vite-plugin-node-polyfills',
+    ]) {
+      expect(allDeps).not.toHaveProperty(forbidden);
+    }
+  });
+});

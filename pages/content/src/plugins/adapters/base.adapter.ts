@@ -1,10 +1,9 @@
-import type {
-  AdapterPlugin,
-  PluginContext,
-  AdapterCapability,
-  DetectedTool,
-  ChipAnchors
-} from '../plugin-types';
+import type { AdapterPlugin, PluginContext, AdapterCapability, DetectedTool, ChipAnchors } from '../plugin-types';
+import {
+  probeAdapterHealth,
+  type AdapterHealthReport,
+  type AdapterHealthSpec,
+} from '../../../../../packages/host-adapters/src/health';
 
 /**
  * BaseAdapterPlugin provides a foundational class for all adapter plugins.
@@ -55,7 +54,14 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
   }
 
   // Core functionality - to be implemented by specific adapters if capability is supported
-  async insertText(text: string, options?: { targetElement?: HTMLElement; source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown'; label?: string }): Promise<boolean> {
+  async insertText(
+    text: string,
+    options?: {
+      targetElement?: HTMLElement;
+      source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
+      label?: string;
+    },
+  ): Promise<boolean> {
     this.context.logger.warn('insertText not implemented by this adapter.');
     return false;
   }
@@ -89,7 +95,7 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
     this.context.logger.warn('navigateToUrl not implemented by this adapter.');
     return false;
   }
-  
+
   async executeScript<T>(script: string | (() => T)): Promise<T | null> {
     this.context.logger.warn('executeScript not implemented by this adapter.');
     return null;
@@ -113,11 +119,22 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
     return this.currentStatus;
   }
 
-  protected setStatus(status: 'active' | 'inactive' | 'error' | 'initializing' | 'disabled' | 'pending', error?: string | Error): void {
+  getHealthSpec?(): AdapterHealthSpec;
+
+  probeHealth(): AdapterHealthReport | null {
+    const spec = this.getHealthSpec?.();
+    if (!spec) return null;
+    return probeAdapterHealth(spec);
+  }
+
+  protected setStatus(
+    status: 'active' | 'inactive' | 'error' | 'initializing' | 'disabled' | 'pending',
+    error?: string | Error,
+  ): void {
     this.currentStatus = status;
     if (status === 'error' && error) {
-        this.context.logger.error('Status set to error:', error);
-        // Optionally emit an event or update store directly if context allows
+      this.context.logger.error('Status set to error:', error);
+      // Optionally emit an event or update store directly if context allows
     }
   }
 
@@ -129,7 +146,7 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
   onPageChanged?(url: string, oldUrl?: string): void {
     this.context.logger.debug(`onPageChanged (Base): from ${oldUrl || 'N/A'} to ${url}`);
   }
-  
+
   onHostChanged?(newHost: string, oldHost?: string): void {
     this.context.logger.debug(`onHostChanged (Base): from ${oldHost || 'N/A'} to ${newHost}`);
     // Base implementation could re-check isSupported or trigger adapter re-evaluation

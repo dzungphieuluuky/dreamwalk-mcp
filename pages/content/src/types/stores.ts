@@ -54,11 +54,12 @@ export interface SidebarState {
 }
 
 export interface UserPreferences {
+  studioLimits?: { trigger: number; target: number; recent: number };
   autoSubmit: boolean;
-  autoInsert: boolean;  // New automation field
+  autoInsert: boolean; // New automation field
   autoExecute: boolean; // New automation field
-  autoInsertDelay: number;  // Delay in seconds for auto insert
-  autoSubmitDelay: number;  // Delay in seconds for auto submit
+  autoInsertDelay: number; // Delay in seconds for auto insert
+  autoSubmitDelay: number; // Delay in seconds for auto submit
   autoExecuteDelay: number; // Delay in seconds for auto execute
   notifications: boolean;
   theme: 'light' | 'dark' | 'system';
@@ -69,7 +70,7 @@ export interface UserPreferences {
   customInstructions: string;
   customInstructionsEnabled: boolean;
   promptMode: 'full' | 'compact'; // Instruction generator to use; default 'compact'
-  autoDiscovery: boolean; // Auto-run tool_lookup/get_tool_schema even if autoExecute off; default true
+  autoDiscovery: boolean; // Auto-run tool_lookup/get_tool_schema even if autoExecute off; default false
 }
 
 export interface Notification {

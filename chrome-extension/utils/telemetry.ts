@@ -17,9 +17,8 @@ const GA_ID: string | undefined = import.meta.env.CEB_GA_MEASUREMENT_ID;
 const GA_SECRET: string | undefined = import.meta.env.CEB_GA_API_SECRET;
 const GA_ON = !!(GA_ID && GA_SECRET);
 
-// Opened by the browser after an uninstall. With usage statistics on, the page records one anonymous
-// ext_uninstalled event for this install id; with them off it gets no parameters and records nothing.
-export const UNINSTALL_URL = 'https://mcpsuperassistant.ai/uninstalled';
+// Opened by the browser after an uninstall (disabled until Dreamwalk hosts a dedicated page).
+export const UNINSTALL_URL = '';
 export const TELEMETRY_ALARM = 'telemetry';
 export const HEARTBEAT_EVERY_MINUTES = 180;
 
@@ -224,7 +223,13 @@ export const telemetry = {
       }),
 
     /** The link to a connected proxy dropped. */
-    dropped: (info: { transport: string; proxyVersion: string; cause: DropCause; connectedMs: number; inFlight: number }) =>
+    dropped: (info: {
+      transport: string;
+      proxyVersion: string;
+      cause: DropCause;
+      connectedMs: number;
+      inFlight: number;
+    }) =>
       update((s, day) => {
         const out = core.connCount(s, day, { drops: 1, [`drop_${info.cause}`]: 1 });
         s.conn!.downSince ??= Date.now();
@@ -333,6 +338,7 @@ export const telemetry = {
 
   /** Point the browser's uninstall page at our site; with statistics on, it carries the anonymous id. */
   async setUninstallUrl() {
+    if (!UNINSTALL_URL) return;
     try {
       const params = (await enabled()) ? `?${new URLSearchParams({ ...(await uninstallParams()) })}` : '';
       await chrome.runtime.setUninstallURL(UNINSTALL_URL + params);

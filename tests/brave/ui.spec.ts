@@ -31,7 +31,9 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   const trigger = page.getByRole('button', { name: /MCP Settings -/ });
   await trigger.press('Enter');
   const toggle = page.getByRole('checkbox', { name: 'Command Guardrail' });
-  await expect(toggle).toBeChecked();
+  await expect(toggle).not.toBeChecked();
+  const warning = page.getByText(/Destructive commands may run/);
+  await expect(warning).toBeVisible();
   await expect(page.locator('.mcp-close-button')).toBeFocused();
   for (const id of ['mcp-toggle', 'auto-insert-toggle', 'auto-execute-toggle', 'command-guardrail-toggle']) {
     await page.keyboard.press('Tab');
@@ -43,9 +45,12 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   const shot = (name: string) => page.screenshot({ path: info.outputPath(name + '.png'), animations: 'disabled' });
   await shot('keyboard-focus');
   await expect(page.locator('#command-guardrail-toggle + .mcp-toggle-slider')).toHaveCSS('outline-style', 'solid');
-  page.once('dialog', dialog => dialog.accept());
   await page.keyboard.press('Space');
-  const warning = page.getByText(/Destructive commands may run/);
+  await expect(toggle).toBeChecked();
+  await expect(warning).toHaveCount(0);
+  await expect(toggle).toBeEnabled();
+  page.once('dialog', dialog => dialog.accept());
+  await toggle.press('Space');
   await expect(warning).toBeVisible();
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ url: 'https://chatgpt.com/*' }))[0].id!);
   const sizes = process.env.DW_MATRIX
@@ -98,4 +103,53 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   await expect(trigger).toBeFocused();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
   expect(lab.calls()).toEqual([]);
+});
+
+test.describe('fresh install defaults', () => {
+  test.use({ automation: { freshDefaults: true } });
+
+  test('hides sidebar and turns off all autos and command guardrail by default', async ({ lab }, info) => {
+    const { page } = lab;
+    const trigger = page.getByRole('button', { name: /MCP Settings -/ });
+    await expect(trigger).toBeVisible();
+    await expect(page.locator('#mcp-sidebar-shadow-host')).not.toBeVisible();
+
+    await trigger.click();
+    await expect(page.getByRole('checkbox', { name: 'Auto Attach' })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Auto Submit' })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Auto Execute' })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Command Guardrail' })).not.toBeChecked();
+    await expect(page.getByText(/Destructive commands may run/)).toBeVisible();
+    await page.screenshot({ path: info.outputPath('fresh-defaults-popover.png'), animations: 'disabled' });
+
+    const cdp = await page.context().newCDPSession(page);
+    const contextIds: number[] = [];
+    cdp.on('Runtime.executionContextCreated', ({ context }) => {
+      if (context.origin.startsWith('chrome-extension://')) contextIds.push(context.id);
+    });
+    await cdp.send('Runtime.enable');
+    let autoDiscovery: unknown;
+    for (const contextId of contextIds) {
+      const res = await cdp.send('Runtime.evaluate', {
+        contextId,
+        expression: 'window.__mcpAutomationState?.autoDiscovery',
+        returnByValue: true,
+      });
+      if (typeof res.result.value === 'boolean') autoDiscovery = res.result.value;
+    }
+    await cdp.detach();
+    expect(autoDiscovery).toBe(false);
+
+    await page.locator('.mcp-close-button').click();
+    await trigger.hover();
+    const showSidebar = page.getByRole('button', { name: /Show Sidebar/i });
+    await expect(showSidebar).toBeVisible();
+    await showSidebar.click();
+    await expect(
+      page
+        .getByTitle('Server settings', { exact: true })
+        .or(page.getByTitle('Expand sidebar', { exact: true }))
+        .filter({ visible: true }),
+    ).toBeVisible();
+  });
 });

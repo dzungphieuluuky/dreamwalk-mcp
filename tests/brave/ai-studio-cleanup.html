@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="disposable-studio-fixture">
+<title>Disposable AI Studio conversation</title>
+<style>
+  body { width: min(64vw, 850px); margin: 20px; font: 16px system-ui; }
+  main { height: 42vh; overflow-y: auto; border: 1px solid #999; }
+  ms-chat-turn { display: block; min-height: 78px; padding: 8px; border-bottom: 1px solid #ddd; }
+  .user-turn { background: #eee; }
+  [role=menu] { position: fixed; top: 15%; left: 45%; background: white; padding: 8px; z-index: 10000; }
+  button, textarea { padding: 8px; }
+  .material-symbols-outlined { font-size: 0; }
+  .material-symbols-outlined::before { content: '× '; font-size: 16px; }
+  textarea { width: 90%; }
+</style>
+<div class="token-count-container"><span class="v3-token-count-value"></span></div>
+<main class="chat-session-content"></main>
+<form class="prompt-box-container">
+  <textarea class="textarea" aria-label="Enter a prompt"></textarea>
+  <div class="buttons-row"><div class="button-wrapper">
+    <ms-add-media-button><button type="button">Add file</button></ms-add-media-button>
+    <ms-run-button><button>Run</button></ms-run-button>
+  </div></div>
+</form>
+<script>
+  // Synthetic host only. No selection policy, thresholds or automated clicks here.
+  const main = document.querySelector('main');
+  const input = document.querySelector('textarea');
+  const counter = document.querySelector('.v3-token-count-value');
+  const fault = new URLSearchParams(location.search).get('fault');
+  window.uploads = [];
+  window.submissions = [];
+  input.ondrop = event => {
+    event.preventDefault();
+    uploads.push(...event.dataTransfer.files);
+  };
+  input.form.onsubmit = event => {
+    event.preventDefault();
+    submissions.push(input.value);
+    input.value = '';
+  };
+  const historyKey = location.pathname;
+  const pair = n => ({ n, parts: n === 2 ? ['file1','file2','text','thought','reply'] : ['text','reply'] });
+  const saved = JSON.parse(localStorage.getItem(historyKey)) ?? {
+    groups: Array.from({ length: 10 }, (_, i) => pair(i + 1)), clicks: [], usage: 249000,
+  };
+  const persist = () => localStorage.setItem(historyKey, JSON.stringify(saved));
+  const turnId = (n, part) => 'turn-' + n + '-' + part;
+  const updateCount = () => {
+    const update = () => counter.textContent = saved.usage.toLocaleString('en-US') + ' tokens';
+    if (fault === 'delayed-counter' && saved.clicks.length) setTimeout(update, 500);
+    else update();
+  };
+
+  function openMenu(trigger, group, part) {
+    const menu = document.createElement('div');
+    menu.id = 'menu-' + turnId(group.n, part);
+    menu.setAttribute('role', 'menu');
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-controls', fault === 'wrong-owner' ? 'other-menu' : menu.id);
+    menu.innerHTML = '<button role="menuitem">Delete chat</button>' +
+      '<button role="menuitem"><span aria-hidden="true" class="material-symbols-outlined">delete</span><span>Delete</span></button>';
+    if (fault === 'missing') menu.lastElementChild.remove();
+    if (fault === 'localized') menu.lastElementChild.lastElementChild.textContent = 'Supprimer';
+    if (fault === 'dialog') menu.setAttribute('role', 'dialog');
+    menu.onclick = event => {
+      const id = turnId(group.n, part);
+      saved.clicks.push(event.target.closest('button') === menu.lastElementChild ? id : 'WRONG ACTION');
+      persist();
+      menu.remove();
+      trigger.setAttribute('aria-expanded', 'false');
+      if (fault === 'ignored') return;
+      if (fault === 'sibling') saved.groups[2].parts.pop();
+      if (fault === 'unmount') {
+        document.getElementById(id).replaceChildren();
+        return;
+      }
+      setTimeout(() => {
+        group.parts = group.parts.filter(p => p !== part);
+        if (!group.parts.length) saved.groups = saved.groups.filter(g => g !== group);
+        if (part !== 'thought' && fault !== 'stale') saved.usage -= 1000;
+        persist();
+        render();
+      }, fault === 'slow' ? 1200 : 60);
+    };
+    setTimeout(() => document.body.append(menu), 80);
+  }
+
+  // The turn shell persists offscreen. Its content and toolbar are virtualized.
+  const visibility = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!target.isConnected) continue;
+      if (isIntersecting) target.mount();
+      else target.replaceChildren();
+    }
+  }, {root: main});
+  function render() {
+    visibility.disconnect();
+    const groups = saved.groups.map(({ n, parts }, i) => {
+      const group = document.createElement('div');
+      group.className = 'chat-turn-exchange' + (i === 0 ? ' first-exchange' : '');
+      group.dataset.exchangeId = 'exchange-' + n;
+      for (const part of parts) {
+        const model = part === 'thought' || part === 'reply';
+        const turn = document.createElement('ms-chat-turn');
+        turn.id = turnId(n, part);
+        turn.className = model ? 'agent-turn' : 'user-turn';
+        if (part === 'thought') turn.classList.add('thought-activity-host');
+        turn.mount = () => {
+          const chunk = part.startsWith('file') ? 'ms-file-chunk' : 'ms-text-chunk';
+          turn.innerHTML = '<div class="chat-turn-container ' + (model ? 'model' : 'user') + '">' +
+            '<div data-turn-role="' + (model ? 'Model' : 'User') + '"><ms-prompt-chunk><' + chunk + '>' +
+            n + ' ' + part + '</' + chunk + '></ms-prompt-chunk></div>' +
+            '<div role="toolbar" aria-label="' + (model ? 'Response' : 'Prompt') + ' actions">' +
+            '<button aria-haspopup="menu" aria-expanded="false" aria-label="Open options">⋮</button></div></div>';
+          const button = turn.querySelector('button');
+          button.onclick = () => openMenu(button, saved.groups[i], part);
+        };
+        group.append(turn);
+        visibility.observe(turn);
+      }
+      return group;
+    });
+    main.querySelectorAll(':scope > .chat-turn-exchange').forEach(el => el.remove());
+    main.prepend(...groups);
+    updateCount();
+  }
+  window.finishReply = usage => {
+    saved.groups.push(pair(saved.groups.at(-1).n + 1));
+    saved.usage = usage;
+    persist();
+    render();
+  };
+  persist();
+  render();
+  main.scrollTop = main.scrollHeight;
+</script>

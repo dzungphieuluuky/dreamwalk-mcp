@@ -1,25 +1,65 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { installTerminal } from './terminal.mjs';
+import { DreamwalkServerManager } from './proxy/server-manager.mjs';
+import { createProxyServer } from './proxy/transports.mjs';
+import { createTerminal } from './terminal.mjs';
+
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 const args = process.argv.slice(2);
 const quiet = args.includes('--quiet');
 const verbose = args.includes('--verbose');
+
 if (quiet && verbose) {
   console.error('Choose either --quiet or --verbose.');
   process.exit(1);
 }
+
 if (args.includes('--help') || args.includes('-h')) {
   console.log(
-    'Dreamwalk MCP\n  --verbose  Show proxy settings, request timings and list counts\n  --quiet    Only warnings and errors\n',
+    `Dreamwalk MCP v${pkg.version}\n` +
+      '  --config <path>            Path to MCP server config JSON (default: ~/.dreamwalk/config.json)\n' +
+      '  --host <host>              Bind host (default: 127.0.0.1)\n' +
+      '  --port <port>              Bind port (default: 3006)\n' +
+      '  --outputTransport <type>   sse | streamableHttp | ws (default: sse)\n' +
+      '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
+      '  --verbose                  Show proxy settings, request timings and list counts\n' +
+      '  --quiet                    Only warnings and errors\n' +
+      '  --version                  Show version\n',
   );
+  process.exit(0);
 }
-installTerminal({ quiet, verbose });
-if (!args.some(arg => /^(--(config|stdio|sse|streamableHttp|streamable-http|help|version)|-h)(=|$)/.test(arg))) {
+
+if (args.includes('--version')) {
+  console.log(pkg.version);
+  process.exit(0);
+}
+
+function getFlagValue(argv, name) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === `--${name}`) {
+      if (i + 1 >= argv.length) {
+        console.error(`Missing value for Argument: ${name}`);
+        process.exit(1);
+      }
+      return argv[i + 1];
+    }
+    if (arg.startsWith(`--${name}=`)) {
+      return arg.slice(name.length + 3);
+    }
+  }
+  return undefined;
+}
+
+const cors = getFlagValue(args, 'cors');
+let configPath = getFlagValue(args, 'config');
+
+if (!configPath) {
   const dir = join(homedir(), '.dreamwalk');
-  const config = join(dir, 'config.json');
+  configPath = join(dir, 'config.json');
   const defaults = {
     mcpServers: {
       'desktop-commander': {
@@ -30,15 +70,80 @@ if (!args.some(arg => /^(--(config|stdio|sse|streamableHttp|streamable-http|help
   };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    writeFileSync(config, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    if (!quiet) console.error(`Created ${config} with Desktop Commander enabled.`);
+    writeFileSync(configPath, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    if (!quiet) console.error(`Created ${configPath} with Desktop Commander enabled.`);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
-  if (!args.some(arg => arg === '--cors' || arg.startsWith('--cors='))) {
-    process.argv.push('--cors', '/^(chrome|moz)-extension:/');
-  }
-  process.argv.splice(2, 0, '--config', config);
 }
 
-await import('@srbhptl39/mcp-superassistant-proxy/dist/index.js');
+const VALID_TRANSPORTS = {
+  sse: 'sse',
+  streamableHttp: 'streamableHttp',
+  'streamable-http': 'streamableHttp',
+  ws: 'ws',
+  websocket: 'ws',
+};
+
+const rawTransport = getFlagValue(args, 'outputTransport') ?? 'sse';
+const outputTransport = VALID_TRANSPORTS[rawTransport];
+if (!outputTransport) {
+  console.error(`Invalid Argument: outputTransport (${rawTransport}). Expected sse, streamableHttp, or ws.`);
+  process.exit(1);
+}
+
+const host = getFlagValue(args, 'host') ?? '127.0.0.1';
+const rawPort = getFlagValue(args, 'port');
+const port = rawPort === undefined ? 3006 : Number(rawPort);
+if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  console.error(`Invalid Argument: port (${rawPort}).`);
+  process.exit(1);
+}
+
+const logger = createTerminal({ quiet, verbose });
+logger.info('Starting...');
+logger.info(`  - outputTransport: ${outputTransport}`);
+logger.info(`  - config: ${configPath}`);
+logger.info(`  - host: ${host}`);
+logger.info(`  - port: ${port}`);
+if (cors !== undefined) logger.info(`  - CORS: ${cors}`);
+
+const manager = new DreamwalkServerManager({ logger, version: pkg.version });
+
+try {
+  await manager.loadConfig(configPath);
+} catch (error) {
+  logger.error(`Failed to load config: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+
+await manager.startAll(manager.config.mcpServers);
+
+const proxy = createProxyServer({
+  manager,
+  host,
+  port,
+  outputTransport,
+  cors,
+  logger,
+});
+
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await proxy.close().catch(() => {});
+  await manager.close().catch(() => {});
+  process.exit(0);
+}
+
+process.on('SIGINT', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());
+
+try {
+  await proxy.start();
+} catch (error) {
+  logger.error(`Failed to start proxy server: ${error instanceof Error ? error.message : String(error)}`);
+  await manager.close().catch(() => {});
+  process.exit(1);
+}

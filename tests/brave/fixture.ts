@@ -6,7 +6,14 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-type Automation = { ambiguous?: boolean; autoExecute?: boolean; autoInsert?: boolean; autoSubmit?: boolean };
+type Automation = {
+  ambiguous?: boolean;
+  autoExecute?: boolean;
+  autoInsert?: boolean;
+  autoSubmit?: boolean;
+  sidebarVisible?: boolean;
+  freshDefaults?: boolean;
+};
 type ProxyTransport = 'sse' | 'streamable-http' | 'websocket';
 type Call = { name: string; args: Record<string, unknown>; start: number };
 type Lab = {
@@ -23,11 +30,11 @@ type Lab = {
 };
 const url = 'https://chatgpt.com/c/dreamwalk-local';
 
-export const test = base.extend<{ lab: Lab; automation: Automation }>({
+export const test = base.extend<{ lab: Lab; automation: Automation }, { extensionDir: string }>({
+  extensionDir: [resolve('dist'), { scope: 'worker' }],
   automation: [{}, { option: true }],
-  lab: async ({ automation }, use, info) => {
+  lab: async ({ automation, extensionDir: dist }, use, info) => {
     const root = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-'));
-    const dist = resolve('dist');
     const log = info.outputPath('proxy.log');
     const record = join(root, 'calls.jsonl');
     const note = join(root, 'note.txt');
@@ -72,32 +79,36 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
           predicate: w => w.url().endsWith('/background.js'),
           timeout: 10000,
         }));
-      await worker.evaluate(
-        async ({ origin, automation }) => {
-          const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
-          await chrome.storage.local.set({
-            mcpDelaySettings: JSON.stringify(delays),
-            mcpServerUrl: origin + '/sse',
-            'mcp-super-assistant-ui-store': JSON.stringify({
-              version: 0,
-              state: {
-                preferences: {
-                  ...automation,
-                  ...delays,
+      if (!automation.freshDefaults) {
+        await worker.evaluate(
+          async ({ origin, automation, sidebarVisible }) => {
+            const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
+            await chrome.storage.local.set({
+              mcpDelaySettings: JSON.stringify(delays),
+              mcpServerUrl: origin + '/sse',
+              'dreamwalk-ui-store': JSON.stringify({
+                version: 0,
+                state: {
+                  sidebar: { isVisible: sidebarVisible, isMinimized: false, position: 'left', width: 320 },
+                  preferences: {
+                    ...automation,
+                    ...delays,
+                  },
                 },
-              },
-            }),
-          });
-        },
-        {
-          origin,
-          automation: {
-            autoExecute: !!automation.autoExecute,
-            autoInsert: !!automation.autoInsert,
-            autoSubmit: !!automation.autoSubmit,
+              }),
+            });
           },
-        },
-      );
+          {
+            origin,
+            sidebarVisible: automation.sidebarVisible ?? true,
+            automation: {
+              autoExecute: !!automation.autoExecute,
+              autoInsert: !!automation.autoInsert,
+              autoSubmit: !!automation.autoSubmit,
+            },
+          },
+        );
+      }
       await context.tracing.start({ screenshots: true, snapshots: true });
       const page = await context.newPage();
       page.on('pageerror', error => appendFileSync(info.outputPath('browser.log'), error.message + '\n'));
@@ -108,8 +119,12 @@ export const test = base.extend<{ lab: Lab; automation: Automation }>({
         await page.goto(url);
         const expand = page.getByTitle('Expand sidebar', { exact: true });
         const settings = page.getByTitle('Server settings', { exact: true });
-        await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
-        if (await expand.isVisible()) await expand.click();
+        if (!automation.freshDefaults && (automation.sidebarVisible ?? true)) {
+          await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
+          if (await expand.isVisible()) await expand.click();
+        } else {
+          await expect(page.getByRole('button', { name: /MCP Settings -/ })).toBeVisible();
+        }
         let logOffset = 0;
         const stopProxy = async () => {
           if (proxy && proxy.exitCode === null && proxy.signalCode === null) {

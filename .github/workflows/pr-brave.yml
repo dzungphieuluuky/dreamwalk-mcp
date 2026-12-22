@@ -1,0 +1,47 @@
+name: PR Brave Regression Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+concurrency:
+  group: pr-brave-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  brave:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Install Brave Browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl
+          sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" | sudo tee /etc/apt/sources.list.d/brave-browser-release.list
+          sudo apt-get update
+          sudo apt-get install -y brave-browser
+
+      - run: pnpm install --frozen-lockfile --prefer-offline
+
+      - run: pnpm build:chrome
+
+      - run: pnpm check:bundle
+
+      - name: Run Brave regression tests
+        run: node_modules/.bin/playwright test --config tests/brave/playwright.config.ts
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: brave-test-results
+          path: test-results/brave
+          retention-days: 7

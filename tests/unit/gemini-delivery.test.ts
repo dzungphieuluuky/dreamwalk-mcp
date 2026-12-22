@@ -11,12 +11,16 @@ vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', () =>
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.stubGlobal('DataTransfer', class {
-    files: File[] = [];
-    items = { add: (file: File) => this.files.push(file) };
-  });
+  vi.stubGlobal(
+    'DataTransfer',
+    class {
+      files: File[] = [];
+      items = { add: (file: File) => this.files.push(file) };
+    },
+  );
   vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue(Object.assign([new DOMRect()], { item: () => null }));
-  document.body.innerHTML = '<form><input type="file" multiple><div class="ql-editor" contenteditable="true"></div><button type="button" class="send-button">Send</button></form>';
+  document.body.innerHTML =
+    '<form><input type="file" multiple><div class="ql-editor" contenteditable="true"></div><button type="button" class="send-button">Send</button></form>';
   Object.defineProperty(document.querySelector('input'), 'files', { writable: true, value: [] });
 });
 afterEach(() => {
@@ -29,18 +33,50 @@ it('keeps earlier files, replaces duplicate names and isolates progress from his
   const input = document.querySelector('input')!;
   for (const name of ['a', 'b', 'b']) uploadToInput(input, new File([], name));
   expect(Array.from(input.files!, f => f.name)).toEqual(['a', 'b']);
-  document.body.insertAdjacentHTML('beforeend', `
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `
     <user-query><div class="file-preview" title="old"></div></user-query>
     <div class="prompt-input-file-list"><div class="file-preview" title="ready"></div>
-    <div class="file-preview" title="busy"><progress></progress></div></div>`);
+    <div class="file-preview" title="busy"><progress></progress></div></div>`,
+  );
   expect(attachmentsReady(['ready'])).toBe(true);
   expect(attachmentsReady(['busy'])).toBe(false);
   expect(attachmentsReady(['old'])).toBe(false);
 });
 
+it('accepts a Gemini TXT tile only for the exact stem of a ready result in the current composer', () => {
+  const name = 'dw-result-005-batch.txt';
+  const composer = document.querySelector('form')!;
+  const tile = document.createElement('gem-attachment');
+  composer.append(tile);
+  const ready = () => attachmentsReady([name]);
+  tile.innerHTML =
+    '<span class="gem-attachment-extension-label">TXT</span><span class="gem-attachment-text">dw-result-005-batch</span>';
+  expect(ready()).toBe(true);
+  tile.innerHTML =
+    '<span class="gem-attachment-extension-label">TXT</span><span class="gem-attachment-text">dw-result-005-batch-extra</span>';
+  expect(ready()).toBe(false);
+  tile.innerHTML =
+    '<span class="gem-attachment-extension-label">PDF</span><span class="gem-attachment-text">dw-result-005-batch</span>';
+  expect(ready()).toBe(false);
+  tile.innerHTML =
+    '<span class="gem-attachment-extension-label">TXT</span><span class="gem-attachment-text">dw-result-005-batch</span><progress></progress>';
+  expect(ready()).toBe(false);
+  tile.lastElementChild!.remove();
+  tile.dataset.state = 'failed';
+  expect(ready()).toBe(false);
+  delete tile.dataset.state;
+  document.body.append(document.createElement('user-query'));
+  document.querySelector('user-query')!.append(tile);
+  expect(ready()).toBe(false);
+});
 
 it('prioritizes visible Lumi stop over send and ignores hidden remnants', () => {
-  document.body.insertAdjacentHTML('beforeend', '<model-response></model-response><button><mat-icon fonticon="stop"></mat-icon></button><mat-icon fonticon="arrow_upward"></mat-icon>');
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    '<model-response></model-response><button><mat-icon fonticon="stop"></mat-icon></button><mat-icon fonticon="arrow_upward"></mat-icon>',
+  );
   const turn = document.querySelector('model-response')!;
   expect(hostBusy()).toBe(true);
   document.querySelector('mat-icon')!.parentElement!.style.opacity = '0';
@@ -102,12 +138,16 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
     stopBtn.innerHTML = '<mat-icon fonticon="stop"></mat-icon>';
     document.body.append(stopBtn);
 
-    document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-      detail: { callId: '1', result: '<function_result call_id="1">r1</function_result>' },
-    }));
-    document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-      detail: { callId: '2', result: '<function_result call_id="2">r2</function_result>' },
-    }));
+    document.dispatchEvent(
+      new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '1', result: '<function_result call_id="1">r1</function_result>' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '2', result: '<function_result call_id="2">r2</function_result>' },
+      }),
+    );
 
     await vi.advanceTimersByTimeAsync(2500);
     expect(attachedFiles).toEqual(['dw-result-001-mcp.txt', 'dw-result-002-mcp.txt']);
@@ -120,9 +160,11 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
 
     // When attachFile fails, AutomationService falls back to insertText and still submits
     allowAttach = false;
-    document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', {
-      detail: { callId: '3', result: '<function_result call_id="3">fallback text</function_result>' },
-    }));
+    document.dispatchEvent(
+      new CustomEvent('mcp:tool-execution-complete', {
+        detail: { callId: '3', result: '<function_result call_id="3">fallback text</function_result>' },
+      }),
+    );
     await vi.advanceTimersByTimeAsync(3000);
     expect(insertedTexts.some(t => t.includes('fallback text'))).toBe(true);
     expect(submitCount).toBe(2);

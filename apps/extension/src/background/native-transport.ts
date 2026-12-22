@@ -4,7 +4,7 @@ const REQUEST_TIMEOUT_MS = 300_000;
 const MAX_NATIVE_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 export class NativeMessagingTransport implements Transport {
-  private readonly port = chrome.runtime.connectNative('ai.mcpsuperassistant.bridge');
+  private readonly port = chrome.runtime.connectNative('ai.dreamwalk.bridge');
   private readonly pending = new Map<
     string | number,
     { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
@@ -62,7 +62,11 @@ export class NativeMessagingTransport implements Transport {
     }
     this.pending.clear();
     if (disconnectPort) {
-      try { this.port.disconnect(); } catch { /* ignore */ }
+      try {
+        this.port.disconnect();
+      } catch {
+        /* ignore */
+      }
     }
     this.onDisconnect?.();
   }
@@ -75,7 +79,10 @@ export class NativeMessagingTransport implements Transport {
     if (serializedBytes > MAX_NATIVE_MESSAGE_BYTES) {
       throw new Error(`Native request exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit`);
     }
-    if (message.id === undefined) { this.port.postMessage(message); return; }
+    if (message.id === undefined) {
+      this.port.postMessage(message);
+      return;
+    }
     const id = message.id;
     if (this.pending.has(id)) {
       throw new Error(`Duplicate in-flight native request id: ${id}`);
@@ -92,8 +99,9 @@ export class NativeMessagingTransport implements Transport {
         }, REQUEST_TIMEOUT_MS),
       };
       this.pending.set(id, entry);
-      try { this.port.postMessage(message); }
-      catch (error) {
+      try {
+        this.port.postMessage(message);
+      } catch (error) {
         clearTimeout(entry.timer);
         if (this.pending.get(id) === entry) this.pending.delete(id);
         reject(error);
@@ -108,11 +116,18 @@ export class NativeMessagingTransport implements Transport {
 
 let pendingToken: Promise<string> | undefined;
 export function installationToken() {
-  pendingToken ??= chrome.storage.local.get('mcpLoopbackToken').then(async stored => {
-    if (typeof stored.mcpLoopbackToken === 'string' && stored.mcpLoopbackToken) return stored.mcpLoopbackToken;
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-    await chrome.storage.local.set({ mcpLoopbackToken: token });
-    return token;
-  }).finally(() => { pendingToken = undefined; });
+  pendingToken ??= chrome.storage.local
+    .get('mcpLoopbackToken')
+    .then(async stored => {
+      if (typeof stored.mcpLoopbackToken === 'string' && stored.mcpLoopbackToken) return stored.mcpLoopbackToken;
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      await chrome.storage.local.set({ mcpLoopbackToken: token });
+      return token;
+    })
+    .finally(() => {
+      pendingToken = undefined;
+    });
   return pendingToken;
 }

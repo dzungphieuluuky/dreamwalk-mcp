@@ -1,10 +1,25 @@
 # Dreamwalk MCP changelog
 
-## In development
+## v0.8.0 (2026-12-22)
 
+- **Self-contained, zero-dependency proxy.** `npx -y dzungphieuluuky/dreamwalk-mcp` now runs Dreamwalk's built-in Node.js proxy supporting SSE, Streamable HTTP, and WebSocket without external proxy packages.
+- **Duplicate execution protection.** Persistent execution records survive reloads and service worker restarts. Repeated mutating calls require manual review, and unknown outcomes require two-step **Confirm rerun** confirmation.
+- **Unified automation state machine & adapter health checks.** Every call moves through explicit timeout and cancellation stages; when a host site changes its DOM or shows a restriction, Dreamwalk pauses only affected capabilities and surfaces **Re-check page controls**.
+- **Live execution card transparency & self-sufficient popover.** Cards now display risk badges (`Read-only`, `Modifies state`, `Shell command`), compact lifecycle pills, cancellable countdown bars (`Cancel`), and contextual **Open Trace** / recovery actions. The **MCP** popover shows live connection status, **Reconnect**, **Trace**, and **Show Sidebar** / **Hide Sidebar**—and **Insert / Attach** instructions work even before opening the sidebar.
+- **Default-off safety & lighter runtime.** The sidebar starts hidden and lazy-mounts on demand, all automation switches and Command Guardrail start off, card interactions use delegated listeners (cutting long-chat listener growth by >92%), 13 host adapters share a single `DeclarativeHostAdapter`, the background worker drops duplicate SDK/Zod/polyfill deps (`background.js` down 71%), and Zustand `devtools` is tree-shaken out of production builds.
 - **Automation trace** groups tool attempts and shared delivery by tab and turn in **Options → Open Trace**. Inspect permission blocks, proxy responses, attachment checks and submission attempts. Copy a redacted report for one turn or clear session history. Diagnostics are read-only and best effort. Missing responses and unconfirmed uploads or submissions remain uncertain.
 
+- **Gemini Auto Submit** recognizes attachment tiles that show the filename and TXT extension separately. Dreamwalk waits for upload completion and an enabled Send button, then verifies the attachment is still present. Auto Attach and Auto Submit keep independent settings.
+
+- **Preview context cleanup in Google AI Studio.** Open **MCP Settings → Context management** to check token usage, set absolute limits and preview the oldest eligible exchanges. Dreamwalk preserves the first exchange and at least five recent exchanges by default. This release leaves saved history untouched.
+
 - **Verbose proxy logs** show one line per completed RPC with its numeric ID and duration. Tool and resource listings include counts. Routine requests stay hidden by default.
+
+- **MCP appears before you open the + menu** in Google AI Mode. Dreamwalk can also select the Vietnamese **Thêm tệp** file picker.
+
+- **Google AI Mode resumes automation after a reload** when Google takes a moment to clear a new prompt. Dreamwalk also saves pending settings when you leave the page, so an immediate refresh keeps your switches.
+
+- **Google Search AI Mode explains repeated command blocks.** If both copies match and Auto Submit is on, Dreamwalk can request one clean replacement. It leaves drafts and attachments untouched and checks the replacement through the usual command guardrails.
 
 - **Google Search AI Mode supports manual and automatic tool calls.** Open **MCP** beside the plus button to use your existing settings. Dreamwalk checks the result filename and upload status before sending and cancels pending delivery when you edit the draft or change conversations. Ordinary Search stays inactive.
 

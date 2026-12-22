@@ -1,17 +1,27 @@
 import { create } from 'zustand';
-import { devtools } from 'zustand/middleware';
+import { withDevtools } from './withDevtools';
 import { eventBus } from '../events';
 import type { AdapterPlugin, PluginRegistration, AdapterCapability } from '../types/plugins';
 import { createLogger } from '@extension/shared/lib/logger';
-
+import {
+  probeAdapterHealth as probeHealthEngine,
+  type AdapterHealthReport,
+} from '../../../../packages/host-adapters/src/health';
 
 const logger = createLogger('useAdapterStore');
+
+function publishAdapterHealth(report: AdapterHealthReport | null): void {
+  if (typeof window !== 'undefined') {
+    (window as any).__mcpAdapterHealth = report;
+  }
+}
 
 export interface AdapterState {
   registeredPlugins: Record<string, PluginRegistration>; // Store by plugin name
   activeAdapterName: string | null;
   currentCapabilities: AdapterCapability[];
   lastAdapterError: { name: string; error: string | Error } | null;
+  adapterHealth: AdapterHealthReport | null;
 
   // Actions
   registerPlugin: (plugin: AdapterPlugin, config: PluginRegistration['config']) => Promise<boolean>;
@@ -22,17 +32,32 @@ export interface AdapterState {
   getActiveAdapter: () => PluginRegistration | undefined;
   updatePluginConfig: (name: string, config: Partial<PluginRegistration['config']>) => void;
   setPluginError: (name: string, error: string | Error) => void;
+  setAdapterHealth: (report: AdapterHealthReport | null) => void;
+  recheckAdapterHealth: () => AdapterHealthReport | null;
 }
 
-const initialState: Omit<AdapterState, 'registerPlugin' | 'unregisterPlugin' | 'activateAdapter' | 'deactivateAdapter' | 'getPlugin' | 'getActiveAdapter' | 'updatePluginConfig' | 'setPluginError'> = {
+const initialState: Omit<
+  AdapterState,
+  | 'registerPlugin'
+  | 'unregisterPlugin'
+  | 'activateAdapter'
+  | 'deactivateAdapter'
+  | 'getPlugin'
+  | 'getActiveAdapter'
+  | 'updatePluginConfig'
+  | 'setPluginError'
+  | 'setAdapterHealth'
+  | 'recheckAdapterHealth'
+> = {
   registeredPlugins: {},
   activeAdapterName: null,
   currentCapabilities: [],
   lastAdapterError: null,
+  adapterHealth: null,
 };
 
 export const useAdapterStore = create<AdapterState>()(
-  devtools(
+  withDevtools(
     (set, get) => ({
       ...initialState,
 
@@ -70,11 +95,14 @@ export const useAdapterStore = create<AdapterState>()(
           }
         }
         const { [name]: _, ...remainingPlugins } = get().registeredPlugins;
-        set({ 
+        const wasActive = get().activeAdapterName === name;
+        set({
           registeredPlugins: remainingPlugins,
-          activeAdapterName: get().activeAdapterName === name ? null : get().activeAdapterName,
-          currentCapabilities: get().activeAdapterName === name ? [] : get().currentCapabilities,
+          activeAdapterName: wasActive ? null : get().activeAdapterName,
+          currentCapabilities: wasActive ? [] : get().currentCapabilities,
+          adapterHealth: wasActive ? null : get().adapterHealth,
         });
+        if (wasActive) publishAdapterHealth(null);
         logger.debug(`Plugin "${name}" unregistered.`);
         eventBus.emit('plugin:unregistered', { name });
       },
@@ -99,7 +127,11 @@ export const useAdapterStore = create<AdapterState>()(
             try {
               logger.debug(`Deactivating current adapter "${currentActiveAdapter.plugin.name}".`);
               await currentActiveAdapter.instance?.deactivate();
-              eventBus.emit('adapter:deactivated', { pluginName: currentActiveAdapter.plugin.name, reason: 'switching adapter', timestamp: Date.now() });
+              eventBus.emit('adapter:deactivated', {
+                pluginName: currentActiveAdapter.plugin.name,
+                reason: 'switching adapter',
+                timestamp: Date.now(),
+              });
             } catch (e) {
               logger.error(`Error deactivating previous adapter "${currentActiveAdapter.plugin.name}":`, e);
               // Continue activation of new adapter despite error in deactivating old one
@@ -108,12 +140,18 @@ export const useAdapterStore = create<AdapterState>()(
             logger.debug(`Skipping deactivation of sidebar-plugin - it persists alongside site adapters.`);
           }
         }
-        
+
         try {
           // Initialize plugin instance if not already done (lazy initialization)
           if (!pluginReg.instance) {
             // This context would ideally come from a PluginContext provider or be constructed here
-            const pluginContext = { /* ... construct or get PluginContext ... */ eventBus, stores: { /* ... references to other stores ... */ }, utils: { /* ... */ }, chrome, logger: console };
+            const pluginContext = {
+              /* ... construct or get PluginContext ... */ eventBus,
+              stores: {/* ... references to other stores ... */},
+              utils: {/* ... */},
+              chrome,
+              logger: console,
+            };
             await pluginReg.plugin.initialize(pluginContext as any); // Cast as any for now
             pluginReg.instance = pluginReg.plugin;
             pluginReg.status = 'initialized';
@@ -131,8 +169,11 @@ export const useAdapterStore = create<AdapterState>()(
             activeAdapterName: name !== 'sidebar-plugin' ? name : get().activeAdapterName,
             currentCapabilities: pluginReg.plugin.capabilities,
             lastAdapterError: null, // Clear previous errors on successful activation
-            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg } // Update registration with instance and status
+            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg }, // Update registration with instance and status
           });
+          if (name !== 'sidebar-plugin') {
+            get().recheckAdapterHealth();
+          }
           logger.debug(`Adapter "${name}" activated with capabilities:`, pluginReg.plugin.capabilities);
           eventBus.emit('adapter:activated', { pluginName: name, timestamp: Date.now() });
           eventBus.emit('adapter:capability-changed', { name, capabilities: pluginReg.plugin.capabilities });
@@ -144,7 +185,7 @@ export const useAdapterStore = create<AdapterState>()(
           pluginReg.error = error;
           set({
             lastAdapterError: { name, error },
-            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg }
+            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg },
           });
           eventBus.emit('plugin:activation-failed', { name, error });
           eventBus.emit('adapter:error', { name, error });
@@ -164,10 +205,16 @@ export const useAdapterStore = create<AdapterState>()(
           set({
             activeAdapterName: null,
             currentCapabilities: [],
-            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg }
+            adapterHealth: null,
+            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg },
           });
+          publishAdapterHealth(null);
           logger.debug(`Adapter "${name}" deactivated. Reason: ${reason || 'user action'}`);
-          eventBus.emit('adapter:deactivated', { pluginName: name, reason: reason || 'user action', timestamp: Date.now() });
+          eventBus.emit('adapter:deactivated', {
+            pluginName: name,
+            reason: reason || 'user action',
+            timestamp: Date.now(),
+          });
         } catch (error: any) {
           const errorMsg = error instanceof Error ? error.message : String(error);
           logger.error(`Error deactivating adapter "${name}":`, error);
@@ -175,12 +222,12 @@ export const useAdapterStore = create<AdapterState>()(
           pluginReg.error = error;
           set({
             lastAdapterError: { name, error },
-            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg }
+            registeredPlugins: { ...get().registeredPlugins, [name]: pluginReg },
           });
           eventBus.emit('adapter:error', { name, error });
         }
       },
-      
+
       getPlugin: (name: string): PluginRegistration | undefined => {
         return get().registeredPlugins[name];
       },
@@ -194,8 +241,8 @@ export const useAdapterStore = create<AdapterState>()(
         const pluginReg = get().registeredPlugins[name];
         if (pluginReg) {
           pluginReg.config = { ...pluginReg.config, ...configUpdate };
-          set(state => ({ 
-            registeredPlugins: { ...state.registeredPlugins, [name]: pluginReg }
+          set(state => ({
+            registeredPlugins: { ...state.registeredPlugins, [name]: pluginReg },
           }));
           logger.debug(`Config updated for plugin "${name}":`, pluginReg.config);
           // Potentially re-evaluate active adapter if config change affects it (e.g., enabled status)
@@ -206,23 +253,50 @@ export const useAdapterStore = create<AdapterState>()(
           logger.warn(`Cannot update config: Plugin "${name}" not found.`);
         }
       },
-      
+
       setPluginError: (name: string, error: string | Error) => {
         const pluginReg = get().registeredPlugins[name];
         if (pluginReg) {
           pluginReg.status = 'error';
           pluginReg.error = error;
-          set(state => ({ 
+          set(state => ({
             registeredPlugins: { ...state.registeredPlugins, [name]: pluginReg },
             lastAdapterError: { name, error },
           }));
-        } else { // Error for a plugin not yet in the store (e.g. registration failure before adding to store)
-           set({ lastAdapterError: { name, error } });
+        } else {
+          // Error for a plugin not yet in the store (e.g. registration failure before adding to store)
+          set({ lastAdapterError: { name, error } });
         }
         logger.error(`Error set for plugin/adapter "${name}":`, error);
         eventBus.emit('adapter:error', { name, error });
       },
+
+      setAdapterHealth: (report: AdapterHealthReport | null) => {
+        set({ adapterHealth: report });
+        publishAdapterHealth(report);
+      },
+
+      recheckAdapterHealth: (): AdapterHealthReport | null => {
+        const active = get().getActiveAdapter();
+        const plugin = active?.instance ?? active?.plugin;
+        if (!plugin || (typeof plugin.probeHealth !== 'function' && typeof plugin.getHealthSpec !== 'function')) {
+          get().setAdapterHealth(null);
+          return null;
+        }
+        try {
+          const report =
+            typeof plugin.probeHealth === 'function'
+              ? plugin.probeHealth()
+              : probeHealthEngine(plugin.getHealthSpec!());
+          get().setAdapterHealth(report);
+          return report;
+        } catch (error) {
+          logger.error('Failed to probe adapter health:', error);
+          get().setAdapterHealth(null);
+          return null;
+        }
+      },
     }),
-    { name: 'AdapterStore', store: 'adapter' }
-  )
+    { name: 'AdapterStore', store: 'adapter' },
+  ),
 );

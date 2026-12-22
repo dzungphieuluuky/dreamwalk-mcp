@@ -1,14 +1,21 @@
-import {previews} from '../../services/diagnostics';
-import { waitForAttachment } from '../../../../../packages/host-adapters/src/result-attachments';
+import { previews } from '../../services/diagnostics';
+import { clickWhenReady } from '../../services/automation-batch';
+import { useUIStore } from '../../stores/ui.store';
+import {
+  attachmentsReady,
+  uploadToInput,
+  waitForAttachment,
+} from '../../../../../packages/host-adapters/src/result-attachments';
 import { BaseAdapterPlugin } from './base.adapter';
 import type { AdapterCapability, PluginContext, ChipAnchors } from '../plugin-types';
+import { resolveFirstHealthyElement, type AdapterHealthSpec } from '../../../../../packages/host-adapters/src/health';
 import { adapterConfigManager, type AdapterConfig } from './defaultConfigs';
 import { inputChips } from '../../services/input-chips';
 
 const FALLBACK_SELECTORS: Partial<Record<keyof AdapterConfig['selectors'], string>> = {
   chatInput: 'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
   submitButton:
-    'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"]',
+    'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]',
   fileUploadButton: 'button[aria-label="Add files"], button[aria-label*="attach"]',
   fileInput: 'input[type="file"]',
   mainPanel: '.chat-web, .main-content, .conversation-container',
@@ -54,7 +61,16 @@ export class GeminiAdapter extends BaseAdapterPlugin {
 
   private config: AdapterConfig | null = null;
   private lastUrl = '';
-  private urlCheckInterval: ReturnType<typeof setInterval> | null = null;
+  private routeListenersAttached = false;
+  private navEventTarget: EventTarget | null = null;
+  private readonly handleUrlChange = () => {
+    const url = window.location.href;
+    if (url !== this.lastUrl) {
+      const prev = this.lastUrl;
+      this.lastUrl = url;
+      this.onPageChanged?.(url, prev);
+    }
+  };
   private mutationObserver: MutationObserver | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
 
@@ -62,15 +78,14 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     if (this.currentStatus === 'initializing' || this.currentStatus === 'active') return;
     await super.initialize(context);
     this.lastUrl = window.location.href;
-    if (!this.urlCheckInterval) {
-      this.urlCheckInterval = setInterval(() => {
-        const url = window.location.href;
-        if (url !== this.lastUrl) {
-          const prev = this.lastUrl;
-          this.lastUrl = url;
-          this.onPageChanged?.(url, prev);
-        }
-      }, 1000);
+    if (!this.routeListenersAttached) {
+      window.addEventListener('popstate', this.handleUrlChange);
+      window.addEventListener('hashchange', this.handleUrlChange);
+      const nav = (window as { navigation?: EventTarget }).navigation ?? null;
+      this.navEventTarget = nav;
+      nav?.addEventListener('navigatesuccess', this.handleUrlChange);
+      nav?.addEventListener('currententrychange', this.handleUrlChange);
+      this.routeListenersAttached = true;
     }
     try {
       adapterConfigManager.initialize(this.context);
@@ -108,12 +123,57 @@ export class GeminiAdapter extends BaseAdapterPlugin {
 
   async cleanup(): Promise<void> {
     await super.cleanup();
-    if (this.urlCheckInterval) {
-      clearInterval(this.urlCheckInterval);
-      this.urlCheckInterval = null;
+    if (this.routeListenersAttached) {
+      window.removeEventListener('popstate', this.handleUrlChange);
+      window.removeEventListener('hashchange', this.handleUrlChange);
+      this.navEventTarget?.removeEventListener('navigatesuccess', this.handleUrlChange);
+      this.navEventTarget?.removeEventListener('currententrychange', this.handleUrlChange);
+      this.navEventTarget = null;
+      this.routeListenersAttached = false;
     }
     this.cleanupUI();
     document.getElementById('mcp-gemini-button-styles')?.remove();
+  }
+
+  getHealthSpec(): AdapterHealthSpec {
+    return {
+      adapterName: this.name,
+      selectors: {
+        composer: [
+          {
+            selector: 'div.ql-editor.textarea.new-input-ui, [data-test-id="prompt-input"][contenteditable="true"]',
+            tier: 'primary',
+          },
+          {
+            selector: '.ql-editor[contenteditable="true"], div[contenteditable="true"][role="textbox"]',
+            tier: 'fallback',
+          },
+          { selector: 'form [contenteditable="true"]', tier: 'legacy' },
+        ],
+        attachment: [
+          { selector: 'input[type="file"]', tier: 'primary', allowHidden: true },
+          { selector: 'div[xapfileselectordropzone]', tier: 'primary' },
+          {
+            selector: 'button[aria-label="Add files"], button[aria-label*="attach"], .text-input-field',
+            tier: 'fallback',
+          },
+          { selector: '.input-area', tier: 'legacy' },
+        ],
+        submit: [
+          {
+            selector:
+              'button[data-test-id="send-button"], button[data-testid="send-button"], button:has(mat-icon[fonticon="arrow_upward"])',
+            tier: 'primary',
+          },
+          {
+            selector:
+              'button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"]',
+            tier: 'fallback',
+          },
+          { selector: 'form button[type="submit"]', tier: 'legacy' },
+        ],
+      },
+    };
   }
 
   async insertText(
@@ -128,7 +188,11 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       this.emitExecutionCompleted('insertText', { text }, { success: true, method: 'chip-capture' });
       return true;
     }
-    const targetElement = options?.targetElement ?? this.queryFirst<HTMLElement>(this.getSelector('chatInput'));
+    const targetElement =
+      options?.targetElement ??
+      this.getChipAnchors()?.input ??
+      (resolveFirstHealthyElement(this.getHealthSpec().selectors.composer ?? [])?.element as HTMLElement | undefined) ??
+      this.queryFirst<HTMLElement>(this.getSelector('chatInput'));
     if (!targetElement) {
       this.emitExecutionFailed('insertText', 'Chat input element not found');
       return false;
@@ -162,67 +226,64 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   getChipAnchors(): ChipAnchors | null {
-    const p =
-      document.querySelector(this.getSelector('chatInput').split(', ')[0].trim()) ??
-      document.querySelector('.ql-editor p, .ql-editor');
-    const input = ((p as HTMLElement | null)?.closest?.('.ql-editor') as HTMLElement | null) ?? (p as HTMLElement | null);
+    const input =
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-test-id="prompt-input"][contenteditable="true"], .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"]',
+        ),
+      ).find(el => el.checkVisibility({ visibilityProperty: true })) ?? null;
     if (!input) return null;
     const container = (input.closest('.text-input-field') ??
       input.closest('.input-area-container') ??
       input.closest('.input-area') ??
+      input.closest('form') ??
       input.parentElement) as HTMLElement | null;
     return container ? { input, container, submitButtonSelector: this.getSelector('submitButton') } : null;
   }
 
-  async submitForm(options?: { formElement?: HTMLFormElement }): Promise<boolean> {
-    if (!(await inputChips.flushBeforeSubmit(this))) return false;
-    let submitButton: HTMLButtonElement | null = null;
+  async submitForm(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean> {
+    const anchors = this.getChipAnchors();
+    if (!anchors) return false;
+    const { input, submitButtonSelector } = anchors;
+    const path = location.pathname;
+    const auto = options?.automatic;
+    if (!(await inputChips.flushBeforeSubmit(this)) || location.pathname !== path) return false;
 
-    // Lumi UI: .send-button can match <gem-icon-button> instead of the inner <button>.
-    for (const icon of document.querySelectorAll('mat-icon[fonticon="arrow_upward"], mat-icon[data-mat-icon-name="arrow_upward"]')) {
-      const btn = icon.closest('button');
-      if (btn instanceof HTMLButtonElement) {
-        const rect = btn.getBoundingClientRect();
-        const cs = getComputedStyle(btn);
-        if (rect.width > 0 && rect.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0') {
-          submitButton = btn;
-          break;
-        }
+    const files = auto ? (input.innerText.match(/dw-result-[\w-]+\.txt/g) ?? []) : [];
+    if (auto && !files.length) return false;
+
+    // Gemini may replace the microphone or a disabled Send button after the upload finishes.
+    const findSend = () => {
+      const root = input.closest('form, .input-area-container, .input-area') ?? document;
+      for (const el of root.querySelectorAll(submitButtonSelector)) {
+        const button = el instanceof HTMLButtonElement ? el : el.querySelector('button');
+        if (!button?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+        if (
+          button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
+          button.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
+        )
+          continue;
+        return button;
       }
-    }
-
-    if (!submitButton) {
-      for (const selector of this.getSelector('submitButton').split(', ')) {
-        const el = document.querySelector(selector.trim());
-        const btn = (el instanceof HTMLButtonElement ? el : el?.querySelector('button')) as HTMLButtonElement | null;
-        if (btn) {
-          submitButton = btn;
-          break;
-        }
-      }
-    }
-
-    if (!submitButton) {
-      this.emitExecutionFailed('submitForm', 'Submit button not found');
-      return false;
-    }
-
+      return null;
+    };
     try {
-      const hostEl = submitButton.closest('gem-icon-button');
-      const rect = submitButton.getBoundingClientRect();
-      if (
-        submitButton.disabled ||
-        submitButton.getAttribute('aria-disabled') === 'true' ||
-        hostEl?.hasAttribute('disabled') ||
-        submitButton.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]') ||
-        rect.width === 0 ||
-        rect.height === 0
-      ) {
-        this.emitExecutionFailed('submitForm', 'Submit button is disabled or hidden');
+      const sent = await clickWhenReady(findSend, input, 10_000, () => {
+        const state = useUIStore.getState();
+        return (
+          this.currentStatus === 'active' &&
+          (!auto || (state.mcpEnabled && state.preferences.autoSubmit && attachmentsReady(files)))
+        );
+      });
+      if (!sent) {
+        this.emitExecutionFailed('submitForm', 'Send unavailable or composer changed');
         return false;
       }
-      submitButton.click();
-      this.emitExecutionCompleted('submitForm', { formElement: options?.formElement?.tagName || 'unknown' }, { success: true });
+      this.emitExecutionCompleted(
+        'submitForm',
+        { formElement: options?.formElement?.tagName || 'unknown' },
+        { success: true },
+      );
       return true;
     } catch (error) {
       this.emitExecutionFailed('submitForm', error instanceof Error ? error.message : String(error));
@@ -240,28 +301,38 @@ export class GeminiAdapter extends BaseAdapterPlugin {
         this.emitExecutionFailed('attachFile', 'File upload not supported on current page');
         return false;
       }
-      if (!(await this.injectFileDropListener())) {
-        this.emitExecutionFailed('attachFile', 'Failed to inject file drop listener');
-        return false;
-      }
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
-      window.postMessage(
-        {
-          type: 'MCP_DROP_FILE',
-          fileName: file.name,
-          fileType: file.type,
-          fileSize: file.size,
-          lastModified: file.lastModified,
-          fileData: dataUrl,
-        },
-        '*',
-      );
       const path = location.pathname;
+      const editor = this.getChipAnchors()?.input;
+      const form = editor?.closest('form');
+      const picker = form?.querySelector<HTMLInputElement>(
+        'input[type="file"][multiple]:not([accept]):not([webkitdirectory])',
+      );
+      if (editor?.matches('[data-test-id="prompt-input"]') && picker) {
+        uploadToInput(picker, file);
+      } else {
+        if (!(await this.injectFileDropListener())) {
+          this.emitExecutionFailed('attachFile', 'Failed to inject file drop listener');
+          return false;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(new Error('Failed to read file as data URL'));
+          reader.readAsDataURL(file);
+        });
+        if (location.pathname !== path) return false;
+        window.postMessage(
+          {
+            type: 'MCP_DROP_FILE',
+            fileName: file.name,
+            fileType: file.type,
+            fileSize: file.size,
+            lastModified: file.lastModified,
+            fileData: dataUrl,
+          },
+          '*',
+        );
+      }
       const previewFound = await waitForAttachment(file.name, () => location.pathname === path);
       if (previewFound) {
         previews.add(file);
@@ -281,11 +352,18 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   isSupported(): boolean {
-    return this.matchesConfiguredHost(window.location.hostname) && /^https:\/\/gemini\.google\.com\//.test(window.location.href);
+    return (
+      this.matchesConfiguredHost(window.location.hostname) &&
+      /^https:\/\/gemini\.google\.com\//.test(window.location.href)
+    );
   }
 
   supportsFileUpload(): boolean {
-    return !!(this.queryFirst(this.getSelector('dropZone')) || this.queryFirst(this.getSelector('fileUploadButton')) || document.querySelector('input[type="file"]'));
+    return !!(
+      this.queryFirst(this.getSelector('dropZone')) ||
+      this.queryFirst(this.getSelector('fileUploadButton')) ||
+      document.querySelector('input[type="file"]')
+    );
   }
 
   public injectMCPPopoverManually(): void {
@@ -414,36 +492,23 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   private createToggleStateManager() {
-    const ctx = this.context;
-    const mgr = {
+    // MCPPopover already writes these preferences to the UI store.
+    return {
       getState: () => {
-        const ui = ctx.stores.ui;
-        const autoSubmit = ui?.preferences?.autoSubmit ?? false;
-        return { mcpEnabled: ui?.mcpEnabled ?? false, autoInsert: autoSubmit, autoSubmit, autoExecute: false };
+        const { mcpEnabled, preferences } = useUIStore.getState();
+        return {
+          mcpEnabled,
+          autoInsert: !!preferences.autoInsert,
+          autoSubmit: !!preferences.autoSubmit,
+          autoExecute: !!preferences.autoExecute,
+        };
       },
-      setMCPEnabled: (enabled: boolean) => {
-        if (ctx.stores.ui?.setMCPEnabled) ctx.stores.ui.setMCPEnabled(enabled, 'mcp-popover-toggle');
-        else ctx.stores.ui?.setSidebarVisibility?.(enabled, 'mcp-popover-toggle-fallback');
-        const sidebar = (window as any).activeSidebarManager;
-        if (sidebar) void (enabled ? sidebar.show() : sidebar.hide()).catch(() => {});
-        mgr.updateUI();
-      },
-      setAutoInsert: (enabled: boolean) => {
-        ctx.stores.ui?.updatePreferences?.({ autoSubmit: enabled });
-        mgr.updateUI();
-      },
-      setAutoSubmit: (enabled: boolean) => {
-        ctx.stores.ui?.updatePreferences?.({ autoSubmit: enabled });
-        mgr.updateUI();
-      },
-      setAutoExecute: () => mgr.updateUI(),
-      updateUI: () => {
-        document.getElementById('mcp-popover-container')?.dispatchEvent(
-          new CustomEvent('mcp:update-toggle-state', { detail: { toggleState: mgr.getState() } }),
-        );
-      },
+      setMCPEnabled() {},
+      setAutoInsert() {},
+      setAutoSubmit() {},
+      setAutoExecute() {},
+      updateUI() {},
     };
-    return mgr;
   }
 
   private async injectFileDropListener(): Promise<boolean> {
@@ -465,7 +530,14 @@ export class GeminiAdapter extends BaseAdapterPlugin {
 
   private emitExecutionCompleted(toolName: string, parameters: any, result: any): void {
     this.context.eventBus.emit('tool:execution-completed', {
-      execution: { id: `gemini-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`, toolName, parameters, result, timestamp: Date.now(), status: 'success' },
+      execution: {
+        id: `gemini-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+        toolName,
+        parameters,
+        result,
+        timestamp: Date.now(),
+        status: 'success',
+      },
     });
   }
 

@@ -32,13 +32,16 @@ it('creates the home config once and respects explicit config paths', () => {
 });
 
 it('summarizes list requests once each in verbose mode without exposing session or payload data', () => {
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import { installTerminal } from './scripts/terminal.mjs';
-    import { getLogger } from '@srbhptl39/mcp-superassistant-proxy/dist/lib/getLogger.js';
-    import { McpServerManager } from '@srbhptl39/mcp-superassistant-proxy/dist/lib/mcpServerManager.js';
-    installTerminal({ verbose: true });
-    const logger = getLogger({ logLevel: 'info', outputTransport: 'sse' });
-    const manager = new McpServerManager(logger);
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { createTerminal } from './scripts/terminal.mjs';
+    import { DreamwalkServerManager } from './scripts/proxy/server-manager.mjs';
+    const logger = createTerminal({ verbose: true });
+    const manager = new DreamwalkServerManager({ logger });
     manager.servers.set('sample', { connected: true, tools: [{ name: 'private' }], resources: [] });
     for (const [id, method] of [[140, 'tools/list'], [141, 'resources/list']]) {
       const request = { jsonrpc: '2.0', id, method };
@@ -47,7 +50,10 @@ it('summarizes list requests once each in verbose mode without exposing session 
       await manager.handleRequest(request);
       logger.info('Servers → SSE (session secret):');
     }
-  `], { encoding: 'utf8' });
+  `,
+    ],
+    { encoding: 'utf8' },
+  );
   expect(result.status).toBe(0);
   expect(result.stdout).toBe('');
   expect(result.stderr.trim().split('\n')).toEqual([

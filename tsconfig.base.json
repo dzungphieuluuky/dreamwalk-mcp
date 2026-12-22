@@ -1,6 +1,10 @@
 {
   "extends": "./packages/tsconfig/base.json",
-  "compilerOptions": { "strict": true, "paths": { "@src/*": ["./pages/content/src/*"] } },
+  "compilerOptions": {
+    "strict": true,
+    "types": ["node", "chrome", "vite/client"],
+    "paths": { "@src/*": ["./pages/content/src/*"] }
+  },
   "include": [
     "packages/core-*/src",
     "packages/host-adapters/src",

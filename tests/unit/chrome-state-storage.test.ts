@@ -20,8 +20,8 @@ beforeEach(() => {
         set: async (items: Record<string, unknown>) => {
           for (const [k, v] of Object.entries(items)) backing.set(k, v);
         },
-        remove: async (key: string) => {
-          backing.delete(key);
+        remove: async (key: string | string[]) => {
+          for (const k of Array.isArray(key) ? key : [key]) backing.delete(k);
         },
       },
       onChanged: { addListener: () => {} },
@@ -39,6 +39,16 @@ describe('chromeStateStorage', () => {
     expect(peekPersistedState('ui-key')).toBe('{"state":1}');
     expect(await chromeStateStorage.getItem('ui-key')).toBe('{"state":1}');
     expect(localStorage.getItem('ui-key')).toBeNull();
+  });
+
+  it('flushes the latest pending settings on pagehide without reviving removed keys', async () => {
+    await chromeStateStorage.setItem('toggles', 'off');
+    await chromeStateStorage.setItem('toggles', 'on');
+    await chromeStateStorage.setItem('removed', 'value');
+    await chromeStateStorage.removeItem('removed');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(backing.get('toggles')).toBe('on');
+    expect(backing.has('removed')).toBe(false);
   });
 
   it('ignores host-page localStorage values instead of migrating them', async () => {
@@ -61,5 +71,25 @@ describe('chromeStateStorage', () => {
     await chromeStateStorage.removeItem('k');
     expect(peekPersistedState('k')).toBeNull();
     expect(backing.has('k')).toBe(false);
+  });
+
+  it('migrates legacy chrome.storage key once and prefers the new key when both exist', async () => {
+    backing.set('mcp-super-assistant-ui-store', '{"state":{"legacy":true}}');
+    expect(await chromeStateStorage.getItem('dreamwalk-ui-store')).toBe('{"state":{"legacy":true}}');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(backing.get('dreamwalk-ui-store')).toBe('{"state":{"legacy":true}}');
+    expect(backing.has('mcp-super-assistant-ui-store')).toBe(false);
+
+    backing.set('mcp-super-assistant-ui-store', '{"state":{"legacy":true}}');
+    backing.set('dreamwalk-ui-store', '{"state":{"current":true}}');
+    expect(await chromeStateStorage.getItem('dreamwalk-ui-store')).toBe('{"state":{"current":true}}');
+  });
+
+  it('never migrates legacy storage key from host-page localStorage', async () => {
+    localStorage.setItem('mcp-super-assistant-app-store', '{"poisoned":true}');
+    expect(await chromeStateStorage.getItem('dreamwalk-app-store')).toBeNull();
+    expect(backing.has('dreamwalk-app-store')).toBe(false);
+    expect(backing.has('mcp-super-assistant-app-store')).toBe(false);
   });
 });

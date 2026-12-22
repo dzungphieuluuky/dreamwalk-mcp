@@ -7,18 +7,30 @@ import { createInterface } from 'node:readline';
 import { authenticatedProxy } from './proxy';
 import { isRecord } from '../../../packages/core-protocol/src/schema-sanitizer';
 
-const path = process.env.MCP_NATIVE_CONFIG || join(homedir(), '.config', 'mcp-superassistant', 'native.json');
+const path = process.env.MCP_NATIVE_CONFIG || join(homedir(), '.dreamwalk', 'native.json');
 const config: unknown = JSON.parse(readFileSync(path, 'utf8'));
-if (!isRecord(config) || typeof config.command !== 'string' || !Array.isArray(config.args) || !config.args.every(arg => typeof arg === 'string')) {
+if (
+  !isRecord(config) ||
+  typeof config.command !== 'string' ||
+  !Array.isArray(config.args) ||
+  !config.args.every(arg => typeof arg === 'string')
+) {
   throw new Error('Native configuration requires a command and an array of string arguments');
 }
 const child = spawn(config.command, config.args, { shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
 const REQUEST_TIMEOUT_MS = 300_000;
-const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+const pending = new Map<
+  number,
+  { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
+>();
 let sequence = 0;
 function exchange(message: unknown) {
-  if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') throw new Error('Invalid JSON-RPC message');
-  if (message.id === undefined) { child.stdin.write(JSON.stringify(message) + '\n'); return Promise.resolve(undefined); }
+  if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string')
+    throw new Error('Invalid JSON-RPC message');
+  if (message.id === undefined) {
+    child.stdin.write(JSON.stringify(message) + '\n');
+    return Promise.resolve(undefined);
+  }
   const id = ++sequence;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -73,7 +85,8 @@ if (process.argv.includes('--http')) {
       );
     }
     const header = Buffer.alloc(4);
-    if (endianness() === 'LE') header.writeUInt32LE(body.length); else header.writeUInt32BE(body.length);
+    if (endianness() === 'LE') header.writeUInt32LE(body.length);
+    else header.writeUInt32BE(body.length);
     process.stdout.write(Buffer.concat([header, body]));
   };
 

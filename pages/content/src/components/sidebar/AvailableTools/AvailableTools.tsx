@@ -9,14 +9,12 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { META_TOOLS } from '@src/core/metaTools';
 import { loadChromeJson, saveChromeJson } from '@src/stores/chromeStateStorage';
 
-
 const logger = createLogger('AvailableTools');
 
 interface ExtendedTool extends Tool {
   displayName?: string;
   originalName?: string;
 }
-
 
 interface AvailableToolsProps {
   tools: Tool[];
@@ -33,7 +31,7 @@ interface ToolItemProps {
   onToggleEnabled: () => void;
 }
 
-const EXPANDED_GROUPS_KEY = 'mcpSuperAssistant.expandedToolGroups';
+const EXPANDED_GROUPS_KEY = 'dreamwalk.expandedToolGroups';
 
 // Expanded-group state loads async from chrome.storage (see effect below);
 // starts empty, never from host-page-writable localStorage.
@@ -74,9 +72,7 @@ const ToolItem: React.FC<ToolItemProps> = ({ tool, isEnabled, expanded, onToggle
 
       {expanded && (
         <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/40">
-          {tool.description && (
-            <p className="mb-2 text-xs text-slate-600 dark:text-slate-300">{tool.description}</p>
-          )}
+          {tool.description && <p className="mb-2 text-xs text-slate-600 dark:text-slate-300">{tool.description}</p>}
           <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-slate-400">Schema</div>
           <pre className="text-[11px] font-mono p-2 rounded-md max-h-48 overflow-y-auto whitespace-pre-wrap bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800">
             {(() => {
@@ -103,7 +99,14 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
   // Use Zustand hooks for tool management
   const { tools: storeTools } = useAvailableTools();
   const { executions, isExecuting } = useToolExecution();
-  const { enabledTools, enablementError, setToolsEnabled, isToolEnabled, loadToolEnablementState, isLoadingEnablement } = useToolEnablement();
+  const {
+    enabledTools,
+    enablementError,
+    setToolsEnabled,
+    isToolEnabled,
+    loadToolEnablementState,
+    isLoadingEnablement,
+  } = useToolEnablement();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
@@ -179,8 +182,7 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
     const term = searchTerm.toLowerCase();
     const filtered = (effectiveTools || []).filter(
       tool =>
-        tool.name.toLowerCase().includes(term) ||
-        (tool.description && tool.description.toLowerCase().includes(term)),
+        tool.name.toLowerCase().includes(term) || (tool.description && tool.description.toLowerCase().includes(term)),
     );
 
     const grouped: Record<string, ExtendedTool[]> = {};
@@ -225,8 +227,16 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
   };
 
   const handleToggleTool = (name: string) => setToolsEnabled([name], !isToolEnabled(name));
-  const handleEnableAll = () => setToolsEnabled(effectiveTools.map(tool => tool.name), true);
-  const handleDisableAll = () => setToolsEnabled(effectiveTools.map(tool => tool.name), false);
+  const handleEnableAll = () =>
+    setToolsEnabled(
+      effectiveTools.map(tool => tool.name),
+      true,
+    );
+  const handleDisableAll = () =>
+    setToolsEnabled(
+      effectiveTools.map(tool => tool.name),
+      false,
+    );
 
   const handleToggleGroup = (_serverName: string, tools: ExtendedTool[]) => {
     const names = tools.map(tool => tool.originalName || tool.name);
@@ -306,7 +316,11 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
         </div>
       </div>
 
-      {enablementError && <p role="alert" className="py-2 text-sm text-red-600 dark:text-red-400">{enablementError}</p>}
+      {enablementError && (
+        <p role="alert" className="py-2 text-sm text-red-600 dark:text-red-400">
+          {enablementError}
+        </p>
+      )}
       {(isRefreshing || isLoadingEnablement) && (
         <div className="flex items-center justify-center gap-2 py-8 text-slate-500 dark:text-slate-400">
           <Icon name="refresh" className="w-5 h-5 animate-spin" />
@@ -346,60 +360,64 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
       {!isRefreshing && !isLoadingEnablement && totalToolsCount > 0 && (
         <div className="space-y-2">
           {/* Render grouped tools */}
-          {Object.entries(groupedTools).sort(([a], [b]) => a.localeCompare(b)).map(([serverName, tools]) => {
-            const groupEnabled = isGroupEnabled(tools);
-            const groupPartiallyEnabled = isGroupPartiallyEnabled(tools);
-            const groupExpanded = searchTerm.trim() !== '' || expandedGroups.has(serverName);
+          {Object.entries(groupedTools)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([serverName, tools]) => {
+              const groupEnabled = isGroupEnabled(tools);
+              const groupPartiallyEnabled = isGroupPartiallyEnabled(tools);
+              const groupExpanded = searchTerm.trim() !== '' || expandedGroups.has(serverName);
 
-            return (
-              <div key={serverName} className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-                {/* Group Header */}
+              return (
                 <div
-                  className="flex items-center gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-800/50 cursor-pointer select-none"
-                  onClick={() => toggleGroupExpansion(serverName)}>
-                  <Icon
-                    name="chevron-right"
-                    size="sm"
-                    className={cn('text-slate-400 transition-transform', groupExpanded ? 'rotate-90' : '')}
-                  />
-                  <input
-                    type="checkbox"
-                    aria-label={`Enable all tools from ${serverName}`}
-                    checked={groupEnabled}
-                    ref={el => {
-                      if (el) el.indeterminate = groupPartiallyEnabled;
-                    }}
-                    onChange={() => handleToggleGroup(serverName, tools)}
-                    onClick={e => e.stopPropagation()}
-                    className="h-4 w-4 rounded accent-indigo-600"
-                  />
-                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{serverName}</span>
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    · {tools.filter(t => isToolEnabled(t.originalName || t.name)).length}/{tools.length}
-                  </span>
-                </div>
-
-                {/* Group Tools */}
-                {groupExpanded && (
-                  <div className="bg-white dark:bg-slate-900">
-                    {tools.map(tool => {
-                      const toolName = tool.originalName || tool.name;
-                      return (
-                        <ToolItem
-                          key={toolName}
-                          tool={tool}
-                          isEnabled={isToolEnabled(toolName)}
-                          expanded={expandedTools.has(toolName)}
-                          onToggleExpand={() => toggleToolExpansion(toolName)}
-                          onToggleEnabled={() => handleToggleTool(toolName)}
-                        />
-                      );
-                    })}
+                  key={serverName}
+                  className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                  {/* Group Header */}
+                  <div
+                    className="flex items-center gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-800/50 cursor-pointer select-none"
+                    onClick={() => toggleGroupExpansion(serverName)}>
+                    <Icon
+                      name="chevron-right"
+                      size="sm"
+                      className={cn('text-slate-400 transition-transform', groupExpanded ? 'rotate-90' : '')}
+                    />
+                    <input
+                      type="checkbox"
+                      aria-label={`Enable all tools from ${serverName}`}
+                      checked={groupEnabled}
+                      ref={el => {
+                        if (el) el.indeterminate = groupPartiallyEnabled;
+                      }}
+                      onChange={() => handleToggleGroup(serverName, tools)}
+                      onClick={e => e.stopPropagation()}
+                      className="h-4 w-4 rounded accent-indigo-600"
+                    />
+                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{serverName}</span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      · {tools.filter(t => isToolEnabled(t.originalName || t.name)).length}/{tools.length}
+                    </span>
                   </div>
-                )}
-              </div>
-            );
-          })}
+
+                  {/* Group Tools */}
+                  {groupExpanded && (
+                    <div className="bg-white dark:bg-slate-900">
+                      {tools.map(tool => {
+                        const toolName = tool.originalName || tool.name;
+                        return (
+                          <ToolItem
+                            key={toolName}
+                            tool={tool}
+                            isEnabled={isToolEnabled(toolName)}
+                            expanded={expandedTools.has(toolName)}
+                            onToggleExpand={() => toggleToolExpansion(toolName)}
+                            onToggleEnabled={() => handleToggleTool(toolName)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
         </div>
       )}
     </div>

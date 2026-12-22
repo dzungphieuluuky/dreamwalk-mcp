@@ -9,6 +9,77 @@ import {
   jsonBlockText,
 } from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
 
+import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
+import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
+import { literalRows } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
+import { GoogleRequest } from '../../pages/content/src/google-request';
+import { incident, literal } from '../google-literal';
+
+it.each([generateInstructionsCompact, generateInstructionsJson])('reinforces the Google stop rule once', generate => {
+  const prompt = generate([{ name: 'sample.start_process', description: 'Fixture', schema: '{}' }]);
+  expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
+});
+
+it('recognizes only a byte-for-byte repeat after the complete literal body', () => {
+  expect(literalRows(incident()).trailing).toEqual({ tool: 'sample.start_process', id: '5', repeated: true });
+  for (const other of [
+    literal.replace('script.sh', 'other.sh'),
+    literal.replace('5000', '5001'),
+    literal + '\nextra',
+  ]) {
+    expect(literalRows(incident(other)).trailing?.repeated).toBe(false);
+  }
+  expect(literalRows(incident().replace('end","call_id":5', 'end","call_id":4')).trailing).toBeUndefined();
+});
+
+it('reserves one reminder before sending and stops after a second rejection', async () => {
+  const request = new GoogleRequest();
+  const { allow, trailing } = request.inspect([incident()], true);
+  expect(allow).toBe(false);
+  expect(trailing?.repeated).toBe(true);
+  const send = vi.fn(async () => true);
+  const correct = () => request.correct(trailing!.id, trailing!.tool, send);
+  const pending = correct();
+  expect(request.correction?.waiting).toBe(false);
+  await Promise.all([pending, correct()]);
+  expect(request.inspect([literal], true).allow).toBe(true);
+  expect(request.inspect([incident()], true).allow).toBe(false);
+  await correct();
+  expect(request.inspect([literal], true).allow).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('leaves ambiguous or historical turns for manual review', () => {
+  const request = new GoogleRequest();
+  expect(request.inspect([literal, incident()], true)).toEqual({ allow: false });
+  expect(request.inspect([incident()], false).trailing).toBeUndefined();
+  request.queued = true;
+  expect(request.inspect([incident()], true).trailing).toBeUndefined();
+  request.queued = false;
+  for (const state of ['pending', 'approval', 'finished'] as const) {
+    request.calls.set('5', state);
+    expect(request.inspect([incident()], true).trailing).toBeUndefined();
+    expect(request.canDispatch('5', true)).toBe(false);
+    expect(request.canDispatch('5', false)).toBe(state === 'approval');
+  }
+});
+
+it('requires a confirmed send and a single clean replacement with matching identity', async () => {
+  for (const texts of [
+    [literal, literal],
+    [literal.replaceAll(':5}', ':6}')],
+    [literal.replace('sample.', 'other.')],
+  ]) {
+    const request = new GoogleRequest();
+    await request.correct('5', 'sample.start_process', async () => true);
+    expect(request.inspect(texts, true).allow).toBe(false);
+    expect(request.inspect([literal], true).allow).toBe(false);
+  }
+  const failed = new GoogleRequest();
+  await failed.correct('5', 'sample.start_process', async () => false);
+  expect(failed.inspect([literal], true).allow).toBe(false);
+});
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();

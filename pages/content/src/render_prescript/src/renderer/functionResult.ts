@@ -1,5 +1,6 @@
 import { CONFIG } from '../core/config';
 import { applyThemeClass } from '../utils/themeDetector';
+import { onDelegatedClick } from './delegatedEvents';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // State management for rendered elements
@@ -106,8 +107,9 @@ const setupExpandCollapse = (
   expandableContent: HTMLDivElement,
   expandButton: HTMLButtonElement,
   config: ExpandableConfig,
+  header?: HTMLDivElement,
 ): void => {
-  expandButton.onclick = e => {
+  const toggle = (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -159,6 +161,8 @@ const setupExpandCollapse = (
       });
     }
   };
+  onDelegatedClick(expandButton, toggle);
+  if (header) onDelegatedClick(header, toggle);
 };
 
 /**
@@ -231,8 +235,7 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
     expandableContent.appendChild(contentArea);
 
     // Setup expand/collapse functionality
-    setupExpandCollapse(systemContainer, expandableContent, expandButton, config);
-    header.onclick = expandButton.onclick;
+    setupExpandCollapse(systemContainer, expandableContent, expandButton, config, header);
 
     // Add components to container
     systemContainer.appendChild(header);
@@ -340,8 +343,7 @@ const createExpandableBlock = (config: ExpandableConfig, contentArea: HTMLDivEle
   const expandableContent = createExpandableContent();
 
   expandableContent.appendChild(contentArea);
-  setupExpandCollapse(container, expandableContent, expandButton, config);
-  header.onclick = expandButton.onclick;
+  setupExpandCollapse(container, expandableContent, expandButton, config, header);
 
   container.appendChild(header);
   container.appendChild(expandableContent);
@@ -371,7 +373,12 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
     let content = block.textContent || '';
 
     // Check if it contains Dreamwalk MCP system message tags
-    if (content.includes('<SYSTEM>') || content.includes('</SYSTEM>') || content.includes('<system>') || content.includes('</system>')) {
+    if (
+      content.includes('<SYSTEM>') ||
+      content.includes('</SYSTEM>') ||
+      content.includes('<system>') ||
+      content.includes('</system>')
+    ) {
       // Extract content between SYSTEM tags
       const systemMatch = content;
       if (systemMatch) {
@@ -389,7 +396,6 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
     // Generate a unique ID for this block
     const blockId = `result-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
     block.setAttribute('data-block-id', blockId);
-    
 
     // Parse the function result content
     let resultContent = '';

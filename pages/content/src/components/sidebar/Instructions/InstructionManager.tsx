@@ -6,61 +6,13 @@ import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
+import { instructionsState, ensureInstructionsSync } from './instructionsService';
 import { createLogger } from '@extension/shared/lib/logger';
 
-// Create a global shared state for instructions
+// Re-export shared instructions state for backward compatibility
+export { instructionsState };
 
 const logger = createLogger('InstructionManager');
-
-export const instructionsState = {
-  instructions: '',
-  updating: false, // Flag to prevent circular updates
-  setInstructions: (newInstructions: string) => {
-    // Don't update if the value hasn't changed
-    if (instructionsState.instructions === newInstructions) {
-      return;
-    }
-
-    // Prevent recursive updates
-    if (instructionsState.updating) {
-      logger.warn('[InstructionsState] Prevented recursive update');
-      return;
-    }
-
-    // Set flag to prevent circular updates
-    instructionsState.updating = true;
-    instructionsState.instructions = newInstructions;
-
-    logger.debug(`Broadcasting instruction update to ${instructionsState.listeners.length} listeners`);
-
-    // Call all registered listeners when instructions change
-    try {
-      instructionsState.listeners.forEach((listener, index) => {
-        try {
-          listener(newInstructions);
-        } catch (error) {
-          logger.error(`Error in listener ${index}:`, error);
-        }
-      });
-    } finally {
-      // Reset flag immediately after all listeners have been called
-      instructionsState.updating = false;
-    }
-  },
-  listeners: [] as ((instructions: string) => void)[],
-  subscribe: (listener: (instructions: string) => void) => {
-    instructionsState.listeners.push(listener);
-    logger.debug(`Listener subscribed (total: ${instructionsState.listeners.length})`);
-    // Return unsubscribe function
-    return () => {
-      const index = instructionsState.listeners.indexOf(listener);
-      if (index !== -1) {
-        instructionsState.listeners.splice(index, 1);
-        logger.debug(`Listener unsubscribed (total: ${instructionsState.listeners.length})`);
-      }
-    };
-  },
-};
 
 interface InstructionManagerProps {
   adapter: any;
@@ -115,12 +67,17 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
 
   // Custom instructions state - get from preferences
   const [customInstructions, setCustomInstructions] = useState(preferences.customInstructions || '');
-  const [customInstructionsEnabled, setCustomInstructionsEnabled] = useState(preferences.customInstructionsEnabled || false);
+  const [customInstructionsEnabled, setCustomInstructionsEnabled] = useState(
+    preferences.customInstructionsEnabled || false,
+  );
   const [isEditingCustom, setIsEditingCustom] = useState(false);
 
   // Memoize tools to prevent unnecessary regeneration - use deep comparison of tool data
   const toolsSignature = useMemo(() => {
-    return tools.map(tool => `${tool.name}:${tool.description || ''}`).sort().join('|');
+    return tools
+      .map(tool => `${tool.name}:${tool.description || ''}`)
+      .sort()
+      .join('|');
   }, [tools]);
 
   // Memoize enabled tools signature to track changes in tool enablement
@@ -161,10 +118,17 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     return generateCurrentInstructions();
   }, [generateCurrentInstructions]);
 
+  // Ensure sidebar-independent instructions sync is active
+  useEffect(() => {
+    ensureInstructionsSync();
+  }, []);
+
   // Update instructions when tools or tool enablement changes or custom instructions change
   useEffect(() => {
     // Also runs with zero tools so the popover gets the "No tools available" text instead of loading forever
-    logMessage(`[InstructionManager] Regenerating instructions based on ${enabledTools.length}/${tools.length} enabled tools`);
+    logMessage(
+      `[InstructionManager] Regenerating instructions based on ${enabledTools.length}/${tools.length} enabled tools`,
+    );
     setInstructions(currentInstructions);
     // Force update global state to ensure sync
     instructionsState.setInstructions(currentInstructions);
@@ -172,13 +136,22 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     return () => {
       logMessage('[InstructionManager] Cleaning up instruction generator effect');
     };
-  }, [toolsSignature, enabledToolsSignature, customInstructionsKey, currentInstructions, enabledTools.length, tools.length]);
+  }, [
+    toolsSignature,
+    enabledToolsSignature,
+    customInstructionsKey,
+    currentInstructions,
+    enabledTools.length,
+    tools.length,
+  ]);
 
   // Force instruction regeneration and global sync when enablement changes
   const forceInstructionUpdate = useCallback(() => {
     if (tools.length > 0) {
       const newInstructions = generateCurrentInstructions();
-      logMessage(`[InstructionManager] Force updating instructions based on ${enabledTools.length}/${tools.length} enabled tools`);
+      logMessage(
+        `[InstructionManager] Force updating instructions based on ${enabledTools.length}/${tools.length} enabled tools`,
+      );
       setInstructions(newInstructions);
       // Force global state update
       instructionsState.setInstructions(newInstructions);
@@ -304,15 +277,18 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   }, [generateCurrentInstructions]);
 
   // Custom instructions handlers
-  const handleCustomInstructionsToggle = useCallback(async (enabled: boolean) => {
-    setCustomInstructionsEnabled(enabled);
-    try {
-      updatePreferences({ customInstructionsEnabled: enabled });
-      logMessage(`Custom instructions ${enabled ? 'enabled' : 'disabled'}`);
-    } catch (error) {
-      logMessage(`Error saving custom instructions toggle: ${error}`);
-    }
-  }, [updatePreferences]);
+  const handleCustomInstructionsToggle = useCallback(
+    async (enabled: boolean) => {
+      setCustomInstructionsEnabled(enabled);
+      try {
+        updatePreferences({ customInstructionsEnabled: enabled });
+        logMessage(`Custom instructions ${enabled ? 'enabled' : 'disabled'}`);
+      } catch (error) {
+        logMessage(`Error saving custom instructions toggle: ${error}`);
+      }
+    },
+    [updatePreferences],
+  );
 
   const handleCustomInstructionsSave = useCallback(async () => {
     setIsEditingCustom(false);

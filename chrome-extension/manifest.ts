@@ -24,7 +24,7 @@ const manifest = {
   name: 'Dreamwalk MCP',
   browser_specific_settings: {
     gecko: {
-      id: 'admin@mcpsuperassistant.ai', // must match the published AMO listing
+      id: 'dreamwalk@dzungphieuluuky.dev',
       // Firefox 140+ built-in consent; telemetry.ts honours it.
       data_collection_permissions: { required: ['none'], optional: ['technicalAndInteraction'] },
     },
@@ -55,7 +55,7 @@ const manifest = {
     '*://*.kagi.com/*',
   ],
 
-  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms','sidePanel'],
+  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms', 'sidePanel'],
   optional_permissions: ['nativeMessaging'],
   optional_host_permissions: ['<all_urls>'],
   options_page: 'options/index.html',
@@ -114,7 +114,12 @@ const manifest = {
       run_at: 'document_idle',
     },
     {
-      matches: ['https://www.google.com/search', 'https://www.google.com/search?*', 'https://www.google.com/webhp', 'https://www.google.com/webhp?*'],
+      matches: [
+        'https://www.google.com/search',
+        'https://www.google.com/search?*',
+        'https://www.google.com/webhp',
+        'https://www.google.com/webhp?*',
+      ],
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },
@@ -189,18 +194,11 @@ const manifest = {
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },
-
   ],
   // devtools_page: 'devtools/index.html',
   web_accessible_resources: [
     {
-      resources: [
-        'content/index.css',
-        'icon-34.png',
-        'icon-128.png',
-        'codemirror-accessor.js',
-        'dragDropListener.js',
-      ],
+      resources: ['content/index.css', 'icon-34.png', 'icon-128.png', 'codemirror-accessor.js', 'dragDropListener.js'],
       matches: [
         '*://*.perplexity.ai/*',
         '*://*.chat.openai.com/*',

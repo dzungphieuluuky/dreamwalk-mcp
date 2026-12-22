@@ -18,7 +18,14 @@ jobs:
           node-version-file: '.nvmrc'
           cache: pnpm
 
+      - uses: dtolnay/rust-toolchain@stable
+
       - run: pnpm install --frozen-lockfile --prefer-offline
+
+      - run: pnpm test:rust
+
+      - name: Check literal command safety before building
+        run: pnpm exec vitest run tests/unit/literal-command.test.ts tests/unit/google-ai-mode.test.ts
 
       - run: pnpm build:chrome
 
@@ -27,6 +34,8 @@ jobs:
       - run: pnpm exec vitest run
 
       - run: pnpm check:bundle
+
+      - run: node scripts/verify-release.mjs --checks-only
 
       - uses: actions/upload-artifact@v4
         with:

@@ -37,6 +37,10 @@ export class ConnectionAttemptController {
     return this.activeId !== null;
   }
 
+  get isWaitingRetry(): boolean {
+    return this.retryTimer !== null;
+  }
+
   get attempts(): number {
     return this.attemptCount;
   }

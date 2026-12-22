@@ -1,11 +1,13 @@
 import { expect, type Page } from '@playwright/test';
 import { openTrace, call, test } from './fixture';
 
+import { incident, literal } from '../google-literal';
+
 const google = 'https://www.google.com';
 const settings = (page: Page) => page.getByRole('button', { name: /MCP Settings -/ });
 
 async function openGoogle(page: Page, path = '/search?q=fixture') {
-  await page.route(google + '/**', (route) => route.fulfill({ path: 'tests/brave/google-ai-mode.html' }));
+  await page.route(google + '/**', route => route.fulfill({ path: 'tests/brave/google-ai-mode.html' }));
   await page.goto(google + path);
 }
 
@@ -18,7 +20,7 @@ async function response(page: Page, text: string, complete = true) {
       turn.innerHTML =
         '<div class="aiModeUiCodeBlock__Container" data-subtree="aimfl"><div class="rq1a2"><div class="GlO4G">jsonl</div><div class="PGvq2d"><pre><code></code></pre></div></div></div>';
       const block = turn.firstElementChild!;
-      if (complete) block.setAttribute('data-complete', 'true');
+      block.setAttribute('data-complete', String(complete));
       for (const part of text.split(/(\n)/)) {
         const span = document.createElement('span');
         span.textContent = part;
@@ -55,7 +57,9 @@ test('Google Search stays inactive until AI Mode mounts and deactivates on exit'
   expect(lab.calls()).toEqual([]);
 });
 
-test('AI Mode places MCP outside the narrow plus wrapper and restores it when the toolbar changes', async ({ lab }, info) => {
+test('AI Mode places MCP outside the narrow plus wrapper and restores it when the toolbar changes', async ({
+  lab,
+}, info) => {
   const { page } = lab;
   await openGoogle(page, '/search?atvm=1&source=hp');
   await page.evaluate(() => (window as any).remount());
@@ -91,12 +95,12 @@ test('manual AI Mode result preserves a draft and reaches the local file picker'
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
-  await page.locator('[role=progressbar]').evaluate((node) => node.remove());
-  expect(await page.evaluate(() => window.uploads.map((file) => file.name))).toEqual(['dw-result-007-sample-echo.txt']);
+  await page.locator('[role=progressbar]').evaluate(node => node.remove());
+  expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-007-sample-echo.txt']);
   expect(await page.evaluate(() => window.uploads[0].text())).toBe('Hello Dreamwalk');
   await expect(card.getByRole('button', { name: 'Attached!' })).toBeVisible();
   await expect(draft).toHaveValue('Keep this draft 🦀');
-  expect(lab.calls().map((c) => c.args.message)).toEqual(['Hello Dreamwalk']);
+  expect(lab.calls().map(c => c.args.message)).toEqual(['Hello Dreamwalk']);
   expect(await page.evaluate(() => window.submissions)).toEqual([]);
   await page.screenshot({ path: info.outputPath('manual.png') });
   await draft.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 6, 'backward'));
@@ -135,14 +139,14 @@ test('keyboard settings, composer replacement and re-entry keep one control and 
   await expect(trigger).toBeFocused();
   await trigger.press('Enter');
   await expect(page.locator('.mcp-close-button')).toBeFocused();
-  await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+  await expect(page.locator('#command-guardrail-toggle')).not.toBeChecked();
   await page.locator('#auto-insert-toggle').press('Space');
   await expect(page.locator('#auto-insert-toggle')).toBeChecked();
   await page.screenshot({ path: info.outputPath('settings.png') });
   const tabId = await lab.worker.evaluate(
     async () => (await chrome.tabs.query({ url: 'https://www.google.com/*' }))[0].id!,
   );
-  await lab.worker.evaluate((id) => chrome.tabs.setZoom(id, 2), tabId);
+  await lab.worker.evaluate(id => chrome.tabs.setZoom(id, 2), tabId);
   await page.evaluate(() => {
     document.body.style.backgroundColor = '#181818';
     document.body.style.color = 'white';
@@ -151,18 +155,16 @@ test('keyboard settings, composer replacement and re-entry keep one control and 
   await expect(page.locator('.mcp-popover')).toBeInViewport({ ratio: 0.99 });
   await expect
     .poll(() =>
-      page
-        .locator('.mcp-popover')
-        .evaluate((node) => getComputedStyle(node).getPropertyValue('--ma-foreground').trim()),
+      page.locator('.mcp-popover').evaluate(node => getComputedStyle(node).getPropertyValue('--ma-foreground').trim()),
     )
     .toBe('#ededed');
   await page.screenshot({ path: info.outputPath('dark-200.png'), animations: 'disabled' });
-  await lab.worker.evaluate((id) => chrome.tabs.setZoom(id, 1), tabId);
+  await lab.worker.evaluate(id => chrome.tabs.setZoom(id, 1), tabId);
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await page
     .locator('.esoFne')
-    .evaluate((node) => node.replaceWith(document.querySelector<HTMLTemplateElement>('#aim')!.content.cloneNode(true)));
+    .evaluate(node => node.replaceWith(document.querySelector<HTMLTemplateElement>('#aim')!.content.cloneNode(true)));
   await expect(trigger).toHaveCount(1);
   await page.evaluate(() => history.pushState({}, '', '/maps'));
   await expect(page.locator('#mcp-sidebar-shadow-host')).toHaveCount(0);
@@ -174,8 +176,226 @@ test('keyboard settings, composer replacement and re-entry keep one control and 
   await expect(page.locator('#auto-insert-toggle')).toBeChecked();
 });
 
+const reminder =
+  'The previous tool call was not run. Resend it once with the same call ID in one fenced jsonl block. Put the closing backticks alone on a line and stop.';
+const warning = 'Command not run. The block contains extra text or another call. Send one clean call.';
+
+test('manual mode explains a repeated call without submitting', async ({ lab }) => {
+  const { page } = lab;
+  await openGoogle(page);
+  await expect(settings(page)).toBeVisible();
+  await response(page, incident());
+  await expect(page.locator('.literal-error:visible')).toHaveText(warning);
+  await page.waitForTimeout(1800);
+  expect(await page.evaluate(() => window.submissions)).toEqual([]);
+  expect(lab.calls()).toEqual([]);
+});
+
+test('saved automation runs and submits after a delayed prompt clear on reload', async ({ lab }) => {
+  const { page } = lab;
+  await lab.connect();
+  await openGoogle(page);
+  await settings(page).click();
+  for (const toggle of ['auto-insert', 'auto-submit', 'auto-execute']) {
+    await page.locator('#' + toggle + '-toggle').press('Space');
+    await expect(page.locator('#' + toggle + '-toggle')).toBeChecked();
+  }
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await settings(page).click();
+  for (const toggle of ['auto-insert', 'auto-submit', 'auto-execute']) {
+    await expect(page.locator('#' + toggle + '-toggle')).toBeChecked();
+  }
+  await page.keyboard.press('Escape');
+  await page.getByPlaceholder('Ask anything').click();
+  await page.evaluate(() => {
+    document.documentElement.lang = 'vi';
+    const plus = document.querySelector('#aim') as HTMLTemplateElement;
+    const button = plus.content.querySelector('button')!;
+    button.setAttribute('aria-label', 'Thêm tệp, công cụ và chọn mô hình');
+    button.dataset.xid = '';
+    (window as any).remount();
+  });
+  await expect(settings(page)).toBeVisible();
+  await expect(page.locator('[data-is-aim-input-menu]')).toHaveCount(0);
+  await page.getByPlaceholder('Ask anything').fill('new question');
+  await page.locator('[aria-label=Send]').evaluate((button: HTMLButtonElement) => {
+    const send = button.onclick!;
+    button.onclick = event => window.setTimeout(() => send.call(button, event), 120);
+  });
+  await page.locator('[aria-label=Send]').click();
+  await expect(page.getByPlaceholder('Ask anything')).toHaveValue('');
+  await response(page, call('echo', 53, 'fresh answer'));
+  await page
+    .getByRole('progressbar', { name: 'Uploading file' })
+    .evaluate(node => node.remove(), undefined, { timeout: 8000 });
+  await expect
+    .poll(() => page.evaluate(() => window.submissions))
+    .toEqual(['new question', expect.stringContaining('053-sample-echo.txt')]);
+  expect(lab.calls().map(c => c.args.message)).toEqual(['fresh answer']);
+});
+
 test.describe('automatic AI Mode delivery', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+
+  test('a mixed turn stays manual and a new prompt permits one fresh correction', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await settings(page).click();
+    await page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+    await page.locator('.mcp-close-button').click();
+    await response(page, incident());
+    await page.locator('main > div').evaluate(
+      (turn, clean) => {
+        const other = turn.firstElementChild!.cloneNode(true) as HTMLElement;
+        other.querySelector('code')!.textContent = clean;
+        turn.append(other);
+      },
+      call('echo', 6, 'must stay manual'),
+    );
+    await expect(page.locator('.function-block:visible')).toHaveCount(2);
+    await page.waitForTimeout(1700);
+    expect(lab.calls()).toEqual([]);
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+    await page.getByPlaceholder('Ask anything').fill('fresh prompt');
+    await page.locator('[aria-label="Send"]').click();
+    await response(page, incident());
+    await expect.poll(() => page.evaluate(() => window.submissions)).toEqual(['fresh prompt', reminder]);
+    await page.evaluate(() => (window as any).remount());
+    await expect(settings(page)).toBeVisible();
+    await page.waitForTimeout(600);
+    await response(page, literal.replace('bash script.sh', 'pwd'));
+    await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual(['fresh prompt', reminder, expect.stringContaining('005-')]);
+    expect(lab.calls().map(c => c.args.command)).toEqual(['pwd']);
+  });
+
+  test('one correction, one approval and one real result survive replay', async ({ lab }, info) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await settings(page).click();
+    await page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+    await page.locator('.mcp-close-button').click();
+    await response(page, incident());
+    await expect(page.locator('.literal-error:visible')).toHaveText(warning);
+    await expect(page.locator('.execute-button, .function-block .spinner')).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath('warning.png') });
+    await expect.poll(() => page.evaluate(() => window.submissions)).toEqual([reminder]);
+    expect(lab.calls()).toEqual([]);
+    expect(await page.evaluate(() => window.uploads.length)).toBe(0);
+    await response(page, literal);
+    const card = page.locator('.function-block:visible');
+    await expect(card).toContainText('requires manual approval');
+    expect(lab.calls()).toEqual([]);
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
+    await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([reminder, expect.stringContaining('005-')]);
+    expect(await page.evaluate(() => Promise.all(window.uploads.map(file => file.text())))).toEqual([
+      expect.stringContaining('bash script.sh'),
+    ]);
+    await page.evaluate(() => (window as any).remount());
+    await expect(settings(page)).toBeVisible();
+    await response(page, literal.replace('bash script.sh', 'pwd'));
+    await page.waitForTimeout(1600);
+    expect(await page.evaluate(() => window.submissions)).toHaveLength(2);
+    await page.reload();
+    await expect(settings(page)).toBeVisible();
+    await response(page, incident());
+    await page.waitForTimeout(1700);
+    expect(await page.evaluate(() => [window.submissions, window.uploads])).toEqual([[], []]);
+    expect(lab.calls().map(c => c.args)).toEqual([{ command: 'bash script.sh', timeout_ms: 5000 }]);
+  });
+
+  for (const change of [
+    'draft',
+    'attachment',
+    'navigation',
+    'second malformed',
+    'wrong ID',
+    'wrong tool',
+    'ignored send',
+  ]) {
+    test('correction stops on ' + change, async ({ lab }, info) => {
+      await lab.connect();
+      const { page } = lab;
+      await openGoogle(page);
+      await expect(settings(page)).toBeVisible();
+      const input = page.getByPlaceholder('Ask anything');
+      if (change === 'ignored send')
+        await page.locator('[aria-label="Send"]').evaluate((node: HTMLButtonElement) => {
+          node.onclick = () => window.submissions.push(document.querySelector('textarea')!.value);
+        });
+      await response(page, incident());
+      await expect(page.locator('.literal-error:visible')).toHaveText(warning);
+      if (change === 'draft') {
+        await input.pressSequentially('keep this');
+        await input.press('Control+a');
+        await input.press('Control+x');
+        await input.press('Control+v');
+        await page.screenshot({ path: info.outputPath('draft.png') });
+      } else if (change === 'attachment') {
+        await input.evaluate(node => node.insertAdjacentHTML('beforebegin', '<div class="iLxK4c">draft.txt</div>'));
+      } else if (change === 'navigation') {
+        await page.evaluate(() => history.pushState({}, '', '/search?q=next'));
+      } else {
+        await expect.poll(() => page.evaluate(() => window.submissions)).toEqual([reminder]);
+        if (change === 'second malformed') await page.evaluate(() => (window as any).remount());
+        if (change === 'ignored send') {
+          await expect(input).toHaveValue(reminder);
+          await input.fill('usable');
+        }
+        await response(
+          page,
+          change === 'second malformed'
+            ? incident()
+            : change === 'wrong ID'
+              ? literal.replaceAll(':5}', ':6}').replace('bash script.sh', 'pwd')
+              : change === 'wrong tool'
+                ? call('echo', 5, 'wrong')
+                : literal.replace('bash script.sh', 'pwd'),
+        );
+      }
+      await page.waitForTimeout(2100);
+      if (change === 'draft') await expect(input).toHaveValue('keep this');
+      if (change === 'ignored send') await expect(input).toHaveValue('usable');
+      expect(lab.calls()).toEqual([]);
+      expect(await page.evaluate(() => window.uploads.length)).toBe(0);
+      expect(await page.evaluate(() => window.submissions)).toEqual(
+        ['draft', 'attachment', 'navigation'].includes(change) ? [] : [reminder],
+      );
+    });
+  }
+
+  test('a streamed literal prefix and conflicting copies never execute', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await response(page, literal, false);
+    await page.waitForTimeout(1400);
+    await expect(page.locator('.function-block')).toHaveCount(0);
+    await page.locator('code').evaluate(
+      (code, text) => {
+        code.textContent = text;
+        code.closest('[data-complete]')!.setAttribute('data-complete', 'true');
+      },
+      incident(literal.replace('script.sh', 'different.sh')),
+    );
+    await expect(page.locator('.literal-error:visible')).toBeVisible();
+    await page.waitForTimeout(1800);
+    expect(lab.calls()).toEqual([]);
+    expect(await page.evaluate(() => [window.submissions, window.uploads])).toEqual([[], []]);
+  });
 
   for (const change of ['navigation', 'edit', 'remount', 'rejection', 'missing preview'] as const) {
     test(change + ' during upload prevents delivery and permits a fresh turn', async ({ lab }) => {
@@ -184,37 +404,42 @@ test.describe('automatic AI Mode delivery', () => {
       await openGoogle(page);
       await expect(settings(page)).toBeVisible();
       await response(page, call('echo', 11, 'cancelled'));
-      const progress = page.getByRole('progressbar');
+      const progress = page.getByRole('progressbar', { name: 'Uploading file' });
       await expect(progress).toBeVisible();
       const input = page.getByPlaceholder('Ask anything');
       if (change === 'navigation') await page.evaluate(() => history.pushState({}, '', '/search?q=next'));
       if (change === 'edit') await input.fill('my replacement draft');
       if (change === 'remount') await page.evaluate(() => (window as any).remount());
       if (change === 'rejection')
-        await page.locator('.iLxK4c').evaluate((node) => node.setAttribute('data-state', 'failed'));
+        await page.locator('.iLxK4c').evaluate(node => node.setAttribute('data-state', 'failed'));
       if (change === 'missing preview')
-        await page.locator('.zrI2ad').evaluate((node) => {
+        await page.locator('.zrI2ad').evaluate(node => {
           node.textContent = 'wrong-file.txt';
           node.nextElementSibling!.removeAttribute('aria-label');
         });
-      if (change !== 'remount') await progress.evaluate((node) => node.remove());
+      if (change !== 'remount') await progress.evaluate(node => node.remove());
       if (change === 'missing preview')
-        await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toBeVisible({
+        await expect(
+          page
+            .locator('.function-block:visible')
+            .getByText(/Attachment unconfirmed/)
+            .first(),
+        ).toBeVisible({
           timeout: 18000,
         });
       else await page.waitForTimeout(2600);
       await expect(input).toHaveValue(change === 'edit' ? 'my replacement draft' : '');
       expect(await page.evaluate(() => window.submissions)).toEqual([]);
       expect(await page.evaluate(() => window.uploads.length)).toBe(1);
-      if (change !== 'remount') await page.locator('.iLxK4c').evaluate((node) => node.remove());
+      if (change !== 'remount') await page.locator('.iLxK4c').evaluate(node => node.remove());
       await input.fill('');
       await response(page, call('echo', 12, 'recovered'));
       await expect(progress).toBeVisible();
-      await progress.evaluate((node) => node.remove());
+      await progress.evaluate(node => node.remove());
       await expect
         .poll(() => page.evaluate(() => window.submissions))
         .toEqual([expect.stringContaining('012-sample-echo.txt')]);
-      expect(lab.calls().map((c) => c.args.message)).toEqual(['cancelled', 'recovered']);
+      expect(lab.calls().map(c => c.args.message)).toEqual(['cancelled', 'recovered']);
       expect(await page.evaluate(() => window.uploads.length)).toBe(2);
     });
   }
@@ -224,7 +449,7 @@ test.describe('automatic AI Mode delivery', () => {
     const { page } = lab;
     await openGoogle(page);
     await page.addInitScript(
-      (text) =>
+      text =>
         document.addEventListener('DOMContentLoaded', () => {
           const main = document.querySelector('main')!;
           main.innerHTML =
@@ -247,6 +472,25 @@ test.describe('automatic AI Mode delivery', () => {
     expect(await page.evaluate(() => window.uploads)).toEqual([]);
   });
 
+  test('an ignored Enter followed by a user edit cannot rearm restored calls', async ({ lab }) => {
+    const { page } = lab;
+    await lab.connect();
+    await openGoogle(page);
+    await page.reload();
+    await expect(settings(page)).toBeVisible();
+    const input = page.getByPlaceholder('Ask anything');
+    await input.fill('unsent');
+    await input.press('Enter');
+    await input.fill('');
+    await response(page, call('echo', 54, 'restored'));
+    await expect(
+      page.locator('.function-block:visible').getByRole('button', { name: 'Run', exact: true }),
+    ).toBeVisible();
+    await page.waitForTimeout(1600);
+    expect(lab.calls()).toEqual([]);
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+  });
+
   test('a late restored block stays manual until the user submits a new prompt', async ({ lab }) => {
     const { page } = lab;
     await lab.connect();
@@ -259,8 +503,8 @@ test.describe('automatic AI Mode delivery', () => {
     await page.getByPlaceholder('Ask anything').pressSequentially('new prompt');
     await page.locator('[data-xid="input-plate-send-button"]').click();
     await response(page, call('echo', 52, 'new result'));
-    await expect(page.getByRole('progressbar')).toBeVisible();
-    expect(lab.calls().map((c) => c.args.message)).toEqual(['new result']);
+    await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
+    expect(lab.calls().map(c => c.args.message)).toEqual(['new result']);
   });
 
   test('ignores malformed JSONL and runs a corrected XML follow-up without sending a user draft', async ({ lab }) => {
@@ -269,7 +513,7 @@ test.describe('automatic AI Mode delivery', () => {
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     const input = page.getByPlaceholder('Ask anything');
-    const panel=await openTrace(lab);
+    const panel = await openTrace(lab);
     await input.pressSequentially('leave me here');
     await response(page, call('echo', 33, 'bad').replace('"value":"bad"', '"value":'));
     await page.waitForTimeout(1600);
@@ -279,10 +523,10 @@ test.describe('automatic AI Mode delivery', () => {
       page,
       '<function_calls><invoke name="sample.echo" call_id="34"><parameter name="message">hi 🦀</parameter></invoke></function_calls>',
     );
-    await expect(page.getByRole('progressbar')).toBeVisible();
-    await page.getByRole('progressbar').evaluate((node) => node.remove());
+    await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
+    await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await page.waitForTimeout(2400);
-    expect(lab.calls().map((c) => c.args.message)).toEqual(['hi 🦀']);
+    expect(lab.calls().map(c => c.args.message)).toEqual(['hi 🦀']);
     await expect(input).toHaveValue('leave me here');
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     expect(await page.evaluate(() => window.uploads[0].text())).toContain('hi 🦀');
@@ -295,27 +539,27 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(settings(page)).toBeVisible();
     await response(page, [call('echo', 3, 'first'), call('fail', 4, 'second')].join('\n'));
     for (let i = 0; i < 2; i++) {
-      const progress = page.getByRole('progressbar');
+      const progress = page.getByRole('progressbar', { name: 'Uploading file' });
       await expect(progress).toBeVisible();
-      await progress.evaluate((node) => node.setAttribute('hidden', ''));
+      await progress.evaluate(node => node.setAttribute('hidden', ''));
     }
     const send = page.locator('[data-xid="input-plate-send-button"]');
     const draft = page.getByPlaceholder('Ask anything');
     await expect(draft).toHaveValue(/004-FAILED-sample-fail/);
-    await send.evaluate((node) => node.setAttribute('disabled', ''));
+    await send.evaluate(node => node.setAttribute('disabled', ''));
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
-    await page.locator('[data-xid="ljhwxf"]').evaluate((node) => node.removeAttribute('hidden'));
+    await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.removeAttribute('hidden'));
     await page.waitForTimeout(300);
-    await send.evaluate((node) => node.removeAttribute('disabled'));
+    await send.evaluate(node => node.removeAttribute('disabled'));
     await page.waitForTimeout(800);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
-    await page.locator('[data-xid="ljhwxf"]').evaluate((node) => node.setAttribute('hidden', ''));
+    await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.setAttribute('hidden', ''));
     await expect
       .poll(() => page.evaluate(() => window.submissions))
       .toEqual([expect.stringMatching(/003-sample-echo[\s\S]*004-FAILED-sample-fail/)]);
-    expect(lab.calls().map((c) => c.name)).toEqual(['echo', 'fail']);
-    expect(await page.evaluate(() => Promise.all(window.uploads.map((f) => f.text())))).toEqual([
+    expect(lab.calls().map(c => c.name)).toEqual(['echo', 'fail']);
+    expect(await page.evaluate(() => Promise.all(window.uploads.map(f => f.text())))).toEqual([
       expect.stringContaining('first'),
       expect.stringContaining('Fixture rejected'),
     ]);
@@ -327,9 +571,9 @@ test.describe('automatic AI Mode delivery', () => {
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     await response(page, call('echo', 19, 'expected'));
-    await page.getByRole('progressbar').evaluate((node) => node.remove());
+    await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/019-sample-echo/);
-    await page.locator('.iLxK4c').evaluate((node) => {
+    await page.locator('.iLxK4c').evaluate(node => {
       const other = node.cloneNode() as HTMLElement;
       other.textContent = 'user-draft.txt';
       node.after(other);
@@ -361,7 +605,7 @@ test.describe('automatic AI Mode delivery', () => {
       (main, text) => {
         main.innerHTML =
           '<div class="AdmSkc"><div class="sUKAcb"><span jsname="y5v2y"><pre></pre></span></div></div><aside><pre></pre></aside>';
-        main.querySelectorAll('pre').forEach((pre) => (pre.textContent = text));
+        main.querySelectorAll('pre').forEach(pre => (pre.textContent = text));
       },
       call('echo', 8, 'quoted'),
     );
@@ -376,20 +620,18 @@ test.describe('automatic AI Mode delivery', () => {
     // The JSONL can be syntactically complete while Google is still rendering the turn.
     await page.waitForTimeout(1500);
     expect(lab.calls()).toEqual([]);
-    await block.evaluate((node) => node.setAttribute('data-complete', 'true'));
+    await block.evaluate(node => node.setAttribute('data-complete', 'true'));
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
-    await page.locator('[role=progressbar]').evaluate((node) => node.remove());
+    await page.locator('[role=progressbar]').evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions), { timeout: 12000 })
       .toEqual([expect.stringContaining('dw-result-009-sample-echo.txt')]);
     await response(page, text);
     await page.waitForTimeout(2000);
-    expect(lab.calls().map((c) => c.args.message)).toEqual(['Xin chào 🦀']);
-    expect(await page.evaluate(() => window.uploads.map((file) => file.name))).toEqual([
-      'dw-result-009-sample-echo.txt',
-    ]);
+    expect(lab.calls().map(c => c.args.message)).toEqual(['Xin chào 🦀']);
+    expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-009-sample-echo.txt']);
     expect(await page.evaluate(() => window.submissions)).toHaveLength(1);
   });
 });

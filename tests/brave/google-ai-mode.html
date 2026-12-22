@@ -49,7 +49,7 @@
           </div>
         </div>
       </div>
-      <div role="menu" data-is-aim-input-menu="true" hidden></div>
+
     </div>
     <div class="lUxx6">
       <button aria-label="Microphone" data-xid="h4gG8">Mic</button>
@@ -66,7 +66,10 @@
     document.body.append(document.querySelector('#aim').content.cloneNode(true));
     const input = document.querySelector('textarea.ITIRGe');
     const send = document.querySelector('[data-xid="input-plate-send-button"]');
-    const menu = document.querySelector('[data-is-aim-input-menu]');
+    const menu = document.createElement('div');
+    menu.dataset.isAimInputMenu = 'true';
+    menu.hidden = true;
+    menu.setAttribute('role', 'menu');
     input.oninput = () => {
       send.disabled = !input.value.trim() && !window.uploads.length;
     };
@@ -76,12 +79,13 @@
       send.disabled = true;
     };
     document.querySelector('.o8Wipc button[aria-haspopup="menu"]').onclick = () => {
+      if (!menu.isConnected) document.querySelector('.o8Wipc').append(menu);
       menu.hidden = !menu.hidden;
       if (menu.childElementCount) return;
       for (const label of ['Add images', 'Add files', 'Add from Drive']) {
         const item = document.createElement('button');
         item.setAttribute('role', 'menuitem');
-        item.setAttribute('aria-label', label);
+        item.setAttribute('aria-label', label === 'Add files' && document.documentElement.lang === 'vi' ? 'Thêm tệp' : label);
         item.textContent = label;
         const picker = document.createElement('input');
         picker.type = 'file';

@@ -1,6 +1,24 @@
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';
-import { automationBatch, hostBusy } from '../../../services/automation-batch';
+import { waitForCondition } from '../../../../../../packages/core-automation/src/automation-machine';
+import {
+  automationBatch,
+  automationMachine,
+  cancelAutomation,
+  hostBusy,
+  opaqueCallKey,
+} from '../../../services/automation-batch';
+import {
+  classifyCallRisk,
+  clearCardCountdown,
+  ensureLifecycleCardSync,
+  formatLifecycleStatus,
+  registerCardCallKey,
+  renderLifecyclePill,
+  renderRiskBadge,
+  showActionStrip,
+  showCardCountdown,
+} from './cardTransparency';
 import { CONFIG, getUserTurnSelector } from '../core/config';
 import {
   containsFunctionCalls,
@@ -9,12 +27,9 @@ import {
   extractInvokeInfo,
   splitAntmlInvokeSegments,
 } from '../parser/index';
-import {
-  addRawXmlToggle,
-  addExecuteButton,
-  executeActions,
-  extractFunctionParameters,
-} from './components';
+import { addRawXmlToggle, addExecuteButton, executeActions, extractFunctionParameters } from './components';
+import { queryExecutionStatus, showLedgerBanner } from './functionHistory';
+import { onDelegatedClick, onDelegatedScroll } from './delegatedEvents';
 import { scheduleWork } from '../utils/index';
 import { applyThemeClass } from '../utils/themeDetector';
 import {
@@ -92,17 +107,27 @@ function getAutomationState() {
   const s = (window as any).__mcpAutomationState;
   if (s) return { autoInsert: !!s.autoInsert, autoSubmit: !!s.autoSubmit, autoExecute: !!s.autoExecute };
   const l = (window as any).toggleState;
-  return { autoInsert: l?.autoInsert === true, autoSubmit: l?.autoSubmit === true, autoExecute: l?.autoExecute === true };
+  return {
+    autoInsert: l?.autoInsert === true,
+    autoSubmit: l?.autoSubmit === true,
+    autoExecute: l?.autoExecute === true,
+  };
 }
 
-const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
+const mk = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
   if (className) el.className = className;
   if (text !== undefined) el.textContent = text;
   return el;
 };
 
-const parseXmlContent = (rawContent: string): { functionName: string; callId: string; parameters: Record<string, string> } => {
+const parseXmlContent = (
+  rawContent: string,
+): { functionName: string; callId: string; parameters: Record<string, string> } => {
   const info = extractInvokeInfo(rawContent);
   const parameters: Record<string, string> = {};
   for (const p of extractParameters(rawContent)) {
@@ -139,11 +164,17 @@ export const executionTracker: ExecutionTracker = {
     if (fn === undefined || fn === null) {
       for (const key of this.executedFunctions) {
         const parts = key.split(':');
-        if (parts.length === 3 && parts[1] === callId && parts[2] === contentSignature) { fn = parts[0]; break; }
+        if (parts.length === 3 && parts[1] === callId && parts[2] === contentSignature) {
+          fn = parts[0];
+          break;
+        }
       }
     }
     if (typeof fn === 'string') {
-      return this.executedFunctions.has(`${fn}:${callId}:${contentSignature}`) || getPreviousExecution(fn, callId, contentSignature) !== null;
+      return (
+        this.executedFunctions.has(`${fn}:${callId}:${contentSignature}`) ||
+        getPreviousExecution(fn, callId, contentSignature) !== null
+      );
     }
     return (
       this.executedFunctions.has(`${callId}:${contentSignature}`) ||
@@ -151,14 +182,32 @@ export const executionTracker: ExecutionTracker = {
       getPreviousExecutionLegacy(callId, contentSignature) !== null
     );
   },
-  markFunctionExecuted(callId, sig, fn) { this.executedFunctions.add(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`); },
-  unmarkFunctionExecuted(callId, sig, fn) { this.executedFunctions.delete(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`); },
-  isBlockExecuted(blockId) { return this.executed.has(blockId); },
-  markBlockExecuted(blockId) { this.executed.add(blockId); },
-  unmarkBlockExecuted(blockId) { this.executed.delete(blockId); },
-  getAttempts(blockId) { return this.attempts.get(blockId) || 0; },
-  incrementAttempts(blockId) { const n = this.getAttempts(blockId) + 1; this.attempts.set(blockId, n); return n; },
-  cleanupBlock(blockId) { this.attempts.delete(blockId); },
+  markFunctionExecuted(callId, sig, fn) {
+    this.executedFunctions.add(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`);
+  },
+  unmarkFunctionExecuted(callId, sig, fn) {
+    this.executedFunctions.delete(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`);
+  },
+  isBlockExecuted(blockId) {
+    return this.executed.has(blockId);
+  },
+  markBlockExecuted(blockId) {
+    this.executed.add(blockId);
+  },
+  unmarkBlockExecuted(blockId) {
+    this.executed.delete(blockId);
+  },
+  getAttempts(blockId) {
+    return this.attempts.get(blockId) || 0;
+  },
+  incrementAttempts(blockId) {
+    const n = this.getAttempts(blockId) + 1;
+    this.attempts.set(blockId, n);
+    return n;
+  },
+  cleanupBlock(blockId) {
+    this.attempts.delete(blockId);
+  },
 };
 
 const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): void => {
@@ -184,62 +233,239 @@ const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): v
   if (svg) svg.style.transform = expand ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 
-const scheduleAutoExecution = (blockId: string, functionDetails: { functionName: string; callId: string; contentSignature: string }, trace?: Context): void => {
+const applyLedgerStatusToCard = (
+  card: HTMLElement | null | undefined,
+  status: 'none' | 'dispatched' | 'succeeded' | 'tool_error' | 'unknown',
+): void => {
+  if (!card || card.classList.contains('exec-running')) return;
+  if (status === 'succeeded' || status === 'tool_error') {
+    card.dataset.ledgerStatus = status;
+    showLedgerBanner(card, 'completed', 'Already executed — use Run again to rerun');
+  } else if (status === 'unknown' || status === 'dispatched') {
+    card.dataset.ledgerStatus = 'unknown';
+    showLedgerBanner(card, 'warning', 'Outcome unknown — check side effects before rerunning');
+  }
+};
+
+const hydrateCardLedgerStatus = async (
+  card: HTMLElement,
+  functionName: string,
+  callId: string,
+  contentSignature: string,
+  args: Record<string, unknown>,
+): Promise<void> => {
+  const statuses = await queryExecutionStatus([{ callId, toolName: functionName, args }]);
+  const entry = statuses?.[0];
+  if (!entry || entry.status === 'none') return;
+  executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
+  applyLedgerStatusToCard(card, entry.status);
+};
+
+const scheduleAutoExecution = (
+  blockId: string,
+  functionDetails: { functionName: string; callId: string; contentSignature: string; args: Record<string, unknown> },
+  trace?: Context,
+): void => {
   const batch = automationBatch();
   if (batch.pendingBlocks.has(blockId)) return;
   batch.pendingBlocks.add(blockId);
   batch.trace = trace;
   let attempted = false;
-  const { functionName, callId, contentSignature } = functionDetails;
+  const { functionName, callId, contentSignature, args } = functionDetails;
+  const callKey = opaqueCallKey(callId);
+  automationMachine.registerCall(callKey, 'detected');
+  automationMachine.advanceCallTo(callKey, 'validated');
   const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
-  const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
+  let cancelledByUser = false;
+
+  const findCard = (): HTMLElement | undefined => {
+    const matches = Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]')).filter(
+      card => {
+        const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
+        return (
+          card.dataset.callSignature === contentSignature &&
+          panel?.dataset.functionName === functionName &&
+          (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) &&
+          !isInUserMessage(card._mcpSource || card)
+        );
+      },
+    );
+    return matches.find(el => el.dataset.blockId === blockId) ?? (matches.length === 1 ? matches[0] : undefined);
+  };
+
+  const handleCancel = () => {
+    cancelledByUser = true;
+    automationMachine.settleCall(callKey, 'cancelled', 'user_abort');
+    cancelAutomation('user_abort');
+    const card = findCard();
+    if (card) {
+      clearCardCountdown(card);
+      renderLifecyclePill(
+        card,
+        formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'user_abort' }),
+      );
+      showActionStrip(card, {
+        tone: 'warning',
+        message: 'Cancelled by user. Click Run to execute manually.',
+        actions: [],
+      });
+    }
+  };
+
+  const initialCard = findCard();
+  if (initialCard && due > Date.now()) {
+    registerCardCallKey(initialCard, callKey);
+    showCardCountdown(initialCard, {
+      phase: 'execute',
+      endsAt: due,
+      totalMs: Math.max(1, due - Date.now()),
+      onCancel: handleCancel,
+    });
+  }
+
   batch.pending++;
   batch.executions = batch.executions
     .then(async () => {
-      if (!batch.current || batch.interrupted || batch.failed) return;
+      if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
       await waitForExecutionHistory();
-      if (due > Date.now()) await wait(due - Date.now());
-      const deadline = Date.now() + 30000;
-      while (batch.current && Date.now() < deadline) {
-        if (batch.interrupted || batch.failed) return;
-        if (!autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)) {
-          batch.failed = true;
-          return;
+      if (due > Date.now()) {
+        const delayCard = findCard();
+        if (delayCard && !delayCard.querySelector(':scope > .dw-countdown-bar')) {
+          showCardCountdown(delayCard, {
+            phase: 'execute',
+            endsAt: due,
+            totalMs: Math.max(1, due - Date.now()),
+            onCancel: handleCancel,
+          });
         }
-        if (getPreviousExecution(functionName, callId, contentSignature)) return;
-        if (executionTracker.isFunctionExecuted(callId, contentSignature, functionName) || executionTracker.isBlockExecuted(blockId)) return;
-
-        const matches = Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]')).filter(card => {
-          const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
-          return (
-            card.dataset.callSignature === contentSignature &&
-            panel?.dataset.functionName === functionName &&
-            (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) &&
-            !isInUserMessage(card._mcpSource || card)
-          );
+        const delayOutcome = await waitForCondition({
+          check: () => cancelledByUser || !batch.current || batch.interrupted || batch.failed,
+          timeoutMs: due - Date.now(),
+          pollMs: 100,
+          pauseWhileHidden: false,
+          signal: batch.signal,
         });
-        const card = matches.find(el => el.dataset.blockId === blockId) ?? (matches.length === 1 ? matches[0] : undefined);
-        const button = card?.querySelector<HTMLButtonElement>('.execute-button');
-        const execute = button && executeActions.get(button);
-        if (card?.matches('.exec-running, .exec-success, .exec-error')) return;
-        if (button && !button.disabled && execute && window.mcpClient?.isReady?.() && (!batch.validTurn || !hostBusy())) {
+        if (cancelledByUser || delayOutcome === 'aborted' || !batch.current || batch.interrupted || batch.failed)
+          return;
+      }
+      let readyButton: HTMLButtonElement | null = null;
+      let readyExecute: (() => Promise<void>) | undefined;
+      let stopExecution = false;
+      const canExecuteNow = () => {
+        if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) {
+          stopExecution = true;
+          return true;
+        }
+        if (
+          !autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)
+        ) {
+          batch.failed = true;
+          stopExecution = true;
+          automationMachine.settleCall(callKey, 'blocked', 'auto_run_denied');
+          const blockedCard = findCard();
+          if (blockedCard) {
+            clearCardCountdown(blockedCard);
+            renderLifecyclePill(
+              blockedCard,
+              formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'auto_run_denied' }),
+            );
+          }
+          return true;
+        }
+        const card = findCard();
+        if (getPreviousExecution(functionName, callId, contentSignature)) {
+          applyLedgerStatusToCard(card, 'succeeded');
+          stopExecution = true;
+          automationMachine.settleCall(callKey, 'skipped', 'already_executed');
+          return true;
+        }
+        if (
+          executionTracker.isFunctionExecuted(callId, contentSignature, functionName) ||
+          executionTracker.isBlockExecuted(blockId)
+        ) {
+          stopExecution = true;
+          return true;
+        }
+        const button = card?.querySelector<HTMLButtonElement>('.execute-button') ?? null;
+        const execute = button ? executeActions.get(button) : undefined;
+        if (card?.matches('.exec-running, .exec-success, .exec-error')) {
+          stopExecution = true;
+          return true;
+        }
+        if (
+          button &&
+          !button.disabled &&
+          execute &&
+          window.mcpClient?.isReady?.() &&
+          (!batch.validTurn || !hostBusy())
+        ) {
+          readyButton = button;
+          readyExecute = execute;
+          return true;
+        }
+        if (card && batch.validTurn && hostBusy()) {
+          showCardCountdown(card, {
+            phase: 'waiting',
+            label: 'Waiting for reply…',
+            onCancel: handleCancel,
+          });
+        }
+        return false;
+      };
+
+      const waitOutcome = await waitForCondition({
+        check: canExecuteNow,
+        timeoutMs: 30_000,
+        pollMs: 250,
+        pauseWhileHidden: true,
+        signal: batch.signal,
+        observeTarget: document.body,
+      });
+      if (
+        cancelledByUser ||
+        waitOutcome === 'aborted' ||
+        stopExecution ||
+        !batch.current ||
+        batch.interrupted ||
+        batch.failed
+      )
+        return;
+
+      if (waitOutcome === 'met' && readyButton && readyExecute) {
+        const card = findCard();
+
+        // Consult background execution ledger (works across restarts and on www.google.com).
+        const statuses = await queryExecutionStatus([{ callId, toolName: functionName, args }]);
+        const ledgerStatus = statuses?.[0]?.status;
+        if (ledgerStatus && ledgerStatus !== 'none') {
           executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
           executionTracker.markBlockExecuted(blockId);
-          telemetry('auto_execute');
-          try {
-            attempted = true;
-            await execute();
-          } catch (execErr) {
-            executionTracker.unmarkFunctionExecuted(callId, contentSignature, functionName);
-            executionTracker.unmarkBlockExecuted(blockId);
-            throw execErr;
-          }
+          applyLedgerStatusToCard(card, ledgerStatus);
+          automationMachine.settleCall(callKey, 'skipped', 'already_executed');
           return;
         }
-        await wait(250);
+
+        if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
+        if (card) clearCardCountdown(card);
+        automationMachine.advanceCallTo(callKey, 'approved');
+        executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
+        executionTracker.markBlockExecuted(blockId);
+        telemetry('auto_execute');
+        try {
+          attempted = true;
+          await readyExecute();
+        } catch (execErr) {
+          executionTracker.unmarkFunctionExecuted(callId, contentSignature, functionName);
+          executionTracker.unmarkBlockExecuted(blockId);
+          automationMachine.settleCall(callKey, 'failed', 'execute_error');
+          throw execErr;
+        }
+        return;
       }
       if (batch.current) {
         if (!window.mcpClient?.isReady?.()) record(trace, 'offline');
+        automationMachine.settleCall(callKey, 'failed', 'stage_timeout');
+        record(trace, 'stageTimeout');
         throw Error('Tool card or MCP connection unavailable');
       }
     })
@@ -248,7 +474,21 @@ const scheduleAutoExecution = (blockId: string, functionDetails: { functionName:
       logger.error('Auto-execution stopped. Run the card manually.', error);
     })
     .finally(() => {
-      if (!attempted) record(trace, !batch.current ? 'navigation' : batch.interrupted ? 'cancelled' : 'skipped');
+      const card = findCard();
+      if (card) clearCardCountdown(card);
+      if (!attempted && cancelledByUser && card) {
+        renderLifecyclePill(
+          card,
+          formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'user_abort' }),
+        );
+      } else if (!attempted && !batch.current && card && !card.matches('.exec-running, .exec-success, .exec-error')) {
+        renderLifecyclePill(
+          card,
+          formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'navigation' }),
+        );
+      }
+      if (!attempted)
+        record(trace, !batch.current ? 'navigation' : batch.interrupted || cancelledByUser ? 'cancelled' : 'skipped');
       batch.pendingBlocks.delete(blockId);
       batch.pending--;
       if (batch.current) executionTracker.cleanupBlock(blockId);
@@ -267,6 +507,7 @@ const renderCard = (
   allowAuto = true,
 ): boolean => {
   const isComplete = cardInfo.isComplete;
+  ensureLifecycleCardSync();
   let existingDiv = renderedFunctionBlocks.get(cardId);
   if (existingDiv && !existingDiv.isConnected) existingDiv = undefined;
   if (!existingDiv) {
@@ -284,7 +525,12 @@ const renderCard = (
       ? extractJSONParameters(rawContent)
       : format === 'xml'
         ? parseXmlContent(rawContent).parameters
-        : Object.fromEntries(extractParameters(rawContent).map(p => [p.name, (typeof p.value === 'string' ? p.value : JSON.stringify(p.value)).trim()]));
+        : Object.fromEntries(
+            extractParameters(rawContent).map(p => [
+              p.name,
+              (typeof p.value === 'string' ? p.value : JSON.stringify(p.value)).trim(),
+            ]),
+          );
 
   const blockDiv = existingDiv || mk('div', 'function-block');
   if (isNewRender) {
@@ -324,8 +570,8 @@ const renderCard = (
       e.stopPropagation();
       setExpanded(blockDiv, !blockDiv.classList.contains('expanded'));
     };
-    expandBtn.onclick = toggle;
-    header.onclick = toggle;
+    onDelegatedClick(expandBtn, toggle);
+    onDelegatedClick(header, toggle);
   } else {
     const nameText = header.querySelector<HTMLSpanElement>('.function-name-text');
     if (nameText && nameText.textContent !== functionName) nameText.textContent = functionName;
@@ -343,7 +589,13 @@ const renderCard = (
   let expandableContent = blockDiv.querySelector<HTMLDivElement>(':scope > .expandable-content');
   if (!expandableContent) {
     expandableContent = mk('div', 'expandable-content');
-    Object.assign(expandableContent.style, { display: 'none', maxHeight: '0px', opacity: '0', paddingTop: '0', paddingBottom: '0' });
+    Object.assign(expandableContent.style, {
+      display: 'none',
+      maxHeight: '0px',
+      opacity: '0',
+      paddingTop: '0',
+      paddingBottom: '0',
+    });
     blockDiv.appendChild(expandableContent);
   }
 
@@ -357,7 +609,8 @@ const renderCard = (
   for (const [paramName, extractedValue] of Object.entries(partialParameters)) {
     const isParamStreaming =
       format === 'xml'
-        ? !rawContent.includes('</parameter>') || rawContent.indexOf('</parameter>', rawContent.indexOf(`<parameter name="${paramName}"`)) === -1
+        ? !rawContent.includes('</parameter>') ||
+          rawContent.indexOf('</parameter>', rawContent.indexOf(`<parameter name="${paramName}"`)) === -1
         : !isComplete;
     batchStreamingUpdate(`${cardId}-${paramName}`, () => {
       createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, isParamStreaming);
@@ -386,7 +639,12 @@ const renderCard = (
   }
 
   const trace = cardTrace(blockDiv);
-  if (format === 'json' && !isComplete && !isJSONFunctionStreaming(rawContent) && !blockDiv.classList.contains('function-complete')) {
+  if (
+    format === 'json' &&
+    !isComplete &&
+    !isJSONFunctionStreaming(rawContent) &&
+    !blockDiv.classList.contains('function-complete')
+  ) {
     record(trace, 'invalid');
   }
   const error = format === 'json' && literalError(rawContent);
@@ -396,6 +654,7 @@ const renderCard = (
     if (finalError) {
       record(trace, 'invalid');
       blockDiv.classList.remove('function-loading');
+      blockDiv.querySelector('.spinner')?.remove();
     }
     if (!warning) {
       warning = mk('div', 'literal-error');
@@ -407,43 +666,79 @@ const renderCard = (
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');
   if (!buttonContainer) {
     buttonContainer = mk('div', 'function-buttons');
-    buttonContainer.onclick = e => e.stopPropagation();
+    onDelegatedClick(buttonContainer, e => e.stopPropagation());
     const headerRight = header.querySelector('.function-name-right');
     if (headerRight) headerRight.insertBefore(buttonContainer, headerRight.querySelector('.expand-button'));
     else blockDiv.appendChild(buttonContainer);
   }
 
+  const nameRowEl = header.querySelector<HTMLElement>('.function-name-row');
+  if (nameRowEl) {
+    renderRiskBadge(nameRowEl, classifyCallRisk(functionName, completeParameters ?? partialParameters));
+  }
+
   if (isComplete) {
     if (!blockDiv.querySelector('.raw-toggle')) addRawXmlToggle(expandableContent, rawContent);
     if (!blockDiv.querySelector('.execute-button')) {
+      const callKey = opaqueCallKey(callId);
+      registerCardCallKey(blockDiv, callKey);
+      automationMachine.registerCall(callKey, 'detected');
+      if (error) {
+        automationMachine.settleCall(callKey, 'blocked', 'invalid_jsonl');
+      } else {
+        automationMachine.advanceCallTo(callKey, 'validated');
+      }
       record(trace, error ? 'invalid' : 'parsed');
       addExecuteButton(buttonContainer, rawContent);
       const autoExecuteEnabled = getAutomationState().autoExecute;
       const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
       if (
-        allowAuto && contentSignature &&
+        allowAuto &&
+        contentSignature &&
         !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
         !isInUserMessage(block) &&
         autoRun(functionName, autoExecuteEnabled, autoDiscovery) &&
         !executionTracker.isBlockExecuted(cardId)
       ) {
-        scheduleAutoExecution(cardId, { functionName, callId, contentSignature }, trace);
+        renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
+        scheduleAutoExecution(
+          cardId,
+          { functionName, callId, contentSignature, args: completeParameters ?? {} },
+          trace,
+        );
       } else {
         record(trace, 'skipped');
+        if (error) {
+          renderLifecyclePill(
+            blockDiv,
+            formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'invalid_jsonl' }),
+          );
+        } else {
+          automationMachine.settleCall(callKey, 'skipped', 'auto_execute_skipped');
+          renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
+        }
+        if (contentSignature && !isInUserMessage(block)) {
+          void hydrateCardLedgerStatus(blockDiv, functionName, callId, contentSignature, completeParameters ?? {});
+        }
       }
     }
   }
   return true;
 };
 
-export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { current: boolean }, allowAuto = true): boolean => {
+export const renderFunctionCall = (
+  block: HTMLPreElement,
+  _isProcessingRef: { current: boolean },
+  allowAuto = true,
+): boolean => {
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
 
   const functionInfo = containsFunctionCalls(block);
   if (!functionInfo.hasFunctionCalls || block.closest('.function-block')) return false;
   if ((block.textContent?.trim() || '').length < 10) return false;
 
-  const blockId = block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  const blockId =
+    block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   if ((window as any).resyncingBlocks?.has(blockId)) return false;
   const isPreExistingIncomplete = ((window as any).preExistingIncompleteBlocks || new Set<string>()).has(blockId);
 
@@ -455,14 +750,29 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
       const allComplete =
         functionInfo.isComplete &&
         segments.every((_, i) =>
-          Boolean(document.querySelector(`.function-block[data-block-id="${i === 0 ? blockId : `${blockId}-s${i}`}"]`)?.classList.contains('function-complete')),
+          Boolean(
+            document
+              .querySelector(`.function-block[data-block-id="${i === 0 ? blockId : `${blockId}-s${i}`}"]`)
+              ?.classList.contains('function-complete'),
+          ),
         );
       if (allComplete) return false;
       processedElements.add(block);
       block.setAttribute('data-block-id', blockId);
       segments.forEach((seg: any, i) => {
         const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        if (isJson) renderCard(block, cardId, i, seg, analyzeJSONSegment(seg), isPreExistingIncomplete, 'json', undefined, allowAuto);
+        if (isJson)
+          renderCard(
+            block,
+            cardId,
+            i,
+            seg,
+            analyzeJSONSegment(seg),
+            isPreExistingIncomplete,
+            'json',
+            undefined,
+            allowAuto,
+          );
         else renderCard(block, cardId, i, seg.segment, seg, isPreExistingIncomplete, 'antml', undefined, allowAuto);
       });
       return true;
@@ -481,7 +791,12 @@ export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { cu
     ? { ...extractJSONFunctionInfo(rawContent), isComplete: functionInfo.isComplete }
     : (() => {
         const parsed = parseXmlContent(rawContent);
-        return { functionName: parsed.functionName, callId: parsed.callId, description: null, isComplete: functionInfo.isComplete };
+        return {
+          functionName: parsed.functionName,
+          callId: parsed.callId,
+          description: null,
+          isComplete: functionInfo.isComplete,
+        };
       })();
 
   return renderCard(
@@ -518,10 +833,10 @@ export const createOrUpdateParamElement = (
     paramValueEl = mk('div', 'param-value');
     paramValueEl.setAttribute('data-param-id', paramId);
     paramValueEl.setAttribute('data-param-name', name);
-    paramValueEl.addEventListener('scroll', () => {
+    onDelegatedScroll(paramValueEl, () => {
       const atBottom = paramValueEl!.scrollHeight - paramValueEl!.scrollTop - paramValueEl!.clientHeight < 20;
       paramValueEl!._userHasScrolled = !atBottom;
-    }, { passive: true });
+    });
     container.appendChild(paramValueEl);
   }
 

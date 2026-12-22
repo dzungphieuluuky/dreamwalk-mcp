@@ -93,7 +93,11 @@ export function connectFail(message: string | undefined): ConnectFail {
   if (/timed? ?out|etimedout/.test(m)) return 'timeout';
   if (/session|\b404\b/.test(m)) return 'session';
   if (/invalid|protocol|url|not support/.test(m)) return 'bad_config';
-  if (/refused|failed to fetch|fetch failed|connection failed|network|unavailable|not connected|err_connection|sse error|websocket/.test(m))
+  if (
+    /refused|failed to fetch|fetch failed|connection failed|network|unavailable|not connected|err_connection|sse error|websocket/.test(
+      m,
+    )
+  )
     return 'unreachable';
   return 'other';
 }
@@ -104,7 +108,7 @@ export const msBucket = (ms: number) =>
 
 /** Our proxy reports its version; any other MCP server is just "other" (no names sent). */
 export const proxyVersion = (name?: string, version?: string) =>
-  !name ? 'unknown' : /superassistant/i.test(name) ? (version || 'unknown').slice(0, 20) : 'other';
+  !name ? 'unknown' : /dreamwalk/i.test(name) ? (version || 'unknown').slice(0, 20) : 'other';
 
 /** Distinct MCP servers behind the proxy, from "server.tool" names (browser_* tools are ours, not counted). */
 export const serverCount = (toolNames: string[]) =>
@@ -184,7 +188,13 @@ function connRollover(s: State, day: string): Ev[] {
   const c = conn(s);
   if (c.day && c.day < day) {
     const out: Ev[] = Object.keys(c.counts).length
-      ? [{ event: 'connection_day', ts: Date.parse(`${c.day}T23:59:59Z`), props: { day: c.day, ...c.info, ...c.counts } }]
+      ? [
+          {
+            event: 'connection_day',
+            ts: Date.parse(`${c.day}T23:59:59Z`),
+            props: { day: c.day, ...c.info, ...c.counts },
+          },
+        ]
       : [];
     Object.assign(c, { counts: {}, capped: {} });
     c.day = day;
@@ -198,7 +208,8 @@ function connRollover(s: State, day: string): Ev[] {
 export function connCount(s: State, day: string, add: Record<string, number>, info: Record<string, string> = {}): Ev[] {
   const out = connRollover(s, day);
   const c = conn(s);
-  for (const [k, v] of Object.entries(add)) c.counts[k] = k.startsWith('max_') ? Math.max(c.counts[k] ?? 0, v) : (c.counts[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(add))
+    c.counts[k] = k.startsWith('max_') ? Math.max(c.counts[k] ?? 0, v) : (c.counts[k] ?? 0) + v;
   Object.assign(c.info, info);
   return out;
 }
@@ -287,7 +298,14 @@ export function milestone(s: State, name: string, props: Props): Ev[] {
   return [{ event: name, props }];
 }
 
-export function error(s: State, day: string, code: ErrorCode, siteId: string, reason?: FailReason, extra: Props = {}): Ev[] {
+export function error(
+  s: State,
+  day: string,
+  code: ErrorCode,
+  siteId: string,
+  reason?: FailReason,
+  extra: Props = {},
+): Ev[] {
   if (s.errDay !== day) Object.assign(s, { errDay: day, errors: 0 });
   if (s.errors >= MAX_ERRORS_PER_DAY) return [];
   s.errors++;

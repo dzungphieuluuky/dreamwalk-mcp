@@ -23,7 +23,13 @@ function metadata(line: string) {
   }
 }
 
-export function literalRows(content: string): { records: string[]; error?: string; finalError?: boolean } {
+export function literalRows(content: string): {
+  records: string[];
+  error?: string;
+  finalError?: boolean;
+  call?: { id: string; tool: string };
+  trailing?: { id: string; tool: string; repeated: boolean };
+} {
   const records: string[] = [];
   const reject = (error: string, finalError = false) => ({ records: records.slice(0, 1), error, finalError });
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
@@ -56,14 +62,25 @@ export function literalRows(content: string): { records: string[]; error?: strin
     const row = metadata(line);
     if (!row) return reject(`Invalid JSON metadata on line ${i + 1}.`);
     if (row.type === 'function_call_end') {
-      if (i !== lines.length - 1) return reject('Expected only one call in this block.', true);
       if (!keys.has('command') || !keys.has('timeout_ms')) return reject('Missing command or timeout_ms.', true);
       if (Object.keys(row).length !== 2 || row.call_id !== start.call_id) {
         const expected = JSON.stringify({ type: 'function_call_end', call_id: start.call_id });
         return reject(`Mismatched or invalid closing call_id. Expected ${expected}.`, true);
       }
+      const call = { id: String(start.call_id), tool: start.name };
+      if (i !== lines.length - 1) {
+        // Compare entire records and literal lines without parsing the trailing text as a second call.
+        const repeated =
+          lines.length === 2 * (i + 1) + 1 &&
+          /^`{3,}[ \t]+[^{}`]+$/.test(lines[i + 1]!) &&
+          lines.slice(0, i + 1).every((line, index) => line === lines[i + 2 + index]);
+        return {
+          ...reject('Expected only one call in this block.', true),
+          trailing: { ...call, repeated },
+        };
+      }
       records.push(line);
-      return { records };
+      return { records, call };
     }
     if (keys.has(row.key)) return reject('Duplicate parameter.');
     if (Object.keys(row).length !== 3) return reject('Unexpected parameter fields.');

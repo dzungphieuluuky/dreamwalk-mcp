@@ -10,14 +10,20 @@ const isClaudeHost = (): boolean => {
 };
 
 /** Keep only start_process tools — all read/write/search operations are unified via bash. */
-export const isStartProcessTool = (name: string): boolean =>
-  /(?:^|[._-])start_process$/i.test(name);
+export const isStartProcessTool = (name: string): boolean => /(?:^|[._-])start_process$/i.test(name);
 
 export const filterPromptTools = <T extends { name: string }>(tools: T[]): T[] =>
   (tools || []).filter(t => isStartProcessTool(t.name));
 
-export const commandFormat = (tool: string) => `For command, use a literal block. Put each JSON record on one line with unique keys and no comments or trailing commas. Use a matching positive integer call_id and a positive integer timeout_ms.
-After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Choose a delimiter like END_COMMAND_1 that never appears alone in the script. Repeat it exactly on its own line without spaces. Finish with function_call_end. Put the closing Markdown fence alone on the last line. Write nothing after it. If the script contains Markdown fences, use a longer outer fence.
+export const commandFormat = (
+  tool: string,
+) => `Always use the exact function name "${tool}" in function_call_start.${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
+For command, use a literal block. Put each JSON record on one line with unique keys and no comments or trailing commas. Use a matching positive integer call_id and a positive integer timeout_ms.
+After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Choose a delimiter like END_COMMAND_1 that never appears alone in the script. Repeat it exactly on its own line without spaces. Finish with function_call_end. Put the closing Markdown fence alone on the last line. Write nothing after it. If the script contains Markdown fences, use a longer outer fence.${
+  typeof location !== 'undefined' && location.hostname === 'www.google.com'
+    ? '\nEmit one tool call in one jsonl block. Put the closing backticks alone on a line and stop. Do not append commentary or repeat the call.'
+    : ''
+}
 
 \`\`\`jsonl
 {"type":"function_call_start","name":${JSON.stringify(tool)},"call_id":1}

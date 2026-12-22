@@ -1,0 +1,50 @@
+name: Nightly Brave Stress & Soak
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: 'Run optional 30-minute continuous soak test (DW_SOAK=1)'
+        type: boolean
+        default: false
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Install Brave Browser
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl
+          sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/brave-browser-archive-keyring.gpg] https://brave-browser-apt-release.s3.brave.com/ stable main" | sudo tee /etc/apt/sources.list.d/brave-browser-release.list
+          sudo apt-get update
+          sudo apt-get install -y brave-browser
+
+      - run: pnpm install --frozen-lockfile --prefer-offline
+
+      - run: pnpm build:chrome
+
+      - name: Run extended Brave stress tests
+        run: DW_STRESS=1 node_modules/.bin/playwright test --config tests/brave/playwright.config.ts tests/brave/stress.spec.ts tests/brave/reliability-stress.spec.ts
+
+      - name: Run optional 30-minute soak test
+        if: github.event.inputs.soak == 'true'
+        run: DW_SOAK=1 node_modules/.bin/playwright test --config tests/brave/playwright.config.ts tests/brave/stress.spec.ts
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nightly-stress-results
+          path: test-results/brave
+          retention-days: 14

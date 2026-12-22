@@ -171,15 +171,11 @@ describe('request lifecycle (#4, #5, #9)', () => {
     }
     (globalThis as any).WebSocket = FakeWebSocket;
     try {
-      const { WebSocketTransport } = await import(
-        '../../chrome-extension/src/mcpclient/plugins/websocket/WebSocketTransport'
-      );
+      const { WebSocketTransport } = await import('../../packages/core-protocol/src/ws-transport');
       const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
 
       // Sending before connect must reject immediately, not queue for replay on open.
-      await expect(transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call' })).rejects.toThrow(
-        /not connected/i,
-      );
+      await expect(transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call' })).rejects.toThrow(/not connected/i);
 
       await transport.connect();
       expect(sent).toEqual([]);
@@ -188,9 +184,7 @@ describe('request lifecycle (#4, #5, #9)', () => {
       expect(sent).toHaveLength(1);
 
       await transport.close();
-      await expect(transport.send({ jsonrpc: '2.0', id: 3, method: 'tools/call' })).rejects.toThrow(
-        /not connected/i,
-      );
+      await expect(transport.send({ jsonrpc: '2.0', id: 3, method: 'tools/call' })).rejects.toThrow(/not connected/i);
 
       // Reconnecting later must not replay id 1 or id 3.
       await transport.connect();

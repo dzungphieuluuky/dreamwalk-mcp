@@ -16,8 +16,14 @@ import type { StateStorage } from 'zustand/middleware';
  * migrated into extension storage.
  */
 
+const LEGACY_KEY_ALIASES: Record<string, string> = {
+  'dreamwalk-ui-store': 'mcp-super-assistant-ui-store',
+  'dreamwalk-app-store': 'mcp-super-assistant-app-store',
+  'dreamwalk.expandedToolGroups': 'mcpSuperAssistant.expandedToolGroups',
+};
+
 const memory = new Map<string, string>();
-const writeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const writeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
 const pendingWrites = new Set<string>();
 const WRITE_DEBOUNCE_MS = 150;
 
@@ -35,19 +41,31 @@ function scheduleChromeWrite(key: string, value: string): void {
     pendingWrites.delete(key);
     return;
   }
-  clearTimeout(writeTimers.get(key));
-  writeTimers.set(
-    key,
-    setTimeout(() => {
-      writeTimers.delete(key);
-      void chrome.storage.local
-        .set({ [key]: value })
-        .catch(() => {})
-        .finally(() => {
-          if (!writeTimers.has(key)) pendingWrites.delete(key);
-        });
-    }, WRITE_DEBOUNCE_MS),
-  );
+  clearTimeout(writeTimers.get(key)?.timer);
+  const flush = () => {
+    writeTimers.delete(key);
+    if (!chromeStorageAvailable()) {
+      pendingWrites.delete(key);
+      return;
+    }
+    void chrome.storage.local
+      .set({ [key]: value })
+      .catch(() => {})
+      .finally(() => {
+        if (!writeTimers.has(key)) pendingWrites.delete(key);
+      });
+  };
+  writeTimers.set(key, { timer: setTimeout(flush, WRITE_DEBOUNCE_MS), flush });
+}
+
+// A reload can discard the debounce timer immediately after a toggle changes.
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    for (const { timer, flush } of writeTimers.values()) {
+      clearTimeout(timer);
+      flush();
+    }
+  });
 }
 
 async function readRawValue(key: string): Promise<string | null> {
@@ -65,6 +83,20 @@ async function readRawValue(key: string): Promise<string | null> {
     memory.set(key, serialized);
     return serialized;
   }
+  const legacyKey = LEGACY_KEY_ALIASES[key];
+  if (legacyKey) {
+    const legacyResult = await chrome.storage.local.get(legacyKey);
+    const legacyRaw = legacyResult?.[legacyKey];
+    if (legacyRaw !== undefined && legacyRaw !== null) {
+      const serialized = typeof legacyRaw === 'string' ? legacyRaw : JSON.stringify(legacyRaw);
+      memory.set(key, serialized);
+      void chrome.storage.local
+        .set({ [key]: serialized })
+        .then(() => chrome.storage.local.remove(legacyKey))
+        .catch(() => {});
+      return serialized;
+    }
+  }
   return null;
 }
 
@@ -75,17 +107,27 @@ export const chromeStateStorage: StateStorage = {
     scheduleChromeWrite(name, value);
   },
   removeItem: async (name: string): Promise<void> => {
+    const legacyKey = LEGACY_KEY_ALIASES[name];
     memory.delete(name);
     pendingWrites.delete(name);
-    clearTimeout(writeTimers.get(name));
+    clearTimeout(writeTimers.get(name)?.timer);
     writeTimers.delete(name);
-    if (chromeStorageAvailable()) await chrome.storage.local.remove(name);
+    if (legacyKey) {
+      memory.delete(legacyKey);
+      pendingWrites.delete(legacyKey);
+      clearTimeout(writeTimers.get(legacyKey)?.timer);
+      writeTimers.delete(legacyKey);
+    }
+    if (chromeStorageAvailable()) {
+      await chrome.storage.local.remove(legacyKey ? [name, legacyKey] : name);
+    }
   },
 };
 
 /** Synchronous peek at the in-memory mirror (null until hydrated/written). */
 export function peekPersistedState(name: string): string | null {
-  return memory.get(name) ?? null;
+  const legacyKey = LEGACY_KEY_ALIASES[name];
+  return memory.get(name) ?? (legacyKey ? memory.get(legacyKey) : undefined) ?? null;
 }
 
 /** Fire-and-forget hydration so sync peeks see persisted values ASAP. */

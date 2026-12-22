@@ -1,6 +1,6 @@
 {
-  "name": "ai.mcpsuperassistant.bridge",
-  "description": "MCP SuperAssistant stdio bridge",
+  "name": "ai.dreamwalk.bridge",
+  "description": "Dreamwalk MCP stdio bridge",
   "path": "/absolute/path/to/mcp-native-host",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://YOUR_EXTENSION_ID/"]

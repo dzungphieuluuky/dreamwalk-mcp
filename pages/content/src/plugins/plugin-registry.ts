@@ -4,17 +4,16 @@ import type { EventMap } from '../events';
 import performanceMonitor from '../core/performance';
 import globalErrorHandler from '../core/error-handler';
 import { useAdapterStore } from '../stores/adapter.store';
-import { useAppStore } from '../stores/app.store';
-import { useConnectionStore } from '../stores/connection.store';
-import { useToolStore } from '../stores/tool.store';
-import { useUIStore } from '../stores/ui.store';
-import { useConfigStore } from '../stores/config.store';
-import type { AdapterPlugin, PluginRegistration, PluginContext, AdapterConfig, AdapterCapability, PluginType } from './plugin-types';
+import type {
+  AdapterPlugin,
+  PluginRegistration,
+  PluginContext,
+  AdapterConfig,
+  AdapterCapability,
+  PluginType,
+} from './plugin-types';
+import { createPluginContext } from './plugin-context';
 import { createLogger } from '@extension/shared/lib/logger';
-import { DefaultAdapter } from './adapters/default.adapter';
-
-
-// import { ExampleForumAdapter } from './adapters/example-forum.adapter';
 import { GoogleAIModeAdapter } from './adapters/google-ai-mode.adapter';
 import { GeminiAdapter } from './adapters/gemini.adapter';
 import { GitHubCopilotAdapter } from './adapters/ghcopilot.adapter';
@@ -32,10 +31,8 @@ import { ZAdapter } from './adapters/z.adapter';
 import { QwenAdapter } from './adapters/qwenchat.adapter';
 import { ClaudeAdapter } from './adapters/claude.adapter';
 
-
 const logger = createLogger('PluginRegistry');
 
-// Types for lazy initialization
 interface AdapterFactory {
   name: string;
   version: string;
@@ -51,6 +48,176 @@ interface AdapterFactoryRegistration {
   registeredAt: number;
 }
 
+interface BuiltInAdapterSpec {
+  name: string;
+  version: string;
+  hostnames: (string | RegExp)[];
+  capabilities?: AdapterCapability[];
+  create: () => AdapterPlugin;
+  displayName: string;
+  description: string;
+  configVersion?: string;
+  priority?: number;
+  settings?: Record<string, any>;
+}
+
+const DEFAULT_CAPABILITIES: AdapterCapability[] = ['text-insertion', 'form-submission', 'file-attachment'];
+const NO_FILE_CAPABILITIES: AdapterCapability[] = ['text-insertion', 'form-submission'];
+const DEFAULT_SETTINGS = { logLevel: 'info', urlCheckInterval: 1000 };
+
+const BUILT_IN_ADAPTER_SPECS: BuiltInAdapterSpec[] = [
+  {
+    name: 'google-ai-mode-adapter',
+    version: '1.0.0',
+    hostnames: [/^www\.google\.com$/],
+    create: () => new GoogleAIModeAdapter(),
+    displayName: 'Google Search AI Mode',
+    description: 'Google Search AI Mode composer',
+    settings: {},
+  },
+  {
+    name: 'gemini-adapter',
+    version: '1.0.0',
+    hostnames: ['gemini.google.com'],
+    create: () => new GeminiAdapter(),
+    displayName: 'Gemini Adapter',
+    description: 'Specialized adapter for Google Gemini with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'github-copilot-adapter',
+    version: '2.0.0',
+    hostnames: ['github.com'],
+    capabilities: NO_FILE_CAPABILITIES,
+    create: () => new GitHubCopilotAdapter(),
+    displayName: 'GitHub Copilot Adapter',
+    description: 'Specialized adapter for GitHub Copilot with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'chatgpt-adapter',
+    version: '2.0.0',
+    hostnames: ['chatgpt.com'],
+    create: () => new ChatGPTAdapter(),
+    displayName: 'ChatGPT Adapter',
+    description: 'Specialized adapter for OpenAI ChatGPT with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'deepseek-adapter',
+    version: '2.0.0',
+    hostnames: ['chat.deepseek.com'],
+    create: () => new DeepSeekAdapter(),
+    displayName: 'DeepSeek Adapter',
+    description: 'Specialized adapter for DeepSeek Chat with chat input, form submission, and file attachment support',
+  },
+  // Matching is by hostname only, so x.com must match as a whole; GrokAdapter gates on the /i/grok path itself.
+  {
+    name: 'grok-adapter',
+    version: '2.0.0',
+    hostnames: ['grok.com', /^(www\.)?(x|twitter)\.com$/],
+    create: () => new GrokAdapter(),
+    displayName: 'Grok Adapter',
+    description:
+      'Specialized adapter for Grok (X.com/Grok.com) with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'perplexity-adapter',
+    version: '2.0.0',
+    hostnames: ['perplexity.ai'],
+    create: () => new PerplexityAdapter(),
+    displayName: 'Perplexity Adapter',
+    description: 'Specialized adapter for Perplexity AI with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'aistudio-adapter',
+    version: '2.0.0',
+    hostnames: ['aistudio.google.com'],
+    create: () => new AIStudioAdapter(),
+    displayName: 'AI Studio Adapter',
+    description:
+      'Specialized adapter for Google AI Studio with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'openrouter-adapter',
+    version: '2.0.0',
+    hostnames: ['openrouter.ai'],
+    create: () => new OpenRouterAdapter(),
+    displayName: 'OpenRouter Adapter',
+    description: 'Specialized adapter for OpenRouter with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 't3chat-adapter',
+    version: '2.0.0',
+    hostnames: ['t3.chat'],
+    create: () => new T3ChatAdapter(),
+    displayName: 'T3Chat Adapter',
+    description: 'Specialized adapter for T3 Chat with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'mistralchat-adapter',
+    version: '2.0.0',
+    hostnames: ['chat.mistral.ai'],
+    create: () => new MistralAdapter(),
+    displayName: 'Mistral Adapter',
+    description: 'Specialized adapter for Mistral chat with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'kimi-adapter',
+    version: '2.0.0',
+    hostnames: ['kimi.com', 'kimi.ai'],
+    create: () => new KimiAdapter(),
+    displayName: 'Kimi Adapter',
+    description: 'Specialized adapter for Kimi AI with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'z-adapter',
+    version: '2.0.0',
+    configVersion: '1.0.0',
+    hostnames: ['z.ai'],
+    create: () => new ZAdapter(),
+    displayName: 'Z Adapter',
+    description: 'Specialized adapter for Z (GLM) AI with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'qwen-adapter',
+    version: '2.0.0',
+    hostnames: ['chat.qwen.ai'],
+    create: () => new QwenAdapter(),
+    displayName: 'Qwen Adapter',
+    description: 'Specialized adapter for Qwen AI with chat input, form submission, and file attachment support',
+  },
+  {
+    name: 'claude-adapter',
+    version: '1.0.0',
+    hostnames: ['claude.ai'],
+    capabilities: NO_FILE_CAPABILITIES,
+    create: () => new ClaudeAdapter(),
+    displayName: 'Claude Adapter',
+    description: 'Specialized adapter for Claude.ai with chat input and form submission support',
+  },
+];
+
+function matchesHostname(hostnames: (string | RegExp)[], hostname: string): number {
+  let bestLength = 0;
+  for (const ph of hostnames) {
+    if (typeof ph === 'string') {
+      if (hostname.includes(ph) && ph.length > bestLength) bestLength = ph.length;
+    } else if (ph.test(hostname) && ph.source.length > bestLength) {
+      bestLength = ph.source.length;
+    }
+  }
+  return bestLength;
+}
+
+const reportError = (error: unknown, operation: string, details: Record<string, any>): string => {
+  const errorMessage = error instanceof Error ? error.message : `Unknown ${operation} error`;
+  globalErrorHandler.handleError(error as Error, {
+    component: 'plugin-registry',
+    operation,
+    source: '[PluginRegistry]',
+    details,
+  });
+  return errorMessage;
+};
+
 class PluginRegistry {
   private plugins = new Map<string, PluginRegistration>();
   private adapterFactories = new Map<string, AdapterFactoryRegistration>();
@@ -61,10 +228,7 @@ class PluginRegistry {
   private isPerformingInitialActivation = false;
 
   async initialize(context: PluginContext): Promise<void> {
-    if (this.initializationPromise) {
-      return this.initializationPromise;
-    }
-
+    if (this.initializationPromise) return this.initializationPromise;
     this.initializationPromise = this.performInitialization(context);
     return this.initializationPromise;
   }
@@ -73,214 +237,118 @@ class PluginRegistry {
     try {
       this.context = context;
       this.setupEventListeners();
-
-      // Set initialized flag before registering built-in adapters
-      // This allows the register() method to work during initialization
       this.isInitialized = true;
-
-      // Register built-in adapters
       await this.registerBuiltInAdapters();
-
       eventBus.emit('plugin:registry-initialized', { registeredPlugins: this.plugins.size, timestamp: Date.now() });
-
       logger.debug('[PluginRegistry] Initialized with', this.plugins.size, 'plugins');
     } catch (error) {
-      // Reset initialization flag on error
       this.isInitialized = false;
       this.context = null;
-
-      const errorMessage = error instanceof Error ? error.message : 'Unknown initialization error';
-      globalErrorHandler.handleError(
-        error as Error,
-        {
-          component: 'plugin-registry',
-          operation: 'initialization',
-          source: '[PluginRegistry]',
-          details: { pluginCount: this.plugins.size, errorMessage }
-        }
-      );
-      throw new Error(`Plugin registry initialization failed: ${errorMessage}`);
+      const msg = reportError(error, 'initialization', { pluginCount: this.plugins.size });
+      throw new Error(`Plugin registry initialization failed: ${msg}`);
     }
   }
 
   private setupEventListeners(): void {
     if (!this.context) return;
-
-    // Listen for site changes to auto-activate plugins
-    const unsubscribeSiteChange = eventBus.on('app:site-changed', async ({ hostname }: EventMap['app:site-changed']) => {
-      logger.debug(` Site change event received for ${hostname}, initial activation flag: ${this.isPerformingInitialActivation}`);
-      
-      // Skip if we're in the middle of initial activation to prevent race conditions
-      if (this.isPerformingInitialActivation) {
-        logger.debug(` Skipping site-change activation for ${hostname} (initial activation in progress)`);
-        return;
-      }
-      
-      logger.debug(` Site changed to ${hostname}, attempting plugin activation`);
-      await this.activatePluginForHostname(hostname);
-    });
-
-    // Listen for manual plugin activation requests
-    const unsubscribeActivation = eventBus.on('plugin:activation-requested', async ({ pluginName }: EventMap['plugin:activation-requested']) => {
-      await this.activatePlugin(pluginName);
-    });
-
-    // Listen for plugin deactivation requests
-    const unsubscribeDeactivation = eventBus.on('plugin:deactivation-requested', async ({ pluginName }: EventMap['plugin:deactivation-requested']) => {
-      if (this.activePlugin?.name === pluginName) {
-        await this.deactivateCurrentPlugin();
-      }
-    });
-
-    // Store cleanup functions
-    this.context.cleanupFunctions = this.context.cleanupFunctions || [];
-    this.context.cleanupFunctions.push(unsubscribeSiteChange, unsubscribeActivation, unsubscribeDeactivation);
+    const unsubs = [
+      eventBus.on('app:site-changed', async ({ hostname }: EventMap['app:site-changed']) => {
+        if (!this.isPerformingInitialActivation) await this.activatePluginForHostname(hostname);
+      }),
+      eventBus.on('plugin:activation-requested', async ({ pluginName }: EventMap['plugin:activation-requested']) => {
+        await this.activatePlugin(pluginName);
+      }),
+      eventBus.on(
+        'plugin:deactivation-requested',
+        async ({ pluginName }: EventMap['plugin:deactivation-requested']) => {
+          if (this.activePlugin?.name === pluginName) await this.deactivateCurrentPlugin();
+        },
+      ),
+    ];
+    this.context.cleanupFunctions = [...(this.context.cleanupFunctions || []), ...unsubs];
   }
 
   async register(plugin: AdapterPlugin, config?: Partial<AdapterConfig>): Promise<void> {
-    if (!this.isInitialized || !this.context) {
-      throw new Error('Plugin registry not initialized');
-    }
-
+    if (!this.isInitialized || !this.context) throw new Error('Plugin registry not initialized');
     const pluginName = plugin.name;
-    
     if (this.plugins.has(pluginName)) {
       logger.warn(` Plugin ${pluginName} is already registered`);
       return;
     }
 
     try {
-      // Validate plugin
       this.validatePlugin(plugin);
-
-      // Create plugin registration
       const registration: PluginRegistration = {
         plugin,
         config: this.createPluginConfig(plugin, config),
         registeredAt: Date.now(),
-        lastUsedAt: undefined, // Initialize lastUsedAt
+        lastUsedAt: undefined,
         status: 'registered',
       };
-
-      // Initialize plugin
       await plugin.initialize(this.context);
-
-      // Register plugin
       this.plugins.set(pluginName, registration);
 
-      // Also register in the AdapterStore for React component integration
       try {
-        const adapterStore = useAdapterStore.getState();
-        await adapterStore.registerPlugin(plugin, {
+        await useAdapterStore.getState().registerPlugin(plugin, {
           id: registration.config.id,
           name: registration.config.name,
           description: registration.config.description,
           version: registration.config.version,
           enabled: registration.config.enabled,
           priority: registration.config.priority || 0,
-          settings: registration.config.settings || {}
+          settings: registration.config.settings || {},
         });
-        logger.debug(` Also registered ${pluginName} in AdapterStore for React integration`);
-      } catch (adapterStoreError) {
-        logger.warn(` Failed to register ${pluginName} in AdapterStore:`, adapterStoreError);
-        // Don't fail the entire registration if AdapterStore registration fails
+      } catch (err) {
+        logger.warn(` Failed to register ${pluginName} in AdapterStore:`, err);
       }
 
       eventBus.emit('plugin:registered', { name: pluginName, version: plugin.version });
-
       logger.debug(` Registered plugin: ${pluginName} v${plugin.version}`);
-
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown registration error';
-      globalErrorHandler.handleError(
-        error as Error,
-        { 
-          component: 'plugin-registry',
-          operation: 'registration', 
-          source: '[PluginRegistry]',
-          details: { pluginName, error: errorMessage } 
-        }
-      );
-      eventBus.emit('adapter:error', { name: pluginName, error: errorMessage });
-
-      throw new Error(`Failed to register plugin ${pluginName}: ${errorMessage}`);
+      const msg = reportError(error, 'registration', {
+        pluginName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      eventBus.emit('adapter:error', { name: pluginName, error: msg });
+      throw new Error(`Failed to register plugin ${pluginName}: ${msg}`);
     }
   }
 
-  /**
-   * Register an adapter factory for lazy initialization
-   */
   registerAdapterFactory(factory: AdapterFactory): void {
-    if (!this.isInitialized) {
-      throw new Error('Plugin registry not initialized');
-    }
-
+    if (!this.isInitialized) throw new Error('Plugin registry not initialized');
     const factoryName = factory.name;
-    
     if (this.adapterFactories.has(factoryName)) {
       logger.warn(` Adapter factory ${factoryName} is already registered`);
       return;
     }
-
     if (this.plugins.has(factoryName)) {
       logger.warn(` Plugin ${factoryName} is already registered as instance`);
       return;
     }
 
     try {
-      // Validate factory
       this.validateAdapterFactory(factory);
-
-      const registration: AdapterFactoryRegistration = {
-        factory,
-        registeredAt: Date.now(),
-      };
-
-      this.adapterFactories.set(factoryName, registration);
+      this.adapterFactories.set(factoryName, { factory, registeredAt: Date.now() });
       logger.debug(` Registered adapter factory: ${factoryName} v${factory.version}`);
-
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown factory registration error';
-      logger.error(` Failed to register adapter factory ${factoryName}:`, errorMessage);
-      throw new Error(`Failed to register adapter factory ${factoryName}: ${errorMessage}`);
+      const msg = error instanceof Error ? error.message : 'Unknown factory registration error';
+      logger.error(` Failed to register adapter factory ${factoryName}:`, msg);
+      throw new Error(`Failed to register adapter factory ${factoryName}: ${msg}`);
     }
   }
 
-  /**
-   * Lazily initialize an adapter from its factory
-   */
   private async initializeAdapterFromFactory(factoryName: string): Promise<AdapterPlugin | null> {
-    const factoryRegistration = this.adapterFactories.get(factoryName);
-    if (!factoryRegistration || !this.context) {
-      return null;
-    }
-
+    const reg = this.adapterFactories.get(factoryName);
+    if (!reg || !this.context) return null;
     try {
-      logger.debug(` Lazily initializing adapter: ${factoryName}`);
-      
-      const adapter = factoryRegistration.factory.create();
-      
-      // Register the initialized adapter
-      await this.register(adapter, factoryRegistration.factory.config);
-      
-      // Remove from factory registry since it's now initialized
+      const adapter = reg.factory.create();
+      await this.register(adapter, reg.factory.config);
       this.adapterFactories.delete(factoryName);
-      
       logger.debug(` Successfully initialized adapter: ${factoryName}`);
       return adapter;
-      
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown initialization error';
-      logger.error(` Failed to initialize adapter ${factoryName}:`, errorMessage);
-      globalErrorHandler.handleError(
-        error as Error,
-        {
-          component: 'plugin-registry',
-          operation: 'lazy-initialization',
-          source: '[PluginRegistry]',
-          details: { factoryName, error: errorMessage }
-        }
-      );
+      const msg = reportError(error, 'lazy-initialization', { factoryName });
+      logger.error(` Failed to initialize adapter ${factoryName}:`, msg);
       return null;
     }
   }
@@ -291,808 +359,241 @@ class PluginRegistry {
       logger.warn(` Plugin ${pluginName} is not registered`);
       return;
     }
-
     try {
-      // Deactivate if currently active
-      if (this.activePlugin?.name === pluginName) {
-        await this.deactivateCurrentPlugin();
-      }
-
-      // Cleanup plugin
+      if (this.activePlugin?.name === pluginName) await this.deactivateCurrentPlugin();
       await registration.plugin.cleanup();
-
-      // Remove from registry
       this.plugins.delete(pluginName);
-
       eventBus.emit('plugin:unregistered', { name: pluginName });
-
       logger.debug(` Unregistered plugin: ${pluginName}`);
-
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown unregistration error';
-      globalErrorHandler.handleError(
-        error as Error,
-        { 
-          component: 'plugin-registry',
-          operation: 'unregistration', 
-          source: '[PluginRegistry]',
-          details: { pluginName, error: errorMessage } 
-        }
-      );
+      reportError(error, 'unregistration', { pluginName });
       throw error;
     }
   }
 
   async activatePluginForHostname(hostname: string, isInitialActivation = false): Promise<void> {
-    if (isInitialActivation) {
-      this.isPerformingInitialActivation = true;
-    }
-    
+    if (isInitialActivation) this.isPerformingInitialActivation = true;
     try {
-      logger.debug(` activatePluginForHostname called for: ${hostname}${isInitialActivation ? ' (initial)' : ''}`);
-      
       const plugin = await this.findOrInitializePluginForHostname(hostname);
-      
       if (!plugin) {
-        logger.debug(` No plugin found for hostname: ${hostname}`);
-        if (this.activePlugin) {
-          await this.deactivateCurrentPlugin();
-        }
+        if (this.activePlugin) await this.deactivateCurrentPlugin();
         return;
       }
-
-      // Don't reactivate if already active
-      if (this.activePlugin?.name === plugin.name) {
-        logger.debug(` Plugin ${plugin.name} already active for ${hostname}, skipping activation`);
-        return;
-      }
-
-      logger.debug(` Activating plugin ${plugin.name} for hostname: ${hostname}`);
+      if (this.activePlugin?.name === plugin.name) return;
       await this.activatePlugin(plugin.name);
     } finally {
-      if (isInitialActivation) {
-        this.isPerformingInitialActivation = false;
-      }
+      if (isInitialActivation) this.isPerformingInitialActivation = false;
     }
   }
 
   async activatePlugin(pluginName: string): Promise<void> {
     const registration = this.plugins.get(pluginName);
-    if (!registration) {
-      throw new Error(`Plugin ${pluginName} is not registered`);
-    }
-
-    // Guard against activating an already active plugin
-    if (this.activePlugin && this.activePlugin.name === pluginName && registration.status === 'active') {
-      logger.debug(` Plugin ${pluginName} is already active, skipping activation`);
-      return;
-    }
+    if (!registration) throw new Error(`Plugin ${pluginName} is not registered`);
+    if (this.activePlugin?.name === pluginName && registration.status === 'active') return;
 
     try {
-      // Deactivate current plugin first (but never deactivate sidebar-plugin)
-      if (this.activePlugin && this.activePlugin.name !== pluginName) {
-        // Skip deactivation if current plugin is sidebar-plugin (it should persist)
-        if (this.activePlugin.name !== 'sidebar-plugin') {
-          await this.deactivateCurrentPlugin();
-        }
+      if (this.activePlugin && this.activePlugin.name !== pluginName && this.activePlugin.name !== 'sidebar-plugin') {
+        await this.deactivateCurrentPlugin();
       }
-
-      // Activate new plugin
       const pluginInstance = registration.plugin;
+      await performanceMonitor.time(`plugin-activation-${pluginName}`, () => pluginInstance.activate());
 
-      await performanceMonitor.time(`plugin-activation-${pluginName}`, async () => {
-        await pluginInstance.activate();
-      });
-
-      // Only set as activePlugin if it's not sidebar-plugin
-      // Sidebar-plugin persists alongside site adapters
-      if (pluginName !== 'sidebar-plugin') {
-        this.activePlugin = pluginInstance;
-      }
+      if (pluginName !== 'sidebar-plugin') this.activePlugin = pluginInstance;
       registration.instance = pluginInstance;
       registration.status = 'active';
-      registration.lastUsedAt = Date.now(); // Update last used timestamp
+      registration.lastUsedAt = Date.now();
 
-      // Also activate in the AdapterStore for React component integration
       try {
-        const adapterStore = useAdapterStore.getState();
-        await adapterStore.activateAdapter(pluginName);
-        logger.debug(` Also activated ${pluginName} in AdapterStore for React integration`);
-      } catch (adapterStoreError) {
-        logger.warn(` Failed to activate ${pluginName} in AdapterStore:`, adapterStoreError);
-        // Don't fail the entire activation if AdapterStore activation fails
+        await useAdapterStore.getState().activateAdapter(pluginName);
+      } catch (err) {
+        logger.warn(` Failed to activate ${pluginName} in AdapterStore:`, err);
       }
-
-      eventBus.emit('adapter:activated', {
-        pluginName: pluginName,
-        timestamp: Date.now(),
-      });
-
+      eventBus.emit('adapter:activated', { pluginName, timestamp: Date.now() });
       logger.debug(` Activated plugin: ${pluginName}`);
-
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown activation error';
-      
-      globalErrorHandler.handleError(
-        error as Error,
-        { 
-          component: 'plugin-registry',
-          operation: 'activation', 
-          source: '[PluginRegistry]',
-          details: { pluginName, error: errorMessage } 
-        }
-      );
-
-      eventBus.emit('plugin:activation-failed', { name: pluginName, error: errorMessage });
-
-      throw new Error(`Failed to activate plugin ${pluginName}: ${errorMessage}`);
+      const msg = reportError(error, 'activation', { pluginName });
+      eventBus.emit('plugin:activation-failed', { name: pluginName, error: msg });
+      throw new Error(`Failed to activate plugin ${pluginName}: ${msg}`);
     }
   }
 
   async deactivateCurrentPlugin(): Promise<void> {
     if (!this.activePlugin) return;
-
     const pluginName = this.activePlugin.name;
-
     try {
-      await performanceMonitor.time(`plugin-deactivation-${pluginName}`, async () => {
-        await this.activePlugin!.deactivate();
-      });
-
-      // Also deactivate in the AdapterStore for React component integration
+      await performanceMonitor.time(`plugin-deactivation-${pluginName}`, () => this.activePlugin!.deactivate());
       try {
-        const adapterStore = useAdapterStore.getState();
-        await adapterStore.deactivateAdapter(pluginName, 'manual-deactivation');
-        logger.debug(` Also deactivated ${pluginName} in AdapterStore`);
-      } catch (adapterStoreError) {
-        logger.warn(` Failed to deactivate ${pluginName} in AdapterStore:`, adapterStoreError);
+        await useAdapterStore.getState().deactivateAdapter(pluginName, 'manual-deactivation');
+      } catch (err) {
+        logger.warn(` Failed to deactivate ${pluginName} in AdapterStore:`, err);
       }
-
-      eventBus.emit('adapter:deactivated', {
-        pluginName: pluginName,
-        reason: 'manual-deactivation',
-        timestamp: Date.now()
-      });
-
+      eventBus.emit('adapter:deactivated', { pluginName, reason: 'manual-deactivation', timestamp: Date.now() });
       this.activePlugin = null;
       logger.debug(` Deactivated plugin: ${pluginName}`);
-
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown deactivation error';
-      
-      globalErrorHandler.handleError(error as Error, { 
-        component: 'plugin-registry',
-        operation: 'deactivation', 
-        source: '[PluginRegistry]',
-        details: { pluginName, error: errorMessage } 
-      });
-      // Force deactivation even on error
+      const msg = reportError(error, 'deactivation', { pluginName });
       this.activePlugin = null;
-      
-      eventBus.emit('adapter:error', { name: pluginName, error: errorMessage });
+      eventBus.emit('adapter:error', { name: pluginName, error: msg });
     }
   }
 
   private findPluginForHostname(hostname: string): AdapterPlugin | null {
-    logger.debug(` findPluginForHostname called with hostname: ${hostname}`);
     let bestMatch: AdapterPlugin | null = null;
-    let bestMatchScore = 0;
-
-    // Only look for website-adapter type plugins, not sidebar or core-ui plugins
-    for (const [, registration] of this.plugins) {
-      const { plugin, config } = registration;
-      
-      if (!config.enabled) {
-        logger.debug(` Skipping disabled plugin: ${plugin.name}`);
-        continue;
-      }
-      
-      // Special handling for SidebarPlugin - exclude it from hostname matching
-      if (plugin.name === 'sidebar-plugin') {
-        logger.debug(` Skipping sidebar plugin: ${plugin.name}`);
-        continue;
-      }
-      
-      // Default to 'website-adapter' if type is not specified, filter out 'sidebar' and 'core-ui'
-      const pluginType = plugin.type || 'website-adapter';
-      logger.debug(` Checking plugin: ${plugin.name} (type: ${pluginType})`);
-      if (pluginType !== 'website-adapter') {
-        logger.debug(` Skipping non-website-adapter plugin: ${plugin.name} (type: ${pluginType})`);
-        continue; // Filter by plugin type
-      }
-
-      for (const ph of plugin.hostnames) {
-        let match = false;
-        let matchLength = 0;
-        if (typeof ph === 'string') {
-          logger.debug(` Checking string hostname: ${ph} against ${hostname}`);
-          if (hostname.includes(ph)) {
-            match = true;
-            matchLength = ph.length;
-            logger.debug(` String match found: ${ph} matches ${hostname}`);
-          }
-        } else { // ph is RegExp
-          logger.debug(` Checking RegExp hostname: ${ph.source} against ${hostname}`);
-          if (ph.test(hostname)) {
-            match = true;
-            matchLength = ph.source.length; // Use source.length for RegExp scoring
-            logger.debug(` RegExp match found: ${ph.source} matches ${hostname}`);
-          }
-        }
-        if (match) {
-          const score = matchLength + (config.priority || 0); // Ensure priority is a number
-          logger.debug(` Match found for ${plugin.name}: score ${score} (length: ${matchLength}, priority: ${config.priority || 0})`);
-          if (score > bestMatchScore) {
-            bestMatch = plugin;
-            bestMatchScore = score;
-            logger.debug(` New best match: ${plugin.name} with score ${score}`);
-          }
-        }
+    let bestScore = 0;
+    for (const [, { plugin, config }] of this.plugins) {
+      if (!config.enabled || plugin.name === 'sidebar-plugin') continue;
+      if ((plugin.type || 'website-adapter') !== 'website-adapter') continue;
+      const len = matchesHostname(plugin.hostnames, hostname);
+      if (len > 0 && len + (config.priority || 0) > bestScore) {
+        bestMatch = plugin;
+        bestScore = len + (config.priority || 0);
       }
     }
-
-    logger.debug(` Best plugin match for ${hostname}:`, bestMatch?.name || 'none');
     return bestMatch;
   }
 
   private findFactoryForHostname(hostname: string): AdapterFactory | null {
-    logger.debug(` findFactoryForHostname called with hostname: ${hostname}`);
-    let bestMatchFactory: AdapterFactory | null = null;
-    let bestMatchScore = 0;
-
-    // Only look for website-adapter type factories
-    for (const [, factoryRegistration] of this.adapterFactories) {
-      const { factory } = factoryRegistration;
-      logger.debug(` Checking factory: ${factory.name} (type: ${factory.type}) with hostnames:`, factory.hostnames);
-      
-      if (factory.type !== 'website-adapter') {
-        logger.debug(` Skipping factory ${factory.name} - not a website-adapter (type: ${factory.type})`);
-        continue; // Filter by plugin type
-      }
-
-      for (const ph of factory.hostnames) {
-        let match = false;
-        let matchLength = 0;
-        if (typeof ph === 'string') {
-          logger.debug(` Checking string hostname: ${ph} against ${hostname}`);
-          if (hostname.includes(ph)) {
-            match = true;
-            matchLength = ph.length;
-            logger.debug(` String match found: ${ph} matches ${hostname}`);
-          }
-        } else { // ph is RegExp
-          logger.debug(` Checking RegExp hostname: ${ph.source} against ${hostname}`);
-          if (ph.test(hostname)) {
-            match = true;
-            matchLength = ph.source.length;
-            logger.debug(` RegExp match found: ${ph.source} matches ${hostname}`);
-          }
-        }
-        if (match) {
-          const priority = factory.config.priority || 0;
-          const score = matchLength + priority;
-          logger.debug(` Match found for ${factory.name}: score ${score} (length: ${matchLength}, priority: ${priority})`);
-          if (score > bestMatchScore) {
-            bestMatchFactory = factory;
-            bestMatchScore = score;
-            logger.debug(` New best match: ${factory.name} with score ${score}`);
-          }
-        }
+    let bestMatch: AdapterFactory | null = null;
+    let bestScore = 0;
+    for (const [, { factory }] of this.adapterFactories) {
+      if (factory.type !== 'website-adapter') continue;
+      const len = matchesHostname(factory.hostnames, hostname);
+      const priority = factory.config.priority || 0;
+      if (len > 0 && len + priority > bestScore) {
+        bestMatch = factory;
+        bestScore = len + priority;
       }
     }
-
-    logger.debug(` Best factory match for ${hostname}:`, bestMatchFactory?.name || 'none');
-    return bestMatchFactory;
+    return bestMatch;
   }
 
   private async findOrInitializePluginForHostname(hostname: string): Promise<AdapterPlugin | null> {
-    logger.debug(` findOrInitializePluginForHostname called with: ${hostname}`);
-    
-    // First check for already initialized plugins
-    let plugin = this.findPluginForHostname(hostname);
-    if (plugin) {
-      logger.debug(` Found initialized plugin for ${hostname}: ${plugin.name}`);
-      return plugin;
-    }
-
-    // Then check for factories that can be lazily initialized
+    const plugin = this.findPluginForHostname(hostname);
+    if (plugin) return plugin;
     const factory = this.findFactoryForHostname(hostname);
-    if (factory) {
-      logger.debug(` Found factory for ${hostname}: ${factory.name}, initializing lazily`);
-      plugin = await this.initializeAdapterFromFactory(factory.name);
-      if (plugin) {
-        logger.debug(` Successfully initialized ${plugin.name} for ${hostname}`);
-        return plugin;
-      }
-    }
-
-    logger.debug(` No plugin or factory found for hostname: ${hostname}`);
-    return null;
+    return factory ? this.initializeAdapterFromFactory(factory.name) : null;
   }
 
   private validatePlugin(plugin: AdapterPlugin): void {
-    const required = ['name', 'version', 'hostnames', 'capabilities', 'initialize', 'activate', 'deactivate', 'cleanup'];
-    
-    for (const prop of required) {
-      if (!(prop in plugin)) {
-        throw new Error(`Plugin missing required property: ${prop}`);
-      }
+    for (const prop of [
+      'name',
+      'version',
+      'hostnames',
+      'capabilities',
+      'initialize',
+      'activate',
+      'deactivate',
+      'cleanup',
+    ]) {
+      if (!(prop in plugin)) throw new Error(`Plugin missing required property: ${prop}`);
     }
-
-    if (!Array.isArray(plugin.hostnames) || plugin.hostnames.length === 0) {
+    if (!Array.isArray(plugin.hostnames) || plugin.hostnames.length === 0)
       throw new Error('Plugin must specify at least one hostname');
-    }
-
-    if (!Array.isArray(plugin.capabilities) || plugin.capabilities.length === 0) {
+    if (!Array.isArray(plugin.capabilities) || plugin.capabilities.length === 0)
       throw new Error('Plugin must specify at least one capability');
-    }
-
-    // Type is optional, but if provided, it should be valid
     if (plugin.type && !['sidebar', 'website-adapter', 'core-ui', 'extension'].includes(plugin.type)) {
       throw new Error(`Plugin has invalid type: ${plugin.type}`);
     }
-
-    // Optional core methods like insertText and submitForm are checked by their usage 
-    // or specific capability declarations rather than a blanket requirement here,
-    // as they are optional in the AdapterPlugin interface.
   }
 
   private validateAdapterFactory(factory: AdapterFactory): void {
-    const required = ['name', 'version', 'type', 'hostnames', 'capabilities', 'create'];
-    
-    for (const prop of required) {
-      if (!(prop in factory)) {
-        throw new Error(`Adapter factory missing required property: ${prop}`);
-      }
+    for (const prop of ['name', 'version', 'type', 'hostnames', 'capabilities', 'create']) {
+      if (!(prop in factory)) throw new Error(`Adapter factory missing required property: ${prop}`);
     }
-
-    if (!Array.isArray(factory.hostnames) || factory.hostnames.length === 0) {
+    if (!Array.isArray(factory.hostnames) || factory.hostnames.length === 0)
       throw new Error('Adapter factory must specify at least one hostname');
-    }
-
-    if (!Array.isArray(factory.capabilities) || factory.capabilities.length === 0) {
+    if (!Array.isArray(factory.capabilities) || factory.capabilities.length === 0)
       throw new Error('Adapter factory must specify at least one capability');
-    }
-
-    if (typeof factory.create !== 'function') {
-      throw new Error('Adapter factory must have a create function');
-    }
+    if (typeof factory.create !== 'function') throw new Error('Adapter factory must have a create function');
   }
 
   private createPluginConfig(plugin: AdapterPlugin, overrides?: Partial<AdapterConfig>): AdapterConfig {
     const features: Partial<Record<AdapterCapability, boolean>> = {};
-    if (plugin.capabilities) {
-      plugin.capabilities.forEach((cap: AdapterCapability) => {
-        features[cap] = true;
-      });
-    }
-
-    const pluginConfig: AdapterConfig = {
-      id: overrides?.id || plugin.name, // Use plugin name as ID if not overridden
+    if (plugin.capabilities) for (const cap of plugin.capabilities) features[cap] = true;
+    return {
+      id: overrides?.id || plugin.name,
       name: overrides?.name || plugin.name,
       description: overrides?.description || `Configuration for ${plugin.name}`,
       version: overrides?.version || plugin.version,
-      enabled: overrides?.enabled !== undefined ? overrides.enabled : true, // Default to enabled
-      priority: overrides?.priority || 0, // Default priority
+      enabled: overrides?.enabled !== undefined ? overrides.enabled : true,
+      priority: overrides?.priority || 0,
       settings: overrides?.settings || {},
       customSelectors: overrides?.customSelectors || {},
       features: { ...features, ...(overrides?.features || {}) },
     };
-
-    return pluginConfig;
   }
 
   private async registerBuiltInAdapters(): Promise<void> {
     try {
-      // Register SidebarPlugin first (highest priority core functionality) - EAGERLY INITIALIZED
-      const sidebarPlugin = new SidebarPlugin();
-      await this.register(sidebarPlugin, {
+      await this.register(new SidebarPlugin(), {
         id: 'sidebar-plugin',
         name: 'Sidebar Plugin',
         description: 'Universal sidebar management plugin that auto-shows on page load',
         version: '1.0.0',
         enabled: true,
-        priority: 1, // Highest priority for core UI functionality
-        settings: {
-          logLevel: 'info',
-          autoShow: true,
-          showDelay: 1000,
-        },
+        priority: 1,
+        settings: { logLevel: 'info', autoShow: true, showDelay: 1000 },
       });
-
-      // Register adapter factories for LAZY INITIALIZATION
-      // Only initialize these adapters when their hostname is visited
-
-      this.registerAdapterFactory({
-        name: 'google-ai-mode-adapter',
-        version: '1.0.0',
-        type: 'website-adapter',
-        hostnames: [/^www\.google\.com$/],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new GoogleAIModeAdapter(),
-        config: {
-          id: 'google-ai-mode-adapter',
-          name: 'Google Search AI Mode',
-          description: 'Google Search AI Mode composer',
-          version: '1.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {},
-        },
-      });
-
-      // Register GeminiAdapter factory for Google Gemini
-      this.registerAdapterFactory({
-        name: 'gemini-adapter',
-        version: '1.0.0',
-        type: 'website-adapter',
-        hostnames: ['gemini.google.com'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new GeminiAdapter(),
-        config: {
-          id: 'gemini-adapter',
-          name: 'Gemini Adapter',
-          description: 'Specialized adapter for Google Gemini with chat input, form submission, and file attachment support',
-          version: '1.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
+      for (const spec of BUILT_IN_ADAPTER_SPECS) {
+        this.registerAdapterFactory({
+          name: spec.name,
+          version: spec.version,
+          type: 'website-adapter',
+          hostnames: spec.hostnames,
+          capabilities: spec.capabilities ?? DEFAULT_CAPABILITIES,
+          create: spec.create,
+          config: {
+            id: spec.name,
+            name: spec.displayName,
+            description: spec.description,
+            version: spec.configVersion ?? spec.version,
+            enabled: true,
+            priority: spec.priority ?? 5,
+            settings: spec.settings ?? DEFAULT_SETTINGS,
           },
-        },
-      });
-
-      // Register GitHubCopilotAdapter factory for GitHub Copilot
-      this.registerAdapterFactory({
-        name: 'github-copilot-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['github.com'],
-        // capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        capabilities: ['text-insertion', 'form-submission'],
-        create: () => new GitHubCopilotAdapter(),
-        config: {
-          id: 'github-copilot-adapter',
-          name: 'GitHub Copilot Adapter',
-          description: 'Specialized adapter for GitHub Copilot with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register ChatGPTAdapter factory for OpenAI ChatGPT
-      this.registerAdapterFactory({
-        name: 'chatgpt-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['chatgpt.com'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new ChatGPTAdapter(),
-        config: {
-          id: 'chatgpt-adapter',
-          name: 'ChatGPT Adapter',
-          description: 'Specialized adapter for OpenAI ChatGPT with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register DeepSeekAdapter factory for DeepSeek Chat
-      this.registerAdapterFactory({
-        name: 'deepseek-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['chat.deepseek.com'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new DeepSeekAdapter(),
-        config: {
-          id: 'deepseek-adapter',
-          name: 'DeepSeek Adapter',
-          description: 'Specialized adapter for DeepSeek Chat with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register GrokAdapter factory for Grok (X.com/Grok.com)
-      this.registerAdapterFactory({
-        name: 'grok-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        // Matching is by hostname only, so x.com must match as a whole; GrokAdapter gates on the /i/grok path itself.
-        hostnames: ['grok.com', /^(www\.)?(x|twitter)\.com$/],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new GrokAdapter(),
-        config: {
-          id: 'grok-adapter',
-          name: 'Grok Adapter',
-          description: 'Specialized adapter for Grok (X.com/Grok.com) with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register PerplexityAdapter factory for Perplexity AI
-      this.registerAdapterFactory({
-        name: 'perplexity-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['perplexity.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new PerplexityAdapter(),
-        config: {
-          id: 'perplexity-adapter',
-          name: 'Perplexity Adapter',
-          description: 'Specialized adapter for Perplexity AI with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register AIStudioAdapter factory for Google AI Studio
-      this.registerAdapterFactory({
-        name: 'aistudio-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['aistudio.google.com'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new AIStudioAdapter(),
-        config: {
-          id: 'aistudio-adapter',
-          name: 'AI Studio Adapter',
-          description: 'Specialized adapter for Google AI Studio with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register OpenRouterAdapter factory for OpenRouter
-      this.registerAdapterFactory({
-        name: 'openrouter-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['openrouter.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new OpenRouterAdapter(),
-        config: {
-          id: 'openrouter-adapter',
-          name: 'OpenRouter Adapter',
-          description: 'Specialized adapter for OpenRouter with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register T3ChatAdapter factory for T3 Chat
-      this.registerAdapterFactory({
-        name: 't3chat-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['t3.chat'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new T3ChatAdapter(),
-        config: {
-          id: 't3chat-adapter',
-          name: 'T3Chat Adapter',
-          description: 'Specialized adapter for T3 Chat with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register MistralAdapter factory for Mistral Chat
-      this.registerAdapterFactory({
-        name: 'mistralchat-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['chat.mistral.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new MistralAdapter(),
-        config: {
-          id: 'mistralchat-adapter',
-          name: 'Mistral Adapter',
-          description: 'Specialized adapter for Mistral chat with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-
-      // Register KimiAdapter factory for Kimi AI
-      this.registerAdapterFactory({
-        name: 'kimi-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['kimi.com', 'kimi.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new KimiAdapter(),
-        config: {
-          id: 'kimi-adapter',
-          name: 'Kimi Adapter',
-          description: 'Specialized adapter for Kimi AI with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      
-    // Register ZAdapter factory for z AI
-      this.registerAdapterFactory({
-        name: 'z-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['z.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new ZAdapter(),
-        config: {
-          id: 'z-adapter',
-          name: 'Z Adapter',
-          description: 'Specialized adapter for Z (GLM) AI with chat input, form submission, and file attachment support',
-          version: '1.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register QwenAdapter factory for Qwen AI
-      this.registerAdapterFactory({
-        name: 'qwen-adapter',
-        version: '2.0.0',
-        type: 'website-adapter',
-        hostnames: ['chat.qwen.ai'],
-        capabilities: ['text-insertion', 'form-submission', 'file-attachment'],
-        create: () => new QwenAdapter(),
-        config: {
-          id: 'qwen-adapter',
-          name: 'Qwen Adapter',
-          description: 'Specialized adapter for Qwen AI with chat input, form submission, and file attachment support',
-          version: '2.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      // Register ClaudeAdapter factory for Claude.ai
-      this.registerAdapterFactory({
-        name: 'claude-adapter',
-        version: '1.0.0',
-        type: 'website-adapter',
-        hostnames: ['claude.ai'],
-        capabilities: ['text-insertion', 'form-submission'],
-        create: () => new ClaudeAdapter(),
-        config: {
-          id: 'claude-adapter',
-          name: 'Claude Adapter',
-          description: 'Specialized adapter for Claude.ai with chat input and form submission support',
-          version: '1.0.0',
-          enabled: true,
-          priority: 5,
-          settings: {
-            logLevel: 'info',
-            urlCheckInterval: 1000,
-          },
-        },
-      });
-
-      logger.debug(` Successfully registered SidebarPlugin (initialized) and ${this.adapterFactories.size} adapter factories (lazy)`);
+        });
+      }
+      logger.debug(
+        ` Successfully registered SidebarPlugin (initialized) and ${this.adapterFactories.size} adapter factories (lazy)`,
+      );
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown registration error';
-      logger.error('[PluginRegistry] Failed to register built-in adapters:', errorMessage);
-      throw new Error(`Built-in adapter registration failed: ${errorMessage}`);
+      const msg = error instanceof Error ? error.message : 'Unknown registration error';
+      logger.error('[PluginRegistry] Failed to register built-in adapters:', msg);
+      throw new Error(`Built-in adapter registration failed: ${msg}`);
     }
   }
 
-  // Public getters
   getActivePlugin(): AdapterPlugin | null {
     return this.activePlugin;
   }
-
   getRegisteredPlugins(): Array<{ name: string; plugin: AdapterPlugin; config: AdapterConfig }> {
-    return Array.from(this.plugins.entries()).map(([name, registration]) => ({
-      name,
-      plugin: registration.plugin,
-      config: registration.config
-    }));
+    return Array.from(this.plugins.entries()).map(([name, reg]) => ({ name, plugin: reg.plugin, config: reg.config }));
   }
-
   getRegisteredFactories(): Array<{ name: string; factory: AdapterFactory }> {
-    return Array.from(this.adapterFactories.entries()).map(([name, registration]) => ({
-      name,
-      factory: registration.factory
-    }));
+    return Array.from(this.adapterFactories.entries()).map(([name, reg]) => ({ name, factory: reg.factory }));
   }
-
   getPluginByName(name: string): AdapterPlugin | null {
-    const registration = this.plugins.get(name);
-    return registration ? registration.plugin : null;
+    return this.plugins.get(name)?.plugin ?? null;
   }
-
   isPluginRegistered(name: string): boolean {
     return this.plugins.has(name);
   }
-
   isFactoryRegistered(name: string): boolean {
     return this.adapterFactories.has(name);
   }
 
   updatePluginConfig(pluginName: string, config: Partial<AdapterConfig>): void {
     const registration = this.plugins.get(pluginName);
-    if (!registration) {
-      throw new Error(`Plugin ${pluginName} is not registered`);
-    }
-
+    if (!registration) throw new Error(`Plugin ${pluginName} is not registered`);
     const updatedConfig = { ...registration.config, ...config };
     registration.config = updatedConfig;
-    
     eventBus.emit('plugin:config-updated', { name: pluginName, config: updatedConfig, timestamp: Date.now() });
   }
 
   setInitialActivationFlag(flag: boolean): void {
-    logger.debug(` setInitialActivationFlag called with: ${flag}, current flag: ${this.isPerformingInitialActivation}`);
     this.isPerformingInitialActivation = flag;
-    logger.debug(` Initial activation flag set to: ${flag}`);
   }
 
-  // Debug information
   getDebugInfo(): object {
     return {
       isInitialized: this.isInitialized,
@@ -1104,49 +605,42 @@ class PluginRegistry {
     };
   }
 
-  // Cleanup
   async cleanup(): Promise<void> {
     try {
-      // Deactivate current plugin
       await this.deactivateCurrentPlugin();
-      
-      // Cleanup all registered plugins
       for (const [name, registration] of this.plugins.entries()) {
         try {
           await registration.plugin.cleanup();
           await useAdapterStore.getState().unregisterPlugin(name);
-          logger.debug(` Cleaned up plugin: ${name}`);
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : 'Unknown cleanup error';
-          logger.error(` Failed to cleanup plugin ${name}:`, errorMessage);
+        } catch (err) {
+          logger.error(
+            ` Failed to cleanup plugin ${name}:`,
+            err instanceof Error ? err.message : 'Unknown cleanup error',
+          );
         }
       }
-      
-      // Clear plugins map and factories map
       this.plugins.clear();
       this.adapterFactories.clear();
-      
-      // Run context cleanup functions
       if (this.context?.cleanupFunctions) {
         for (const cleanup of this.context.cleanupFunctions) {
           try {
             cleanup();
-          } catch (error) {
-            logger.error('[PluginRegistry] Error during context cleanup:', error);
+          } catch (err) {
+            logger.error('[PluginRegistry] Error during context cleanup:', err);
           }
         }
         this.context.cleanupFunctions = [];
       }
-      
       this.isInitialized = false;
       this.activePlugin = null;
       this.context = null;
       this.initializationPromise = null;
-      
       logger.debug('[PluginRegistry] Cleanup completed');
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown cleanup error';
-      logger.error('[PluginRegistry] Cleanup failed:', errorMessage);
+      logger.error(
+        '[PluginRegistry] Cleanup failed:',
+        error instanceof Error ? error.message : 'Unknown cleanup error',
+      );
       throw error;
     }
   }
@@ -1154,110 +648,10 @@ class PluginRegistry {
 
 export const pluginRegistry = new PluginRegistry();
 
-// Initialization function for the application initializer
 export async function initializePluginRegistry(): Promise<void> {
-  const context: PluginContext = {
-    eventBus,
-    stores: {
-      // Use actual store instances for plugin access
-      app: useAppStore,
-      connection: useConnectionStore,
-      tool: useToolStore,
-      ui: useUIStore,
-      adapter: useAdapterStore,
-      config: useConfigStore,
-    },
-    utils: {
-      createElement: <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, any>, children?: (Node | string)[]) => {
-        const element = document.createElement(tag);
-        if (attrs) {
-          Object.entries(attrs).forEach(([key, value]) => {
-            element.setAttribute(key, String(value));
-          });
-        }
-        if (children) {
-          children.forEach(child => {
-            element.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
-          });
-        }
-        return element;
-      },
-      waitForElement: async (selector: string, timeout: number = 5000, root: Document | Element = document) => {
-        return new Promise<HTMLElement | null>((resolve) => {
-          const element = root.querySelector(selector) as HTMLElement;
-          if (element) {
-            resolve(element);
-            return;
-          }
-          
-          const observer = new MutationObserver(() => {
-            const element = root.querySelector(selector) as HTMLElement;
-            if (element) {
-              observer.disconnect();
-              resolve(element);
-            }
-          });
-          
-          observer.observe(root, { childList: true, subtree: true });
-          
-          setTimeout(() => {
-            observer.disconnect();
-            resolve(null);
-          }, timeout);
-        });
-      },
-      injectCSS: (css: string, id?: string) => {
-        const style = document.createElement('style');
-        style.textContent = css;
-        if (id) style.id = id;
-        document.head.appendChild(style);
-        return style;
-      },
-      observeChanges: (targetNode: Node, callback: MutationCallback, options: MutationObserverInit) => {
-        const observer = new MutationObserver(callback);
-        observer.observe(targetNode, options);
-        return observer;
-      },
-      debounce: <T extends (...args: any[]) => any>(func: T, delay: number) => {
-        let timeoutId: NodeJS.Timeout;
-        return ((...args: any[]) => {
-          clearTimeout(timeoutId);
-          timeoutId = setTimeout(() => func(...args), delay);
-        }) as T;
-      },
-      throttle: <T extends (...args: any[]) => any>(func: T, delay: number) => {
-        let lastCall = 0;
-        return ((...args: any[]) => {
-          const now = Date.now();
-          if (now - lastCall >= delay) {
-            lastCall = now;
-            return func(...args);
-          }
-        }) as T;
-      },
-      getUniqueId: (prefix: string = 'id') => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
-    },
-    chrome: typeof chrome !== 'undefined' ? {
-      runtime: chrome.runtime,
-      storage: chrome.storage,
-      tabs: chrome.tabs,
-    } : {
-      runtime: {} as typeof chrome.runtime,
-      storage: {} as typeof chrome.storage,
-    },
-    logger: {
-      debug: (...args: any[]) => logger.debug('[Plugin]', ...args),
-      info: (...args: any[]) => logger.info('[Plugin]', ...args),
-      warn: (...args: any[]) => logger.warn('[Plugin]', ...args),
-      error: (...args: any[]) => logger.error('[Plugin]', ...args),
-    },
-    cleanupFunctions: [],
-  };
-  
-  await pluginRegistry.initialize(context);
+  await pluginRegistry.initialize(createPluginContext('registry'));
 }
 
-// Cleanup function for the application cleanup
 export async function cleanupPluginRegistry(): Promise<void> {
   await pluginRegistry.cleanup();
 }

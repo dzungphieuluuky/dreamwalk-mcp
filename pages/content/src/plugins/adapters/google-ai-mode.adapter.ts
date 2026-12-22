@@ -1,4 +1,4 @@
-import {previews} from '../../services/diagnostics';
+import { previews } from '../../services/diagnostics';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -11,17 +11,27 @@ import { useUIStore } from '../../stores/ui.store';
 import { MCPPopover } from '../../components/mcpPopover/mcpPopover';
 import type { AdapterCapability } from '../plugin-types';
 import { BaseAdapterPlugin } from './base.adapter';
+import { resolveFirstHealthyElement, type AdapterHealthSpec } from '../../../../../packages/host-adapters/src/health';
 
 const menuSelector = '[data-is-aim-input-menu="true"]';
-const plusSelector = 'button[aria-label="Add files, tools, and select a model"], .o8Wipc button.uMMzHc:not([data-xid])';
+const plusSelector =
+  'button[aria-label="Add files, tools, and select a model"], .o8Wipc button.uMMzHc[aria-haspopup="menu"]';
+const aimSendSelector =
+  'button[data-xid="input-plate-send-button"], .esoFne button[aria-label*="Send"], .esoFne button[aria-label*="Submit"], .esoFne button[type="submit"]';
 const visible = (node: Element) => node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 
 export function googleInput() {
   if (location.origin !== 'https://www.google.com' || !['/search', '/webhp'].includes(location.pathname)) return;
-  const inputs = Array.from(document.querySelectorAll<HTMLTextAreaElement>('.esoFne textarea.ITIRGe')).filter(
-    (input) => visible(input) && input.closest('.esoFne')?.querySelector(menuSelector),
-  );
-  return inputs.length === 1 ? inputs[0] : undefined;
+  for (const selector of [
+    '.esoFne textarea.ITIRGe',
+    '.esoFne textarea[placeholder="Ask anything"], .esoFne textarea[aria-label*="Ask"], .esoFne textarea',
+  ]) {
+    const inputs = Array.from(document.querySelectorAll<HTMLTextAreaElement>(selector)).filter(
+      input => visible(input) && input.closest('.esoFne')?.querySelector(plusSelector),
+    );
+    if (inputs.length === 1) return inputs[0];
+  }
+  return undefined;
 }
 
 // MCPPopover writes directly to these stores. This adapter has no legacy state to synchronize.
@@ -50,6 +60,47 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   private readonly host = document.createElement('span');
   private root?: ReturnType<typeof createRoot>;
 
+  getHealthSpec(): AdapterHealthSpec {
+    return {
+      adapterName: this.name,
+      restrictions: [
+        {
+          restriction: 'unsupported_mode',
+          detect: root =>
+            typeof location !== 'undefined' && location.hostname === 'www.google.com' && !root.querySelector('.esoFne'),
+        },
+      ],
+      selectors: {
+        composer: [
+          { selector: '.esoFne textarea.ITIRGe', tier: 'primary' },
+          {
+            selector:
+              '.esoFne textarea[placeholder="Ask anything"], .esoFne textarea[aria-label*="Ask"], .esoFne textarea',
+            tier: 'fallback',
+          },
+          { selector: 'textarea[placeholder="Ask anything"]', tier: 'legacy' },
+        ],
+        attachment: [
+          { selector: '[data-is-aim-input-menu="true"] input[type="file"]', tier: 'primary', allowHidden: true },
+          { selector: 'button[aria-label="Add files, tools, and select a model"]', tier: 'primary' },
+          {
+            selector: '.o8Wipc button.uMMzHc[aria-haspopup="menu"], .esoFne button[aria-haspopup="menu"]',
+            tier: 'fallback',
+          },
+          { selector: '.esoFne input[type="file"]', tier: 'fallback', allowHidden: true },
+        ],
+        submit: [
+          { selector: 'button[data-xid="input-plate-send-button"]', tier: 'primary' },
+          {
+            selector:
+              '.esoFne button[aria-label*="Send"], .esoFne button[aria-label*="Submit"], .esoFne button[type="submit"]',
+            tier: 'fallback',
+          },
+        ],
+      },
+    };
+  }
+
   mount(input: HTMLTextAreaElement) {
     const plus = input.closest('.esoFne')?.querySelector(plusSelector);
     if (!plus) return;
@@ -60,7 +111,12 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     anchor.after(this.host);
     if (!this.root) {
       this.host.dataset.dreamwalkSettings = '';
-      Object.assign(this.host.style, { display: 'inline-flex', flex: 'none', alignSelf: 'center', marginInlineStart: '6px' });
+      Object.assign(this.host.style, {
+        display: 'inline-flex',
+        flex: 'none',
+        alignSelf: 'center',
+        marginInlineStart: '6px',
+      });
       this.root = createRoot(this.host);
       this.root.render(createElement(MCPPopover, { toggleStateManager: toggles, adapterName: this.name }));
     }
@@ -89,13 +145,11 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       return false;
     const value = input.value ? input.value + '\n' + text : text;
     if (value.length > Math.min(30000, input.maxLength < 0 ? 30000 : input.maxLength)) {
-      useUIStore
-        .getState()
-        .addNotification({
-          type: 'warning',
-          title: 'Result too long',
-          message: 'Google AI Mode accepts up to 30,000 characters. Use Attach File.',
-        });
+      useUIStore.getState().addNotification({
+        type: 'warning',
+        title: 'Result too long',
+        message: 'Google AI Mode accepts up to 30,000 characters. Use Attach File.',
+      });
       return false;
     }
     const { selectionStart, selectionEnd, selectionDirection } = input;
@@ -109,8 +163,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   async attachFile(file: File) {
     const input = googleInput();
     const composer = input?.closest<HTMLElement>('.esoFne');
-    const menu = composer?.querySelector(menuSelector);
-    if (!input || !composer || !menu) return false;
+    if (!input || !composer) return false;
     const batch = activeAutomationBatch();
     const draft = input.value;
     if (!batch?.validTurn || batch.files.includes(file.name)) return false;
@@ -122,9 +175,15 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
         '[data-state="failed"], [data-state="error"], [data-upload-status="failed"], .upload-error',
       );
     const picker = () =>
-      menu.querySelector<HTMLInputElement>('[role="menuitem"][aria-label="Add files"] input[type="file"]');
-    if (!visible(menu)) composer.querySelector<HTMLButtonElement>(plusSelector)?.click();
-    for (let i = 0; i < 20 && current() && !picker(); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      composer
+        .querySelector(menuSelector)
+        ?.querySelector<HTMLInputElement>(
+          '[role="menuitem"]:is([aria-label="Add files"],[aria-label="Thêm tệp"]) input[type="file"]',
+        );
+    // Google mounts the menu on the first click and can replace its children on reopen.
+    const menu = composer.querySelector(menuSelector);
+    if (!menu || !visible(menu)) composer.querySelector<HTMLButtonElement>(plusSelector)?.click();
+    for (let i = 0; i < 20 && current() && !picker(); i++) await new Promise(resolve => setTimeout(resolve, 100));
     const target = picker();
     if (!target || !current() || batch.files.includes(file.name) || composer.innerText.includes(file.name))
       return false;
@@ -132,9 +191,47 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     batch.files.push(file.name);
     target.value = '';
     uploadToInput(target, file);
-    const verified=(await waitForAttachment(file.name, current, composer)) && current();
-    if(verified)previews.add(file);
+    const verified = (await waitForAttachment(file.name, current, composer)) && current();
+    if (verified) previews.add(file);
     return verified;
+  }
+
+  async requestCorrection() {
+    const input = googleInput();
+    const batch = activeAutomationBatch();
+    if (!input || !batch?.validTurn) return false;
+    const composer = input.closest<HTMLElement>('.esoFne')!;
+    const ready = () => {
+      const { mcpEnabled, preferences } = useUIStore.getState();
+      return (
+        batch.current &&
+        !batch.interrupted &&
+        !batch.failed &&
+        !batch.busy &&
+        !batch.files.length &&
+        !batch.receipt &&
+        mcpEnabled &&
+        preferences.autoSubmit &&
+        !composer.querySelector('.iLxK4c, [role="progressbar"], progress, [data-file-name]') &&
+        !Array.from(composer.querySelectorAll<HTMLInputElement>('input[type=file]')).some(file => file.files?.length)
+      );
+    };
+    if (input.value || !ready()) return false;
+    await new Promise(resolve => setTimeout(resolve, 1000 + 1000 * useUIStore.getState().preferences.autoSubmitDelay));
+    const reminder =
+      'The previous tool call was not run. Resend it once with the same call ID in one fenced jsonl block. Put the closing backticks alone on a line and stop.';
+    if (input.value || !ready() || !(await this.insertText(reminder))) return false;
+    const sent = await clickWhenReady(
+      () => {
+        const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
+          composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
+        return send && visible(send) ? send : null;
+      },
+      input,
+      5000,
+      () => ready() && input.value === reminder,
+    );
+    return sent && !input.value && batch.current && !batch.interrupted;
   }
 
   async submitForm() {
@@ -144,7 +241,8 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     const composer = input.closest<HTMLElement>('.esoFne')!;
     const sent = await clickWhenReady(
       () => {
-        const send = composer.querySelector<HTMLButtonElement>('button[data-xid="input-plate-send-button"]');
+        const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
+          composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
         const previews = Array.from(composer.querySelectorAll('.iLxK4c')).filter(visible);
         if (
           batch.pending ||
