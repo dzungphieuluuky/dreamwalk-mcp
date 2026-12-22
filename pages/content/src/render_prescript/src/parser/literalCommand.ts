@@ -1,3 +1,9 @@
+const SESSION_SENTINEL_RE = /^DW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?$/;
+
+export function isSessionSentinel(delimiter: string): boolean {
+  return SESSION_SENTINEL_RE.test(delimiter);
+}
+
 // Literal bodies must never reach the JSON object scanner, even while streaming.
 export function hasLiteralCommand(text: string): boolean {
   if (!text.includes('parameter_start') && !text.includes('delimiter')) return false;
@@ -93,7 +99,9 @@ export function literalRows(content: string): {
       if (typeof delimiter !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(delimiter)) {
         return reject('Expected a delimiter identifier of 1 to 64 characters.');
       }
-      const end = lines.indexOf(delimiter, i + 1);
+      const end = isSessionSentinel(delimiter)
+        ? lines.findIndex((candidate, idx) => idx > i && candidate.trim() === delimiter)
+        : lines.indexOf(delimiter, i + 1);
       if (end < 0) return { ...reject(`Missing exact delimiter line ${delimiter}.`), missingDelimiter: delimiter };
       const value = lines.slice(i + 1, end).join('\n');
       if (!value.trim()) return reject('Empty command.');

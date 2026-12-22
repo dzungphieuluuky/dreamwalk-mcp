@@ -147,4 +147,67 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(text).toContain('Legacy schema tool');
     expect(text).toContain('· 1 tools');
   });
+
+  it('keeps the same session sentinel and catalogHash across preference toggles and rotates on reset', () => {
+    const extractSentinel = (text: string) => {
+      const match = /"delimiter":"(DW_END_[A-HJ-NP-Z2-9]{6})"/.exec(text);
+      expect(match?.[1]).toBeTruthy();
+      return match![1];
+    };
+    const extractHash = (text: string) => {
+      const match = /catalog:([0-9a-f]{8})/.exec(text);
+      expect(match?.[1]).toBeTruthy();
+      return match![1];
+    };
+
+    useToolStore.setState({
+      availableTools: [{ name: 'start_process', description: 'Run a shell command', input_schema: { type: 'object' } }],
+      enabledTools: new Set(['start_process']),
+    });
+    ensureInstructionsSync();
+
+    const compactText = getCurrentInstructions();
+    const sentinel = extractSentinel(compactText);
+    const hash = extractHash(compactText);
+
+    // Switch promptMode to full
+    useUIStore.setState({
+      preferences: {
+        ...useUIStore.getState().preferences,
+        promptMode: 'full',
+      },
+    });
+    const fullText = instructionsState.instructions;
+    expect(extractSentinel(fullText)).toBe(sentinel);
+    expect(extractHash(fullText)).toBe(hash);
+
+    // Enable custom instructions
+    useUIStore.setState({
+      preferences: {
+        ...useUIStore.getState().preferences,
+        customInstructionsEnabled: true,
+        customInstructions: 'Keep replies short.',
+      },
+    });
+    const customText = instructionsState.instructions;
+    expect(customText).toContain('Keep replies short.');
+    expect(extractSentinel(customText)).toBe(sentinel);
+    expect(extractHash(customText)).toBe(hash);
+
+    // Switch back to compact
+    useUIStore.setState({
+      preferences: {
+        ...useUIStore.getState().preferences,
+        promptMode: 'compact',
+      },
+    });
+    expect(extractSentinel(instructionsState.instructions)).toBe(sentinel);
+    expect(extractHash(instructionsState.instructions)).toBe(hash);
+
+    // Resetting instructions sync clears the cached session sentinel without changing catalogHash
+    resetInstructionsSyncForTests();
+    const afterReset = getCurrentInstructions();
+    expect(extractSentinel(afterReset)).not.toBe(sentinel);
+    expect(extractHash(afterReset)).toBe(hash);
+  });
 });

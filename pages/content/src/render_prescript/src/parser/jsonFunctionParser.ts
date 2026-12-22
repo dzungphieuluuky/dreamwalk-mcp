@@ -1,5 +1,5 @@
 import { hasLiteralCommand, literalRows } from './literalCommand';
-export { detectSplitLiteralBlock } from './literalCommand';
+export { detectSplitLiteralBlock, isSessionSentinel } from './literalCommand';
 import { callGroups, jsonObjects } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { CONFIG } from '../core/config';

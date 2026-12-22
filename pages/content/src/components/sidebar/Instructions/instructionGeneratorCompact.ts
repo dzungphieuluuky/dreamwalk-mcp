@@ -15,11 +15,41 @@ export const isStartProcessTool = (name: string): boolean => /(?:^|[._-])start_p
 export const filterPromptTools = <T extends { name: string }>(tools: T[]): T[] =>
   (tools || []).filter(t => isStartProcessTool(t.name));
 
+const SENTINEL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SENTINEL_LENGTH = 6;
+
+export function generateSessionDelimiter(randomBytes?: (buf: Uint8Array) => void): string {
+  const buf = new Uint8Array(SENTINEL_LENGTH);
+  if (randomBytes) {
+    randomBytes(buf);
+  } else if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(buf);
+  } else {
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
+  }
+  return `DW_END_${Array.from(buf, b => SENTINEL_ALPHABET[b & 31]).join('')}`;
+}
+
+let cachedSessionDelimiter: { key: string; value: string } | null = null;
+
+export function getSessionDelimiter(): string {
+  const key = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : '';
+  if (cachedSessionDelimiter?.key === key) return cachedSessionDelimiter.value;
+  const value = generateSessionDelimiter();
+  cachedSessionDelimiter = { key, value };
+  return value;
+}
+
+export function resetSessionDelimiterForTests(): void {
+  cachedSessionDelimiter = null;
+}
+
 export const commandFormat = (
   tool: string,
+  delimiter: string = getSessionDelimiter(),
 ) => `Always use the exact function name "${tool}" in function_call_start.${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
 For command, use a literal block. Put each JSON record on one line with unique keys and no comments or trailing commas. Use a matching positive integer call_id and a positive integer timeout_ms.
-Wrap every tool call in a 4-backtick outer fence (\`\`\`\`jsonl ... \`\`\`\`) so 3-backtick fences inside the script never split the block. After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Choose a delimiter like END_COMMAND_1 that never appears alone in the script. Repeat it exactly on its own line without spaces. Finish with function_call_end. Put the closing 4-backtick fence alone on the last line and write nothing after it. If the script itself contains 4 or more consecutive backticks, use an even longer outer fence.${
+Wrap every tool call in a 4-backtick outer fence (\`\`\`\`jsonl ... \`\`\`\`) so 3-backtick fences inside the script never split the block. After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Reuse the fixed session delimiter ${delimiter} for every tool call in this conversation (do not number or rename it unless it appears verbatim in the script). Put ${delimiter} on its own line after the script. Finish with function_call_end. Put the closing 4-backtick fence alone on the last line and write nothing after it. If the script itself contains 4 or more consecutive backticks, use an even longer outer fence.${
   typeof location !== 'undefined' && location.hostname === 'www.google.com'
     ? '\nEmit one tool call in one jsonl block. Put the closing backticks alone on a line and stop. Do not append commentary or repeat the call.'
     : ''
@@ -28,9 +58,9 @@ Wrap every tool call in a 4-backtick outer fence (\`\`\`\`jsonl ... \`\`\`\`) so
 \`\`\`\`jsonl
 {"type":"function_call_start","name":${JSON.stringify(tool)},"call_id":1}
 {"type":"parameter","key":"timeout_ms","value":30000}
-{"type":"parameter_start","key":"command","delimiter":"END_COMMAND_1"}
+{"type":"parameter_start","key":"command","delimiter":${JSON.stringify(delimiter)}}
 cd /repo && grep -rn 'foo' src/ && npm test
-END_COMMAND_1
+${delimiter}
 {"type":"function_call_end","call_id":1}
 \`\`\`\``;
 

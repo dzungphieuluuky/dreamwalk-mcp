@@ -1,5 +1,5 @@
 import { generateInstructionsJson } from './instructionGeneratorJson';
-import { generateInstructionsCompact } from './instructionGeneratorCompact';
+import { generateInstructionsCompact, resetSessionDelimiterForTests } from './instructionGeneratorCompact';
 import { useToolStore } from '../../../stores/tool.store';
 import { useUIStore } from '../../../stores/ui.store';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -186,6 +186,7 @@ export function resetInstructionsSyncForTests(): void {
     syncUnsubscribers = null;
   }
   lastSyncedSignature = null;
+  resetSessionDelimiterForTests();
   instructionsState.instructions = '';
   instructionsState.updating = false;
   instructionsState.listeners.length = 0;

@@ -6,10 +6,14 @@ import {
   detectSplitLiteralBlock,
   extractJSONParameters,
   isJSONFunctionStreaming,
+  isSessionSentinel,
   splitJSONFunctionSegments,
   literalError,
 } from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
-import { literalRows } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
+import {
+  isSessionSentinel as isLiteralSessionSentinel,
+  literalRows,
+} from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import * as stalledHandler from '../../pages/content/src/render_prescript/src/observer/stalledStreamHandler';
 import {
   abruptlyEndedStreams,
@@ -22,7 +26,12 @@ import {
   performanceCleanup,
   renderFunctionCall,
 } from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
-import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
+import {
+  generateInstructionsCompact,
+  generateSessionDelimiter,
+  getSessionDelimiter,
+  resetSessionDelimiterForTests,
+} from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
 
 import { incident, literal } from '../google-literal';
@@ -141,9 +150,20 @@ it.each([generateInstructionsCompact, generateInstructionsJson])('parses the gen
   expect(prompt).toContain('Always use the exact function name "desktop.start_process"');
   expect(prompt).toContain('Never shorten it to "start_process"');
   expect(prompt).toMatch(/4-backtick/i);
+  expect(prompt).not.toContain('END_COMMAND_1');
   const example = prompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
   expect(complete(example)).toBe(true);
   expect(extractJSONParameters(example).command).toContain('npm test');
+
+  const lines = example.split('\n');
+  const headerLine = lines.find(line => line.includes('"type":"parameter_start"'))!;
+  const delimiter = (JSON.parse(headerLine) as { delimiter: string }).delimiter;
+  expect(delimiter).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+  expect(isSessionSentinel(delimiter)).toBe(true);
+  expect(prompt).toContain(`Reuse the fixed session delimiter ${delimiter}`);
+
+  const endIdx = lines.findIndex(line => line.includes('"type":"function_call_end"'));
+  expect(lines[endIdx - 1]).toBe(delimiter);
 });
 
 it('accepts a closing Markdown fence left in the code by the host, without ignoring more records', () => {
@@ -468,5 +488,199 @@ describe('split literal block detection and renderer integration', () => {
     expect(card.querySelector('.literal-error')).toBeNull();
     expect(card.querySelector('.execute-button')).toBeTruthy();
     expect(card.classList.contains('function-complete')).toBe(true);
+  });
+});
+
+describe('per-session sentinel delimiter', () => {
+  const tools = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
+  const extractDelimiter = (prompt: string) => {
+    const example = prompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
+    const headerLine = example.split('\n').find(line => line.includes('"type":"parameter_start"'))!;
+    return (JSON.parse(headerLine) as { delimiter: string }).delimiter;
+  };
+
+  beforeEach(() => {
+    resetSessionDelimiterForTests();
+  });
+
+  afterEach(() => {
+    resetSessionDelimiterForTests();
+  });
+
+  it('re-exports isSessionSentinel and validates sentinel format strictly', () => {
+    expect(isSessionSentinel).toBe(isLiteralSessionSentinel);
+    expect(isSessionSentinel('DW_END_7K2M9Q')).toBe(true);
+    expect(isSessionSentinel('DW_END_7K2M9Q_2')).toBe(true);
+    expect(isSessionSentinel('DW_END_ABCD')).toBe(true);
+    expect(isSessionSentinel('DW_END_7K2M9Q_AB12')).toBe(true);
+
+    for (const invalid of [
+      'END_13',
+      'END_COMMAND_1',
+      'DW_END_12',
+      'dw_end_7k2m9q',
+      'DW_END_7K2M9Q ',
+      ' DW_END_7K2M9Q',
+      'DW_END_7K 2M',
+      '',
+    ]) {
+      expect(isSessionSentinel(invalid), invalid).toBe(false);
+    }
+  });
+
+  it('generates unambiguous 6-char sentinels with deterministic RNG support', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 64; i++) {
+      const value = generateSessionDelimiter();
+      expect(value).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+      expect(value.slice('DW_END_'.length)).not.toMatch(/[0O1I]/);
+      seen.add(value);
+    }
+    expect(seen.size).toBe(64);
+
+    const fillWith = (bytes: number[]) => (buf: Uint8Array) => {
+      for (let i = 0; i < buf.length; i++) buf[i] = bytes[i % bytes.length]!;
+    };
+    const a1 = generateSessionDelimiter(fillWith([0, 1, 2, 3, 4, 5]));
+    const a2 = generateSessionDelimiter(fillWith([0, 1, 2, 3, 4, 5]));
+    const b = generateSessionDelimiter(fillWith([6, 7, 8, 9, 10, 11]));
+    expect(a1).toBe(a2);
+    expect(a1).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+    expect(b).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+    expect(a1).not.toBe(b);
+  });
+
+  it('caches one sentinel per conversation path and rotates on path change or reset', () => {
+    const originalUrl = window.location.pathname + window.location.search;
+    try {
+      const first = getSessionDelimiter();
+      expect(first).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+      expect(getSessionDelimiter()).toBe(first);
+
+      // Compact and full generators emit the exact same session sentinel.
+      expect(extractDelimiter(generateInstructionsCompact(tools))).toBe(first);
+      expect(extractDelimiter(generateInstructionsJson(tools))).toBe(first);
+
+      // Changing conversation path rotates to a fresh sentinel.
+      window.history.pushState({}, '', '/c/other-chat');
+      const other = getSessionDelimiter();
+      expect(other).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+      expect(other).not.toBe(first);
+      expect(getSessionDelimiter()).toBe(other);
+
+      // Reset clears the cache and allows generating a fresh sentinel.
+      resetSessionDelimiterForTests();
+      const afterReset = getSessionDelimiter();
+      expect(afterReset).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
+      expect(afterReset).not.toBe(other);
+    } finally {
+      window.history.pushState({}, '', originalUrl || '/');
+      resetSessionDelimiterForTests();
+    }
+  });
+
+  it('accepts indented/trailing-spaced session sentinels and escape-hatch suffix while preserving body whitespace', () => {
+    const sentinel = 'DW_END_7K2M9Q';
+    const sentinelBody = [
+      '  leading spaces preserved  ',
+      '\tindented line',
+      'echo ' + sentinel,
+      sentinel + '0',
+      'END_COMMAND_1',
+      'EOF',
+      '```rust',
+      'let x = 0.0;',
+      '```',
+      '',
+    ].join('\n');
+
+    for (const closingLine of [`  ${sentinel}  `, `\t${sentinel}`, sentinel]) {
+      const text = [
+        '````jsonl',
+        start,
+        timeout,
+        JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
+        sentinelBody,
+        closingLine,
+        end,
+        '````',
+      ].join('\n');
+      expect(complete(text), JSON.stringify(closingLine)).toBe(true);
+      expect(literalError(text)).toBeUndefined();
+      expect(extractJSONParameters(text)).toEqual({ command: sentinelBody, timeout_ms: 30000 });
+    }
+
+    const escaped = 'DW_END_7K2M9Q_2';
+    const escapedBody = `echo "${sentinel}"\n  keep indent  `;
+    const escapedText = [
+      '````jsonl',
+      start,
+      timeout,
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: escaped }),
+      escapedBody,
+      `  ${escaped}  `,
+      end,
+      '````',
+    ].join('\n');
+    expect(complete(escapedText)).toBe(true);
+    expect(extractJSONParameters(escapedText)).toEqual({ command: escapedBody, timeout_ms: 30000 });
+  });
+
+  it('never completes partial streaming prefixes containing embedded sentinel text', () => {
+    const sentinel = 'DW_END_7K2M9Q';
+    const sentinelBlock = [
+      start,
+      timeout,
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
+      `echo ${sentinel}`,
+      `${sentinel}0`,
+      'printf "done\\n"',
+      sentinel,
+      end,
+    ].join('\n');
+
+    for (let i = 0; i < sentinelBlock.length; i++) {
+      const prefix = sentinelBlock.slice(0, i);
+      expect(complete(prefix), String(i)).toBe(false);
+      expect(splitJSONFunctionSegments(prefix).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
+    }
+  });
+
+  it('fails closed on EOF before the declared session sentinel', () => {
+    const sentinel = 'DW_END_7K2M9Q';
+    const truncated = [
+      start,
+      timeout,
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
+      `echo ${sentinel}`,
+      'echo truncated',
+    ].join('\n');
+
+    expect(complete(truncated)).toBe(false);
+    expect(literalRows(truncated).missingDelimiter).toBe(sentinel);
+    expect(extractJSONParameters(truncated)).toEqual({});
+  });
+
+  it('statelessly parses historical self-declared sentinels regardless of active session sentinel', () => {
+    const activeSentinel = getSessionDelimiter();
+    const historicalSentinel = 'DW_END_OLD99X';
+    expect(activeSentinel).not.toBe(historicalSentinel);
+
+    const historical = [
+      '````jsonl',
+      start,
+      timeout,
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: historicalSentinel }),
+      'echo "from old chat turn"',
+      historicalSentinel,
+      end,
+      '````',
+    ].join('\n');
+
+    expect(complete(historical)).toBe(true);
+    expect(extractJSONParameters(historical)).toEqual({
+      command: 'echo "from old chat turn"',
+      timeout_ms: 30000,
+    });
   });
 });
