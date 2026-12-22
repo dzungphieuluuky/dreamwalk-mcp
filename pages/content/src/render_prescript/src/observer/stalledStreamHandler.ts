@@ -1,7 +1,9 @@
 import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
 import { CONFIG } from '../core/config';
-import { streamingLastUpdated, checkStreamingUpdates } from './streamObserver';
+import { streamingLastUpdated, checkStreamingUpdates, abruptlyEndedStreams } from './streamObserver';
 import { renderedFunctionBlocks, renderFunctionCall } from '../renderer/index';
+import { hostBusy } from '../../../services/automation-batch';
+import { isJSONFunctionStreaming } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Extend Window interface to include our custom properties
@@ -154,11 +156,41 @@ export const detectPreExistingIncompleteBlocks = (): void => {
 };
 
 /**
+ * Clear stalled indicator DOM and tracking state for a block
+ */
+export const clearStalledIndicator = (blockId: string, card?: HTMLElement | null): void => {
+  stalledStreams.delete(blockId);
+  stalledStreamRetryCount.delete(blockId);
+  preExistingIncompleteBlocks.delete(blockId);
+  abruptlyEndedStreams.delete(blockId);
+  window._stalledStreams?.delete(blockId);
+
+  const target =
+    card ??
+    renderedFunctionBlocks.get(blockId) ??
+    document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
+  if (target) {
+    target.classList.remove('function-stalled');
+    target.querySelectorAll('.stalled-indicator').forEach(el => el.remove());
+  }
+  document.querySelectorAll(`.stalled-indicator[data-stalled-for="${blockId}"]`).forEach(el => el.remove());
+};
+
+/**
  * Create a stalled indicator for the specified block
  */
 export const createStalledIndicator = (blockId: string, block: HTMLElement, isAbrupt: boolean = false): void => {
+  if (
+    block.classList.contains('function-complete') ||
+    Boolean(block.querySelector('.execute-button')) ||
+    block.matches('.exec-running, .exec-success, .exec-error')
+  ) {
+    return;
+  }
+
   // Mark as stalled
   stalledStreams.add(blockId);
+  window._stalledStreams?.add(blockId);
   stalledStreamRetryCount.set(blockId, 0);
 
   // Remove the loading spinner
@@ -272,6 +304,8 @@ export const checkStalledStreams = (): void => {
   }
 
   // Check all streaming blocks for stalled status
+  if (hostBusy()) return;
+
   streamingLastUpdated.forEach((lastUpdate, blockId) => {
     // Skip blocks already marked as stalled
     if (stalledStreams.has(blockId)) return;
@@ -287,7 +321,11 @@ export const checkStalledStreams = (): void => {
     if (preExistingIncompleteBlocks.has(blockId)) return;
 
     // Check if the block is complete (no longer loading)
-    if (!block.classList.contains('function-loading')) {
+    if (
+      !block.classList.contains('function-loading') ||
+      block.classList.contains('function-complete') ||
+      Boolean(block.querySelector('.execute-button'))
+    ) {
       streamingLastUpdated.delete(blockId);
       return;
     }
@@ -297,14 +335,14 @@ export const checkStalledStreams = (): void => {
       if (CONFIG.debug)
         logger.debug(`Stream stalled for block: ${blockId}. No updates for ${Math.round((now - lastUpdate) / 1000)}s`);
 
+      const text = block.textContent || '';
       // Verify if the block content is actually incomplete
-      const functionCallCompleteCheck = (block.textContent || '').includes('</function_calls>');
-      const invokeCompleteCheck = (block.textContent || '').includes('<invoke')
-        ? (block.textContent || '').includes('</invoke>')
-        : true;
+      const functionCallCompleteCheck = text.includes('</function_calls>');
+      const invokeCompleteCheck = text.includes('<invoke') ? text.includes('</invoke>') : true;
+      const jsonCompleteCheck = text.includes('function_call_start') ? !isJSONFunctionStreaming(text) : true;
 
-      // If the function call or invoke tags are complete, don't mark as stalled
-      if (functionCallCompleteCheck && invokeCompleteCheck) {
+      // If the function call, invoke tags, or JSON block are complete, don't mark as stalled
+      if (functionCallCompleteCheck && invokeCompleteCheck && jsonCompleteCheck) {
         if (CONFIG.debug)
           logger.debug(`Block ${blockId} appears complete despite loading status, skipping stalled indicator`);
         streamingLastUpdated.delete(blockId);
@@ -319,9 +357,9 @@ export const checkStalledStreams = (): void => {
 
 // We should also update the stalled timeout configuration to be more aggressive
 export const updateStalledStreamTimeoutConfig = (): void => {
-  // Set a more aggressive timeout to catch abruptly stopped streams faster
-  if (CONFIG.stalledStreamTimeout > 3000) {
-    CONFIG.stalledStreamTimeout = 3000; // 3 seconds is enough to detect abrupt stops
+  // Set a reasonable timeout to catch abruptly stopped streams without false positives during host pauses
+  if (CONFIG.stalledStreamTimeout > 8000) {
+    CONFIG.stalledStreamTimeout = 8000; // 8 seconds is enough to detect abrupt stops
   }
 
   // Ensure check interval is frequent enough
@@ -450,5 +488,5 @@ const addStalledStreamStyles = (): void => {
             background-color: #f57c00;
         }
     `;
-  cardStyle('stalled',styles.textContent);
+  cardStyle('stalled', styles.textContent);
 };

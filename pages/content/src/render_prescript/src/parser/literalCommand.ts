@@ -27,6 +27,7 @@ export function literalRows(content: string): {
   records: string[];
   error?: string;
   finalError?: boolean;
+  missingDelimiter?: string;
   call?: { id: string; tool: string };
   trailing?: { id: string; tool: string; repeated: boolean };
 } {
@@ -35,10 +36,13 @@ export function literalRows(content: string): {
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
   const lines = content.trim().split(/\r?\n/);
-  const fence = /^(`{3,})jsonl$/.exec(lines[0] ?? '');
+  const fence = /^(`{3,})(?:[ \t]*[A-Za-z0-9_+-]{1,24})?[ \t]*$/.exec(lines[0] ?? '');
   // A stray word after the closing fence can leave that line in the rendered code.
-  const closing = /^(`{3,})(?:[ \t]+\p{L}{1,32})?$/u.exec(lines.at(-1) ?? '');
-  if (fence && closing?.[1] !== fence[1]) return reject('Missing closing code fence.');
+  const closing =
+    lines.length > (fence ? 1 : 0) ? /^(`{3,})(?:[ \t]+\p{L}{1,32})?[ \t]*$/u.exec(lines.at(-1) ?? '') : null;
+  if (fence && (!closing || closing[1].length < fence[1].length)) {
+    return reject('Missing closing code fence.');
+  }
   if (fence) lines.shift();
   if (closing) lines.pop();
   const first = lines[0] ?? '';
@@ -90,7 +94,7 @@ export function literalRows(content: string): {
         return reject('Expected a delimiter identifier of 1 to 64 characters.');
       }
       const end = lines.indexOf(delimiter, i + 1);
-      if (end < 0) return reject(`Missing exact delimiter line ${delimiter}.`);
+      if (end < 0) return { ...reject(`Missing exact delimiter line ${delimiter}.`), missingDelimiter: delimiter };
       const value = lines.slice(i + 1, end).join('\n');
       if (!value.trim()) return reject('Empty command.');
       records.push(JSON.stringify({ type: 'parameter', key: 'command', value }));
@@ -105,4 +109,90 @@ export function literalRows(content: string): {
     keys.add(row.key);
   }
   return reject('Missing function_call_end.');
+}
+
+const ASSISTANT_TURN_SELECTOR = [
+  '[data-message-author-role="assistant"]',
+  '[data-content-search-unit-key$=":assistant"]',
+  '[data-turn-role="Model"]',
+  'ms-chat-turn',
+  'model-response',
+  '[data-role="assistant"]',
+  '[data-container-id="main-col"]',
+  '.assistant-message',
+  '.ai-message',
+].join(', ');
+
+function textWithoutButtons(el: Element): string {
+  if (!el.querySelector('button, [role="button"]')) return el.textContent ?? '';
+  const clone = el.cloneNode(true) as Element;
+  for (const btn of clone.querySelectorAll('button, [role="button"]')) btn.remove();
+  return clone.textContent ?? '';
+}
+
+function extractCommandDelimiter(content: string): string | undefined {
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.includes('parameter_start')) continue;
+    const row = metadata(trimmed);
+    if (
+      row?.type === 'parameter_start' &&
+      row.key === 'command' &&
+      typeof row.delimiter === 'string' &&
+      /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(row.delimiter)
+    ) {
+      return row.delimiter;
+    }
+  }
+  return undefined;
+}
+
+export function detectSplitLiteralBlock(
+  block: HTMLElement,
+  content: string,
+): { reason: 'tail-match' | 'sibling-content'; delimiter?: string } | null {
+  if (!hasLiteralCommand(content)) return null;
+  const parsed = literalRows(content);
+  if (!parsed.error || parsed.finalError) return null;
+  if (!parsed.missingDelimiter && parsed.error !== 'Missing closing code fence.') return null;
+
+  const delimiter = parsed.missingDelimiter ?? extractCommandDelimiter(content);
+  const container = block.closest(ASSISTANT_TURN_SELECTOR) ?? block.parentElement;
+  if (!container || container === document.body || container === document.documentElement) return null;
+
+  let hasSiblingContent = false;
+  for (const el of container.querySelectorAll('*')) {
+    if (block.contains(el) || el.contains(block)) continue;
+    if ((block.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
+    if (el.closest('.function-block')) continue;
+    if (el.shadowRoot !== null) continue;
+    if (el.closest('button, [role="button"], [role="toolbar"]')) continue;
+    if (el.closest('script, style, svg')) continue;
+
+    const text = textWithoutButtons(el);
+    if (!text.trim()) continue;
+
+    const enclosingCode = el.closest('pre, div[data-code-block="true"]');
+    const inSeparateCall = enclosingCode !== null && textWithoutButtons(enclosingCode).includes('function_call_start');
+
+    if (!inSeparateCall) {
+      if (delimiter && text.split(/\r?\n/).some(line => line.trim() === delimiter)) {
+        return { reason: 'tail-match', delimiter };
+      }
+      if (text.includes('function_call_end') && !text.includes('function_call_start')) {
+        return delimiter ? { reason: 'tail-match', delimiter } : { reason: 'tail-match' };
+      }
+    }
+
+    if (!hasSiblingContent) {
+      const isCodeBlock = el.matches('pre, div[data-code-block="true"]') && !text.includes('function_call_start');
+      const isProseBlock = el.matches('p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol');
+      if (isCodeBlock || isProseBlock) hasSiblingContent = true;
+    }
+  }
+
+  if (hasSiblingContent) {
+    return delimiter ? { reason: 'sibling-content', delimiter } : { reason: 'sibling-content' };
+  }
+  return null;
 }

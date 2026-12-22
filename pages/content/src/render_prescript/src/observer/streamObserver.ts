@@ -18,7 +18,8 @@ import { CONFIG } from '../core/config';
 import { renderFunctionCall } from '../renderer/index';
 import { extractParameters, containsFunctionCalls, extractLanguageTag, extractInvokeInfo } from '../parser/index';
 import { scheduleWork } from '../utils/index';
-import { extractJSONParameters, isJSONFunctionStreaming } from '../parser/jsonFunctionParser';
+import { detectSplitLiteralBlock, extractJSONParameters, isJSONFunctionStreaming } from '../parser/jsonFunctionParser';
+import { hostBusy } from '../../../services/automation-batch';
 
 // Maps to store observers and state for streaming content
 export const streamingObservers = new Map<string, MutationObserver>();
@@ -221,7 +222,23 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       return;
     }
 
+    // Pause abrupt-end detection while the host is actively generating
+    if (hostBusy()) {
+      inactivePeriods = 0;
+      lastContentLength = node.textContent?.length || 0;
+      return;
+    }
+
     const currentContent = node.textContent || '';
+    if (detectSplitLiteralBlock(node, currentContent)) {
+      let target: HTMLElement | null = node;
+      while (target && !CONFIG.targetSelectors.some(selector => target!.matches(selector))) {
+        target = target.parentElement;
+      }
+      renderFunctionCall((target ?? node) as HTMLPreElement, { current: false });
+      inactivePeriods = 0;
+      return;
+    }
     const currentLength = currentContent.length;
 
     // Check if content has incomplete tags (XML or JSON)
@@ -237,18 +254,24 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const detectedIncompleteTags =
       hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
 
-    // If the current incomplete content hasn't changed in 3 checks,
+    // If the current incomplete content hasn't changed in 8 checks,
     // this might be an abruptly ended stream
     if (detectedIncompleteTags && currentLength === lastContentLength) {
       inactivePeriods++;
 
-      if (inactivePeriods >= 3) {
-        // This stream has likely ended abruptly
-        abruptlyEndedStreams.add(blockId);
-
+      if (inactivePeriods >= 8) {
         // Signal this as stalled right away instead of waiting for timeout
         const functionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
-        if (functionBlock && functionBlock.classList.contains('function-loading')) {
+        if (
+          functionBlock &&
+          !functionBlock.hasAttribute('data-split-fence') &&
+          functionBlock.classList.contains('function-loading') &&
+          !functionBlock.classList.contains('function-complete') &&
+          !functionBlock.querySelector('.execute-button') &&
+          !functionBlock.matches('.exec-running, .exec-success, .exec-error')
+        ) {
+          abruptlyEndedStreams.add(blockId);
+
           // Use our custom event to trigger stalled stream handling
           const event = new CustomEvent('stream-abruptly-ended', {
             detail: { blockId, element: functionBlock },
@@ -267,6 +290,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       // Reset if content changed
       inactivePeriods = 0;
       lastContentLength = currentLength;
+      abruptlyEndedStreams.delete(blockId);
     }
   }, 1000); // Check every second
 

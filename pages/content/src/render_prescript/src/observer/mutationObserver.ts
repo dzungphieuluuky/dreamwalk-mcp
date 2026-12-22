@@ -10,6 +10,7 @@ import {
 } from './streamObserver';
 import { streamingContentLengths } from '../parser/index';
 import {
+  clearStalledIndicator,
   preExistingIncompleteBlocks,
   startStalledStreamDetection,
   stopStalledStreamDetection,
@@ -47,7 +48,7 @@ const cleanupBlockState = (blockId: string): void => {
     .filter(k => k.startsWith(`${blockId}-s`))
     .forEach(k => renderedFunctionBlocks.delete(k));
   streamingLastUpdated.delete(blockId);
-  if (window._stalledStreams) window._stalledStreams.delete(blockId);
+  clearStalledIndicator(blockId);
   // Clean up keys starting with blockId- from streamingContentLengths
   Array.from(streamingContentLengths.keys())
     .filter(key => key.startsWith(`${blockId}-`))
@@ -68,11 +69,7 @@ export const processUpdateQueue = (): void => {
     if (document.body.contains(node)) {
       validUpdates.set(blockId, node);
       streamingLastUpdated.set(blockId, Date.now());
-      if (window._stalledStreams && window._stalledStreams.has(blockId)) {
-        window._stalledStreams.delete(blockId);
-        const stalledIndicator = document.querySelector(`.stalled-indicator[data-stalled-for="${blockId}"]`);
-        if (stalledIndicator) stalledIndicator.remove();
-      }
+      clearStalledIndicator(blockId);
     } else {
       if (CONFIG.debug) logger.debug(`Node for block ${blockId} removed, skipping update and cleaning up.`);
       cleanupBlockState(blockId);

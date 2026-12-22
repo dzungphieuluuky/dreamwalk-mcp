@@ -29,6 +29,7 @@ import {
   splitAntmlInvokeSegments,
 } from '../parser/index';
 import { addRawXmlToggle, addExecuteButton, executeActions, extractFunctionParameters } from './components';
+import { clearStalledIndicator } from '../observer/stalledStreamHandler';
 import { queryExecutionStatus, showLedgerBanner } from './functionHistory';
 import { onDelegatedClick, onDelegatedScroll } from './delegatedEvents';
 import { scheduleWork } from '../utils/index';
@@ -48,6 +49,7 @@ import {
   literalError,
   hasFinalLiteralError,
   isJSONFunctionStreaming,
+  detectSplitLiteralBlock,
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
@@ -564,10 +566,13 @@ const renderCard = (
     renderedFunctionBlocks.set(cardId, blockDiv);
     if (!isComplete && !isPreExistingIncomplete) blockDiv.classList.add('function-loading');
     if (languageTag) blockDiv.appendChild(mk('div', 'language-tag', languageTag));
-  } else if (prevComplete === false && isComplete) {
+  } else if (isComplete) {
     blockDiv.classList.remove('function-loading');
     blockDiv.classList.add('function-complete');
     blockDiv.querySelector('.spinner')?.remove();
+    clearStalledIndicator(cardId, blockDiv);
+    const baseId = cardId.replace(/-s\d+$/, '');
+    if (baseId !== cardId) clearStalledIndicator(baseId);
   } else if (prevComplete === true && !isComplete && !blockDiv.classList.contains('function-complete')) {
     blockDiv.classList.remove('function-complete');
     blockDiv.classList.add('function-loading');
@@ -673,20 +678,40 @@ const renderCard = (
     record(trace, 'invalid');
   }
   const error = format === 'json' && literalError(rawContent);
+  const splitFence =
+    format === 'json' && !isComplete && !hostBusy() ? detectSplitLiteralBlock(block, rawContent) : null;
   let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
-  if (error) {
-    const finalError = hasFinalLiteralError(rawContent);
-    if (finalError) {
-      record(trace, 'invalid');
-      blockDiv.classList.remove('function-loading');
-      blockDiv.querySelector('.spinner')?.remove();
-    }
+  if (splitFence) {
+    record(trace, 'invalid');
+    blockDiv.classList.remove('function-loading');
+    blockDiv.querySelector('.spinner')?.remove();
+    clearStalledIndicator(cardId, blockDiv);
+    blockDiv.dataset.splitFence = 'true';
     if (!warning) {
       warning = mk('div', 'literal-error');
       blockDiv.appendChild(warning);
     }
-    warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
-  } else warning?.remove();
+    warning.setAttribute('role', 'status');
+    warning.dataset.splitFence = 'true';
+    warning.textContent =
+      'Not runnable. Outer code fence was split by inner backticks. Retry using a 4-backtick outer fence (````jsonl).';
+  } else {
+    delete blockDiv.dataset.splitFence;
+    if (warning) delete warning.dataset.splitFence;
+    if (error) {
+      const finalError = hasFinalLiteralError(rawContent);
+      if (finalError) {
+        record(trace, 'invalid');
+        blockDiv.classList.remove('function-loading');
+        blockDiv.querySelector('.spinner')?.remove();
+      }
+      if (!warning) {
+        warning = mk('div', 'literal-error');
+        blockDiv.appendChild(warning);
+      }
+      warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
+    } else warning?.remove();
+  }
 
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');
   if (!buttonContainer) {

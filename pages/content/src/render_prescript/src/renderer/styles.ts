@@ -366,6 +366,18 @@ const baseStyles = `
     border: 1px solid var(--ma-warning-border);
     font-size: 12px;
   }
+  .function-block .literal-error {
+    margin: 6px 12px 10px;
+    padding: 6px 10px;
+    border-radius: var(--ma-radius-sm);
+    background: var(--ma-warning-subtle);
+    color: var(--ma-warning-foreground);
+    border: 1px solid var(--ma-warning-border);
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: normal;
+    word-break: break-word;
+  }
   .function-block .incomplete-tag {
     font-size: 11px;
     color: var(--ma-warning-foreground);

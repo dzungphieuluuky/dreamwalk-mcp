@@ -1,4 +1,5 @@
 import { hasLiteralCommand, literalRows } from './literalCommand';
+export { detectSplitLiteralBlock } from './literalCommand';
 import { callGroups, jsonObjects } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { CONFIG } from '../core/config';
@@ -40,13 +41,15 @@ interface Row {
 
 // The renderer asks for the raw display, segments, metadata and parameters
 // synchronously. Reuse one snapshot, releasing its strings after this task.
-let snapshot: {
-  content: string;
-  rows: Row[];
-  error?: string;
-  finalError?: boolean;
-  groups?: ReturnType<typeof callGroups>;
-} | undefined;
+let snapshot:
+  | {
+      content: string;
+      rows: Row[];
+      error?: string;
+      finalError?: boolean;
+      groups?: ReturnType<typeof callGroups>;
+    }
+  | undefined;
 function rowsFor(content: string): Row[] {
   if (snapshot?.content === content) return snapshot.rows;
   const literal = hasLiteralCommand(content) ? literalRows(content) : undefined;
@@ -237,7 +240,10 @@ export function jsonBlockText(block: HTMLElement): string {
   }
   if (!text.includes('\n')) {
     const lines = block.querySelectorAll('code > span.block');
-    if (lines.length > 1) return Array.from(lines, line => line.textContent).join('\n').trim();
+    if (lines.length > 1)
+      return Array.from(lines, line => line.textContent)
+        .join('\n')
+        .trim();
   }
   return text.trim();
 }

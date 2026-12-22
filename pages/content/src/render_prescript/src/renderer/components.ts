@@ -35,6 +35,7 @@ import {
 import { extractParameters } from '../parser/parameterParser';
 import { extractInvokeInfo, readTagAttribute } from '../parser/functionParser';
 import { onDelegatedClick } from './delegatedEvents';
+import { clearStalledIndicator } from '../observer/stalledStreamHandler';
 import {
   clearActionStrip,
   clearCardCountdown,
@@ -276,6 +277,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
     const callKey = opaqueCallKey(callId);
     if (fnBlock) {
+      clearStalledIndicator(cardId ?? callId, fnBlock);
       clearCardCountdown(fnBlock);
       clearActionStrip(fnBlock);
       registerCardCallKey(fnBlock, callKey);

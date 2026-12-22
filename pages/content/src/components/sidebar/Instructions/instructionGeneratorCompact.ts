@@ -19,20 +19,20 @@ export const commandFormat = (
   tool: string,
 ) => `Always use the exact function name "${tool}" in function_call_start.${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
 For command, use a literal block. Put each JSON record on one line with unique keys and no comments or trailing commas. Use a matching positive integer call_id and a positive integer timeout_ms.
-After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Choose a delimiter like END_COMMAND_1 that never appears alone in the script. Repeat it exactly on its own line without spaces. Finish with function_call_end. Put the closing Markdown fence alone on the last line. Write nothing after it. If the script contains Markdown fences, use a longer outer fence.${
+Wrap every tool call in a 4-backtick outer fence (\`\`\`\`jsonl ... \`\`\`\`) so 3-backtick fences inside the script never split the block. After parameter_start write the exact Bash script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Choose a delimiter like END_COMMAND_1 that never appears alone in the script. Repeat it exactly on its own line without spaces. Finish with function_call_end. Put the closing 4-backtick fence alone on the last line and write nothing after it. If the script itself contains 4 or more consecutive backticks, use an even longer outer fence.${
   typeof location !== 'undefined' && location.hostname === 'www.google.com'
     ? '\nEmit one tool call in one jsonl block. Put the closing backticks alone on a line and stop. Do not append commentary or repeat the call.'
     : ''
 }
 
-\`\`\`jsonl
+\`\`\`\`jsonl
 {"type":"function_call_start","name":${JSON.stringify(tool)},"call_id":1}
 {"type":"parameter","key":"timeout_ms","value":30000}
 {"type":"parameter_start","key":"command","delimiter":"END_COMMAND_1"}
 cd /repo && grep -rn 'foo' src/ && npm test
 END_COMMAND_1
 {"type":"function_call_end","call_id":1}
-\`\`\``;
+\`\`\`\``;
 
 /**
  * Minimal primer emitted when a user attaches page/tab content without full MCP instructions.
