@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="dw-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#191F30" />
+      <stop offset="55%" stop-color="#0E121C" />
+      <stop offset="100%" stop-color="#07090E" />
+    </linearGradient>
+    <linearGradient id="dw-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4A5878" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#1E2536" stop-opacity="0.4" />
+    </linearGradient>
+    <linearGradient id="dw-moon" x1="0.2" y1="0.1" x2="0.85" y2="0.9">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#D7E3F7" />
+    </linearGradient>
+    <linearGradient id="dw-spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#BAE6FD" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Midnight squircle backdrop -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="url(#dw-bg)" />
+  <rect x="12" y="12" width="488" height="488" rx="108" fill="none" stroke="url(#dw-rim)" stroke-width="8" />
+
+  <!-- Subtle radial ambient glow behind moon -->
+  <circle cx="195" cy="210" r="140" fill="#38BDF8" opacity="0.09" />
+
+  <!-- Crisp geometric crescent moon (Dream) -->
+  <path
+    d="M236 102
+       C146 102 88 172 88 260
+       C88 338 140 398 214 406
+       C164 378 140 326 144 266
+       C148 194 186 138 236 102 Z"
+    fill="url(#dw-moon)"
+  />
+
+  <!-- Ascending 3-step pathway / bridge (Walk + MCP bridge) -->
+  <rect x="206" y="344" width="84" height="36" rx="18" fill="#FFFFFF" />
+  <rect x="258" y="284" width="108" height="36" rx="18" fill="#E2ECFC" />
+  <rect x="314" y="224" width="112" height="36" rx="18" fill="url(#dw-spark)" />
+
+  <!-- 4-point starlight spark (AI guidance) -->
+  <path
+    d="M362 92
+       L374 128
+       L410 140
+       L374 152
+       L362 188
+       L350 152
+       L314 140
+       L350 128 Z"
+    fill="url(#dw-spark)"
+  />
+</svg>
