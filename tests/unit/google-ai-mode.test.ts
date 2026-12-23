@@ -18,6 +18,8 @@ import { incident, literal } from '../google-literal';
 it.each([generateInstructionsCompact, generateInstructionsJson])('reinforces the Google stop rule once', generate => {
   const prompt = generate([{ name: 'sample.start_process', description: 'Fixture', schema: '{}' }]);
   expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
+  expect(prompt).toMatch(/^~~~text\n@@DW_CALL [A-HJ-NP-Z2-9]{6} [\s\S]*?\n@@DW_END [A-HJ-NP-Z2-9]{6} 1\n~~~$/m);
+  expect(prompt).not.toContain('````jsonl');
 });
 
 it('recognizes only a byte-for-byte repeat after the complete literal body', () => {

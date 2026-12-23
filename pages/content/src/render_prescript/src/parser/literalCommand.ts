@@ -1,11 +1,24 @@
 const SESSION_SENTINEL_RE = /^DW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?$/;
+const ENVELOPE_CALL_LINE_RE = /^[ \t]*@@DW_CALL\b/m;
+const ENVELOPE_HEADER_RE = /^[ \t]*@@DW_CALL[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\{.*\})[ \t]*$/;
+const ENVELOPE_END_RE = /^[ \t]*@@DW_END[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\d+)[.,;:`~\s]*$/;
+const HARMLESS_FENCE_RE = /^[ \t]*(?:`{3,}|~{3,})(?:[ \t]+\p{L}{1,32})?[.,;:`~\s]*$/u;
+const STRAY_TICKS_RE = /^[ \t]*[`~]{1,2}[ \t]*$/;
+const STRAY_PUNCT_RE = /^[.,;:!?`~\s]{1,8}$/;
+const OPENING_FENCE_RE = /^(`{3,}|~{3,})(?:[ \t]*[A-Za-z0-9_+-]{1,24})?[ \t]*$/;
+const CLOSING_FENCE_RE = /^(`{3,}|~{3,})(?:[ \t]+\p{L}{1,32})?[ \t]*$/u;
 
 export function isSessionSentinel(delimiter: string): boolean {
   return SESSION_SENTINEL_RE.test(delimiter);
 }
 
+export function hasEnvelopeCall(text: string): boolean {
+  return ENVELOPE_CALL_LINE_RE.test(text);
+}
+
 // Literal bodies must never reach the JSON object scanner, even while streaming.
 export function hasLiteralCommand(text: string): boolean {
+  if (hasEnvelopeCall(text)) return true;
   if (!text.includes('parameter_start') && !text.includes('delimiter')) return false;
   return (
     /["']?type["']?\s*:\s*["']?parameter_start\b/.test(text) || /"key"\s*:\s*"command"\s*,\s*"delimiter"\s*:/.test(text)
@@ -29,28 +42,197 @@ function metadata(line: string) {
   }
 }
 
-export function literalRows(content: string): {
+type LiteralRowsResult = {
   records: string[];
   error?: string;
   finalError?: boolean;
   missingDelimiter?: string;
   call?: { id: string; tool: string };
-  trailing?: { id: string; tool: string; repeated: boolean };
-} {
+  trailing?: { id: string; tool: string; repeated: boolean; kind?: 'duplicate' | 'conflicting' | 'unexpected' };
+};
+
+function isHarmlessTrailingLine(line: string): boolean {
+  if (!line.trim()) return true;
+  return HARMLESS_FENCE_RE.test(line) || STRAY_TICKS_RE.test(line) || STRAY_PUNCT_RE.test(line);
+}
+
+function parseEnvelopeHeader(
+  line: string,
+):
+  | { ok: true; token: string; id: number; tool: string; timeout_ms: number; shell?: string }
+  | { ok: false; error: string; finalError: boolean } {
+  const match = ENVELOPE_HEADER_RE.exec(line);
+  if (!match) {
+    return { ok: false, error: 'Expected @@DW_CALL <token> <json> header.', finalError: false };
+  }
+  const [, token, jsonStr] = match;
+  const header = metadata(jsonStr!);
+  if (!header) {
+    try {
+      JSON.parse(jsonStr!);
+      return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+    } catch {
+      return { ok: false, error: 'Invalid @@DW_CALL header JSON.', finalError: true };
+    }
+  }
+  const allowedKeys = new Set(['id', 'tool', 'timeout_ms', 'shell']);
+  const hasOnlyAllowed = Object.keys(header).every(k => allowedKeys.has(k));
+  const validId = Number.isSafeInteger(header.id) && header.id >= 1;
+  const validTool = typeof header.tool === 'string' && header.tool.trim().length > 0;
+  const validTimeout = Number.isSafeInteger(header.timeout_ms) && header.timeout_ms >= 1;
+  const validShell = header.shell === undefined || (typeof header.shell === 'string' && header.shell.trim().length > 0);
+  if (!hasOnlyAllowed || !validId || !validTool || !validTimeout || !validShell) {
+    return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+  }
+  return {
+    ok: true,
+    token: token!,
+    id: header.id,
+    tool: header.tool,
+    timeout_ms: header.timeout_ms,
+    ...(header.shell !== undefined ? { shell: header.shell } : {}),
+  };
+}
+
+function parseTrailingEnvelope(tailLines: string[]): {
+  token: string;
+  id: number;
+  tool: string;
+  timeout_ms: number;
+  shell?: string;
+  body: string;
+  afterEnd: string[];
+} | null {
+  if (tailLines.length < 3) return null;
+  const header = parseEnvelopeHeader(tailLines[0]!);
+  if (!header.ok) return null;
+  let endIdx = -1;
+  for (let i = 1; i < tailLines.length; i++) {
+    const m = ENVELOPE_END_RE.exec(tailLines[i]!);
+    if (m && m[1] === header.token) {
+      if (Number(m[2]) !== header.id) return null;
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx < 0) return null;
+  return {
+    token: header.token,
+    id: header.id,
+    tool: header.tool,
+    timeout_ms: header.timeout_ms,
+    ...(header.shell !== undefined ? { shell: header.shell } : {}),
+    body: tailLines.slice(1, endIdx).join('\n'),
+    afterEnd: tailLines.slice(endIdx + 1),
+  };
+}
+
+function parseEnvelopeRows(content: string): LiteralRowsResult {
+  const records: string[] = [];
+  const reject = (error: string, finalError = false): LiteralRowsResult => ({
+    records: records.slice(0, 1),
+    error,
+    finalError,
+  });
+  if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
+  if (content.includes('\0')) return reject('Command contains a NUL character.');
+
+  const lines = content.trim().split(/\r?\n/);
+  const fence = OPENING_FENCE_RE.exec(lines[0] ?? '');
+  const closing = lines.length > (fence ? 1 : 0) ? CLOSING_FENCE_RE.exec(lines.at(-1) ?? '') : null;
+  if (fence) lines.shift();
+  if (closing && (!fence || (closing[1]![0] === fence[1]![0] && closing[1]!.length >= fence[1]!.length))) lines.pop();
+  while (lines.length > 0 && !lines[0]!.trim()) lines.shift();
+  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
+
+  const header = parseEnvelopeHeader(lines[0] ?? '');
+  if (!header.ok) {
+    const isStreamingPartial = header.error === 'Invalid @@DW_CALL header JSON.' && lines.length === 1;
+    return reject(header.error, isStreamingPartial ? false : header.finalError);
+  }
+
+  records.push(JSON.stringify({ type: 'function_call_start', name: header.tool, call_id: header.id }));
+
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    const match = ENVELOPE_END_RE.exec(lines[i]!);
+    if (!match || match[1] !== header.token) continue;
+    if (Number(match[2]) !== header.id) {
+      return reject(`Mismatched closing id. Expected @@DW_END ${header.token} ${header.id}.`, true);
+    }
+    endIdx = i;
+    break;
+  }
+
+  if (endIdx < 0) {
+    const expected = `@@DW_END ${header.token} ${header.id}`;
+    return {
+      ...reject(`Missing closing line ${expected}.`, false),
+      missingDelimiter: expected,
+    };
+  }
+
+  const value = lines.slice(1, endIdx).join('\n');
+  if (!value.trim()) return reject('Empty command.', true);
+
+  const tail = lines.slice(endIdx + 1);
+  if (!tail.every(isHarmlessTrailingLine)) {
+    const secondIdx = tail.findIndex(line => ENVELOPE_CALL_LINE_RE.test(line));
+    const call = { id: String(header.id), tool: header.tool };
+    if (secondIdx >= 0) {
+      const second = parseTrailingEnvelope(tail.slice(secondIdx));
+      const isExactDuplicate =
+        second !== null &&
+        second.token === header.token &&
+        second.id === header.id &&
+        second.tool === header.tool &&
+        second.timeout_ms === header.timeout_ms &&
+        second.shell === header.shell &&
+        second.body === value &&
+        second.afterEnd.every(isHarmlessTrailingLine);
+      if (isExactDuplicate) {
+        return {
+          ...reject('Duplicate call detected in this block.', true),
+          trailing: { ...call, repeated: true, kind: 'duplicate' },
+        };
+      }
+      return {
+        ...reject('Conflicting calls detected in this block.', true),
+        trailing: { ...call, repeated: false, kind: 'conflicting' },
+      };
+    }
+    return {
+      ...reject('Unexpected text after @@DW_END.', true),
+      trailing: { ...call, repeated: false, kind: 'unexpected' },
+    };
+  }
+
+  records.push(JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: header.timeout_ms }));
+  if (header.shell !== undefined) {
+    records.push(JSON.stringify({ type: 'parameter', key: 'shell', value: header.shell }));
+  }
+  records.push(JSON.stringify({ type: 'parameter', key: 'command', value }));
+  records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
+  return { records, call: { id: String(header.id), tool: header.tool } };
+}
+
+export function literalRows(content: string): LiteralRowsResult {
+  if (hasEnvelopeCall(content)) return parseEnvelopeRows(content);
   const records: string[] = [];
   const reject = (error: string, finalError = false) => ({ records: records.slice(0, 1), error, finalError });
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
   const lines = content.trim().split(/\r?\n/);
-  const fence = /^(`{3,})(?:[ \t]*[A-Za-z0-9_+-]{1,24})?[ \t]*$/.exec(lines[0] ?? '');
+  const fence = OPENING_FENCE_RE.exec(lines[0] ?? '');
   // A stray word after the closing fence can leave that line in the rendered code.
-  const closing =
-    lines.length > (fence ? 1 : 0) ? /^(`{3,})(?:[ \t]+\p{L}{1,32})?[ \t]*$/u.exec(lines.at(-1) ?? '') : null;
-  if (fence && (!closing || closing[1].length < fence[1].length)) {
+  const closing = lines.length > (fence ? 1 : 0) ? CLOSING_FENCE_RE.exec(lines.at(-1) ?? '') : null;
+  if (fence && (!closing || closing[1]![0] !== fence[1]![0] || closing[1]!.length < fence[1]!.length)) {
     return reject('Missing closing code fence.');
   }
   if (fence) lines.shift();
   if (closing) lines.pop();
+  while (lines.length > 0 && !lines[0]!.trim()) lines.shift();
+  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
   const first = lines[0] ?? '';
   const start = metadata(first);
   if (
@@ -141,6 +323,14 @@ function textWithoutButtons(el: Element): string {
 function extractCommandDelimiter(content: string): string | undefined {
   for (const line of content.split(/\r?\n/)) {
     const trimmed = line.trim();
+    const envMatch = ENVELOPE_HEADER_RE.exec(trimmed);
+    if (envMatch) {
+      const header = metadata(envMatch[2]!);
+      if (header && Number.isSafeInteger(header.id) && header.id >= 1) {
+        return `@@DW_END ${envMatch[1]} ${header.id}`;
+      }
+      continue;
+    }
     if (!trimmed.includes('parameter_start')) continue;
     const row = metadata(trimmed);
     if (
@@ -181,19 +371,27 @@ export function detectSplitLiteralBlock(
     if (!text.trim()) continue;
 
     const enclosingCode = el.closest('pre, div[data-code-block="true"]');
-    const inSeparateCall = enclosingCode !== null && textWithoutButtons(enclosingCode).includes('function_call_start');
+    const enclosingText = enclosingCode !== null ? textWithoutButtons(enclosingCode) : '';
+    const inSeparateCall =
+      enclosingCode !== null && (enclosingText.includes('function_call_start') || hasEnvelopeCall(enclosingText));
 
     if (!inSeparateCall) {
       if (delimiter && text.split(/\r?\n/).some(line => line.trim() === delimiter)) {
         return { reason: 'tail-match', delimiter };
       }
-      if (text.includes('function_call_end') && !text.includes('function_call_start')) {
+      if (
+        (text.includes('function_call_end') && !text.includes('function_call_start')) ||
+        (text.includes('@@DW_END') && !hasEnvelopeCall(text))
+      ) {
         return delimiter ? { reason: 'tail-match', delimiter } : { reason: 'tail-match' };
       }
     }
 
     if (!hasSiblingContent) {
-      const isCodeBlock = el.matches('pre, div[data-code-block="true"]') && !text.includes('function_call_start');
+      const isCodeBlock =
+        el.matches('pre, div[data-code-block="true"]') &&
+        !text.includes('function_call_start') &&
+        !hasEnvelopeCall(text);
       const isProseBlock = el.matches('p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol');
       if (isCodeBlock || isProseBlock) hasSiblingContent = true;
     }

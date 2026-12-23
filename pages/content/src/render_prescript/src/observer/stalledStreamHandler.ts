@@ -339,7 +339,8 @@ export const checkStalledStreams = (): void => {
       // Verify if the block content is actually incomplete
       const functionCallCompleteCheck = text.includes('</function_calls>');
       const invokeCompleteCheck = text.includes('<invoke') ? text.includes('</invoke>') : true;
-      const jsonCompleteCheck = text.includes('function_call_start') ? !isJSONFunctionStreaming(text) : true;
+      const jsonCompleteCheck =
+        text.includes('function_call_start') || text.includes('@@DW_CALL') ? !isJSONFunctionStreaming(text) : true;
 
       // If the function call, invoke tags, or JSON block are complete, don't mark as stalled
       if (functionCallCompleteCheck && invokeCompleteCheck && jsonCompleteCheck) {

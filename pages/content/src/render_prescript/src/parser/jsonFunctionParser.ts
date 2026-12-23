@@ -1,5 +1,5 @@
-import { hasLiteralCommand, literalRows } from './literalCommand';
-export { detectSplitLiteralBlock, isSessionSentinel } from './literalCommand';
+import { hasEnvelopeCall, hasLiteralCommand, literalRows } from './literalCommand';
+export { detectSplitLiteralBlock, hasEnvelopeCall, isSessionSentinel } from './literalCommand';
 import { callGroups, jsonObjects } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { CONFIG } from '../core/config';
@@ -232,11 +232,13 @@ export function jsonBlockText(block: HTMLElement): string {
   if (content) return content;
   const code = block.querySelector('code:not(.function-block code)');
   const container = code ?? block;
-  let text = container.textContent ?? '';
-  // Some hosts append a copy button to the code container after streaming.
-  const last = container.lastElementChild;
-  if (last?.matches('button, [role="button"]') && last.textContent && text.endsWith(last.textContent)) {
-    text = text.slice(0, -last.textContent.length);
+  let text = '';
+  if (container.querySelector('button, [role="button"], [role="toolbar"]')) {
+    const clone = container.cloneNode(true) as Element;
+    for (const ui of clone.querySelectorAll('button, [role="button"], [role="toolbar"]')) ui.remove();
+    text = clone.textContent ?? '';
+  } else {
+    text = container.textContent ?? '';
   }
   if (!text.includes('\n')) {
     const lines = block.querySelectorAll('code > span.block');
@@ -325,8 +327,10 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     });
   }
 
-  // Accept if it looks like JSON function call structure (lenient for streaming)
-  if (!(hasTypeField && (hasFunctionCall || hasParameter || looksLikeJSONStart))) {
+  const isEnvelope = hasEnvelopeCall(content);
+
+  // Accept if it looks like JSON function call structure (lenient for streaming) or v2 envelope
+  if (!(isEnvelope || (hasTypeField && (hasFunctionCall || hasParameter || looksLikeJSONStart)))) {
     if (CONFIG.debug) {
       logger.debug('[JSON Parser] Quick check failed - not JSON function call');
     }
@@ -445,6 +449,15 @@ export const extractJSONFunctionInfo = (
         const callIdMatch = trimmed.match(/"call_id"\s*:\s*(\d+|"[^"]+")/);
         if (callIdMatch?.[1]) {
           callId = callIdMatch[1].replace(/"/g, '');
+        }
+      } else if (trimmed.startsWith('@@DW_CALL')) {
+        const toolMatch = trimmed.match(/"tool"\s*:\s*"([^"]+)"/);
+        if (toolMatch?.[1]) {
+          functionName = toolMatch[1];
+        }
+        const idMatch = trimmed.match(/"id"\s*:\s*(\d+|"[^"]+")/);
+        if (idMatch?.[1]) {
+          callId = idMatch[1].replace(/"/g, '');
         }
       }
       continue;

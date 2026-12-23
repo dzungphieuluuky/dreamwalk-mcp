@@ -186,6 +186,7 @@ export const checkForUnprocessedFunctionCalls = (): number => {
 const hasCallPattern = (text: string, allowArray = false): boolean =>
   text.includes('<function_calls>') ||
   text.includes('<invoke') ||
+  text.includes('@@DW_CALL') ||
   (text.includes('"type"') && (text.includes('function_call') || text.includes('parameter'))) ||
   (text.length < 50 && (allowArray ? /^\s*[{[]/ : /^\s*\{/).test(text));
 

@@ -150,7 +150,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
 
   it('keeps the same session sentinel and catalogHash across preference toggles and rotates on reset', () => {
     const extractSentinel = (text: string) => {
-      const match = /"delimiter":"(DW_END_[A-HJ-NP-Z2-9]{6})"/.exec(text);
+      const match = /@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /.exec(text);
       expect(match?.[1]).toBeTruthy();
       return match![1];
     };

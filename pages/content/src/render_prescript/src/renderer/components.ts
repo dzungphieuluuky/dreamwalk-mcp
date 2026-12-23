@@ -135,10 +135,20 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 };
 
 export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): void => {
-  if (blockDiv.querySelector('.raw-toggle')) return;
   const blockId = blockDiv.getAttribute('data-block-id');
   const originalPre = blockId ? document.querySelector(`div[data-block-id="${blockId}"]`) : null;
-  rawContent = extractCleanContent(originalPre?.textContent?.trim() || rawContent);
+  const cleanRaw = extractCleanContent(originalPre?.textContent?.trim() || rawContent);
+  const targetParent = blockDiv.classList.contains('function-buttons')
+    ? blockDiv.closest('.function-block') || blockDiv
+    : blockDiv;
+
+  if (blockDiv.querySelector('.raw-toggle')) {
+    const existingPre = targetParent.querySelector<HTMLPreElement>('.xml-results-panel pre');
+    if (existingPre && existingPre.textContent !== cleanRaw) {
+      existingPre.textContent = cleanRaw;
+    }
+    return;
+  }
 
   const rawXmlContainer = el('div', {
     className: 'function-results-panel xml-results-panel',
@@ -146,7 +156,7 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
   });
   rawXmlContainer.appendChild(
     el('pre', {
-      textContent: rawContent,
+      textContent: cleanRaw,
       styles: {
         whiteSpace: 'pre-wrap',
         margin: '0',
@@ -174,9 +184,6 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
     });
   });
 
-  const targetParent = blockDiv.classList.contains('function-buttons')
-    ? blockDiv.closest('.function-block') || blockDiv
-    : blockDiv;
   blockDiv.appendChild(toggleBtn);
   targetParent.appendChild(rawXmlContainer);
 };
@@ -184,7 +191,8 @@ export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): v
 export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): void => {
   if (blockDiv.querySelector('.execute-button')) return;
 
-  const isJSON = rawContent.includes('"type"') && rawContent.includes('function_call');
+  const isJSON =
+    rawContent.includes('@@DW_CALL') || (rawContent.includes('"type"') && rawContent.includes('function_call'));
   const functionName = extractFunctionName(rawContent);
   if (!functionName) return;
 
@@ -583,7 +591,10 @@ export function stableCallIdFallback(functionName: string, rawContent: string): 
 }
 
 const extractFunctionName = (rawContent: string): string | null => {
-  if (rawContent.includes('"type"') && rawContent.includes('function_call_start')) {
+  if (
+    rawContent.includes('@@DW_CALL') ||
+    (rawContent.includes('"type"') && rawContent.includes('function_call_start'))
+  ) {
     return extractJSONFunctionInfo(rawContent).functionName;
   }
   return extractInvokeInfo(rawContent).name;

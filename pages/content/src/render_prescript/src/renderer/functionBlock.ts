@@ -694,7 +694,7 @@ const renderCard = (
     warning.setAttribute('role', 'status');
     warning.dataset.splitFence = 'true';
     warning.textContent =
-      'Not runnable. Outer code fence was split by inner backticks. Retry using a 4-backtick outer fence (````jsonl).';
+      'Not runnable. Outer code fence was split by inner backticks. Retry using a tilde outer fence (~~~text).';
   } else {
     delete blockDiv.dataset.splitFence;
     if (warning) delete warning.dataset.splitFence;
@@ -727,8 +727,10 @@ const renderCard = (
     renderRiskBadge(nameRowEl, classifyCallRisk(functionName, completeParameters ?? partialParameters));
   }
 
+  if (isComplete || Boolean(error) || Boolean(splitFence)) {
+    addRawXmlToggle(expandableContent, rawContent);
+  }
   if (isComplete) {
-    if (!blockDiv.querySelector('.raw-toggle')) addRawXmlToggle(expandableContent, rawContent);
     if (!blockDiv.querySelector('.execute-button')) {
       const callKey = opaqueCallKey(callId);
       registerCardCallKey(blockDiv, callKey);

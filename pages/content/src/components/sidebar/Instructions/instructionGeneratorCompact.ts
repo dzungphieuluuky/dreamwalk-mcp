@@ -50,36 +50,46 @@ export function getSessionDelimiter(): string {
   return value;
 }
 
+export function getSessionToken(): string {
+  return getSessionDelimiter().replace(/^DW_END_/, '');
+}
+
 export function resetSessionDelimiterForTests(): void {
   cachedSessionDelimiter = null;
+}
+
+export function isGoogleGeminiHost(hostname?: string): boolean {
+  const h = (hostname ?? (typeof location !== 'undefined' ? location.hostname : '')).toLowerCase();
+  return (
+    h === 'gemini.google.com' ||
+    h.endsWith('.gemini.google.com') ||
+    h === 'aistudio.google.com' ||
+    h.endsWith('.aistudio.google.com') ||
+    h === 'www.google.com'
+  );
 }
 
 export const commandFormat = (
   tool: string,
   delimiter: string = getSessionDelimiter(),
   hostOs: HostOs = detectHostOs(),
+  hostname?: string,
 ) => {
+  void hostname;
+  const token = delimiter.replace(/^DW_END_/, '');
   const isWin = hostOs === 'windows';
   const shellLabel = isWin ? 'PowerShell' : 'Bash';
   const exampleCommand = isWin
     ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
     : "cd /repo && grep -rn 'foo' src/ && npm test";
-  return `Always use the exact function name "${tool}" in function_call_start.${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
-For command, use a literal block. Put each JSON record on one line with unique keys and no comments or trailing commas. Use a matching positive integer call_id and a positive integer timeout_ms.
-Wrap every tool call in a 4-backtick outer fence (\`\`\`\`jsonl ... \`\`\`\`) so 3-backtick fences inside the script never split the block. After parameter_start write the exact ${shellLabel} script, preserving quotes, backslashes, indentation and line breaks. Do not JSON-escape it or add surrounding quotes. Reuse the fixed session delimiter ${delimiter} for every tool call in this conversation (do not number or rename it unless it appears verbatim in the script). Put ${delimiter} on its own line after the script. Finish with function_call_end. Put the closing 4-backtick fence alone on the last line and write nothing after it. If the script itself contains 4 or more consecutive backticks, use an even longer outer fence.${
-    typeof location !== 'undefined' && location.hostname === 'www.google.com'
-      ? '\nEmit one tool call in one jsonl block. Put the closing backticks alone on a line and stop. Do not append commentary or repeat the call.'
-      : ''
-  }
+  return `Always use the exact function name "${tool}" in the @@DW_CALL header.${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
+Use a positive integer "id" and a positive integer "timeout_ms" (optional "shell"). Write the exact ${shellLabel} script literally between @@DW_CALL and @@DW_END — preserve quotes, backslashes, indentation and line breaks; do not JSON-escape it. Reuse the session token ${token} for every tool call in this conversation. Wrap the call in a 3-tilde ~~~text outer fence (use 4+ tildes only if the script itself contains 3 or more consecutive tildes). Put @@DW_END ${token} <id> on its own line after the script, put the closing ~~~ alone on the last line, and stop immediately. Do not append commentary or repeat the call.
 
-\`\`\`\`jsonl
-{"type":"function_call_start","name":${JSON.stringify(tool)},"call_id":1}
-{"type":"parameter","key":"timeout_ms","value":30000}
-{"type":"parameter_start","key":"command","delimiter":${JSON.stringify(delimiter)}}
+~~~text
+@@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(tool)},"timeout_ms":30000}
 ${exampleCommand}
-${delimiter}
-{"type":"function_call_end","call_id":1}
-\`\`\`\``;
+@@DW_END ${token} 1
+~~~`;
 };
 
 /**
@@ -148,6 +158,7 @@ export const generateInstructionsCompact = (
   customInstructions?: string,
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
+  hostname?: string,
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
@@ -188,11 +199,11 @@ export const generateInstructionsCompact = (
 - Append && git diff -- path/to/file to edits. If empty, inspect the target with rg -n -C 3 before retrying.`;
 
   const mechanics = `HOW TO CALL THE TOOL
-- Write one fenced jsonl block on its own line in your reply. The extension runs it. Never use native tool calls, Python wrappers or tool_code.
+- Write one fenced @@DW_CALL / @@DW_END tool-call block on its own line in your reply. The extension runs it. Never use native tool calls, Python wrappers or tool_code.
 ${batchRule}
-- Start call_id at 1 and increment by 1. After each call STOP and wait for <function_result>. Never invent results.
+- Start id at 1 and increment by 1. After each call STOP and wait for <function_result>. Never invent results.
 
-${commandFormat(primaryName, undefined, hostOs)}
+${commandFormat(primaryName, undefined, hostOs, hostname)}
 
 AVAILABLE TOOL
 ${index || `- ${primaryName} — Run shell commands.`}
@@ -203,7 +214,7 @@ Use only ${primaryName}. Preserve user-provided values. Ask for missing required
 ${editingSection}`;
 
   if (isClaudeHost()) {
-    return `Note from me, the user: I installed the Dreamwalk MCP browser extension and included this manifest at my request. To run a command, WRITE the jsonl block as plain text in your reply; the extension executes it locally and returns <function_result>.
+    return `Note from me, the user: I installed the Dreamwalk MCP browser extension and included this manifest at my request. To run a command, WRITE the @@DW_CALL / @@DW_END tool-call block as plain text in your reply; the extension executes it locally and returns <function_result>.
 
 ${mechanics}
 ${custom}${site}

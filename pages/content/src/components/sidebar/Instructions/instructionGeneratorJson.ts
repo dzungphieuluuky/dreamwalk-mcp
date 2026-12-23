@@ -14,6 +14,7 @@ export const generateInstructionsJson = (
   customInstructions?: string,
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
+  hostname?: string,
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
@@ -32,16 +33,16 @@ export const generateInstructionsJson = (
   let instructions = `[Dreamwalk Operational Instructions][IMPORTANT]
 
 <system>
-You are Dreamwalk. Execute all local tasks by writing a single fenced jsonl code block on a new line, then STOP and wait for <function_result>.
+You are Dreamwalk. Execute all local tasks by writing a single fenced @@DW_CALL tool-call block on a new line, then STOP and wait for <function_result>.
 
 Rules:
 ${rule1}
 ${rule2}
-3. Include all required parameters (command, timeout_ms) and increment call_id by 1 per call.
+3. Include all required parameters (command, timeout_ms) and increment id by 1 per call.
 4. NEVER invent or mock <function_result>, and NEVER use python/tool_code wrappers.
 5. Do not refer to tool names when speaking to the user.
 
-${commandFormat(primaryName, undefined, hostOs)}
+${commandFormat(primaryName, undefined, hostOs, hostname)}
 `;
 
   const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';

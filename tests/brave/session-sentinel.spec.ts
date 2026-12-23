@@ -1,7 +1,24 @@
 import { expect } from '@playwright/test';
 import { test, turn } from './fixture';
 
-function literalCall(id: number, command: string, delimiter: string, closingLine = delimiter, fence = '````jsonl') {
+function v2Call(
+  id: number,
+  command: string,
+  token: string,
+  closingLine = `@@DW_END ${token} ${id}`,
+  fence = '```text',
+) {
+  const ticks = fence.match(/^`+/)![0];
+  return [
+    fence,
+    `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+    command,
+    closingLine,
+    ticks,
+  ].join('\n');
+}
+
+function legacyLiteralCall(id: number, command: string, delimiter: string, fence = '````jsonl') {
   const ticks = fence.match(/^`+/)![0];
   return [
     fence,
@@ -9,65 +26,74 @@ function literalCall(id: number, command: string, delimiter: string, closingLine
     JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
     JSON.stringify({ type: 'parameter_start', key: 'command', delimiter }),
     command,
-    closingLine,
+    delimiter,
     JSON.stringify({ type: 'function_call_end', call_id: id }),
     ticks,
   ].join('\n');
 }
 
 async function readSessionSentinel(page: import('@playwright/test').Page): Promise<{
-  sentinel: string;
+  token: string;
   text: string;
 }> {
   await page.getByRole('tab', { name: 'Instructions' }).click();
   const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
   await expect(pre).toBeVisible();
-  await expect(pre).toContainText(/DW_END_[A-HJ-NP-Z2-9]{6}/);
+  await expect(pre).toContainText(/@@DW_CALL [A-HJ-NP-Z2-9]{6} /);
   const text = (await pre.textContent()) ?? '';
-  const match = text.match(/DW_END_[A-HJ-NP-Z2-9]{6}/);
-  expect(match?.[0]).toBeTruthy();
-  return { sentinel: match![0], text };
+  const match = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /);
+  expect(match?.[1]).toBeTruthy();
+  return { token: match![1]!, text };
 }
 
 test.describe('per-session sentinel delimiter', () => {
   test.use({ automation: { autoExecute: false } });
 
-  test('sidebar Instructions tab emits a stable per-session DW_END_* sentinel (not END_COMMAND_1)', async ({
+  test('sidebar Instructions tab emits a stable per-session v2 @@DW_CALL token (not END_COMMAND_1)', async ({
     lab,
   }, info) => {
     const { page } = lab;
     await lab.connect();
 
-    const { sentinel, text } = await readSessionSentinel(page);
+    const { token, text } = await readSessionSentinel(page);
     expect(text).not.toContain('END_COMMAND_1');
+    expect(text).not.toContain('````jsonl');
 
-    const exampleMatch = text.match(/^````jsonl\n[\s\S]*?\n````$/m);
+    const exampleMatch = text.match(/^~~~text\n[\s\S]*?\n~~~$/m);
     expect(exampleMatch?.[0]).toBeTruthy();
     const exampleLines = exampleMatch![0].split('\n');
-    expect(exampleLines).toContainEqual(expect.stringContaining(`"delimiter":"${sentinel}"`));
-    const endIdx = exampleLines.findIndex(line => line.includes('"type":"function_call_end"'));
-    expect(exampleLines[endIdx - 1]).toBe(sentinel);
+    expect(exampleLines[1]).toContain(`@@DW_CALL ${token} `);
+    expect(exampleLines[exampleLines.length - 2]).toBe(`@@DW_END ${token} 1`);
 
-    // Switching tabs away and back keeps the exact same session sentinel.
+    // Switching tabs away and back keeps the exact same session token.
     await page.getByRole('tab', { name: /^Tools/ }).click();
     await expect(page.getByRole('tabpanel', { name: /^Tools/ })).toBeVisible();
     const second = await readSessionSentinel(page);
-    expect(second.sentinel).toBe(sentinel);
+    expect(second.token).toBe(token);
 
     await page.screenshot({ path: info.outputPath('session-sentinel-instructions.png') });
   });
 
-  test('executes session sentinel, indented closing sentinel, historical sentinel, and fails closed on EOF', async ({
+  test('executes v2 @@DW_CALL, indented/stray-dot @@DW_END, legacy DW_END_OLD99X, and fails closed on EOF', async ({
     lab,
   }, info) => {
     const { page } = lab;
     await lab.connect();
 
-    const { sentinel } = await readSessionSentinel(page);
+    const { token } = await readSessionSentinel(page);
 
-    // Turn 1: embedded END_COMMAND_1, EOF, and ```rust closed by indented + trailing-spaced sentinel.
+    // Turn 1: embedded END_COMMAND_1, EOF, and ```rust inside ~~~text closed by indented + stray-dot @@DW_END.
     const turn1Command = ["cat <<'EOF'", 'END_COMMAND_1', '```rust', 'let x = 0.0;', '```', 'EOF'].join('\n');
-    const card1 = await turn(page, literalCall(1, turn1Command, sentinel, `  ${sentinel}  `));
+    const card1 = await turn(
+      page,
+      [
+        '~~~text',
+        `@@DW_CALL ${token} ${JSON.stringify({ id: 1, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+        turn1Command,
+        `  @@DW_END ${token} 1.`,
+        '~~~',
+      ].join('\n'),
+    );
     await expect(card1).toBeVisible();
     await card1.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(card1.getByRole('status')).toHaveText('sample.start_process finished');
@@ -77,9 +103,9 @@ test.describe('per-session sentinel delimiter', () => {
       args: { command: turn1Command, timeout_ms: 30000 },
     });
 
-    // Turn 2: reuse the exact same session sentinel.
-    const turn2Command = 'echo "second turn reusing session sentinel"';
-    const card2 = await turn(page, literalCall(2, turn2Command, sentinel));
+    // Turn 2: reuse the exact same session token.
+    const turn2Command = 'echo "second turn reusing session token"';
+    const card2 = await turn(page, v2Call(2, turn2Command, token));
     await expect(card2).toBeVisible();
     await card2.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(card2.getByRole('status')).toHaveText('sample.start_process finished');
@@ -89,9 +115,9 @@ test.describe('per-session sentinel delimiter', () => {
       args: { command: turn2Command, timeout_ms: 30000 },
     });
 
-    // Turn 3: historical reloaded turn with a different past sentinel DW_END_OLD99X.
+    // Turn 3: historical reloaded legacy JSONL turn with DW_END_OLD99X still works.
     const turn3Command = 'echo "historical sentinel still parses"';
-    const card3 = await turn(page, literalCall(3, turn3Command, 'DW_END_OLD99X'));
+    const card3 = await turn(page, legacyLiteralCall(3, turn3Command, 'DW_END_OLD99X'));
     await expect(card3).toBeVisible();
     await card3.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(card3.getByRole('status')).toHaveText('sample.start_process finished');
@@ -103,13 +129,11 @@ test.describe('per-session sentinel delimiter', () => {
 
     await page.screenshot({ path: info.outputPath('session-sentinel-executed.png') });
 
-    // Turn 4: truncated at EOF before closing sentinel — must never become runnable.
+    // Turn 4: truncated v2 block at EOF before @@DW_END — must never become runnable.
     const truncated = [
-      '````jsonl',
-      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: 4 }),
-      JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
-      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
-      'echo "missing closing sentinel"',
+      '```text',
+      `@@DW_CALL ${token} ${JSON.stringify({ id: 4, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+      'echo "missing closing @@DW_END"',
     ].join('\n');
     const card4 = await turn(page, truncated);
     await expect(card4).toBeVisible();

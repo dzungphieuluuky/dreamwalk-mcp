@@ -125,12 +125,153 @@ test.describe('outer fence survival', () => {
     const diagnostic = card.locator('.literal-error[data-split-fence="true"]');
     await expect(diagnostic).toBeVisible({ timeout: 3_000 });
     await expect(diagnostic).toHaveAttribute('role', 'status');
-    await expect(diagnostic).toContainText('4-backtick');
+    await expect(diagnostic).toContainText('~~~text');
     await expect(card).toHaveAttribute('data-split-fence', 'true');
     await expect(card.locator('.execute-button')).toHaveCount(0);
     await expect(card.locator('.stalled-indicator')).toHaveCount(0);
     expect(lab.calls()).toHaveLength(0);
 
     await page.screenshot({ path: info.outputPath('split-fence-diagnostic.png') });
+  });
+
+  test('executes trailing-blank-line fence and exposes View raw on Gemini-style rejected block', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    const blankLineCmd = 'echo "blank line before closing fence"';
+    const blankLineCall = [
+      '````jsonl',
+      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: 10 }),
+      JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: 'END_BLANK_10' }),
+      blankLineCmd,
+      'END_BLANK_10',
+      JSON.stringify({ type: 'function_call_end', call_id: 10 }),
+      '',
+      '````',
+    ].join('\n');
+
+    const okCard = await turn(page, blankLineCall);
+    await expect(okCard).toBeVisible();
+    await okCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(okCard.getByRole('status')).toHaveText('sample.start_process finished');
+    await expect.poll(() => lab.calls().length).toBe(1);
+    expect(lab.calls()[0]).toMatchObject({
+      name: 'start_process',
+      args: { command: blankLineCmd, timeout_ms: 30000 },
+    });
+
+    const geminiRejectedBlock = [
+      '````jsonl',
+      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: 11 }),
+      JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: 'END_GEMINI_11' }),
+      'echo "first"',
+      'END_GEMINI_11',
+      JSON.stringify({ type: 'function_call_end', call_id: 11 }),
+      '````sig',
+      'Let me double-check and repeat that call.',
+      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: 11 }),
+      JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
+      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: 'END_GEMINI_11' }),
+      'echo "repeat"',
+      'END_GEMINI_11',
+      JSON.stringify({ type: 'function_call_end', call_id: 11 }),
+      '````',
+    ].join('\n');
+
+    const rejectedCard = await turn(page, geminiRejectedBlock);
+    await expect(rejectedCard).toBeVisible();
+    await expect(rejectedCard.locator('.literal-error')).toHaveText(
+      'Not runnable. Expected only one call in this block. Resend the corrected block.',
+    );
+    await expect(rejectedCard.locator('.execute-button')).toHaveCount(0);
+    await expect(rejectedCard.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
+
+    await rejectedCard.locator('.expand-button').click();
+    const rawToggle = rejectedCard.locator('.raw-toggle');
+    await expect(rawToggle).toBeVisible();
+    await expect(rawToggle).toContainText('View raw');
+    await rawToggle.click();
+
+    const rawPre = rejectedCard.locator('.xml-results-panel pre');
+    await expect(rawPre).toBeVisible();
+    await expect(rawPre).toContainText('````sig');
+    await expect(rawPre).toHaveText(geminiRejectedBlock);
+    expect(lab.calls()).toHaveLength(1);
+
+    await page.screenshot({ path: info.outputPath('rejected-card-raw-view.png') });
+  });
+
+  test('executes v2 @@DW_CALL with stray dot and exposes View raw on conflicting Gemini-style v2 block', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    const token = '7K2M9Q';
+    const cleanCmd = [
+      "gh pr review 5810 --body \"$(cat << 'REVEOF'",
+      '```bash',
+      'pytest tests/ -v',
+      '```',
+      'REVEOF',
+      ')"',
+    ].join('\n');
+    const cleanCall = [
+      '~~~text',
+      `@@DW_CALL ${token} ${JSON.stringify({ id: 20, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+      cleanCmd,
+      `@@DW_END ${token} 20.`,
+      '',
+      '~~~',
+    ].join('\n');
+
+    const okCard = await turn(page, cleanCall);
+    await expect(okCard).toBeVisible();
+    await okCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(okCard.getByRole('status')).toHaveText('sample.start_process finished');
+    await expect.poll(() => lab.calls().length).toBe(1);
+    expect(lab.calls()[0]).toMatchObject({
+      name: 'start_process',
+      args: { command: cleanCmd, timeout_ms: 30000 },
+    });
+
+    const conflictingV2Block = [
+      '```text',
+      `@@DW_CALL ${token} ${JSON.stringify({ id: 21, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+      'echo "PRs:${prs}"',
+      `@@DW_END ${token} 21`,
+      '```sig',
+      'Let me fix spacing and emit it again.',
+      `@@DW_CALL ${token} ${JSON.stringify({ id: 21, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+      'echo "PRs: ${prs}"',
+      `@@DW_END ${token} 21`,
+      '```',
+    ].join('\n');
+
+    const rejectedCard = await turn(page, conflictingV2Block);
+    await expect(rejectedCard).toBeVisible();
+    await expect(rejectedCard.locator('.literal-error')).toHaveText(
+      'Not runnable. Conflicting calls detected in this block. Resend the corrected block.',
+    );
+    await expect(rejectedCard.locator('.execute-button')).toHaveCount(0);
+    await expect(rejectedCard.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
+
+    await rejectedCard.locator('.expand-button').click();
+    const rawToggle = rejectedCard.locator('.raw-toggle');
+    await expect(rawToggle).toBeVisible();
+    await expect(rawToggle).toContainText('View raw');
+    await rawToggle.click();
+
+    const rawPre = rejectedCard.locator('.xml-results-panel pre');
+    await expect(rawPre).toBeVisible();
+    await expect(rawPre).toContainText('```sig');
+    await expect(rawPre).toHaveText(conflictingV2Block);
+    expect(lab.calls()).toHaveLength(1);
+
+    await page.screenshot({ path: info.outputPath('v2-conflicting-card-raw-view.png') });
   });
 });

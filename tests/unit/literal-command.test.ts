@@ -7,6 +7,7 @@ import {
   extractJSONParameters,
   isJSONFunctionStreaming,
   isSessionSentinel,
+  jsonBlockText,
   splitJSONFunctionSegments,
   literalError,
 } from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
@@ -149,21 +150,25 @@ it.each([generateInstructionsCompact, generateInstructionsJson])('parses the gen
   const prompt = generate([{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }]);
   expect(prompt).toContain('Always use the exact function name "desktop.start_process"');
   expect(prompt).toContain('Never shorten it to "start_process"');
-  expect(prompt).toMatch(/4-backtick/i);
+  expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
   expect(prompt).not.toContain('END_COMMAND_1');
-  const example = prompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
+  expect(prompt).not.toContain('````jsonl');
+  const example = prompt.match(/^~~~text\n[\s\S]*?\n~~~$/m)![0];
   expect(complete(example)).toBe(true);
   expect(extractJSONParameters(example).command).toContain('npm test');
 
   const lines = example.split('\n');
-  const headerLine = lines.find(line => line.includes('"type":"parameter_start"'))!;
-  const delimiter = (JSON.parse(headerLine) as { delimiter: string }).delimiter;
-  expect(delimiter).toMatch(/^DW_END_[A-HJ-NP-Z2-9]{6}$/);
-  expect(isSessionSentinel(delimiter)).toBe(true);
-  expect(prompt).toContain(`Reuse the fixed session delimiter ${delimiter}`);
+  const headerLine = lines.find(line => line.startsWith('@@DW_CALL '))!;
+  const headerMatch = /^@@DW_CALL ([A-HJ-NP-Z2-9]{6}) (\{.*\})$/.exec(headerLine);
+  expect(headerMatch).toBeTruthy();
+  const token = headerMatch![1]!;
+  expect(isSessionSentinel(`DW_END_${token}`)).toBe(true);
+  const parsedHeader = JSON.parse(headerMatch![2]!) as { id: number; tool: string; timeout_ms: number };
+  expect(parsedHeader).toMatchObject({ id: 1, tool: 'desktop.start_process' });
+  expect(parsedHeader.timeout_ms).toBeGreaterThan(0);
 
-  const endIdx = lines.findIndex(line => line.includes('"type":"function_call_end"'));
-  expect(lines[endIdx - 1]).toBe(delimiter);
+  const endIdx = lines.findIndex(line => line.startsWith('@@DW_END '));
+  expect(lines[endIdx]).toBe(`@@DW_END ${token} 1`);
 });
 
 it.each([generateInstructionsCompact, generateInstructionsJson])(
@@ -177,7 +182,7 @@ it.each([generateInstructionsCompact, generateInstructionsJson])(
     const winPrompt = generate(tools, undefined, false, 'windows');
     expect(winPrompt).toContain('PowerShell');
     expect(winPrompt).toContain('Windows');
-    const example = winPrompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
+    const example = winPrompt.match(/^~~~text\n[\s\S]*?\n~~~$/m)![0];
     expect(complete(example)).toBe(true);
     expect(extractJSONParameters(example).command).toContain('npm test');
   },
@@ -196,6 +201,45 @@ it('accepts a closing Markdown fence left in the code by the host, without ignor
   button.textContent = 'Copy code';
   pre.append(button);
   expect(containsJSONFunctionCalls(pre).isComplete).toBe(true);
+});
+
+it('trims leading blank lines after opening fence and trailing blank lines before closing fence', () => {
+  const cases = [
+    ['```jsonl', '', block, '', '```'].join('\n'),
+    ['````jsonl', '', '   ', block, '', '  ', '````'].join('\n'),
+    ['```', block, '', '```'].join('\n'),
+    ['````jsonl', block, '', '', '````'].join('\n'),
+  ];
+  for (const text of cases) {
+    expect(complete(text), JSON.stringify(text)).toBe(true);
+    expect(literalError(text)).toBeUndefined();
+    expect(extractJSONParameters(text)).toEqual({ command: body, timeout_ms: 30000 });
+  }
+});
+
+it('still rejects Gemini-style ````sig leaked thought and duplicate call after function_call_end', () => {
+  const geminiLeak = [
+    '````jsonl',
+    start,
+    timeout,
+    header,
+    'echo "first"',
+    'END_13',
+    end,
+    '````sig',
+    'Let me verify that command before running it.',
+    start,
+    timeout,
+    header,
+    'echo "duplicate"',
+    'END_13',
+    end,
+    '````',
+  ].join('\n');
+  expect(complete(geminiLeak)).toBe(false);
+  expect(literalError(geminiLeak)).toBe('Expected only one call in this block.');
+  expect(extractJSONParameters(geminiLeak)).toEqual({});
+  expect(isJSONFunctionStreaming(geminiLeak)).toBe(false);
 });
 
 it('detects the wrong closing ID without treating it as streaming or exposing command parameters', () => {
@@ -337,7 +381,7 @@ describe('split literal block detection and renderer integration', () => {
     const warning = card.querySelector('.literal-error[data-split-fence="true"]');
     expect(warning).toBeTruthy();
     expect(warning?.getAttribute('role')).toBe('status');
-    expect(warning?.textContent).toContain('4-backtick');
+    expect(warning?.textContent).toContain('~~~text');
 
     // Sibling text must never be stitched into the parsed command or DOM parameter.
     expect(extractJSONParameters(firstPre.textContent)).toEqual({});
@@ -361,7 +405,7 @@ describe('split literal block detection and renderer integration', () => {
     const blockId = firstPre.getAttribute('data-block-id')!;
     const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
     expect(card.dataset.splitFence).toBe('true');
-    expect(card.querySelector('.literal-error[data-split-fence="true"]')?.textContent).toContain('4-backtick');
+    expect(card.querySelector('.literal-error[data-split-fence="true"]')?.textContent).toContain('~~~text');
     expect(card.querySelector('.execute-button')).toBeNull();
   });
 
@@ -427,7 +471,7 @@ describe('split literal block detection and renderer integration', () => {
       const warning = card.querySelector('.literal-error[data-split-fence="true"]');
       expect(warning).toBeTruthy();
       expect(warning?.getAttribute('role')).toBe('status');
-      expect(warning?.textContent).toContain('4-backtick');
+      expect(warning?.textContent).toContain('~~~text');
       expect(card.querySelector('.function-loading')).toBeNull();
       expect(card.querySelector('.spinner')).toBeNull();
       expect(card.querySelector('.execute-button')).toBeNull();
@@ -506,14 +550,95 @@ describe('split literal block detection and renderer integration', () => {
     expect(card.querySelector('.execute-button')).toBeTruthy();
     expect(card.classList.contains('function-complete')).toBe(true);
   });
+
+  it('mounts View raw inside expandable-content on rejected and split-fence cards and refreshes on update', () => {
+    const turn = makeTurn();
+
+    // 1. Multiple calls / trailing ````sig block
+    const geminiLeak = [
+      '````jsonl',
+      start,
+      timeout,
+      header,
+      'echo "first"',
+      'END_13',
+      end,
+      '````sig',
+      'thought',
+      start,
+      timeout,
+      header,
+      'echo "repeat"',
+      'END_13',
+      end,
+      '````',
+    ].join('\n');
+    const dupPre = document.createElement('pre');
+    dupPre.textContent = geminiLeak;
+    turn.appendChild(dupPre);
+
+    expect(renderFunctionCall(dupPre, { current: false })).toBe(true);
+    const dupCard = document.querySelector(
+      `.function-block[data-block-id="${dupPre.getAttribute('data-block-id')}"]`,
+    ) as HTMLDivElement;
+    expect(dupCard.querySelector('.execute-button')).toBeNull();
+    expect(dupCard.querySelector('.literal-error')?.textContent).toContain('Expected only one call in this block.');
+    const dupExpandable = dupCard.querySelector('.expandable-content')!;
+    const dupToggle = dupExpandable.querySelector('.raw-toggle');
+    expect(dupToggle).toBeTruthy();
+    expect(dupToggle?.textContent).toContain('View raw');
+    expect(dupCard.querySelector('.xml-results-panel pre')?.textContent).toBe(geminiLeak);
+
+    // 2. Mismatched call_id
+    const badCallId = block.slice(0, -end.length) + '{"type":"function_call_end","call_id":12}';
+    const badPre = document.createElement('pre');
+    badPre.textContent = badCallId;
+    turn.appendChild(badPre);
+
+    expect(renderFunctionCall(badPre, { current: false })).toBe(true);
+    const badCard = document.querySelector(
+      `.function-block[data-block-id="${badPre.getAttribute('data-block-id')}"]`,
+    ) as HTMLDivElement;
+    expect(badCard.querySelector('.execute-button')).toBeNull();
+    const badToggle = badCard.querySelector('.expandable-content .raw-toggle');
+    expect(badToggle?.textContent).toContain('View raw');
+    expect(badCard.querySelector('.xml-results-panel pre')?.textContent).toBe(badCallId);
+
+    // Updating the card from error to complete refreshes `.xml-results-panel pre` textContent.
+    const validBlock = ['````jsonl', start, timeout, header, body, 'END_13', end, '````'].join('\n');
+    badPre.textContent = validBlock;
+    expect(renderFunctionCall(badPre, { current: false })).toBe(true);
+    expect(badCard.querySelector('.execute-button')).toBeTruthy();
+    expect(badCard.querySelectorAll('.raw-toggle')).toHaveLength(1);
+    expect(badCard.querySelector('.xml-results-panel pre')?.textContent).toBe(validBlock);
+
+    // 3. splitFence card
+    const splitTurn = makeTurn();
+    const splitPre = document.createElement('pre');
+    splitPre.textContent = splitPrefix;
+    const midParagraph = document.createElement('p');
+    midParagraph.textContent = 'let x = 0.0;';
+    splitTurn.append(splitPre, midParagraph);
+
+    expect(renderFunctionCall(splitPre, { current: false })).toBe(true);
+    const splitCard = document.querySelector(
+      `.function-block[data-block-id="${splitPre.getAttribute('data-block-id')}"]`,
+    ) as HTMLDivElement;
+    expect(splitCard.dataset.splitFence).toBe('true');
+    expect(splitCard.querySelector('.execute-button')).toBeNull();
+    expect(splitCard.querySelector('.expandable-content .raw-toggle')?.textContent).toContain('View raw');
+    expect(splitCard.querySelector('.xml-results-panel pre')?.textContent).toBe(splitPrefix);
+  });
 });
 
 describe('per-session sentinel delimiter', () => {
   const tools = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
   const extractDelimiter = (prompt: string) => {
-    const example = prompt.match(/^````jsonl\n[\s\S]*?\n````$/m)![0];
-    const headerLine = example.split('\n').find(line => line.includes('"type":"parameter_start"'))!;
-    return (JSON.parse(headerLine) as { delimiter: string }).delimiter;
+    const example = prompt.match(/^~~~text\n[\s\S]*?\n~~~$/m)![0];
+    const headerLine = example.split('\n').find(line => line.startsWith('@@DW_CALL '))!;
+    const match = /^@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /.exec(headerLine);
+    expect(match?.[1]).toBeTruthy();
+    return `DW_END_${match![1]!}`;
   };
 
   beforeEach(() => {
@@ -699,5 +824,286 @@ describe('per-session sentinel delimiter', () => {
       command: 'echo "from old chat turn"',
       timeout_ms: 30000,
     });
+  });
+});
+
+describe('prompt fence selection by host', () => {
+  const tools = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
+
+  it.each([
+    ['compact', generateInstructionsCompact],
+    ['json', generateInstructionsJson],
+  ] as const)('emits standard 3-backtick text fence and stop rule once on all hosts (%s)', (_, generate) => {
+    for (const host of [
+      'gemini.google.com',
+      'aistudio.google.com',
+      'www.google.com',
+      'chatgpt.com',
+      'claude.ai',
+      undefined,
+    ]) {
+      const prompt = generate(tools, undefined, false, undefined, host);
+      expect(prompt.match(/Do not append commentary or repeat the call/g), String(host)).toHaveLength(1);
+      expect(prompt, String(host)).not.toContain('````jsonl');
+      expect(prompt, String(host)).not.toContain('```jsonl');
+      const match = prompt.match(/^~~~text\n@@DW_CALL [A-HJ-NP-Z2-9]{6} [\s\S]*?\n@@DW_END [A-HJ-NP-Z2-9]{6} 1\n~~~$/m);
+      expect(match, String(host)).toBeTruthy();
+      const example = match![0];
+      expect(example.startsWith('````'), String(host)).toBe(false);
+      expect(complete(example), String(host)).toBe(true);
+      expect(extractJSONParameters(example).command, String(host)).toContain('npm test');
+    }
+  });
+});
+
+describe('v2 @@DW_CALL / @@DW_END envelope format', () => {
+  const TOKEN = '7K2M9Q';
+  const TOOL = 'desktop-commander.start_process';
+  const v2Header = (overrides: Record<string, unknown> = {}, token = TOKEN) =>
+    `@@DW_CALL ${token} ${JSON.stringify({ id: 1, tool: TOOL, timeout_ms: 30000, ...overrides })}`;
+  const v2End = (id = 1, token = TOKEN, suffix = '') => `@@DW_END ${token} ${id}${suffix}`;
+  const v2Block = (command: string, opts: { header?: string; end?: string; fence?: string; tail?: string[] } = {}) => {
+    const lines = [opts.header ?? v2Header(), command, opts.end ?? v2End(), ...(opts.tail ?? [])];
+    if (!opts.fence) return lines.join('\n');
+    const ticks = opts.fence.match(/^`+/)![0];
+    return [opts.fence, ...lines, ticks].join('\n');
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    performanceCleanup.clearAllCaches();
+  });
+
+  afterEach(() => {
+    performanceCleanup.clearAllCaches();
+    document.body.innerHTML = '';
+  });
+
+  it('parses valid Bash and PowerShell v2 calls with and without fences or optional shell', () => {
+    const richBody = [
+      '  leading spaces preserved  ',
+      "cat <<'EOF'",
+      '```rust',
+      'let x = 0.0; // "quotes" \'single\' 文件🦀',
+      '```',
+      'EOF',
+      '  trailing spaces preserved  ',
+      '',
+    ].join('\n');
+
+    for (const input of [
+      v2Block(richBody),
+      v2Block(richBody, { fence: '```text' }),
+      v2Block(richBody, { fence: '````text' }),
+      v2Block(richBody.replaceAll('\n', '\r\n'), { fence: '```' }),
+    ]) {
+      expect(complete(input)).toBe(true);
+      expect(literalError(input)).toBeUndefined();
+      expect(isJSONFunctionStreaming(input)).toBe(false);
+      expect(analyzeJSONSegment(input)).toMatchObject({ isComplete: true, functionName: TOOL, callId: '1' });
+      expect(extractJSONParameters(input)).toEqual({ command: richBody, timeout_ms: 30000 });
+    }
+
+    const psBody = 'Get-ChildItem -Recurse | Select-Object -First 5';
+    const psCall = v2Block(psBody, {
+      header: v2Header({ id: 2, shell: 'powershell.exe', timeout_ms: 15000 }),
+      end: v2End(2),
+      fence: '```text',
+    });
+    expect(complete(psCall)).toBe(true);
+    expect(analyzeJSONSegment(psCall)).toMatchObject({ isComplete: true, functionName: TOOL, callId: '2' });
+    expect(extractJSONParameters(psCall)).toEqual({
+      command: psBody,
+      timeout_ms: 15000,
+      shell: 'powershell.exe',
+    });
+  });
+
+  it('parses ~~~text v2 calls containing embedded ```bash fences verbatim and rejects mismatched closing fence char', () => {
+    const ghBody = [
+      'cd /repo || exit 1',
+      "gh pr review 5810 --approve --body \"$(cat << 'REVEOF'",
+      '### Verification',
+      '```bash',
+      'pytest tests/motors/test_motors_bus.py -v',
+      '```',
+      'REVEOF',
+      ')"',
+    ].join('\n');
+    const tildeCall = ['~~~text', v2Header({ id: 3 }), ghBody, v2End(3), '~~~'].join('\n');
+    expect(complete(tildeCall)).toBe(true);
+    expect(literalError(tildeCall)).toBeUndefined();
+    expect(extractJSONParameters(tildeCall)).toEqual({ command: ghBody, timeout_ms: 30000 });
+
+    const mismatchedLegacy = ['~~~jsonl', block, '```'].join('\n');
+    expect(complete(mismatchedLegacy)).toBe(false);
+    expect(literalRows(mismatchedLegacy).error).toBe('Missing closing code fence.');
+  });
+
+  it('accepts harmless stray trailing noise after @@DW_END', () => {
+    const cmd = 'echo "clean"';
+    const cases = [
+      v2Block(cmd, { end: v2End(1, TOKEN, '.') }),
+      v2Block(cmd, { end: v2End(1, TOKEN, '.'), tail: ['', '```'] }),
+      v2Block(cmd, { tail: ['````'] }),
+      v2Block(cmd, { tail: ['``` 방'] }),
+      v2Block(cmd, { tail: ['', '   ', '`'] }),
+      v2Block(cmd, { tail: ['.,;'] }),
+    ];
+    for (const text of cases) {
+      expect(complete(text), JSON.stringify(text)).toBe(true);
+      expect(literalError(text), JSON.stringify(text)).toBeUndefined();
+      expect(extractJSONParameters(text), JSON.stringify(text)).toEqual({ command: cmd, timeout_ms: 30000 });
+    }
+  });
+
+  it('strips nested copy buttons and toolbars inside <pre>/<code> in jsonBlockText', () => {
+    const raw = v2Block('echo "toolbar stripped"', { fence: '```text' });
+    document.body.innerHTML = `<pre><code>${raw}<div class="copy-wrap"><button>Copy</button></div><div role="toolbar"><button>Wrap</button></div></code></pre>`;
+    const preEl = document.querySelector('pre')!;
+    expect(jsonBlockText(preEl)).toBe(raw);
+    expect(containsJSONFunctionCalls(preEl)).toMatchObject({ isComplete: true, invokeName: TOOL });
+    expect(extractJSONParameters(jsonBlockText(preEl))).toEqual({
+      command: 'echo "toolbar stripped"',
+      timeout_ms: 30000,
+    });
+  });
+
+  it('never completes streaming prefixes and fails closed on EOF without @@DW_END', () => {
+    const call = v2Block(`echo "first"\n@@DW_END ${TOKEN}X 1\necho "second"`);
+    for (let i = 0; i < call.length; i++) {
+      const prefix = call.slice(0, i);
+      expect(complete(prefix), String(i)).toBe(false);
+    }
+
+    const truncated = [v2Header(), 'echo "missing end"'].join('\n');
+    const parsed = literalRows(truncated);
+    expect(parsed.finalError).toBe(false);
+    expect(parsed.missingDelimiter).toBe(`@@DW_END ${TOKEN} 1`);
+    expect(complete(truncated)).toBe(false);
+    expect(extractJSONParameters(truncated)).toEqual({});
+  });
+
+  it('treats a different token @@DW_END inside the body as literal content', () => {
+    const bodyWithOtherToken = ['echo "before"', '@@DW_END OTHER1 1', 'echo "after"'].join('\n');
+    const call = v2Block(bodyWithOtherToken, { fence: '```text' });
+    expect(complete(call)).toBe(true);
+    expect(extractJSONParameters(call)).toEqual({ command: bodyWithOtherToken, timeout_ms: 30000 });
+  });
+
+  it('rejects mismatched closing id with finalError', () => {
+    const bad = v2Block('echo "hi"', { end: v2End(2, TOKEN) });
+    const parsed = literalRows(bad);
+    expect(parsed.finalError).toBe(true);
+    expect(parsed.error).toContain('Mismatched closing id');
+    expect(parsed.error).toContain(`@@DW_END ${TOKEN} 1`);
+    expect(complete(bad)).toBe(false);
+    expect(extractJSONParameters(bad)).toEqual({});
+    expect(isJSONFunctionStreaming(bad)).toBe(false);
+  });
+
+  it('rejects empty body and invalid/unexpected header fields, while keeping partial headers streaming', () => {
+    const partialHeader = `@@DW_CALL ${TOKEN} {"id":1,"tool":"${TOOL}"`;
+    const partialParsed = literalRows(partialHeader);
+    expect(partialParsed.finalError).toBe(false);
+    expect(complete(partialHeader)).toBe(false);
+
+    const emptyBody = v2Block('   \n\t  ');
+    expect(literalRows(emptyBody).finalError).toBe(true);
+    expect(literalRows(emptyBody).error).toBe('Empty command.');
+    expect(complete(emptyBody)).toBe(false);
+
+    const badHeaders = [
+      v2Header({ extra: true }),
+      v2Header({ id: 0 }),
+      v2Header({ id: '1' }),
+      v2Header({ tool: '   ' }),
+      v2Header({ timeout_ms: -10 }),
+      v2Header({ shell: '' }),
+      `@@DW_CALL ${TOKEN} {"id":1,"id":1,"tool":"${TOOL}","timeout_ms":30000}`,
+    ];
+    for (const h of badHeaders) {
+      const text = v2Block('echo ok', { header: h });
+      const parsed = literalRows(text);
+      expect(parsed.finalError, h).toBe(true);
+      expect(parsed.error, h).toBe('Invalid @@DW_CALL header fields.');
+      expect(complete(text), h).toBe(false);
+      expect(extractJSONParameters(text), h).toEqual({});
+    }
+  });
+
+  it('classifies duplicate, conflicting, and unexpected trailing content after @@DW_END', () => {
+    const firstCmd = 'echo "PRs:${prs}"';
+    const first = [v2Header(), firstCmd, v2End()].join('\n');
+
+    // Exact byte-for-byte duplicate after ```sig + leaked thought
+    const dupText = ['```text', first, '```sig', 'Let me double-check this.', first, '```'].join('\n');
+    const dupParsed = literalRows(dupText);
+    expect(dupParsed.finalError).toBe(true);
+    expect(dupParsed.error).toBe('Duplicate call detected in this block.');
+    expect(dupParsed.trailing).toEqual({ id: '1', tool: TOOL, repeated: true, kind: 'duplicate' });
+    expect(complete(dupText)).toBe(false);
+    expect(extractJSONParameters(dupText)).toEqual({});
+
+    // Conflicting second call (whitespace difference in command)
+    const conflictingSecond = [v2Header(), 'echo "PRs: ${prs}"', v2End()].join('\n');
+    const conflictText = ['```text', first, '```sig', 'Wait, fix spacing.', conflictingSecond, '```'].join('\n');
+    const conflictParsed = literalRows(conflictText);
+    expect(conflictParsed.finalError).toBe(true);
+    expect(conflictParsed.error).toBe('Conflicting calls detected in this block.');
+    expect(conflictParsed.trailing).toEqual({ id: '1', tool: TOOL, repeated: false, kind: 'conflicting' });
+    expect(complete(conflictText)).toBe(false);
+    expect(extractJSONParameters(conflictText)).toEqual({});
+
+    // Substantial trailing prose with no second @@DW_CALL
+    const unexpectedText = ['```text', first, 'I will now run that command for you.', '```'].join('\n');
+    const unexpectedParsed = literalRows(unexpectedText);
+    expect(unexpectedParsed.finalError).toBe(true);
+    expect(unexpectedParsed.error).toBe('Unexpected text after @@DW_END.');
+    expect(unexpectedParsed.trailing).toEqual({ id: '1', tool: TOOL, repeated: false, kind: 'unexpected' });
+    expect(complete(unexpectedText)).toBe(false);
+    expect(extractJSONParameters(unexpectedText)).toEqual({});
+  });
+
+  it('detects a v2 @@DW_CALL split across sibling elements', () => {
+    const turn = document.createElement('div');
+    turn.setAttribute('data-message-author-role', 'assistant');
+    const firstPre = document.createElement('pre');
+    firstPre.textContent = [v2Header(), "gh pr review 42 --body \"$(cat <<'EOF'", '```rust'].join('\n');
+    const midP = document.createElement('p');
+    midP.textContent = 'let x = 0.0;';
+    const tailPre = document.createElement('pre');
+    tailPre.textContent = v2End();
+    turn.append(firstPre, midP, tailPre);
+    document.body.appendChild(turn);
+
+    expect(detectSplitLiteralBlock(firstPre, firstPre.textContent)).toEqual({
+      reason: 'tail-match',
+      delimiter: `@@DW_END ${TOKEN} 1`,
+    });
+  });
+
+  it('renders View raw with exact text and hides Execute on rejected v2 cards', () => {
+    const turn = document.createElement('div');
+    turn.setAttribute('data-message-author-role', 'assistant');
+    const first = [v2Header(), 'echo "PRs:${prs}"', v2End()].join('\n');
+    const second = [v2Header(), 'echo "PRs: ${prs}"', v2End()].join('\n');
+    const raw = ['```text', first, '```sig', 'thought', second, '```'].join('\n');
+    const preEl = document.createElement('pre');
+    preEl.textContent = raw;
+    turn.appendChild(preEl);
+    document.body.appendChild(turn);
+
+    expect(renderFunctionCall(preEl, { current: false })).toBe(true);
+    const card = document.querySelector(
+      `.function-block[data-block-id="${preEl.getAttribute('data-block-id')}"]`,
+    ) as HTMLDivElement;
+    expect(card).toBeTruthy();
+    expect(card.querySelector('.execute-button')).toBeNull();
+    expect(card.querySelector('.literal-error')?.textContent).toContain('Conflicting calls detected in this block.');
+    const rawToggle = card.querySelector('.expandable-content .raw-toggle');
+    expect(rawToggle).toBeTruthy();
+    expect(rawToggle?.textContent).toContain('View raw');
+    expect(card.querySelector('.xml-results-panel pre')?.textContent).toBe(raw);
   });
 });

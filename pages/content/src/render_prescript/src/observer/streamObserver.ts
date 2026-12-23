@@ -108,7 +108,8 @@ const parameterContentCache = new Map<string, Map<string, string>>(); // blockId
 const cacheParameterContent = (blockId: string, content: string): void => {
   // Detect format
   const isJSON =
-    content.includes('"type"') && (content.includes('function_call_start') || content.includes('parameter'));
+    content.includes('@@DW_CALL') ||
+    (content.includes('"type"') && (content.includes('function_call_start') || content.includes('parameter')));
 
   let params;
   if (isJSON) {
@@ -248,7 +249,9 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const hasOpenParameterTags =
       (currentContent.match(/<parameter[^>]*>/g) || []).length > (currentContent.match(/<\/parameter>/g) || []).length;
 
-    const hasIncompleteJSON = currentContent.includes('function_call_start') && isJSONFunctionStreaming(currentContent);
+    const hasIncompleteJSON =
+      (currentContent.includes('function_call_start') || currentContent.includes('@@DW_CALL')) &&
+      isJSONFunctionStreaming(currentContent);
 
     // Check the current snapshot; a previously partial call can now be complete or invalid.
     const detectedIncompleteTags =
