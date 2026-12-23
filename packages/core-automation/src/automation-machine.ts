@@ -344,6 +344,10 @@ export class AutomationStateMachine {
     const call = turn.calls.get(callKey);
     if (!call || call.outcome) return false;
     if (!ALLOWED_CALL_TRANSITIONS[call.stage].includes(stage)) return false;
+    return this.recordCallStage(turn, call, stage, reason);
+  }
+
+  private recordCallStage(turn: TurnSession, call: CallLifecycle, stage: CallStage, reason?: string): boolean {
     const at = this.now();
     const prev = call.history[call.history.length - 1];
     call.stage = stage;
@@ -353,7 +357,7 @@ export class AutomationStateMachine {
       at,
       ...(prev ? { elapsedMs: Math.max(0, at - prev.at) } : {}),
     });
-    this.emitTransition(turn.turnId, callKey, stage, undefined, reason);
+    this.emitTransition(turn.turnId, call.callKey, stage, undefined, reason);
     this.notify();
     return true;
   }
@@ -375,10 +379,8 @@ export class AutomationStateMachine {
     const curIdx = order.indexOf(call.stage);
     const targetIdx = order.indexOf(target);
     if (targetIdx <= curIdx) return targetIdx === curIdx;
-    for (let i = curIdx + 1; i <= targetIdx; i++) {
-      if (!this.advanceCall(callKey, order[i], i === targetIdx ? reason : undefined)) return false;
-    }
-    return true;
+    // Observing a processed result cannot establish approval or execution retroactively.
+    return this.recordCallStage(turn, call, target, reason);
   }
 
   settleCall(callKey: string, outcome: TerminalOutcome, reason?: string): boolean {

@@ -78,7 +78,7 @@ test('release preview rejects missing boundaries, duplicate IDs and ambiguous co
   const { page } = lab;
   await page.route(url, route => route.fulfill({ path: 'tests/brave/ai-studio-cleanup.html' }));
   await page.goto(url);
-  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByRole('button', { name: /MCP Settings -/ }).press('Enter');
   await page.getByRole('button', { name: 'Context management' }).click();
   await page.getByLabel('Trigger tokens').fill('250000');
   await page.getByLabel('Target tokens').fill('200000');
@@ -108,7 +108,7 @@ test.describe('release tool delivery', () => {
     const { page } = lab;
     await page.route(url, route => route.fulfill({ path: 'tests/brave/ai-studio-cleanup.html' }));
     await page.goto(url);
-    await page.getByRole('button', { name: /MCP Settings -/ }).click();
+    await page.getByRole('button', { name: /MCP Settings -/ }).press('Enter');
     await page.getByRole('button', { name: 'Context management' }).click();
     await page.getByLabel('Trigger tokens').fill('240000');
     await page.getByLabel('Target tokens').fill('200000');

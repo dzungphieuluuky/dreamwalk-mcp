@@ -206,7 +206,7 @@ export function autoRun(name: string | null | undefined, execute?: boolean, disc
 }
 
 export function approve(trusted: boolean, allowed?: boolean, readOnly?: boolean, destructive?: boolean) {
-  return !!core().approve(trusted === true, allowed === true, readOnly === true, destructive === true);
+  return !!optionalCore()?.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
 }
 
 export const RESET = -1;

@@ -90,14 +90,14 @@ describe('execution ledger pure helpers', () => {
     expect(serialized).not.toMatch(/SECRET_URL|SECRET_ARGS|chatgpt\.com|sample\.write/);
   });
 
-  it('classifies process tools as mutating strictly by !canAutoRunProcess(args, true)', () => {
+  it('checks guardrail eligibility independently of repeat protection', () => {
     expect(isProcessTool('sample.start_process')).toBe(true);
-    expect(!canAutoRunProcess({ command: 'pwd' }, true)).toBe(false);
-    expect(!canAutoRunProcess({ command: 'git status --short && pnpm test' }, true)).toBe(false);
-    expect(!canAutoRunProcess({ command: "echo 'rm -rf is text'" }, true)).toBe(false);
-    expect(!canAutoRunProcess({ command: 'rm -rf example-dir' }, true)).toBe(true);
-    expect(!canAutoRunProcess({ command: 'bash script.sh' }, true)).toBe(true);
-    expect(!canAutoRunProcess({ command: 'npm install left-pad' }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: 'pwd' }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: 'git status --short && pnpm test' }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: "echo 'rm -rf is text'" }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: 'rm -rf example-dir' }, true)).toBe(false);
+    expect(canAutoRunProcess({ command: 'bash script.sh' }, true)).toBe(false);
+    expect(canAutoRunProcess({ command: 'npm install left-pad' }, true)).toBe(false);
   });
 });
 

@@ -199,7 +199,8 @@ describe('Core Rust WASM & enablement regressions', () => {
     const tools = [{ name: 'desktop-commander.start_process' }, { name: 'other.browser_read' }];
     expect(resolveToolName('start_process', tools)).toBe('desktop-commander.start_process');
     expect(resolveToolName('wrong.start_process', tools)).toBe('wrong.start_process');
-    expect(resolveToolName('browser_read', tools)).toBe('browser_read');
+    expect(resolveToolName('browser_read', tools)).toBe('other.browser_read');
+    expect(resolveToolName('browser_read_tab', [{ name: 'other.browser_read_tab' }])).toBe('browser_read_tab');
     tools.push({ name: 'other.start_process' });
     expect(() => resolveToolName('start_process', tools)).toThrow(/Ambiguous tool/);
     expect(resolveToolName('other.start_process', tools)).toBe('other.start_process');

@@ -48,6 +48,43 @@ const submissions = (page: Page) => page.evaluate(() => window.submissions);
 test.describe('Phase 3 automation state machine', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 
+  for (const mode of ['cleared', 'removed', 'delayed'] as const) {
+    test(`submission evidence when composer is ${mode}`, async ({ lab }, info) => {
+      await lab.connect();
+      const { page } = lab;
+      const { readSnapshot } = await getContentContext(page);
+      await page.evaluate(mode => {
+        const form = document.querySelector('form')!;
+        form.onsubmit = event => {
+          event.preventDefault();
+          window.submissions.push(form.querySelector('textarea')!.value);
+          form.reset();
+          if (mode === 'removed') form.remove();
+          if (mode === 'delayed') {
+            setTimeout(() => {
+              const receipt = document.createElement('article');
+              receipt.dataset.messageAuthorRole = 'user';
+              document.querySelector('main')!.append(receipt);
+            }, 400);
+          }
+        };
+      }, mode);
+      await turnAndRun(page, call('echo', 901, 'receipt-probe'));
+      await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
+      if (mode === 'delayed') {
+        await expect.poll(async () => (await readSnapshot())?.outcome).toBe('completed');
+        expect(await page.locator('[data-message-author-role="user"]').count()).toBe(1);
+      } else {
+        await expect.poll(async () => (await readSnapshot())?.outcome).toBe('review_needed');
+        expect((await readSnapshot())?.deliveryStage).not.toBe('completed');
+      }
+      await page.screenshot({ path: info.outputPath(mode + '.png') });
+      expect(await submissions(page)).toHaveLength(1);
+      expect(lab.calls()).toHaveLength(1);
+      expect(await uploads(page)).toHaveLength(1);
+    });
+  }
+
   test('1. full 10-stage lifecycle for single and multi-call turns', async ({ lab }, info) => {
     await lab.connect();
     const { page } = lab;

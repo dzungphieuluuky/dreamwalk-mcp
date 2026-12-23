@@ -62,6 +62,7 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
     .filter(tool => isToolEnabled(tool.name))
     .map(tool => ({
       name: tool.name,
+      providerId: tool.providerId,
       description: tool.description || '',
       schema:
         typeof (tool as { schema?: unknown }).schema === 'string'
@@ -74,7 +75,7 @@ export function computeInstructionsInputSignature(): string {
   const { availableTools, isToolEnabled } = useToolStore.getState();
   const { preferences } = useUIStore.getState();
   const allSig = availableTools
-    .map(tool => `${tool.name}:${tool.description || ''}`)
+    .map(tool => `${tool.providerId || ''}:${tool.name}:${tool.description || ''}`)
     .sort()
     .join('|');
   const enabledSig = availableTools

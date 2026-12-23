@@ -1,3 +1,9 @@
+import {
+  hasCommandInput,
+  isLocalBrowserTool,
+  toolCapability,
+  type ToolIdentity,
+} from '../../../../../../packages/core-protocol/src/tool-identity';
 // pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact.ts
 import { chatgptInstructions } from './website_specific_instruction/chatgpt';
 import { geminiInstructions } from './website_specific_instruction/gemini';
@@ -19,11 +25,74 @@ const isClaudeHost = (): boolean => {
   return h === 'claude.ai' || h.endsWith('.claude.ai');
 };
 
-/** Keep only start_process tools — all read/write/search operations are unified via bash. */
-export const isStartProcessTool = (name: string): boolean => /(?:^|[._-])start_process$/i.test(name);
+type PromptTool = ToolIdentity & { schema?: unknown; inputSchema?: unknown; input_schema?: unknown };
 
-export const filterPromptTools = <T extends { name: string }>(tools: T[]): T[] =>
-  (tools || []).filter(t => isStartProcessTool(t.name));
+function promptRole(tool: PromptTool) {
+  const role = toolCapability(tool.name, tool.providerId);
+  if (role === 'sh' || role === 'start_process') {
+    if (hasCommandInput(tool.inputSchema ?? tool.input_schema ?? tool.schema) === false) return undefined;
+  }
+  return role;
+}
+
+export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; edit: T; sh: T } | null {
+  const groups = new Map<string, { read?: T; edit?: T; sh?: T }>();
+  for (const tool of tools) {
+    const role = promptRole(tool);
+    if (!role || role === 'start_process') continue;
+    const provider = tool.providerId ?? tool.name.slice(0, -role.length - 1);
+    const group = groups.get(provider) ?? {};
+    group[role] ??= tool;
+    groups.set(provider, group);
+  }
+  for (const group of [groups.get('dreamwalk'), ...groups.values()]) {
+    if (group?.read && group.edit && group.sh) return { read: group.read, edit: group.edit, sh: group.sh };
+  }
+  return null;
+}
+
+export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
+  const suite = resolveCoreSuite(tools);
+  if (suite) return [suite.read, suite.edit, suite.sh];
+  const shells = tools.filter(t => promptRole(t) === 'sh');
+  return shells.length ? shells : tools.filter(t => promptRole(t) === 'start_process');
+}
+
+export const coreSuiteFormat = (
+  suite: { read: string; edit: string; sh: string },
+  delimiter: string = getSessionDelimiter(),
+  hostOs: HostOs = detectHostOs(),
+): string => {
+  const token = delimiter.replace(/^DW_END_/, '');
+  const isWin = hostOs === 'windows';
+  const shellLabel = isWin ? 'PowerShell' : 'Bash';
+  const shExample = isWin ? 'git status --short; npm test' : 'git status --short && npm test';
+
+  return `Use a positive integer "id" (start at 1 and increment by 1). Reuse the session token ${token} for every tool call in this conversation. Wrap each call in a 3-tilde ~~~text outer fence (use 4+ tildes only if the body itself contains 3 or more consecutive tildes). Put @@DW_END ${token} <id> on its own line, put the closing ~~~ alone on the last line, and stop immediately. Do not append commentary or repeat the call.
+
+1) Read a file (${suite.read}) — no body:
+~~~text
+@@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(suite.read)},"path":"src/app.ts","start":1,"end":80}
+@@DW_END ${token} 1
+~~~
+
+2) Edit a file (${suite.edit}) — verbatim @@DW_PART sections (default replace mode). Repeat old/new pairs for atomic multi-hunk edits, or set "mode":"write" / "mode":"append" with a single @@DW_PART ${token} content section:
+~~~text
+@@DW_CALL ${token} {"id":2,"tool":${JSON.stringify(suite.edit)},"path":"src/app.ts"}
+@@DW_PART ${token} old
+const value = 1;
+@@DW_PART ${token} new
+const value = 2;
+@@DW_END ${token} 2
+~~~
+
+3) Run a ${shellLabel} command (${suite.sh}) — optional "cwd" and "shell":
+~~~text
+@@DW_CALL ${token} {"id":3,"tool":${JSON.stringify(suite.sh)},"timeout_ms":30000}
+${shExample}
+@@DW_END ${token} 3
+~~~`;
+};
 
 const SENTINEL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SENTINEL_LENGTH = 6;
@@ -96,7 +165,7 @@ ${exampleCommand}
  * Minimal primer emitted when a user attaches page/tab content without full MCP instructions.
  */
 export const generateBrowserPrimer = (tools: Array<{ name: string; description?: string }>): string => {
-  const browserTools = (tools || []).filter(t => t.name.startsWith('browser_'));
+  const browserTools = (tools || []).filter(t => isLocalBrowserTool(t.name));
   if (browserTools.length === 0) return '';
   const index = browserTools.map(t => `- ${t.name} — ${oneLiner(t.description)}`).join('\n');
   const header = isClaudeHost()
@@ -166,7 +235,8 @@ export const generateInstructionsCompact = (
 
   const kept = filterPromptTools(tools);
   const catalogFooter = `catalog:${catalogHash(kept)} · ${kept.length} tools`;
-  const primaryName = kept[0]?.name || 'start_process';
+  if (!kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
+  const primaryName = kept[0]!.name;
   const index = [...kept]
     .sort((a, b) => a.name.localeCompare(b.name))
     .map(tool => `- ${tool.name} — ${oneLiner(tool.description)}`)
@@ -198,7 +268,22 @@ export const generateInstructionsCompact = (
 - Reserve fastmod --accept-all for directory-wide regex migrations.
 - Append && git diff -- path/to/file to edits. If empty, inspect the target with rg -n -C 3 before retrying.`;
 
-  const mechanics = `HOW TO CALL THE TOOL
+  const suite = resolveCoreSuite(kept);
+  const mechanics = suite
+    ? `HOW TO CALL THE TOOL
+- Write one fenced @@DW_CALL / @@DW_END tool-call block on its own line in your reply. The extension runs it. Never use native tool calls, Python wrappers or tool_code.
+- Use ${suite.read.name} to inspect files.
+- Use ${suite.edit.name} to create or modify files (never write files through ${suite.sh.name}).
+- Use ${suite.sh.name} only for commands (search, git, builds, tests) — ALWAYS batch all necessary terminal commands for a step into ONE ${suite.sh.name} call${isWin ? ' (Windows: PowerShell syntax)' : ' (Bash syntax)'}.
+- Start id at 1 and increment by 1. After each call STOP and wait for <function_result>. Never invent results.
+
+${coreSuiteFormat({ read: suite.read.name, edit: suite.edit.name, sh: suite.sh.name }, undefined, hostOs)}
+
+AVAILABLE TOOLS
+${index}
+
+Preserve user-provided values. Ask for missing required information. Describe your work without naming tools.`
+    : `HOW TO CALL THE TOOL
 - Write one fenced @@DW_CALL / @@DW_END tool-call block on its own line in your reply. The extension runs it. Never use native tool calls, Python wrappers or tool_code.
 ${batchRule}
 - Start id at 1 and increment by 1. After each call STOP and wait for <function_result>. Never invent results.

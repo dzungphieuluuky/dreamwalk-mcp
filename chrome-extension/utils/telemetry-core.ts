@@ -1,3 +1,5 @@
+import { toolParts, type ToolIdentity } from '../../packages/core-protocol/src/tool-identity';
+
 /**
  * Pure telemetry decisions (no chrome.* / network), unit-tested in telemetry-core.test.ts.
  * Every recurring event is capped per install per UTC day, using state persisted in storage.
@@ -110,9 +112,9 @@ export const msBucket = (ms: number) =>
 export const proxyVersion = (name?: string, version?: string) =>
   !name ? 'unknown' : /dreamwalk/i.test(name) ? (version || 'unknown').slice(0, 20) : 'other';
 
-/** Distinct MCP servers behind the proxy, from "server.tool" names (browser_* tools are ours, not counted). */
-export const serverCount = (toolNames: string[]) =>
-  new Set(toolNames.filter(n => !n.startsWith('browser_') && n.includes('.')).map(n => n.split('.')[0])).size;
+/** Count distinct providers without sending any names. */
+export const serverCount = (tools: (string | ToolIdentity)[]) =>
+  new Set(tools.map(tool => toolParts(typeof tool === 'string' ? { name: tool } : tool).provider).filter(Boolean)).size;
 
 export const today = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 

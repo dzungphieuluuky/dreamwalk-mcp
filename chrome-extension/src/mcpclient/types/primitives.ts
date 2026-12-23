@@ -27,6 +27,7 @@ export interface Primitive {
 
 export interface NormalizedTool {
   name: string;
+  providerId?: string;
   description: string;
   annotations?: ToolAnnotations;
   input_schema: any;

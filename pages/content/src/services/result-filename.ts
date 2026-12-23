@@ -1,4 +1,9 @@
-const slug = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+import { isLocalBrowserTool, isProcessTool } from '../../../../packages/core-protocol/src/tool-identity';
+const slug = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
 
 function sourceName(path: unknown): string {
   if (typeof path !== 'string') return '';
@@ -10,7 +15,10 @@ function sourceName(path: unknown): string {
 function shellSubject(command: string): string {
   const cmd = command.trim().replace(/^cd\s+\S+\s*&&\s*/, '');
   if (/[;&\n]/.test(cmd.replace(/\d*>&\d/g, ''))) return 'batch';
-  const operation = /^(?:(?:pnpm|npm|yarn)(?: run)? (?:build|test|lint|typecheck|install|dev)|git (?:diff(?: --stat)?|status|log|show)|cargo (?:test(?: --workspace)?|build|check|clippy)|vitest|pytest)(?=\s|$)/.exec(cmd);
+  const operation =
+    /^(?:(?:pnpm|npm|yarn)(?: run)? (?:build|test|lint|typecheck|install|dev)|git (?:diff(?: --stat)?|status|log|show)|cargo (?:test(?: --workspace)?|build|check|clippy)|vitest|pytest)(?=\s|$)/.exec(
+      cmd,
+    );
   if (operation) return operation[0].replace(' run ', ' ');
   const [program, path] = cmd.split(/\s+/);
   if (program === 'cat' && sourceName(path)) return 'read-' + sourceName(path);
@@ -22,12 +30,21 @@ function shellSubject(command: string): string {
   return '';
 }
 
-export function resultFilename(tool: string, callId: string, args: Record<string, unknown> = {}, failed = false): string {
-  const shell = /(?:^|[._-])(?:start_process|bash|execute_command|shell)$/i.test(tool);
+export function resultFilename(
+  tool: string,
+  callId: string,
+  args: Record<string, unknown> = {},
+  failed = false,
+): string {
+  const shell = isProcessTool(tool) || /(?:^|[._-])(?:bash|execute_command|shell)$/i.test(tool);
   let subject = '';
   if (shell && typeof args.command === 'string') subject = shellSubject(args.command);
   else if (/file$/i.test(tool)) subject = sourceName(args.path ?? args.file_path);
-  else if (/^browser_/.test(tool) && typeof args.url === 'string' && URL.canParse(args.url)) {
+  else if (
+    (isLocalBrowserTool(tool) || tool === 'browser_read') &&
+    typeof args.url === 'string' &&
+    URL.canParse(args.url)
+  ) {
     const url = new URL(args.url);
     if (/^https?:$/.test(url.protocol)) subject = url.hostname;
   }

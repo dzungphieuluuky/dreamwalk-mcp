@@ -22,6 +22,8 @@ it('keeps rendering and tool fingerprints available when page policy blocks WASM
       { start: 3, end: 4, complete: false },
     ]);
     expect(autoRun('echo', true)).toBe(false);
+    const { approvalPolicy } = await import('../../packages/core-automation/src/approval-policy');
+    expect(approvalPolicy({ trusted: true, readOnlyHint: true, allowlisted: true })).toBe('manual');
     const { renderDeltaMarkdown } = await import('../../pages/content/src/services/result-delta');
     expect(renderDeltaMarkdown('prior', '1', 1, ['a', 'b'], ['b', 'a'])).toContain('\n- a\n  b\n+ a\n');
     expect(module).toHaveBeenCalledTimes(1);

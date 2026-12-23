@@ -248,6 +248,8 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
   const rawTools = primitives.filter(p => p.type === 'tool' && isRecord(p.value)).map(p => p.value);
   const adapted = rawTools.map(tool => ({
     name: tool.name,
+    providerId: tool.providerId,
+    _meta: tool._meta,
     description: tool.description || '',
     inputSchema: isRecord(tool.inputSchema)
       ? tool.inputSchema
@@ -262,6 +264,7 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
     const orig = rawByCleanName.get(clean.name);
     return {
       name: clean.name,
+      ...(clean.providerId && { providerId: clean.providerId }),
       description: clean.description,
       input_schema: clean.inputSchema,
       schema: JSON.stringify(clean.inputSchema),

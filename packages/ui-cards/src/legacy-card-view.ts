@@ -26,14 +26,20 @@ function mount(model: HTMLElement) {
   model.style.setProperty('display', 'none', 'important');
   let original = new WeakMap<Node, HTMLElement>();
   function draw() {
+    const active = shadow.activeElement instanceof HTMLElement ? original.get(shadow.activeElement) : undefined;
     const copy = model.cloneNode(true) as HTMLElement;
     copy.style.removeProperty('display');
     original = new WeakMap();
+    let nextFocus: HTMLElement | undefined;
     const nodes = [model, ...model.querySelectorAll<HTMLElement>('*')];
-    [copy, ...copy.querySelectorAll('*')].forEach((el, i) => {
-      if (nodes[i]) original.set(el, nodes[i]!);
+    [copy, ...copy.querySelectorAll<HTMLElement>('*')].forEach((el, i) => {
+      if (nodes[i]) {
+        original.set(el, nodes[i]!);
+        if (nodes[i] === active) nextFocus = el;
+      }
     });
     view.replaceChildren(copy);
+    nextFocus?.focus({ preventScroll: true });
   }
   view.addEventListener('click', e => {
     const target =

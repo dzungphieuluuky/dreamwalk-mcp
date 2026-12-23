@@ -1,4 +1,5 @@
 import { cardTrace, record, completion, type Context } from '../../../services/diagnostics';
+import { ToolResultError } from '../../../types/mcp';
 import { resultFilename } from '../../../services/result-filename';
 import {
   armAutomationSession,
@@ -16,6 +17,7 @@ import {
   checkAndDisplayFunctionHistory,
   clearLedgerBanner,
   createHistoryPanel,
+  describeCallError,
   isDuplicateCompletedError,
   isDuplicateRepeatError,
   isDuplicateUnknownError,
@@ -362,6 +364,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
               type: 'mcp:mint-manual-approval',
               payload: {
                 toolName,
+                args: parameters,
                 mode: confirmUnknown ? 'rerun' : 'manual',
                 ...(confirmUnknown ? { confirmUnknown: true } : {}),
               },
@@ -471,8 +474,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       } catch (toolError: any) {
         stopElapsedTimer();
         resetButton();
-        let errorMessage = toolError instanceof Error ? toolError.message : String(toolError);
-        if (isDuplicateCompletedError(errorMessage)) {
+        const { message: errorMessage, control } = describeCallError(toolError);
+        if (fnBlock && toolError instanceof ToolResultError) fnBlock.dataset.ledgerStatus = 'tool_error';
+        if (isDuplicateCompletedError(control)) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'succeeded';
             fnBlock.classList.remove('exec-running');
@@ -480,7 +484,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             showActionStrip(fnBlock, {
               tone: 'info',
               message: 'Already executed — use Run again to rerun.',
-              actions: buildActionButtons(errorMessage),
+              actions: buildActionButtons(control),
             });
             if (!fnBlock.classList.contains('exec-success')) {
               resultsPanel.style.display = 'none';
@@ -489,7 +493,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
           return;
         }
-        if (isDuplicateUnknownError(errorMessage)) {
+        if (isDuplicateUnknownError(control)) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'unknown';
             fnBlock.classList.remove('exec-running');
@@ -497,7 +501,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             showActionStrip(fnBlock, {
               tone: 'warning',
               message: 'Outcome unknown — inspect trace before rerunning.',
-              actions: buildActionButtons(errorMessage),
+              actions: buildActionButtons(control),
             });
           }
           resultsPanel.style.display = 'none';
@@ -508,8 +512,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           }
           return;
         }
-        if (isDuplicateRepeatError(errorMessage)) {
-          showLedgerBanner(fnBlock, 'warning', 'Repeated model command blocked — requires manual approval');
+        if (isDuplicateRepeatError(control)) {
           if (fnBlock) {
             renderLifecyclePill(
               fnBlock,
@@ -518,20 +521,13 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             showActionStrip(fnBlock, {
               tone: 'warning',
               message: 'Repeated model command blocked — requires manual approval.',
-              actions: buildActionButtons(errorMessage),
+              actions: buildActionButtons(control),
             });
           }
         }
-        if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
-          errorMessage = 'Connection lost. Please check your MCP server connection.';
-        } else if (/timed? ?out/i.test(errorMessage)) {
-          errorMessage = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
-        } else if (errorMessage.includes('server unavailable') || errorMessage.includes('SERVER_UNAVAILABLE')) {
-          errorMessage = 'MCP server is unavailable. Please check the server status.';
-        }
         setStatus('error');
-        if (fnBlock && !isDuplicateRepeatError(errorMessage)) {
-          const isBlocked = /requires manual approval|guardrail/i.test(errorMessage);
+        if (fnBlock && !isDuplicateRepeatError(control)) {
+          const isBlocked = /requires manual approval|guardrail/i.test(control);
           renderLifecyclePill(
             fnBlock,
             formatLifecycleStatus({
@@ -543,12 +539,12 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           showActionStrip(fnBlock, {
             tone: isBlocked ? 'warning' : 'error',
             message: errorMessage,
-            actions: buildActionButtons(errorMessage),
+            actions: buildActionButtons(control),
           });
         }
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
 
-        if (request && isAutomated && errorMessage.includes('requires manual approval')) {
+        if (request && isAutomated && control.includes('requires manual approval')) {
           request.calls.set(callId, 'approval');
           if (request.correction) return;
         }
@@ -557,6 +553,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         completion(
           {
             callId,
+            isError: true,
             fileName: resultFilename(functionName, callId, parameters, true),
             result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
           },
@@ -739,21 +736,6 @@ const attachResultAsFile = async (
   }
 };
 
-const ERROR_MAP: Record<string, string> = {
-  SERVER_UNAVAILABLE: 'Server is disconnected. Please check your connection settings.',
-  CONNECTION_ERROR: 'Connection to server failed. Please try reconnecting.',
-  RECONNECT_ERROR: 'Connection to server failed. Please try reconnecting.',
-  SERVER_ERROR: 'Server error occurred. Please check server status.',
-};
-
-const formatErrorMessage = (errorResult: any): string => {
-  const raw = typeof errorResult === 'string' ? errorResult : errorResult?.message || 'An unknown error occurred';
-  for (const [key, msg] of Object.entries(ERROR_MAP)) {
-    if (raw.includes(key)) return msg;
-  }
-  return raw;
-};
-
 export const displayResult = (
   resultsPanel: HTMLDivElement,
   loadingIndicator: HTMLDivElement,
@@ -830,7 +812,7 @@ export const displayResult = (
   };
 
   if (!success) {
-    const errorMessage = formatErrorMessage(result);
+    const errorMessage = typeof result === 'string' ? result : result?.message || 'An unknown error occurred';
     const inline = errorMessage.length > 120 ? errorMessage.slice(0, 120) + '…' : errorMessage;
     resultsPanel.append(
       makeSummaryHeader(false, errorMessage, errorMessage.length, inline),

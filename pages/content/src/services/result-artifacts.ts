@@ -1,8 +1,10 @@
+import { normalizeConversationKey } from '../../../../packages/core-automation/src/automation-machine';
+
 /**
  * Result artifact store — full (uncapped) post-processed tool-result texts,
  * keyed by call_id, fetched in line ranges via the get_tool_result_range
  * meta-tool. Caps elide the delivered copy; the stored copy stays complete.
- * In-memory per page session (same lifetime as the duplicate-stub registry).
+ * In-memory per conversation (same lifetime as the duplicate-stub registry).
  */
 
 const MAX_ARTIFACTS = 32;
@@ -52,13 +54,11 @@ export function fetchHintMarkdown(
   const totalLines = storedText.split('\n').length;
   const sections = lineIndex(storedText)
     .slice(0, 8)
-    .map((e) => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
+    .map(e => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
     .join('; ');
   const sectionPart = sections ? ` Sections: ${sections}.` : '';
   const storeCapped = sourceChars !== undefined && sourceChars > storedText.length;
-  const capNote = storeCapped
-    ? ` (store capped at ${storedText.length} of ${sourceChars} source chars)`
-    : '';
+  const capNote = storeCapped ? ` (store capped at ${storedText.length} of ${sourceChars} source chars)` : '';
   const lead = storeCapped
     ? 'Truncated copy — partial text stored'
     : truncated
@@ -72,6 +72,10 @@ export function fetchHintMarkdown(
 }
 
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024; // 2 MiB total cap across stored artifacts
+
+export function cappedArtifactText(text: string): string {
+  return text.slice(0, Math.floor(MAX_TOTAL_BYTES / 2));
+}
 
 interface Artifact {
   fileName: string;
@@ -88,17 +92,27 @@ function normalizeCallId(key: string): string {
 export class ResultArtifactStore {
   private artifacts = new Map<string, Artifact>();
   private totalBytes = 0;
+  private conversationKey = '';
+
+  // A meta-tool can read before the content script receives the navigation event.
+  private checkConversation(): void {
+    const key = normalizeConversationKey(globalThis.location?.href ?? '');
+    if (this.conversationKey !== key) {
+      this.clear();
+      this.conversationKey = key;
+    }
+  }
 
   register(callId: string, fileName: string, text: string): string {
+    this.checkConversation();
     const key = normalizeCallId(String(callId));
     const existing = this.artifacts.get(key);
     if (existing) {
       this.totalBytes -= existing.bytes;
       this.artifacts.delete(key); // refresh eviction order on re-register
     }
-    const maxChars = Math.floor(MAX_TOTAL_BYTES / 2);
-    const sourceTruncated = text.length > maxChars;
-    const capped = sourceTruncated ? text.slice(0, maxChars) : text;
+    const capped = cappedArtifactText(text);
+    const sourceTruncated = capped.length < text.length;
     const bytes = capped.length * 2;
     this.artifacts.set(key, {
       fileName,
@@ -119,6 +133,7 @@ export class ResultArtifactStore {
   }
 
   getRange(callId: string, startLine?: number, endLine?: number): ResultRange | null {
+    this.checkConversation();
     let key = normalizeCallId(String(callId));
     if (/\.(?:md|txt)$/.test(callId)) {
       for (const [id, entry] of this.artifacts) {
@@ -152,10 +167,12 @@ export class ResultArtifactStore {
   }
 
   has(callId: string): boolean {
+    this.checkConversation();
     return this.artifacts.has(normalizeCallId(String(callId)));
   }
 
   get size(): number {
+    this.checkConversation();
     return this.artifacts.size;
   }
 

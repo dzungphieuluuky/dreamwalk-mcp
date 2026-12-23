@@ -78,8 +78,9 @@ describe('ResultDedup non-mutating peekStubFor and record', () => {
     // Same filename never deduplicates against itself
     expect(dedup.peekStubFor('1', 'mcp-1.txt', body)).toBeNull();
     // Errors are never recorded or deduplicated
-    dedup.record('3', 'mcp-3.txt', 'ERROR: failed');
-    expect(dedup.peekStubFor('4', 'mcp-4.txt', 'ERROR: failed')).toBeNull();
+    dedup.record('3', 'mcp-3.txt', 'ERROR: failed', true);
+    expect(dedup.peekStubFor('4', 'mcp-4.txt', 'ERROR: failed', true)).toBeNull();
+    expect(dedup.peekStubFor('4', 'mcp-4.txt', 'ERROR: failed', false)).toBeNull();
   });
 
   it('preserves stubFor() backward-compatible lookup-and-record behavior', () => {
@@ -250,6 +251,28 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     }
   });
 
+  it.each([false, true])('only references a prior file after confirmed submission (receipt=%s)', async confirmed => {
+    const { service, deliver, submitForm, attachFile } = await delivery(true);
+    document.body.innerHTML = '<form><textarea id="prompt-textarea"></textarea></form>';
+    submitForm.mockImplementation(async () => {
+      if (confirmed)
+        document.body.insertAdjacentHTML('beforeend', '<article data-message-author-role="user"></article>');
+      return true;
+    });
+    try {
+      deliver('501', 'same body');
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(submitForm).toHaveBeenCalledTimes(1);
+      deliver('502', 'same body');
+      await vi.advanceTimersByTimeAsync(1000);
+      const second = await attachFile.mock.calls[1][0].text();
+      expect(second).toContain(confirmed ? 'Duplicate of' : 'same body');
+    } finally {
+      service.cleanup();
+      document.body.innerHTML = '';
+    }
+  });
+
   it('does not poison dedup/delta when attachFile fails, and retries attach with full body', async () => {
     vi.useFakeTimers();
     const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
@@ -337,7 +360,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       expect(attachedBodies[0].text).not.toContain('Duplicate of');
       expect(attachedBodies[0].text).not.toContain('Near-duplicate of');
 
-      // Third attempt with identical body after a SUCCESSFUL attach -> deduplicates to stub
+      // Attachment alone does not establish that the host received the previous result.
       document.dispatchEvent(
         new CustomEvent('mcp:tool-execution-complete', {
           detail: { callId: '103', functionName: 'read_file', result: longBody },
@@ -345,7 +368,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       );
       await vi.advanceTimersByTimeAsync(500);
       expect(attachedBodies).toHaveLength(2);
-      expect(attachedBodies[1].text).toContain(`Duplicate of \`${attachedBodies[0].name}\` (call_id 102)`);
+      expect(attachedBodies[1].text).toEqual(attachedBodies[0].text);
     } finally {
       service.cleanup();
     }

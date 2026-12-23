@@ -35,6 +35,10 @@
   form.onsubmit = event => {
     event.preventDefault();
     window.submissions.push(draft.value);
+    const receipt = document.createElement('article');
+    receipt.dataset.messageAuthorRole = 'user';
+    receipt.textContent = draft.value;
+    document.querySelector('main').append(receipt);
     draft.value = '';
     upload.value = '';
   };

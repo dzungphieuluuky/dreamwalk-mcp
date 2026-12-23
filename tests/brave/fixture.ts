@@ -30,10 +30,11 @@ type Lab = {
 };
 const url = 'https://chatgpt.com/c/dreamwalk-local';
 
-export const test = base.extend<{ lab: Lab; automation: Automation }, { extensionDir: string }>({
+export const test = base.extend<{ lab: Lab; automation: Automation; provider: string }, { extensionDir: string }>({
   extensionDir: [resolve('dist'), { scope: 'worker' }],
   automation: [{}, { option: true }],
-  lab: async ({ automation, extensionDir: dist }, use, info) => {
+  provider: ['sample', { option: true }],
+  lab: async ({ automation, provider, extensionDir: dist }, use, info) => {
     const root = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-'));
     const log = info.outputPath('proxy.log');
     const record = join(root, 'calls.jsonl');
@@ -48,7 +49,7 @@ export const test = base.extend<{ lab: Lab; automation: Automation }, { extensio
       const origin = 'http://127.0.0.1:' + port;
       const config = {
         mcpServers: Object.fromEntries(
-          (automation.ambiguous ? ['sample', 'second'] : ['sample']).map(name => [
+          (automation.ambiguous ? [provider, 'second'] : [provider]).map(name => [
             name,
             { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] },
           ]),

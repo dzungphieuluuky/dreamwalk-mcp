@@ -1,3 +1,4 @@
+import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
 import { contextBridge } from './context-bridge';
 import { useConnectionStore } from '../stores/connection.store';
@@ -7,6 +8,7 @@ import { eventBus } from '../events/event-bus';
 import type { ServerConfig, ConnectionStatus } from '../types/stores';
 import { logMessage } from '../utils/helpers';
 import { pluginRegistry } from '../plugins';
+import { ToolResultError } from '../types/mcp';
 import { META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 
 // Wording that marks a tool error as an argument/validation failure worth
@@ -343,6 +345,8 @@ class McpClient {
     // Normalize tool data to ensure consistent schema
     const normalizedTools = tools.map(tool => ({
       name: tool.name,
+      ...(tool.providerId && { providerId: tool.providerId }),
+      ...(tool.annotations && { annotations: tool.annotations }),
       description: tool.description || '',
       input_schema: tool.input_schema || tool.schema || {},
       // Legacy support
@@ -429,7 +433,7 @@ class McpClient {
     const tools = useToolStore.getState().availableTools;
     try {
       const resolved = META_TOOLS.has(name) ? name : resolveToolName(name, tools);
-      const exact = tools.some(t => t.name === name) || META_TOOLS.has(name) || name.startsWith('browser_');
+      const exact = tools.some(t => t.name === name) || META_TOOLS.has(name) || isLocalBrowserTool(name);
       record(trace, resolved !== name ? 'short' : exact ? 'exact' : 'missing');
       return resolved;
     } catch (error) {
@@ -483,7 +487,8 @@ class McpClient {
           }
           return this.callTool(name, subArgs, undefined, { automated, trace: child });
         });
-        record(trace, result?.isError ? 'localError' : 'localOk', start);
+        if (result?.isError === true) throw new ToolResultError(toolResultText(result));
+        record(trace, 'localOk', start);
         return result;
       } catch (error) {
         record(trace, 'localError', start);
@@ -500,23 +505,18 @@ class McpClient {
     }
 
     if (!toolStore.isLoadingEnablement && toolStore.availableTools.length) record(trace, 'enabled');
-    const toolMeta = toolStore.availableTools.find(t => t.name === toolName) as
-      { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } } | undefined;
-    const readOnly = toolMeta?.annotations?.readOnlyHint === true;
-    const destructive = toolMeta?.annotations?.destructiveHint === true;
-
     // Validate connection status before making the call.
     // Virtual browser_* tools execute locally in the background and work with no
     // MCP server connected — only gate real MCP tools on connection status.
     const connectionStore = useConnectionStore.getState();
-    if (!toolName.startsWith('browser_') && connectionStore.status !== 'connected') {
+    if (!isLocalBrowserTool(toolName) && connectionStore.status !== 'connected') {
       record(trace, 'offline');
       throw new Error(
         `Not connected to MCP server. Current status: ${connectionStore.status}. Please check your connection.`,
       );
     }
 
-    logMessage(`[McpClient] Calling tool: ${toolName} with args: ${JSON.stringify(args)}`);
+    logMessage(`[McpClient] Calling tool: ${toolName}`);
 
     const adapterName = pluginRegistry.getActivePlugin()?.name || 'unknown';
 
@@ -541,8 +541,6 @@ class McpClient {
           idempotencyKey: callId ?? executionId,
           scopeUrl: globalThis.location?.href ?? '',
           automated,
-          readOnly,
-          destructive,
           ...(options?.executionMode ? { executionMode: options.executionMode } : {}),
           ...(options?.confirmUnknown ? { confirmUnknown: true } : {}),
           ...(manualApprovalToken ? { manualApprovalToken } : {}),
@@ -588,31 +586,24 @@ class McpClient {
     }
 
     // A tool can fail over a healthy connection. Keep its response out of the transport error handler.
-    this.appendSchemaHint(toolName, result);
     if (result?.isError === true) {
+      this.appendSchemaHint(toolName, result);
       const message = toolResultText(result);
       useToolStore.getState().completeToolExecution(executionId, result, 'error', message);
-      throw new Error(message);
+      throw new ToolResultError(message);
     }
     useToolStore.getState().completeToolExecution(executionId, result, 'success');
     return result;
   }
 
-  /**
-   * Mutates an error-looking RESOLVED tool result to append the tool's
-   * input_schema. Proxy errors arrive as isError:true results; browser-tool
-   * validation errors arrive as short plain-text results starting with the tool
-   * name (e.g. "browser_read_tab requires a numeric tabId ..."). Legit content
-   * results never match both the error shape and the validation wording.
-   */
+  /** Add validation guidance only after the producer has reported a failure. */
   private appendSchemaHint(toolName: string, result: any): void {
     const item = Array.isArray(result?.content)
       ? result.content.find((c: any) => c?.type === 'text' && typeof c.text === 'string')
       : undefined;
     if (!item) return;
     const text: string = item.text;
-    const looksLikeError = result?.isError === true || text.startsWith('Error') || text.startsWith(`${toolName} `);
-    if (!looksLikeError || text.length > 600 || text.includes('Expected input_schema')) return;
+    if (text.length > 600 || text.includes('Expected input_schema')) return;
     if (!SCHEMA_HINT_TRIGGER.test(text)) return;
     const tool = useToolStore.getState().availableTools.find(t => t.name === toolName);
     if (!tool) return;
@@ -660,6 +651,8 @@ class McpClient {
       const validatedTools = Array.isArray(tools) ? tools : [];
       const normalizedTools = validatedTools.map(tool => ({
         name: tool.name,
+        ...(tool.providerId && { providerId: tool.providerId }),
+        ...(tool.annotations && { annotations: tool.annotations }),
         description: tool.description || '',
         input_schema: tool.input_schema || tool.schema || {},
         // Legacy support

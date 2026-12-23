@@ -55,15 +55,17 @@ describe('toResultMarkdown', () => {
   });
 
   it('collapses passing cargo tests but keeps failures verbatim', () => {
-    const md = toResultMarkdown([
-      'running 3 tests',
-      'test a ... ok',
-      'test b ... ok',
-      'test c ... FAILED',
-      '---- c stdout ----',
-      'assertion failed: left == right',
-      'test result: FAILED. 2 passed; 1 failed; 0 ignored; finished in 0.01s',
-    ].join('\n'));
+    const md = toResultMarkdown(
+      [
+        'running 3 tests',
+        'test a ... ok',
+        'test b ... ok',
+        'test c ... FAILED',
+        '---- c stdout ----',
+        'assertion failed: left == right',
+        'test result: FAILED. 2 passed; 1 failed; 0 ignored; finished in 0.01s',
+      ].join('\n'),
+    );
     expect(md).toContain('[2 passing tests collapsed]\ntest result: FAILED.');
     expect(md).toContain('test c ... FAILED');
     expect(md).toContain('assertion failed: left == right');
@@ -72,11 +74,13 @@ describe('toResultMarkdown', () => {
   });
 
   it('collapses pytest passed lines only when the summary banner is present', () => {
-    const md = toResultMarkdown([
-      'tests/test_a.py::test_ok PASSED [ 50%]',
-      'tests/test_a.py::test_also PASSED [100%]',
-      '======================== 2 passed in 0.12s ========================',
-    ].join('\n'));
+    const md = toResultMarkdown(
+      [
+        'tests/test_a.py::test_ok PASSED [ 50%]',
+        'tests/test_a.py::test_also PASSED [100%]',
+        '======================== 2 passed in 0.12s ========================',
+      ].join('\n'),
+    );
     expect(md).toContain('[2 passing tests collapsed]');
     expect(md).not.toContain('PASSED [');
     expect(md).toContain('- Tests: 2 passed in 0.12s');
@@ -85,11 +89,21 @@ describe('toResultMarkdown', () => {
   });
 
   it('collapses jest checks and go pass lines under their summary markers', () => {
-    const jestMd = toResultMarkdown(['✓ renders (12 ms)', '✓ clicks (3 ms)', 'Tests:       2 passed, 2 total'].join('\n'));
+    const jestMd = toResultMarkdown(
+      ['✓ renders (12 ms)', '✓ clicks (3 ms)', 'Tests:       2 passed, 2 total'].join('\n'),
+    );
     expect(jestMd).toContain('[2 passing tests collapsed]');
     expect(jestMd).toContain('- Tests: 2 passed, 2 total');
     expect(jestMd).not.toContain('✓ renders');
-    const goMd = toResultMarkdown(['=== RUN TestA', '--- PASS: TestA (0.00s)', '=== RUN TestB', '--- PASS: TestB (0.01s)', 'ok\tpkg/example\t0.012s'].join('\n'));
+    const goMd = toResultMarkdown(
+      [
+        '=== RUN TestA',
+        '--- PASS: TestA (0.00s)',
+        '=== RUN TestB',
+        '--- PASS: TestB (0.01s)',
+        'ok\tpkg/example\t0.012s',
+      ].join('\n'),
+    );
     expect(goMd).toContain('[2 passing tests collapsed]');
     expect(goMd).not.toContain('=== RUN');
     expect(goMd).toContain('ok\tpkg/example');
@@ -130,16 +144,23 @@ describe('toResultMarkdown', () => {
   });
 
   it('capScale shrinks the error excerpt with a 1000-char floor per side', () => {
-    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`, { capScale: 0.25 });
+    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`, { capScale: 0.25, isError: true });
     expect(md).toContain('ERROR: boom');
     expect(md.length).toBeLessThan(3500);
   });
 
   it('caps error bodies to a head+tail excerpt', () => {
-    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
+    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`, { isError: true });
     expect(md).toContain('ERROR: boom');
     expect(md).toContain('chars removed');
     expect(md.length).toBeLessThan(12000);
+  });
+
+  it('uses the normal success budget when non-error output starts with ERROR:', () => {
+    const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
+    expect(md).toContain('ERROR: boom');
+    expect(md).not.toContain('chars removed');
+    expect(md.length).toBeGreaterThan(30000);
   });
 
   it('widens the fence when the body already contains backticks', () => {
@@ -169,9 +190,12 @@ describe('ResultDedup', () => {
 
   it('error results are exempt from stubbing', () => {
     const dedup = new ResultDedup();
-    const errorBody = toResultMarkdown('ERROR: boom');
-    expect(dedup.stubFor('1', 'mcp-1.md', errorBody)).toBeNull();
-    expect(dedup.stubFor('2', 'mcp-2.md', errorBody)).toBeNull();
+    const errorBody = toResultMarkdown('ERROR: boom', { isError: true });
+    expect(dedup.stubFor('1', 'mcp-1.md', errorBody, true)).toBeNull();
+    expect(dedup.stubFor('2', 'mcp-2.md', errorBody, true)).toBeNull();
+    // Non-error output containing ERROR: prose is still deduplicated normally.
+    expect(dedup.stubFor('3', 'mcp-3.md', errorBody, false)).toBeNull();
+    expect(dedup.stubFor('4', 'mcp-4.md', errorBody, false)).toContain('Duplicate of `mcp-3.md`');
   });
 
   it('same file name re-delivery is not stubbed as its own duplicate', () => {

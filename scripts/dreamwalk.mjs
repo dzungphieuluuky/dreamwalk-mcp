@@ -11,6 +11,7 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
 const args = process.argv.slice(2);
 const quiet = args.includes('--quiet');
 const verbose = args.includes('--verbose');
+const noBuiltin = args.includes('--no-builtin');
 
 if (quiet && verbose) {
   console.error('Choose either --quiet or --verbose.');
@@ -25,6 +26,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --port <port>              Bind port (default: 3006)\n' +
       '  --outputTransport <type>   sse | streamableHttp | ws (default: sse)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
+      '  --no-builtin               Disable built-in read, edit, and sh tools\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
       '  --quiet                    Only warnings and errors\n' +
       '  --version                  Show version\n',
@@ -61,17 +63,13 @@ if (!configPath) {
   const dir = join(homedir(), '.dreamwalk');
   configPath = join(dir, 'config.json');
   const defaults = {
-    mcpServers: {
-      'desktop-commander': {
-        command: 'npx',
-        args: ['-y', '@wonderwhy-er/desktop-commander@0.3.6', '--no-onboarding'],
-      },
-    },
+    builtinTools: true,
+    mcpServers: {},
   };
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     writeFileSync(configPath, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    if (!quiet) console.error(`Created ${configPath} with Desktop Commander enabled.`);
+    if (!quiet) console.error(`Created ${configPath} with built-in read, edit, and sh tools enabled.`);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }
@@ -117,6 +115,7 @@ try {
   process.exit(1);
 }
 
+manager.builtinTools = !noBuiltin && manager.config.builtinTools !== false;
 await manager.startAll(manager.config.mcpServers);
 
 const proxy = createProxyServer({

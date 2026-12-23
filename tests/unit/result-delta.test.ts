@@ -82,10 +82,17 @@ describe('ResultDeltaTracker', () => {
   it('error bodies are neither recorded nor deltaed', () => {
     const tracker = new ResultDeltaTracker();
     const errorBody = `ERROR: boom\n${'x'.repeat(2000)}`;
-    tracker.record('1', 'mcp-1.md', errorBody);
-    expect(tracker.deltaFor('2', 'mcp-2.md', errorBody)).toBeNull();
+    tracker.record('1', 'mcp-1.md', errorBody, true);
+    expect(tracker.deltaFor('2', 'mcp-2.md', errorBody, true)).toBeNull();
     // a following good body must not delta against the error
     tracker.record('2', 'mcp-2.md', BASE_BODY);
-    expect(tracker.deltaFor('3', 'mcp-3.md', errorBody)).toBeNull();
+    expect(tracker.deltaFor('3', 'mcp-3.md', errorBody, true)).toBeNull();
+    // non-error bodies starting with ERROR: are still recorded and deltaed normally
+    const prefixedBase = `ERROR: example\n${BASE_BODY}`;
+    const prefixedMutated = `ERROR: example\n${mutated()}`;
+    tracker.record('4', 'mcp-4.md', prefixedBase, false);
+    const delivery = tracker.deltaFor('5', 'mcp-5.md', prefixedMutated, false);
+    expect(delivery).not.toBeNull();
+    expect(delivery!.priorCallId).toBe('4');
   });
 });

@@ -10,15 +10,17 @@
 const ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
 
 function cleanLines(text: string): string {
-  return text
-    .replace(/\r\n/g, '\n')
-    .replace(ANSI_RE, '')
-    .split('\n')
-    // Terminal progress rewrites one line via \r — keep only the final frame.
-    .map(line => line.slice(line.lastIndexOf('\r') + 1).replace(/[ \t]+$/, ''))
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return (
+    text
+      .replace(/\r\n/g, '\n')
+      .replace(ANSI_RE, '')
+      .split('\n')
+      // Terminal progress rewrites one line via \r — keep only the final frame.
+      .map(line => line.slice(line.lastIndexOf('\r') + 1).replace(/[ \t]+$/, ''))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
 }
 
 // Flood gate: fold runs of identical consecutive lines to `line ×N`.
@@ -79,7 +81,9 @@ function compactTests(body: string): string {
   }
   if (passed > 0) {
     const marker = `[${passed} passing tests collapsed]`;
-    const idx = out.findIndex(line => CARGO_SUMMARY.test(line) || PYTEST_SUMMARY.test(line) || JEST_SUMMARY.test(line) || GO_SUMMARY.test(line));
+    const idx = out.findIndex(
+      line => CARGO_SUMMARY.test(line) || PYTEST_SUMMARY.test(line) || JEST_SUMMARY.test(line) || GO_SUMMARY.test(line),
+    );
     if (idx < 0) out.push(marker);
     else out.splice(idx, 0, marker);
   }
@@ -159,7 +163,10 @@ function capSectionBody(body: string, errorTier: boolean, scale: number): string
   return `${body.slice(0, headChars)}\n… ${removed} chars removed …\n${body.slice(body.length - tailChars)}`;
 }
 
-export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean; capScale?: number }): string {
+export function toResultMarkdown(
+  raw: string,
+  options?: { applyCaps?: boolean; capScale?: number; isError?: boolean },
+): string {
   const applyCaps = options?.applyCaps !== false;
   const capScale = Math.min(1, Math.max(0.05, options?.capScale ?? 1));
   let text = cleanLines(raw);
@@ -210,7 +217,7 @@ export function toResultMarkdown(raw: string, options?: { applyCaps?: boolean; c
     blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
   for (const section of sections) section.body = compactTests(floodGate(section.body));
-  const isErrorDoc = /^ERROR:/.test(sections[0].body);
+  const isErrorDoc = options?.isError === true;
   const summary = testSummary(sections[0].body);
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
@@ -248,10 +255,10 @@ export class ResultDedup {
   private seen = new Map<string, SeenResult[]>();
 
   /** Non-mutating check: returns stub markdown when `body` duplicates an earlier delivery, else null. */
-  peekStubFor(_callId: string, fileName: string, body: string): string | null {
-    if (/(^|\n)ERROR:/.test(body)) return null;
+  peekStubFor(_callId: string, fileName: string, body: string, isError = false): string | null {
+    if (isError) return null;
     const bucket = fnvBucket(body);
-    const prior = (this.seen.get(bucket) ?? []).find((entry) => entry.body === body);
+    const prior = (this.seen.get(bucket) ?? []).find(entry => entry.body === body);
     if (prior) {
       if (prior.fileName === fileName) return null;
       return (
@@ -263,11 +270,11 @@ export class ResultDedup {
   }
 
   /** Explicitly record a delivered result for future duplicate detection. */
-  record(callId: string, fileName: string, body: string): void {
-    if (/(^|\n)ERROR:/.test(body)) return;
+  record(callId: string, fileName: string, body: string, isError = false): void {
+    if (isError) return;
     const bucket = fnvBucket(body);
     const entries = this.seen.get(bucket) ?? [];
-    if (entries.some((entry) => entry.body === body)) return;
+    if (entries.some(entry => entry.body === body)) return;
     entries.push({ callId, fileName, body });
     this.seen.set(bucket, entries);
     while (this.seen.size > MAX_SEEN_RESULTS) {
@@ -279,10 +286,10 @@ export class ResultDedup {
 
   /** Returns stub markdown when `body` duplicates an earlier delivery, else
    * records it and returns null. */
-  stubFor(callId: string, fileName: string, body: string): string | null {
-    const stub = this.peekStubFor(callId, fileName, body);
+  stubFor(callId: string, fileName: string, body: string, isError = false): string | null {
+    const stub = this.peekStubFor(callId, fileName, body, isError);
     if (stub) return stub;
-    this.record(callId, fileName, body);
+    this.record(callId, fileName, body, isError);
     return null;
   }
 }

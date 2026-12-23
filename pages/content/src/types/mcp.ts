@@ -24,9 +24,13 @@ export type Primitive = {
 // Tool representation for UI and communication
 export interface Tool {
   name: string;
+  providerId?: string;
   description?: string;
   schema: string; // JSON string of the tool's input schema
 }
+
+/** MCP returned isError. Its message is tool output, never a bridge or approval signal. */
+export class ToolResultError extends Error {}
 
 // Callback types for MCP operations
 export type ToolCallCallback = (result: any, error?: string) => void;

@@ -57,23 +57,24 @@ describe('classifyCallRisk', () => {
     }
   });
 
-  it('classifies read-like tool names as readonly', () => {
+  it('uses the declared effect for read-like tool names', () => {
     for (const name of ['sample.echo', 'read_file', 'list_files']) {
-      const risk = classifyCallRisk(name);
+      expect(classifyCallRisk(name).label).toBe('Action');
+      const risk = classifyCallRisk(name, undefined, { readOnly: true });
       expect(risk.level).toBe('readonly');
       expect(risk.label).toBe('Read-only');
     }
   });
 
-  it('classifies mutating tool names as mutating', () => {
+  it('shows the declared mutating effect', () => {
     for (const name of ['delete_file', 'write_file', 'install_pkg']) {
-      const risk = classifyCallRisk(name);
+      const risk = classifyCallRisk(name, undefined, { destructive: true });
       expect(risk.level).toBe('mutating');
       expect(risk.label).toBe('Modifies state');
     }
   });
 
-  it('honors toolMeta overrides over name heuristics', () => {
+  it('honors metadata regardless of the name', () => {
     const overridden = classifyCallRisk('read_record', undefined, { destructive: true });
     expect(overridden.level).toBe('mutating');
     expect(overridden.label).toBe('Modifies state');
@@ -110,11 +111,16 @@ describe('formatLifecycleStatus', () => {
     });
   });
 
-  it('formats Sent and Completed outcomes', () => {
+  it('distinguishes pending confirmation from confirmed delivery', () => {
     expect(formatLifecycleStatus(undefined, { deliveryStage: 'submitted' })).toMatchObject({
-      tone: 'success',
-      label: 'Sent',
+      tone: 'info',
+      label: 'Confirming delivery…',
     });
+    for (const reason of ['receipt_unconfirmed', 'composer_not_cleared']) {
+      expect(
+        formatLifecycleStatus(undefined, { deliveryStage: 'submitted', outcome: 'review_needed', reason }),
+      ).toMatchObject({ tone: 'warning', label: 'Review needed', detail: expect.stringContaining('conversation') });
+    }
     expect(formatLifecycleStatus(undefined, { deliveryStage: 'completed', outcome: 'completed' })).toMatchObject({
       tone: 'success',
       label: 'Completed',
@@ -165,7 +171,7 @@ describe('formatLifecycleStatus', () => {
 describe('DOM helpers & delegated events', () => {
   it('renderRiskBadge inserts icon + label and updates idempotently without duplicates', () => {
     const { header } = makeCard();
-    const readonlyRisk = classifyCallRisk('sample.echo');
+    const readonlyRisk = classifyCallRisk('sample.echo', undefined, { readOnly: true });
     renderRiskBadge(header, readonlyRisk);
 
     let badges = header.querySelectorAll<HTMLSpanElement>('.dw-risk-badge');

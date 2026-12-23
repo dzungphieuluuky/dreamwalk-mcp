@@ -22,6 +22,8 @@ export type ConnectionStatus = 'connected' | 'disconnected' | 'connecting' | 'er
 
 export interface Tool {
   name: string;
+  providerId?: string;
+  annotations?: Record<string, unknown>;
   description: string;
   // Legacy field used in some UI components
   schema?: any;

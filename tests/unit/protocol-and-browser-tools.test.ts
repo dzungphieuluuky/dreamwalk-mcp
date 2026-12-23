@@ -67,10 +67,10 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
 
     const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
 
-    const pendingReq = bridgeRequest(
-      { op: 'list', turnId: 't1' },
-      { id: 'ext-id', tab: { id: 10 } } as chrome.runtime.MessageSender,
-    );
+    const pendingReq = bridgeRequest({ op: 'list', turnId: 't1' }, {
+      id: 'ext-id',
+      tab: { id: 10 },
+    } as chrome.runtime.MessageSender);
 
     // Flip bridge mode while chrome.storage.local.get('mcpBridgeMode') is still in flight
     for (const listener of storageListeners) {
@@ -126,10 +126,10 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
 
     const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
 
-    const req = bridgeRequest(
-      { op: 'list', turnId: 't-stale' },
-      { id: 'ext-id', tab: { id: 1 } } as chrome.runtime.MessageSender,
-    );
+    const req = bridgeRequest({ op: 'list', turnId: 't-stale' }, {
+      id: 'ext-id',
+      tab: { id: 1 },
+    } as chrome.runtime.MessageSender);
 
     await vi.waitFor(() => expect(storageListeners).toHaveLength(1));
     // Wait a microtask so open() has constructed NativeMessagingTransport
@@ -209,14 +209,16 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
     const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
     const { traces } = await import('../../apps/extension/src/background/trace-store');
 
-    const reqA = bridgeRequest(
-      { op: 'call', turnId: 'turn-A', name: 'tool_a', args: {} },
-      { id: 'ext-id', tab: { id: 10 }, url: 'https://gemini.google.com/app' } as chrome.runtime.MessageSender,
-    );
-    const reqB = bridgeRequest(
-      { op: 'call', turnId: 'turn-B', name: 'tool_b', args: {} },
-      { id: 'ext-id', tab: { id: 20 }, url: 'https://chatgpt.com/' } as chrome.runtime.MessageSender,
-    );
+    const reqA = bridgeRequest({ op: 'call', turnId: 'turn-A', name: 'tool_a', args: {} }, {
+      id: 'ext-id',
+      tab: { id: 10 },
+      url: 'https://gemini.google.com/app',
+    } as chrome.runtime.MessageSender);
+    const reqB = bridgeRequest({ op: 'call', turnId: 'turn-B', name: 'tool_b', args: {} }, {
+      id: 'ext-id',
+      tab: { id: 20 },
+      url: 'https://chatgpt.com/',
+    } as chrome.runtime.MessageSender);
 
     await Promise.resolve();
     // Resolve B before A to stress interleaving
@@ -283,6 +285,23 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
     });
     return { executeScript, tabsGet };
   }
+
+  it('marks a failed interaction and an unmet wait as MCP failures even when injection resolves', async () => {
+    setupBrowserToolsChrome({
+      tabsGetImpl: async () => ({ id: 7, url: 'https://example.com/', status: 'complete' }),
+      executeScriptImpl: async () => [{ result: { ok: false, matched: false, note: 'no match' } }],
+    });
+    const { executeBrowserTool } = await import('../../chrome-extension/src/background/browser-tools/index');
+    const sender = {} as chrome.runtime.MessageSender;
+    const action = await executeBrowserTool(
+      'browser_interact_tab',
+      { tabId: 7, action: 'click', selector: 'a' },
+      sender,
+    );
+    const wait = await executeBrowserTool('browser_wait', { tabId: 7, wait: 'selector', value: 'a' }, sender);
+    expect(action).toMatchObject({ isError: true });
+    expect(wait).toMatchObject({ isError: true });
+  });
 
   it('stops browser_wait url_substring immediately on mid-wait denylist redirect without leaking URL', async () => {
     vi.useFakeTimers();
@@ -352,12 +371,14 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
       },
     });
 
-    const { readTabRaw, executeBrowserTool } = await import('../../chrome-extension/src/background/browser-tools/index');
+    const { readTabRaw, executeBrowserTool } =
+      await import('../../chrome-extension/src/background/browser-tools/index');
     const readRes = await readTabRaw(9);
     expect(readRes.ok).toBe(false);
     if (!readRes.ok) expect(readRes.error).toContain('denylist');
 
     const snapRes = await executeBrowserTool('browser_snapshot_tab', { tabId: 9 }, {} as chrome.runtime.MessageSender);
+    expect(snapRes).toMatchObject({ isError: true });
     expect(snapRes.content[0].text).toContain('denylist');
     expect(executeScript).not.toHaveBeenCalled();
   });
@@ -394,23 +415,30 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
       }),
       executeScriptImpl: async (details: any) => {
         const isOne = details.target.tabId === 1;
-        return [{
-          result: {
-            title: isOne ? 'Tab One' : 'Tab Two',
-            url: isOne ? 'https://one.example' : 'https://two.example',
-            elements: [{ index: 0, tag: 'button', type: 'button', label: isOne ? 'OneBtn' : 'TwoBtn' }],
+        return [
+          {
+            result: {
+              title: isOne ? 'Tab One' : 'Tab Two',
+              url: isOne ? 'https://one.example' : 'https://two.example',
+              elements: [{ index: 0, tag: 'button', type: 'button', label: isOne ? 'OneBtn' : 'TwoBtn' }],
+            },
           },
-        }];
+        ];
       },
     });
 
     const { executeBrowserTool } = await import('../../chrome-extension/src/background/browser-tools/index');
     const firstOne = await executeBrowserTool('browser_snapshot_tab', { tabId: 1 }, {} as chrome.runtime.MessageSender);
     const firstTwo = await executeBrowserTool('browser_snapshot_tab', { tabId: 2 }, {} as chrome.runtime.MessageSender);
-    const secondOne = await executeBrowserTool('browser_snapshot_tab', { tabId: 1 }, {} as chrome.runtime.MessageSender);
+    const secondOne = await executeBrowserTool(
+      'browser_snapshot_tab',
+      { tabId: 1 },
+      {} as chrome.runtime.MessageSender,
+    );
 
     expect(firstOne.content[0].text).not.toContain('Snapshot unchanged');
     expect(firstTwo.content[0].text).not.toContain('Snapshot unchanged');
+    expect(secondOne).not.toMatchObject({ isError: true });
     expect(secondOne.content[0].text).toContain('Snapshot unchanged');
   });
 

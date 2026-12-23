@@ -408,7 +408,7 @@ class ContextBridge {
     };
 
     if (this.config.enableLogging) {
-      logger.debug('[ContextBridge] Sending message:', message, 'to:', target);
+      logger.debug('[ContextBridge] Sending message:', type, 'to:', target);
     }
 
     return new Promise((resolve, reject) => {

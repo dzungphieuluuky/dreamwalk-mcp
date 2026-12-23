@@ -1,4 +1,10 @@
-import { canAutoRunProcess } from './processCommand';
+import { approvalPolicy } from '../../../packages/core-automation/src/approval-policy';
+import {
+  isLocalBrowserTool,
+  isProcessTool,
+  needsCommandGuard,
+} from '../../../packages/core-protocol/src/tool-identity';
+import { callEffect, canAutoRunProcess, type ToolHints } from './processCommand';
 
 export interface BridgePolicy {
   trusted: boolean;
@@ -7,17 +13,15 @@ export interface BridgePolicy {
 
 export type BridgePolicies = Partial<Record<string, BridgePolicy>>;
 
-export const isProcessTool = (name: string) => /(?:^|[._-])start_process$/i.test(name);
+export { isProcessTool };
 
-export interface CallGateInput {
+export interface CallGateInput extends ToolHints {
   toolName: string;
   args?: { command?: unknown; shell?: unknown };
   automated?: boolean;
   commandGuardrail?: boolean;
   /** Transport or bridge mode (e.g. 'loopback', 'native', 'websocket', 'sse', 'streamable-http'). */
   bridgeMode?: string;
-  readOnly?: boolean;
-  destructive?: boolean;
   /** Stored `mcp_tool_enablement` list from `chrome.storage.local` (undefined if never initialized). */
   storedEnablement?: unknown;
   /** Explicit per-bridge policies (`mcpBridgePolicies`) from `chrome.storage.local`. */
@@ -90,8 +94,7 @@ export function migrateLegacyBridgePolicies(stored: {
   const legacyAllowed = hasLegacyAllowed ? (stored.mcpAllowedTools as unknown[]) : [];
 
   const localDraft: Record<string, { trusted: boolean; allowedTools: Set<string> }> = {};
-  const ensureDraft = (mode: string) =>
-    (localDraft[mode] ??= { trusted: false, allowedTools: new Set<string>() });
+  const ensureDraft = (mode: string) => (localDraft[mode] ??= { trusted: false, allowedTools: new Set<string>() });
 
   let unambiguousLocalOnly = true;
   if ((hasLegacyTrusted && legacyTrusted.length === 0) || (hasLegacyAllowed && legacyAllowed.length === 0)) {
@@ -142,8 +145,7 @@ export function migrateLegacyBridgePolicies(stored: {
 function isToolAllowlisted(allowedList: unknown[], toolName: string, bridgeMode?: string): boolean {
   return allowedList.some(
     entry =>
-      typeof entry === 'string' &&
-      (entry === toolName || (bridgeMode ? entry === `${bridgeMode}:${toolName}` : false)),
+      typeof entry === 'string' && (entry === toolName || (bridgeMode ? entry === `${bridgeMode}:${toolName}` : false)),
   );
 }
 
@@ -178,46 +180,43 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   // - Standard proxy transports ('sse' / 'websocket' / 'streamable-http') enforce the trust/allowlist
   //   policy whenever configured in storage; when no trust policy exists (fresh install), explicitly
   //   destructive automated calls are still blocked while enabled non-destructive tools may auto-run.
-  const isBrowserTool = toolName.startsWith('browser_');
+  const isBrowserTool = isLocalBrowserTool(toolName);
   if (!isBrowserTool && input.automated === true) {
     const isLocalBridge = input.bridgeMode === 'native' || input.bridgeMode === 'loopback';
     const hasTrustPolicy = Array.isArray(input.trustedBridges) || Array.isArray(input.allowedTools);
-    const readOnly = input.readOnly === true;
-    const processTool = isProcessTool(toolName);
-    if (processTool && !canAutoRunProcess(input.args, input.commandGuardrail)) {
+    const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
+    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail)) {
       return {
         ok: false,
-        reason: 'This command requires manual approval. Review the full block for destructive or unsupported operations.',
+        reason:
+          'This command requires manual approval. Review the full block for destructive or unsupported operations.',
       };
     }
-    const destructive = !processTool && input.destructive === true;
     const scopedPolicy =
       input.bridgeMode && isPlainObject(input.bridgePolicies)
         ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode])
         : undefined;
 
-    if (scopedPolicy) {
-      const allowlisted = isToolAllowlisted(scopedPolicy.allowedTools, toolName, input.bridgeMode);
-      const trusted = scopedPolicy.trusted;
-      if (!(allowlisted || (trusted && readOnly && !destructive))) {
+    if (scopedPolicy || isLocalBridge || hasTrustPolicy) {
+      const allowed = scopedPolicy?.allowedTools ?? (Array.isArray(input.allowedTools) ? input.allowedTools : []);
+      const trusted =
+        scopedPolicy?.trusted ??
+        Boolean(
+          input.bridgeMode && Array.isArray(input.trustedBridges) && input.trustedBridges.includes(input.bridgeMode),
+        );
+      const decision = approvalPolicy({
+        trusted,
+        allowlisted: isToolAllowlisted(allowed, toolName, input.bridgeMode),
+        readOnlyHint: input.readOnly === true && callEffect(toolName, input.args, input) === 'readonly',
+        destructiveHint: input.destructive,
+      });
+      if (decision === 'manual') {
         return {
           ok: false,
           reason: `Automated call to "${toolName}" blocked by approval policy (revoked or not allowlisted).`,
         };
       }
-    } else if (isLocalBridge || hasTrustPolicy) {
-      const allowedList = Array.isArray(input.allowedTools) ? input.allowedTools : [];
-      const trustedList = Array.isArray(input.trustedBridges) ? input.trustedBridges : [];
-      const allowlisted = isToolAllowlisted(allowedList, toolName, input.bridgeMode);
-      const trusted = Boolean(input.bridgeMode && trustedList.includes(input.bridgeMode));
-
-      if (!(allowlisted || (trusted && readOnly && !destructive))) {
-        return {
-          ok: false,
-          reason: `Automated call to "${toolName}" blocked by approval policy (revoked or not allowlisted).`,
-        };
-      }
-    } else if (destructive) {
+    } else if (!processTool && input.destructive === true) {
       return {
         ok: false,
         reason: `Automated call to destructive tool "${toolName}" requires manual approval or allowlisting.`,

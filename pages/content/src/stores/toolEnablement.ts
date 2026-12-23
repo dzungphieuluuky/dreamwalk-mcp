@@ -1,7 +1,8 @@
+import { isLocalBrowserTool, toolParts, type ToolIdentity } from '../../../../packages/core-protocol/src/tool-identity';
 // Match against the entire catalog so disabling one server cannot redirect a short call.
-export function resolveToolName(name: string, tools: readonly { name: string }[]): string {
-  if (name.includes('.') || name.startsWith('browser_') || tools.some(t => t.name === name)) return name;
-  const matches = tools.filter(t => t.name.slice(t.name.indexOf('.') + 1) === name);
+export function resolveToolName(name: string, tools: readonly ToolIdentity[]): string {
+  if (isLocalBrowserTool(name) || tools.some(t => t.name === name)) return name;
+  const matches = tools.filter(t => (t.providerId || !name.includes('.')) && toolParts(t).member === name);
   if (matches.length > 1) {
     throw new Error(`Ambiguous tool "${name}". Use the full name: ${matches.map(t => t.name).join(', ')}.`);
   }

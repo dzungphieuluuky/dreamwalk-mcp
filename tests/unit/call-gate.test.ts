@@ -327,3 +327,60 @@ describe('scoped bridgePolicies and legacy migration', () => {
     expect(mixedRes.bridgePolicies.loopback).toEqual({ trusted: true, allowedTools: [] });
   });
 });
+
+describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
+  it('enforces the Command Guardrail identically on dreamwalk.sh and sh', () => {
+    for (const toolName of ['dreamwalk.sh', 'sh']) {
+      const base = {
+        toolName,
+        storedEnablement: [toolName],
+        automated: true,
+        destructive: true,
+        bridgeMode: 'sse',
+      };
+      expect(evaluateCallGate({ ...base, args: { command: 'git status --short' } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x' }, allowedTools: [toolName] }).ok).toBe(
+        false,
+      );
+      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(true);
+    }
+  });
+
+  it('auto-runs dreamwalk.read on trusted bridges and requires allowlist/approval for dreamwalk.edit', () => {
+    expect(
+      evaluateCallGate({
+        toolName: 'dreamwalk.read',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: true,
+        destructive: false,
+        storedEnablement: ['dreamwalk.read'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      evaluateCallGate({
+        toolName: 'dreamwalk.edit',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['dreamwalk.edit'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateCallGate({
+        toolName: 'dreamwalk.edit',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['dreamwalk.edit'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: ['dreamwalk.edit'] } },
+      }).ok,
+    ).toBe(true);
+  });
+});

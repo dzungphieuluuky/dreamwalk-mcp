@@ -123,6 +123,16 @@ describe('normalizeConversationKey', () => {
 });
 
 describe('AutomationStateMachine full lifecycle and turn management', () => {
+  it('records only observed stages when a delivery arrives without execution history', () => {
+    const machine = new AutomationStateMachine();
+    machine.beginTurn('https://chatgpt.com/c/evidence');
+    const call = machine.registerCall('late');
+    expect(machine.advanceCallTo('late', 'processed')).toBe(true);
+    expect(machine.advanceCallTo('late', 'executed')).toBe(false);
+    expect(call.history.map(h => h.stage)).toEqual(['detected', 'processed']);
+    expect(machine.hasPendingCalls()).toBe(false);
+  });
+
   it('runs the full 10-stage lifecycle with ordered transition history and callbacks', () => {
     const events: Array<{
       turnId: string;

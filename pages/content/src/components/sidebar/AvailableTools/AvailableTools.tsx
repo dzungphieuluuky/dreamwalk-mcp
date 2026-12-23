@@ -1,3 +1,4 @@
+import { isLocalBrowserTool, toolParts } from '../../../../../../packages/core-protocol/src/tool-identity';
 import type React from 'react';
 import { useState, useEffect, useMemo } from 'react';
 import type { Tool } from '@src/types/mcp';
@@ -185,20 +186,20 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
         tool.name.toLowerCase().includes(term) || (tool.description && tool.description.toLowerCase().includes(term)),
     );
 
-    const grouped: Record<string, ExtendedTool[]> = {};
+    const grouped: Record<string, ExtendedTool[]> = Object.create(null);
     filtered.forEach(tool => {
       let groupName: string;
       let displayName: string;
-      const dotIndex = tool.name.indexOf('.');
+      const { provider, member } = toolParts(tool);
       if (META_TOOLS.has(tool.name)) {
         groupName = 'Discovery';
         displayName = tool.name;
-      } else if (tool.name.startsWith('browser_')) {
+      } else if (isLocalBrowserTool(tool.name)) {
         groupName = 'Browser';
         displayName = tool.name;
-      } else if (dotIndex > 0) {
-        groupName = tool.name.substring(0, dotIndex);
-        displayName = tool.name.substring(dotIndex + 1);
+      } else if (provider) {
+        groupName = provider;
+        displayName = member;
       } else {
         groupName = 'Server';
         displayName = tool.name;

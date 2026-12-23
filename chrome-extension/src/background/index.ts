@@ -1,3 +1,4 @@
+import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
@@ -35,8 +36,8 @@ import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
 
 void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch(() => {});
 import { updateToolEnablement } from './tool-enablement';
-import { evaluateCallGate, isProcessTool } from './callGate';
-import { canAutoRunProcess } from './processCommand';
+import { evaluateCallGate } from './callGate';
+import { callEffect, toolHints, type ToolHints } from './processCommand';
 import {
   executionLedger,
   canonicalJson,
@@ -88,41 +89,51 @@ let isConnected: boolean = false;
 let connectionCount: number = 0;
 let configReadyPromise: Promise<void> | null = null;
 let mcpToolCount = 0;
-const cachedToolAnnotations = new Map<string, { readOnly: boolean; destructive: boolean }>();
+let connectionRevision = 0;
+const cachedToolAnnotations = new Map<string, ToolHints>();
 const manualApprovalTokens = new Map<
   string,
-  { tabId: number; toolName: string; mode: 'manual' | 'rerun'; confirmUnknown: boolean; expiresAt: number }
+  {
+    tabId: number;
+    toolName: string;
+    args: string;
+    mode: 'manual' | 'rerun';
+    confirmUnknown: boolean;
+    expiresAt: number;
+  }
 >();
 const MANUAL_TOKEN_TTL_MS = 10_000;
 
 function recordToolAnnotations(mcpTools: any[]): void {
   cachedToolAnnotations.clear();
   for (const t of mcpTools) {
-    if (typeof t?.name === 'string') {
-      const ann = t.annotations as { readOnlyHint?: boolean; destructiveHint?: boolean } | undefined;
-      cachedToolAnnotations.set(t.name, {
-        readOnly: ann?.readOnlyHint === true,
-        destructive: ann?.destructiveHint === true,
-      });
-    }
+    if (typeof t?.name === 'string') cachedToolAnnotations.set(t.name, toolHints(t));
   }
 }
 
-function isMutatingTool(
-  toolName: string,
-  args: { command?: unknown; shell?: unknown } | undefined,
-  hints: { readOnly: boolean; destructive: boolean },
-): boolean {
-  if (isProcessTool(toolName)) {
-    return !canAutoRunProcess(args, true);
-  }
-  return !hints.readOnly || hints.destructive;
+function invalidateToolContext() {
+  connectionRevision++;
+  cachedToolAnnotations.clear();
+  manualApprovalTokens.clear();
+}
+
+function hintsFor(name: string): ToolHints {
+  const hints = isLocalBrowserTool(name) ? getBrowserToolAnnotations(name) : cachedToolAnnotations.get(name);
+  return hints ?? { readOnly: false, destructive: true, commandCompatible: false };
+}
+
+async function currentPrimitives(forceRefresh: boolean) {
+  const revision = connectionRevision;
+  const result = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), forceRefresh, connectionType);
+  if (revision !== connectionRevision) throw new Error('Connection changed during tool discovery');
+  return result;
 }
 
 function consumeManualApprovalToken(
   token: unknown,
   tabId: number | undefined,
   toolName: string,
+  args: unknown,
 ): { valid: boolean; mode: 'manual' | 'rerun'; confirmUnknown: boolean } {
   const invalid = { valid: false, mode: 'manual' as const, confirmUnknown: false };
   if (typeof token !== 'string' || !token || tabId == null) return invalid;
@@ -132,8 +143,8 @@ function consumeManualApprovalToken(
   }
   const entry = manualApprovalTokens.get(token);
   if (!entry) return invalid;
-  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.expiresAt <= now) return invalid;
-  manualApprovalTokens.delete(token); // Single-use token
+  manualApprovalTokens.delete(token); // Even a rejected attempt consumes the token.
+  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.args !== canonicalJson(args ?? {})) return invalid;
   return { valid: true, mode: entry.mode, confirmUnknown: entry.confirmUnknown };
 }
 let markConnectionChecked!: () => void;
@@ -188,6 +199,7 @@ function getServerUrl(): string {
  * Replaces mcpInterface.updateServerUrl()
  */
 function updateServerConfig(url: string, type?: ConnectionType): void {
+  invalidateToolContext();
   serverUrl = url;
   if (type) {
     connectionType = type;
@@ -223,6 +235,7 @@ function updateConnectionStatus(status: boolean): void {
     pendingConnectReport = true;
   }
   if (!status && isConnected) {
+    invalidateToolContext();
     void telemetry.conn.dropped({
       transport: connectionType,
       proxyVersion: lastProxyVersion,
@@ -385,7 +398,7 @@ async function initializeExtension() {
     if (isConnected) {
       try {
         logger.debug('[Background] Server connected, fetching and broadcasting initial tools...');
-        const primitives = await getPrimitivesWithBackwardsCompatibility(serverUrl, false, connectionType);
+        const primitives = await currentPrimitives(false);
         logger.debug(`Retrieved ${primitives.length} primitives for initial broadcast`);
 
         const tools = normalizeTools(primitives);
@@ -554,7 +567,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
   if (isConnected && !wasConnected) {
     // Came back without tryConnectToServer: also hand the pages the tools.
     try {
-      const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), true, connectionType);
+      const primitives = await currentPrimitives(true);
       broadcastToolsUpdateToContentScripts(normalizeTools(primitives));
     } catch (error) {
       logger.warn('[Background] Error broadcasting tools after status change:', error);
@@ -710,7 +723,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     let mcpTools: any[] = [];
     if (isMcpServerConnected()) {
       try {
-        const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), false, connectionType);
+        const primitives = await currentPrimitives(false);
         mcpTools = normalizeTools(primitives);
       } catch (error) {
         logger.warn('[Background] Could not refresh MCP tools on settings change:', error);
@@ -934,6 +947,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     manualApprovalTokens.set(token, {
       tabId: sender.tab.id,
       toolName,
+      args: canonicalJson(message.payload?.args ?? {}),
       mode,
       confirmUnknown,
       expiresAt: now + MANUAL_TOKEN_TTL_MS,
@@ -1010,6 +1024,12 @@ async function handleMcpMessage(
           const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
           traces.append(sender.tab.id, diagnostic(context, reason, elapsed));
         };
+        const revision = connectionRevision;
+        const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
+        if (manualApprovalToken !== undefined && !tokenInfo.valid) {
+          observe('denied');
+          throw new Error('Invalid or expired manual approval. Review the call and click Run again.');
+        }
         const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
         if (inFlight) {
           observe('duplicate');
@@ -1018,10 +1038,9 @@ async function handleMcpMessage(
         }
 
         // Virtual browser tools execute locally in the background, not over MCP.
-        const isBrowserTool = toolName.startsWith('browser_');
-        // Derive automated from trusted extension context or a single-use manual click token bound to (tabId, toolName).
+        const isBrowserTool = isLocalBrowserTool(toolName);
+        // Only an extension page or a validated manual click can authorize manual execution.
         const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
-        const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName);
         const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
         const effectiveMode: ExecutionMode = isOptionsSender
           ? 'manual'
@@ -1048,20 +1067,14 @@ async function handleMcpMessage(
           // Ensure annotation cache is populated even if no broadcast has happened since worker wake.
           if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
             try {
-              const primitives = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), false, connectionType);
+              const primitives = await currentPrimitives(false);
               recordToolAnnotations(normalizeTools(primitives));
             } catch {
               // Fail closed below if tool metadata cannot be fetched
             }
           }
-          const derivedHints = isBrowserTool
-            ? (getBrowserToolAnnotations(toolName) ?? { readOnly: false, destructive: true })
-            : (cachedToolAnnotations.get(toolName) ?? { readOnly: false, destructive: true });
-          const mutating = isMutatingTool(
-            toolName,
-            args as { command?: unknown; shell?: unknown } | undefined,
-            derivedHints,
-          );
+          const derivedHints = hintsFor(toolName);
+          const mutating = callEffect(toolName, args, derivedHints) !== 'readonly';
 
           // Step 3: Exact callKey persistent dedupe for automated calls.
           const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
@@ -1104,10 +1117,9 @@ async function handleMcpMessage(
             toolName,
             args: cachedToolAnnotations.has(toolName) ? args : undefined,
             automated: derivedAutomated,
-            commandGuardrail: derivedAutomated && isProcessTool(toolName) ? await commandGuardrail(sender) : true,
+            commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? await commandGuardrail(sender) : true,
             bridgeMode: connectionType,
-            readOnly: derivedHints.readOnly,
-            destructive: derivedHints.destructive,
+            ...derivedHints,
             storedEnablement: gateStorage.mcp_tool_enablement,
             bridgePolicies: gateStorage.mcpBridgePolicies,
             trustedBridges: gateStorage.mcpTrustedBridges,
@@ -1146,6 +1158,11 @@ async function handleMcpMessage(
             callId: idempotencyKey || undefined,
           });
           const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
+          if (!isBrowserTool && revision !== connectionRevision) {
+            await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+            observe('denied');
+            throw new Error('Connection changed. Review the call and click Run again.');
+          }
           if (!persisted && mutating && derivedAutomated) {
             await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
             observe('denied');
@@ -1167,7 +1184,7 @@ async function handleMcpMessage(
                 toolName,
                 args || {},
                 adapterName,
-                undefined,
+                connectionType,
                 () => {
                   observe('lost', dispatchStart);
                   void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
@@ -1246,15 +1263,7 @@ async function handleMcpMessage(
             args: item.args || {},
           });
           const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
-          const isBrowser = item.toolName.startsWith('browser_');
-          const hints = isBrowser
-            ? (getBrowserToolAnnotations(item.toolName) ?? { readOnly: false, destructive: true })
-            : (cachedToolAnnotations.get(item.toolName) ?? { readOnly: false, destructive: true });
-          const mutating = isMutatingTool(
-            item.toolName,
-            item.args as { command?: unknown; shell?: unknown } | undefined,
-            hints,
-          );
+          const mutating = callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly';
           const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
           const status =
             priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
@@ -1317,11 +1326,7 @@ async function handleMcpMessage(
 
         let mcpTools: any[] = [];
         try {
-          const primitives = await getPrimitivesWithBackwardsCompatibility(
-            getServerUrl(),
-            forceRefresh,
-            connectionType,
-          );
+          const primitives = await currentPrimitives(forceRefresh);
           logger.debug(`Retrieved ${primitives.length} primitives from server`);
 
           // Use the helper function to normalize tools with proper schema handling
@@ -1354,6 +1359,7 @@ async function handleMcpMessage(
 
       case 'mcp:force-reconnect': {
         logger.debug('[Background] Force reconnect requested via context bridge');
+        invalidateToolContext();
         void telemetry.conn.manualReconnect();
         const attemptId = connectionAttempts.supersede();
         const targetUri = getServerUrl();
@@ -1709,7 +1715,7 @@ async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
       transport: connectionType,
       proxyVersion: lastProxyVersion,
       tools: mcpTools.length,
-      servers: serverCount(mcpTools.map(t => String(t?.name ?? ''))),
+      servers: serverCount(mcpTools),
     });
   }
   // Always fold in the virtual browser tools (gated internally on settings).

@@ -245,10 +245,12 @@ test('AI Studio resolves short tool names before checking permissions and manual
   await expect(toggle).toBeChecked();
   await expect((await turnAndRun(page, command(1, 'pwd'))).getByRole('status')).toHaveText('start_process finished');
   await expect(panel.getByText(/Unique short name/)).toBeVisible();
-  await toggle.uncheck();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
   await expect(await turn(page, command(2, 'pwd'))).toContainText('Tool "sample.start_process" is disabled');
   await expect(panel.locator('summary')).toContainText('Tool disabled');
-  await toggle.check();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
   const risky = await turn(page, command(3, 'bash script.sh'));
   await expect(risky).toContainText('requires manual approval');
   await expect(panel.locator('summary')).toContainText('Manual approval required');

@@ -4,8 +4,8 @@ import type { RpcTrace } from '../../../../packages/core-protocol/src/client';
 import { McpClient } from '../../../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
 import { NativeMessagingTransport, installationToken } from './native-transport';
-import { evaluateCallGate, isProcessTool } from '../../../../chrome-extension/src/background/callGate';
-import { canAutoRunProcess } from '../../../../chrome-extension/src/background/processCommand';
+import { evaluateCallGate } from '../../../../chrome-extension/src/background/callGate';
+import { callEffect, toolHints } from '../../../../chrome-extension/src/background/processCommand';
 import {
   executionLedger,
   computeExecutionKeys,
@@ -155,15 +155,11 @@ export async function bridgeRequest(
         'mcpTrustedBridges',
         'mcpAllowedTools',
       ]);
-      const ann = (desc as { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } }).annotations;
+      const hints = toolHints(desc);
       // Derive automated from trusted sender URL, never from caller payload.
       const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
       const derivedAutomated = !isOptionsSender;
-      const readOnly = ann?.readOnlyHint === true;
-      const destructive = ann?.destructiveHint === true;
-      const mutating = isProcessTool(desc.name)
-        ? !canAutoRunProcess(message.args as { command?: unknown; shell?: unknown } | undefined, true)
-        : !readOnly || destructive;
+      const mutating = callEffect(desc.name, message.args, hints) !== 'readonly';
       const scopeUrl =
         typeof message.scopeUrl === 'string' && message.scopeUrl
           ? message.scopeUrl
@@ -193,8 +189,7 @@ export async function bridgeRequest(
         args: message.args,
         automated: derivedAutomated,
         bridgeMode: mode,
-        readOnly,
-        destructive,
+        ...hints,
         storedEnablement: gateStorage.mcp_tool_enablement,
         bridgePolicies: gateStorage.mcpBridgePolicies,
         trustedBridges: gateStorage.mcpTrustedBridges,

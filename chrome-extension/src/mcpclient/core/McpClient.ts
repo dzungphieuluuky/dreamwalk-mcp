@@ -383,6 +383,7 @@ export class McpClient extends EventEmitter<AllEvents> {
         const def = catalog.describe_tool({ name: entry.toolName });
         return {
           name: def.name,
+          ...(def.providerId && { providerId: def.providerId }),
           description: def.description,
           ...(def.annotations && { annotations: def.annotations }),
           input_schema: def.inputSchema,

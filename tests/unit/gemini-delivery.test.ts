@@ -160,6 +160,9 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
     await vi.advanceTimersByTimeAsync(2000);
     expect(submitCount).toBe(1);
 
+    const previousTurn = service.machine.activeTurn!;
+    expect(previousTurn.deliveryStage).toBe('submitted');
+
     // When attachFile fails, AutomationService falls back to insertText and still submits
     allowAttach = false;
     document.dispatchEvent(
@@ -170,6 +173,8 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
     await vi.advanceTimersByTimeAsync(3000);
     expect(insertedTexts.some(t => t.includes('fallback text'))).toBe(true);
     expect(submitCount).toBe(2);
+    expect(previousTurn.outcome).toBe('review_needed');
+    expect(service.machine.activeTurn).not.toBe(previousTurn);
   } finally {
     service.cleanup();
   }

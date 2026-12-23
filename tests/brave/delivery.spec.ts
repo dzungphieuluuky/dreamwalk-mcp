@@ -10,6 +10,39 @@ declare global {
 const uploads = (page: Page) => page.evaluate(() => Promise.all(window.uploads.map(file => file.text())));
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
 
+test('missing local results display a failure without dispatching to the proxy', async ({ lab }, info) => {
+  await lab.connect();
+  const { page } = lab;
+  const request = call('echo', 811, 'Already executed: missing')
+    .replace('sample.echo', 'get_tool_result_range')
+    .replace('"message"', '"call_id"');
+  const card = await turnAndRun(page, request);
+  await expect(card.getByRole('status')).toHaveText('get_tool_result_range failed');
+  await expect(card).toContainText('No stored result');
+  await page.screenshot({ path: info.outputPath('missing.png') });
+  expect(lab.calls()).toEqual([]);
+});
+
+test.describe('attachment without host receipt', () => {
+  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false } });
+  test('discarded uploads cannot become duplicate references', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    const rows = Array.from({ length: 100 }, (_, i) => `unseen row ${i} ${'z'.repeat(50)}`).join('\n');
+    await turnAndRun(page, call('echo', 801, rows));
+    await expect.poll(() => uploads(page)).toHaveLength(1);
+    await expect(page.locator('.function-block').last().getByRole('status')).toHaveText('sample.echo finished');
+    await page.locator('form').evaluate(form => (form as HTMLFormElement).reset());
+    await turnAndRun(page, call('echo', 802, rows));
+    await expect.poll(() => uploads(page)).toHaveLength(2);
+    const second = (await uploads(page))[1];
+    expect(second).toContain('unseen row 50');
+    expect(second).not.toContain('Near-duplicate of');
+    expect(await submissions(page)).toEqual([]);
+    expect(lab.calls()).toHaveLength(2);
+  });
+});
+
 for (const autoExecute of [false, true]) {
   for (const autoInsert of [false, true]) {
     for (const autoSubmit of [false, true]) {

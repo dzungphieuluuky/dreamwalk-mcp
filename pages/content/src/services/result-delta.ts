@@ -123,7 +123,7 @@ export function renderDeltaMarkdown(
   const newMid = newLines.slice(prefix, newLines.length - suffix);
   const ops = diffMiddle(oldMid, newMid);
   const rendered: string[] = [];
-  for (let i = 0; i < ops.length; ) {
+  for (let i = 0; i < ops.length;) {
     if (ops[i].kind !== ' ') {
       rendered.push(`${ops[i].kind} ${ops[i].line}`);
       i++;
@@ -133,11 +133,11 @@ export function renderDeltaMarkdown(
     while (j < ops.length && ops[j].kind === ' ') j++;
     const run = ops.slice(i, j);
     if (run.length > 4) {
-      rendered.push(...run.slice(0, 2).map((op) => `  ${op.line}`));
+      rendered.push(...run.slice(0, 2).map(op => `  ${op.line}`));
       rendered.push(`… ${run.length - 4} unchanged lines …`);
-      rendered.push(...run.slice(-2).map((op) => `  ${op.line}`));
+      rendered.push(...run.slice(-2).map(op => `  ${op.line}`));
     } else {
-      rendered.push(...run.map((op) => `  ${op.line}`));
+      rendered.push(...run.map(op => `  ${op.line}`));
     }
     i = j;
   }
@@ -145,8 +145,7 @@ export function renderDeltaMarkdown(
   const fence = fenceFor(diffText);
   const pct = Math.round(similarity * 100);
   const headNote = prefix > 0 ? ` Lines 1-${prefix} unchanged.` : '';
-  const tailNote =
-    suffix > 0 ? ` Lines ${newLines.length - suffix + 1}-${newLines.length} unchanged.` : '';
+  const tailNote = suffix > 0 ? ` Lines ${newLines.length - suffix + 1}-${newLines.length} unchanged.` : '';
   return (
     `# Tool result\n\nNear-duplicate of \`${priorFileName}\` (call_id ${priorCallId}) — ${pct}% of lines ` +
     `identical to that delivery.${headNote}${tailNote} Changes:\n\n` +
@@ -157,16 +156,16 @@ export function renderDeltaMarkdown(
 export class ResultDeltaTracker {
   private recent: RecentBody[] = [];
 
-  record(callId: string, fileName: string, body: string): void {
-    if (/(^|\n)ERROR:/.test(body)) return;
-    this.recent = this.recent.filter((entry) => entry.fileName !== fileName);
+  record(callId: string, fileName: string, body: string, isError = false): void {
+    if (isError) return;
+    this.recent = this.recent.filter(entry => entry.fileName !== fileName);
     const lines = body.split('\n');
     this.recent.push({ callId, fileName, lines, counts: lineCounts(lines) });
     while (this.recent.length > MAX_RECENT) this.recent.shift();
   }
 
-  deltaFor(callId: string, fileName: string, body: string): DeltaDelivery | null {
-    if (body.length < MIN_BODY_CHARS || /(^|\n)ERROR:/.test(body)) return null;
+  deltaFor(callId: string, fileName: string, body: string, isError = false): DeltaDelivery | null {
+    if (isError || body.length < MIN_BODY_CHARS) return null;
     const lines = body.split('\n');
     const counts = lineCounts(lines);
     for (let i = this.recent.length - 1; i >= 0; i--) {

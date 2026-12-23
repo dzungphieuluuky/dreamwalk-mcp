@@ -253,7 +253,17 @@ export function activeAutomationBatch(): AutomationBatch | undefined {
   return active?.current ? active : undefined;
 }
 
+// A new call cannot join an already submitted turn or confirm the previous result.
+export function retireUnconfirmedSubmission() {
+  const turn = automationMachine.activeTurn;
+  if (turn?.deliveryStage !== 'submitted' || turn.outcome) return;
+  automationMachine.settleTurn('review_needed', 'receipt_unconfirmed');
+  turn.controller.abort('superseded');
+  retireAutomationBatch();
+}
+
 export function automationBatch() {
+  retireUnconfirmedSubmission();
   if (!active?.current) {
     if (active) cancelAutomation();
     const existing = automationMachine.activeTurn;

@@ -28,6 +28,8 @@ test('setup, failure and recovery preserve the draft and expose accurate status'
 test('keyboard guardrail confirmation and theme changes preserve the warning', async ({ lab }, info) => {
   test.setTimeout(90000);
   const { page, worker } = lab;
+  // The disconnected catalog now fits without scrolling. Exercise Page Down with real instructions.
+  await lab.connect();
   const trigger = page.getByRole('button', { name: /MCP Settings -/ });
   await trigger.press('Enter');
   const toggle = page.getByRole('checkbox', { name: 'Command Guardrail' });
@@ -97,6 +99,7 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   await expect(toggle).toBeChecked();
   await expect(warning).toHaveCount(0);
   const instructions = page.getByRole('region', { name: 'Instructions' });
+  await expect.poll(() => instructions.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await instructions.press('PageDown');
   await expect.poll(() => instructions.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   await page.keyboard.press('Escape');

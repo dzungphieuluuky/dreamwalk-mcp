@@ -28,6 +28,7 @@ import {
   renderFunctionCall,
 } from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
 import {
+  filterPromptTools,
   generateInstructionsCompact,
   generateSessionDelimiter,
   getSessionDelimiter,
@@ -1105,5 +1106,296 @@ describe('v2 @@DW_CALL / @@DW_END envelope format', () => {
     expect(rawToggle).toBeTruthy();
     expect(rawToggle?.textContent).toContain('View raw');
     expect(card.querySelector('.xml-results-panel pre')?.textContent).toBe(raw);
+  });
+});
+
+describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
+  const TOKEN = '7K2M9Q';
+  const hdr = (fields: Record<string, unknown>, token = TOKEN) => `@@DW_CALL ${token} ${JSON.stringify(fields)}`;
+  const part = (name: string, token = TOKEN) => `@@DW_PART ${token} ${name}`;
+  const endLine = (id = 1, token = TOKEN) => `@@DW_END ${token} ${id}`;
+
+  it('parses read calls with required path and optional start/end/max_bytes, rejecting non-empty bodies', () => {
+    const basic = ['~~~text', hdr({ id: 1, tool: 'dreamwalk.read', path: 'src/app.ts' }), endLine(1), '~~~'].join('\n');
+    expect(complete(basic)).toBe(true);
+    expect(literalError(basic)).toBeUndefined();
+    expect(extractJSONParameters(basic)).toEqual({ path: 'src/app.ts' });
+
+    const ranged = [
+      '~~~text',
+      hdr({ id: 2, tool: 'read', path: 'src/app.ts', start: 10, end: 25, max_bytes: 4096 }),
+      '   \n  ',
+      endLine(2),
+      '~~~',
+    ].join('\n');
+    expect(complete(ranged)).toBe(true);
+    expect(extractJSONParameters(ranged)).toEqual({ path: 'src/app.ts', start: 10, end: 25, max_bytes: 4096 });
+
+    const badBody = [
+      '~~~text',
+      hdr({ id: 3, tool: 'dreamwalk.read', path: 'src/app.ts' }),
+      'unexpected body',
+      endLine(3),
+      '~~~',
+    ].join('\n');
+    const parsedBad = literalRows(badBody);
+    expect(parsedBad.finalError).toBe(true);
+    expect(parsedBad.error).toBe('Unexpected body in read call.');
+    expect(complete(badBody)).toBe(false);
+
+    const badRange = [
+      '~~~text',
+      hdr({ id: 4, tool: 'dreamwalk.read', path: 'src/app.ts', start: 20, end: 10 }),
+      endLine(4),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(badRange).finalError).toBe(true);
+    expect(complete(badRange)).toBe(false);
+  });
+
+  it('parses single-hunk and multi-hunk edit calls verbatim with @@DW_PART sections', () => {
+    const single = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'src/app.ts' }),
+      part('old'),
+      '  const a = `hello`;',
+      '@@DW_PART OTHER1 old',
+      part('new'),
+      '  const a = "world\\n";',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(complete(single)).toBe(true);
+    expect(literalError(single)).toBeUndefined();
+    expect(extractJSONParameters(single)).toEqual({
+      path: 'src/app.ts',
+      old: '  const a = `hello`;\n@@DW_PART OTHER1 old',
+      new: '  const a = "world\\n";',
+    });
+
+    // Empty `new` section is a valid deletion.
+    const del = [
+      '~~~text',
+      hdr({ id: 2, tool: 'dreamwalk.edit', path: 'src/app.ts', replace_all: true }),
+      part('old'),
+      'remove me',
+      part('new'),
+      endLine(2),
+      '~~~',
+    ].join('\n');
+    expect(complete(del)).toBe(true);
+    expect(extractJSONParameters(del)).toEqual({
+      path: 'src/app.ts',
+      replace_all: true,
+      old: 'remove me',
+      new: '',
+    });
+
+    // 2+ pairs emit `edits: [{ old, new }, ...]`.
+    const multi = [
+      '~~~text',
+      hdr({ id: 3, tool: 'dreamwalk.edit', path: 'src/app.ts', mode: 'replace' }),
+      part('old'),
+      '  first',
+      part('new'),
+      '  FIRST',
+      part('old'),
+      '  second  ',
+      part('new'),
+      '  SECOND  ',
+      endLine(3),
+      '~~~',
+    ].join('\n');
+    expect(complete(multi)).toBe(true);
+    expect(extractJSONParameters(multi)).toEqual({
+      path: 'src/app.ts',
+      mode: 'replace',
+      edits: [
+        { old: '  first', new: '  FIRST' },
+        { old: '  second  ', new: '  SECOND  ' },
+      ],
+    });
+  });
+
+  it('parses write and append edit calls with a single content section', () => {
+    const content = ['```bash', 'echo "$HOME" \'ok\' \\n', '```', '  keep indent  '].join('\n');
+    for (const mode of ['write', 'append'] as const) {
+      const text = [
+        '~~~text',
+        hdr({ id: 1, tool: 'dreamwalk.edit', path: 'notes.md', mode }),
+        part('content'),
+        content,
+        endLine(1),
+        '~~~',
+      ].join('\n');
+      expect(complete(text), mode).toBe(true);
+      expect(extractJSONParameters(text), mode).toEqual({
+        path: 'notes.md',
+        mode,
+        content,
+      });
+    }
+  });
+
+  it('rejects malformed edit calls with finalError', () => {
+    const textBeforePart = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      'stray preamble',
+      part('old'),
+      'x',
+      part('new'),
+      'y',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(textBeforePart).finalError).toBe(true);
+    expect(literalRows(textBeforePart).error).toBe('Expected @@DW_PART section in edit call.');
+
+    const emptyOld = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      part('old'),
+      part('new'),
+      'y',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(emptyOld).finalError).toBe(true);
+
+    const unpaired = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      part('old'),
+      'x',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(unpaired).finalError).toBe(true);
+
+    const unknownSection = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      part('bogus'),
+      'x',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(unknownSection).finalError).toBe(true);
+
+    const dupContent = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt', mode: 'write' }),
+      part('content'),
+      'a',
+      part('content'),
+      'b',
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(literalRows(dupContent).finalError).toBe(true);
+  });
+
+  it('distinguishes duplicate vs conflicting trailing edit calls', () => {
+    const first = [
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      part('old'),
+      'a',
+      part('new'),
+      'b',
+      endLine(1),
+    ].join('\n');
+    const dup = ['~~~text', first, first, '~~~'].join('\n');
+    expect(literalRows(dup)).toMatchObject({
+      finalError: true,
+      trailing: { id: '1', tool: 'dreamwalk.edit', repeated: true, kind: 'duplicate' },
+    });
+
+    const different = [
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      part('old'),
+      'a',
+      part('new'),
+      'c',
+      endLine(1),
+    ].join('\n');
+    const conflict = ['~~~text', first, different, '~~~'].join('\n');
+    expect(literalRows(conflict)).toMatchObject({
+      finalError: true,
+      trailing: { id: '1', tool: 'dreamwalk.edit', repeated: false, kind: 'conflicting' },
+    });
+  });
+
+  it('supports optional cwd and shell in sh and start_process headers', () => {
+    for (const tool of ['dreamwalk.sh', 'desktop-commander.start_process']) {
+      const text = [
+        '~~~text',
+        hdr({ id: 5, tool, cwd: '/repo', shell: '/bin/bash', timeout_ms: 15000 }),
+        'git status --short',
+        endLine(5),
+        '~~~',
+      ].join('\n');
+      expect(complete(text), tool).toBe(true);
+      expect(extractJSONParameters(text), tool).toEqual({
+        command: 'git status --short',
+        cwd: '/repo',
+        shell: '/bin/bash',
+        timeout_ms: 15000,
+      });
+    }
+  });
+
+  it('filters prompt tools to [read, edit, sh] preferring dreamwalk.* and falls back to start_process', () => {
+    const mixed = [
+      { name: 'sample.echo', description: 'echo' },
+      { name: 'sample.read', description: 'noisy read' },
+      { name: 'dreamwalk.read', description: 'builtin read' },
+      { name: 'dreamwalk.edit', description: 'builtin edit' },
+      { name: 'dreamwalk.sh', description: 'builtin sh' },
+    ];
+    expect(filterPromptTools(mixed).map(t => t.name)).toEqual(['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.sh']);
+
+    const legacy = [
+      { name: 'sample.echo', description: 'echo' },
+      { name: 'desktop.start_process', description: 'shell' },
+    ];
+    expect(filterPromptTools(legacy).map(t => t.name)).toEqual(['desktop.start_process']);
+  });
+
+  it.each([
+    ['compact', generateInstructionsCompact],
+    ['json', generateInstructionsJson],
+  ] as const)('generates OS-aware 3-tool prompt with @@DW_PART examples (%s)', (kind, generate) => {
+    const tools = [
+      { name: 'dreamwalk.read', schema: '{}', description: 'Read a file' },
+      { name: 'dreamwalk.edit', schema: '{}', description: 'Edit or write a file' },
+      { name: 'dreamwalk.sh', schema: '{}', description: 'Run a shell command' },
+    ];
+
+    for (const os of ['unix', 'windows'] as const) {
+      const prompt = generate(tools, undefined, false, os);
+      if (kind === 'compact') {
+        expect(prompt).toContain('HOW TO CALL THE TOOL');
+      }
+      expect(prompt).toContain('batch all necessary terminal commands');
+      expect(prompt).toContain('catalog:');
+      expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
+      expect(prompt).toContain('dreamwalk.read');
+      expect(prompt).toContain('dreamwalk.edit');
+      expect(prompt).toContain('dreamwalk.sh');
+      expect(prompt).toContain('@@DW_PART');
+
+      const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
+      expect(examples.length).toBeGreaterThanOrEqual(3);
+
+      const firstLines = examples[0]!.split('\n');
+      expect(firstLines[1]).toMatch(/^@@DW_CALL [A-HJ-NP-Z2-9]{6} \{"id":1,/);
+      const token = /^@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /.exec(firstLines[1]!)![1]!;
+      expect(firstLines[firstLines.length - 2]).toBe(`@@DW_END ${token} 1`);
+
+      for (const example of examples) {
+        expect(complete(example), `${os}: ${example}`).toBe(true);
+      }
+    }
   });
 });

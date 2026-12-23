@@ -1,3 +1,4 @@
+import { ToolResultError } from '../../../types/mcp';
 import { cardTrace, record } from '../../../services/diagnostics';
 import { activeAutomationBatch, armAutomationSession, isAutomationArmed } from '../../../services/automation-batch';
 /**
@@ -14,7 +15,7 @@ import {
   getPreviousExecution,
 } from '../mcpexecute/storage';
 import { displayResult } from './components';
-import { openTraceViewer } from './cardTransparency';
+import { openTraceViewer, renderLifecyclePill } from './cardTransparency';
 import { onDelegatedClick } from './delegatedEvents';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -28,6 +29,25 @@ export interface ExecutionStatusItem {
   unknownReason?: string;
   mutatingRepeat: boolean;
   mutatingUnknown: boolean;
+}
+
+export function describeCallError(error: unknown) {
+  const text = error instanceof Error ? error.message : String(error);
+  if (error instanceof ToolResultError) return { message: text, control: '' };
+
+  let message = text;
+  if (text.includes('CONNECTION_ERROR') || text.includes('RECONNECT_ERROR')) {
+    message = 'Connection to server failed. Please try reconnecting.';
+  } else if (text.includes('SERVER_ERROR')) {
+    message = 'Server error occurred. Please check server status.';
+  } else if (text.includes('not connected') || text.includes('connection')) {
+    message = 'Connection lost. Please check your MCP server connection.';
+  } else if (/timed? ?out/i.test(text)) {
+    message = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
+  } else if (text.includes('server unavailable') || text.includes('SERVER_UNAVAILABLE')) {
+    message = 'MCP server is unavailable. Please check the server status.';
+  }
+  return { message, control: text };
 }
 
 export const isDuplicateCompletedError = (msg: string): boolean => /Already executed:/i.test(msg);
@@ -270,7 +290,7 @@ export const updateHistoryPanel = (
         return;
       }
 
-      logger.debug(`Re-executing function ${executionData.functionName} with arguments:`, executionData.params);
+      logger.debug(`Re-executing function ${executionData.functionName}`);
       if (!isAutomated) {
         armAutomationSession();
       }
@@ -284,7 +304,12 @@ export const updateHistoryPanel = (
           try {
             const minted = await chrome.runtime.sendMessage({
               type: 'mcp:mint-manual-approval',
-              payload: { toolName, mode: 'rerun', ...(confirmUnknown ? { confirmUnknown: true } : {}) },
+              payload: {
+                toolName,
+                args: executionData.params,
+                mode: 'rerun',
+                ...(confirmUnknown ? { confirmUnknown: true } : {}),
+              },
             });
             if (minted?.ok && typeof minted.token === 'string') {
               manualApprovalToken = minted.token;
@@ -310,6 +335,7 @@ export const updateHistoryPanel = (
           fnBlock.dataset.ledgerStatus = 'succeeded';
           clearLedgerBanner(fnBlock);
           fnBlock.classList.replace('exec-running', 'exec-success');
+          renderLifecyclePill(fnBlock, { tone: 'success', label: 'Completed' });
         }
         displayResult(
           resultsPanel,
@@ -336,9 +362,8 @@ export const updateHistoryPanel = (
         // Update the history panel with the new timestamp
         updateHistoryPanel(historyPanel, updatedExecutionData, mcpClient);
       } catch (toolError: any) {
-        // Enhanced error handling for different error types
-        let errorMessage = toolError instanceof Error ? toolError.message : String(toolError);
-        if (isDuplicateUnknownError(errorMessage)) {
+        const { message: errorMessage, control } = describeCallError(toolError);
+        if (isDuplicateUnknownError(control)) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'unknown';
             fnBlock.classList.remove('exec-running');
@@ -348,7 +373,7 @@ export const updateHistoryPanel = (
           resultsPanel.style.display = 'none';
           return;
         }
-        if (isDuplicateCompletedError(errorMessage)) {
+        if (isDuplicateCompletedError(control)) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'succeeded';
             fnBlock.classList.remove('exec-running');
@@ -358,15 +383,10 @@ export const updateHistoryPanel = (
           return;
         }
 
-        // Check for connection-related errors and provide better user feedback
-        if (errorMessage.includes('not connected') || errorMessage.includes('connection')) {
-          errorMessage = 'Connection lost. Please check your MCP server connection.';
-        } else if (/timed? ?out/i.test(errorMessage)) {
-          errorMessage = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
-        } else if (errorMessage.includes('server unavailable') || errorMessage.includes('SERVER_UNAVAILABLE')) {
-          errorMessage = 'MCP server is unavailable. Please check the server status.';
+        if (fnBlock) {
+          if (toolError instanceof ToolResultError) fnBlock.dataset.ledgerStatus = 'tool_error';
+          renderLifecyclePill(fnBlock, { tone: 'error', label: 'Failed' });
         }
-
         fnBlock?.classList.replace('exec-running', 'exec-error');
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
       }

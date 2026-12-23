@@ -10,6 +10,7 @@ before(async () => {
   const bundle = await build({
     stdin: {
       contents: `
+        export { armAutomationSession, automationBatch } from './services/automation-batch';
         export { automationService } from './services/automation.service';
         export { ChatGPTAdapter } from './plugins/adapters/chatgpt.adapter';
         export { ZAdapter } from './plugins/adapters/z.adapter';
@@ -38,11 +39,11 @@ before(async () => {
           );
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
             contents: `
-          export const useUIStore = {getState: () => ({preferences: window.prefs}), subscribe: () => () => {}};
+          export const useUIStore = {getState: () => ({preferences: window.prefs, addNotification() {}}), subscribe: () => () => {}};
           export const useAdapterStore = {getState: () => ({
             getActiveAdapter: () => ({plugin: window.adapter, status: 'active'})
           })};
-          export const useToolStore = {};
+          export const useToolStore = { getState: () => ({ availableTools: [{ name: 'fixture_tool' }] }) };
           export const generateBrowserPrimer = () => '';
         `,
           }));
@@ -57,6 +58,8 @@ before(async () => {
   script = bundle.outputFiles[0].text;
 });
 after(() => browser?.close());
+
+const wrapped = text => '# Tool result\n\n```text\n' + text + '\n```\n';
 
 const hosts = [
   ['ChatGPTAdapter', 'chatgpt.com', 'id="prompt-textarea"', 'data-testid="send-button"'],
@@ -102,6 +105,11 @@ async function fixture(t, [name, host, input, button] = hosts[0]) {
     window.replies = [];
     window.files = [];
     window.upload = document.querySelector('input[type=file]');
+    document.addEventListener('drop', event => {
+      event.preventDefault();
+      upload.files = event.dataTransfer.files;
+      upload.dispatchEvent(new Event('change'));
+    });
     upload.onchange = async () => {
       const file = upload.files[0];
       const preview = document.createElement('div');
@@ -112,8 +120,18 @@ async function fixture(t, [name, host, input, button] = hosts[0]) {
       files.push({ name: file.name, text: await file.text() });
       setTimeout(() => preview.removeAttribute('aria-busy'), 50);
     };
-    send.onclick = () => replies.push(files.length ? files.map(file => file.text).join('\n') : draft());
-    window.complete = result => automation.automationService.triggerTestAutomation({ result });
+    send.onclick = () => {
+      replies.push(files.length ? files.map(file => file.text).join('\n') : draft());
+      const receipt = document.createElement('article');
+      receipt.dataset.messageAuthorRole = 'user';
+      receipt.textContent = draft();
+      document.querySelector('main').append(receipt);
+      document.querySelector('form').reset();
+      if (editor.isContentEditable) editor.textContent = '';
+    };
+    let nextId = 0;
+    window.complete = result => automation.automationService.triggerTestAutomation({ result, callId: String(++nextId) });
+    automation.armAutomationSession();
     await automation.automationService.initialize();
   }, name);
   return page;
@@ -147,7 +165,7 @@ test('adapter readiness', { concurrency: 4 }, async suite =>
         await page.waitForFunction(() => replies.length);
         await page.waitForTimeout(300);
         assert.equal(await page.evaluate(() => replies.length), 1);
-        assert.match(await page.evaluate(() => replies[0]), /result one\s+result two/);
+        assert.equal(await page.evaluate(() => replies[0]), [wrapped('result one'), wrapped('result two')].join('\n'));
       }),
     ),
   ),
@@ -201,6 +219,7 @@ test('an upload rejection never falls back to pasting the result', async t => {
   await page.evaluate(async () => {
     send.disabled = false;
     upload.remove();
+    automation.automationBatch().validTurn = () => true;
     adapter.attachFile = async () => false;
     await complete('keep this');
   });
@@ -234,7 +253,7 @@ test('auto attach works with auto submit disabled and preserves a draft', async 
   assert.deepEqual(await page.evaluate(() => [replies, draft(), files.map(f => f.text)]), [
     [],
     'my draft',
-    ['short result'],
+    [wrapped('short result')],
   ]);
 });
 
@@ -260,11 +279,14 @@ test('a chat switch cancels the old submission', async t => {
     history.pushState({}, '', '/chat/another');
     document.querySelector('.file-preview').remove();
     files.length = 0;
+    document.querySelector('form').reset();
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    automation.armAutomationSession();
     send.disabled = false;
     await complete('new result');
   });
   await page.waitForFunction(() => replies.length);
-  assert.deepEqual(await page.evaluate(() => replies), ['new result']);
+  assert.deepEqual(await page.evaluate(() => replies), [wrapped('new result')]);
 });
 
 test('AI Studio clicks only once when a disabled button is replaced', async t => {
@@ -315,5 +337,5 @@ test('a host without an inline file input receives the wrapped file via its adap
     await complete('via adapter');
   });
   await page.waitForFunction(() => replies.length);
-  assert.deepEqual(await page.evaluate(() => [replies, draft()]), [['via adapter'], '']);
+  assert.deepEqual(await page.evaluate(() => [replies, draft()]), [[wrapped('via adapter')], '']);
 });

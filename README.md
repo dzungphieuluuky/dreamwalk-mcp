@@ -41,7 +41,7 @@ The launcher runs Dreamwalk's built-in, zero-dependency Node.js proxy (supportin
 
 > **Before your first run**
 >
-> The launcher creates `~/.dreamwalk/config.json` with [Desktop Commander](https://github.com/wonderwhy-er/DesktopCommanderMCP) enabled. It can read and change files and run commands with your user permissions. To choose your own servers from the start, [supply a configuration file](#configure-the-proxy) instead.
+> The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box (no Desktop Commander download required). It can read and change files and run commands with your user permissions. Pass `--no-builtin` to disable them, or [supply a configuration file](#configure-the-proxy) to add your own MCP servers.
 
 ### 3. Connect and run a first command
 
@@ -64,13 +64,15 @@ Open **MCP** beside the message box. All automation switches (**Auto Execute**, 
 | **Auto Execute** | Runs eligible tool calls as the assistant finishes writing them. Calls that need approval wait for **Run**. |
 | **Auto Attach** | Adds tool results and errors to the composer as files. Text insertion is available as a fallback. |
 | **Auto Submit** | Sends the results when the chat is ready. Requires **Auto Attach**. An unsent draft or an edit during the delay prevents automatic submission. |
-| **Command Guardrail** | Checks automated `start_process` commands. A risky or unrecognized step sends the entire command block to manual review. |
+| **Command Guardrail** | Checks automated `start_process` and `sh` commands. A risky or unrecognized step sends the entire command block to manual review. |
 
 For a first session, leave automation off. To review the output before it goes to the AI provider, keep **Auto Submit** off. If the output may contain private data, keep **Auto Attach** off too. Uploads can happen before you press Send.
 
 **Command Guardrail** is opt-in per site and tab. Turning it on applies to the current site in the current tab and survives reloads until you turn it back off (which asks for confirmation) or close the tab. Other tabs keep their own settings. Turning the guardrail off does not enable Auto Execute or override disabled tools and bridge permissions.
 
-The guardrail checks command syntax. It cannot tell what a project's build or test scripts will do. Review unfamiliar projects before allowing automatic execution.
+The guardrail checks command syntax. A build, test or project check can pass that check and still change files. Dreamwalk labels those calls **Shell command** and asks for approval before repeating them automatically. Review unfamiliar projects before allowing automatic execution.
+
+For other tools, **Read-only** reflects the discovery hints supplied by the server. **Action** means the effect is unknown. A manual approval applies once to the reviewed tool and arguments in the current tab and connection. If they change, review the call again.
 
 - **Duplicate execution protection:** Persistent execution records survive page reloads and service worker restarts. Repeated model-generated mutating commands require manual approval. Calls with unknown outcomes (for example after a disconnect, timeout, or worker restart mid-call) are never auto-retried and require two-step confirmation (**Confirm rerun**) before running again.
 - **Adapter health & recovery:** When a chat website changes its controls or shows a restriction (such as a CAPTCHA, sign-in gate, or read-only conversation), Dreamwalk pauses only the affected automation capabilities and shows recovery guidance with a **Re-check page controls** button in the **MCP** popover.
@@ -103,6 +105,12 @@ To use an existing file without creating the starter file, pass `--config`. The 
 ```sh
 npx -y dzungphieuluuky/dreamwalk-mcp --config ./config.json --cors "/^(chrome|moz)-extension:/"
 ```
+
+### Tool and prompt names
+
+Use the full name shown by the proxy, such as `lab.team.echo` for tool `echo` on server `lab.team`. A short name works when it identifies one listed member. An exact public name takes priority.
+
+If two servers advertise the same full tool name, prompt name or resource URI, the proxy hides the conflicting entries and rejects requests for that key. For example, server `lab` with tool `team.echo` collides with server `lab.team` with tool `echo`. Rename one server in the configuration and restart the proxy. For duplicate resource URIs, change the URI upstream or disconnect one provider.
 
 ### Connection types
 
@@ -162,6 +170,7 @@ Open **Options → Open Trace** to inspect recent activity. Select a turn by sit
 - **Execution failed** means a tool returned an error. Check for partial effects before taking further action.
 - **Execution unknown** means Trace cannot confirm the outcome. Dispatch alone does not prove the proxy received the command. Check the proxy or actual effects before doing anything that could duplicate work.
 - **Execution succeeded** means the tool returned successfully. Check the attachment and the conversation separately. An upload attempt or Send click cannot confirm delivery.
+- **Delivery** requires a cleared composer and a new user message or a fresh busy signal from the host. If Dreamwalk cannot verify both, check the conversation before sending anything again. Dreamwalk only replaces repeated output with a reference after it observes a confirmed submission in the same conversation.
 
 **Copy diagnostics** copies the selected turn to your clipboard with local call and batch numbers. It excludes chat text, commands, tool names, arguments, results, filenames, URLs and raw errors. Trace has no execution controls and sends no reports.
 
@@ -177,6 +186,7 @@ History is limited to 200 events or 96,000 serialized bytes across tabs. It uses
 | Disconnected | Check the terminal for startup errors. Verify the transport, port and path, then click **Save & Reconnect**. |
 | Connected but no terminal tool | Check which configuration file the proxy loaded. Search **Tools** for `start_process` and check its switch. Restart the proxy after editing the file. |
 | The assistant replies with text instead of a card | Use **MCP → Copy** to paste the full instructions into the chat and request a fresh, complete call. Check the [example](#tool-call-format) below. |
+| A tool is disabled after upgrading | Dreamwalk now includes the effect hints from discovery when checking a saved definition. An older fingerprint may differ. Review that tool in **Tools** before enabling it again. |
 | A call needs approval | Expand the card and review the whole command before clicking **Run**. Check tool and bridge permissions if it remains blocked. |
 | Result was not sent | Look for an existing draft, an upload error or an ongoing reply. Review the card and composer before retrying. If the tool already ran, reuse its result to avoid repeating the action. |
 

@@ -1,3 +1,4 @@
+import type { BrowserToolName } from '../../../../packages/core-protocol/src/tool-identity';
 /**
  * Virtual "browser" tool server. Exposes browser_* tools that appear in the
  * sidebar / instruction prompt like real MCP tools but execute locally in the
@@ -53,7 +54,7 @@ interface BrowserTool {
 }
 
 const defineTool = (
-  name: string,
+  name: BrowserToolName,
   description: string,
   inputSchema: Record<string, unknown>,
   annotations: { readOnlyHint: boolean; destructiveHint: boolean } = { readOnlyHint: true, destructiveHint: false },
@@ -158,7 +159,11 @@ const ACT_TOOLS: BrowserTool[] = [
       properties: {
         tabId: { type: 'number', description: 'The tabId to navigate.' },
         url: { type: 'string', description: 'Absolute http(s) URL to load.' },
-        action: { type: 'string', enum: ['back', 'forward', 'reload'], description: 'History/reload action (url optional).' },
+        action: {
+          type: 'string',
+          enum: ['back', 'forward', 'reload'],
+          description: 'History/reload action (url optional).',
+        },
       },
       required: ['tabId'],
       additionalProperties: false,
@@ -202,7 +207,19 @@ const ACT_TOOLS: BrowserTool[] = [
             properties: {
               action: {
                 type: 'string',
-                enum: ['click', 'fill', 'select', 'hover', 'check', 'uncheck', 'press', 'press_enter', 'scroll', 'get', 'wait'],
+                enum: [
+                  'click',
+                  'fill',
+                  'select',
+                  'hover',
+                  'check',
+                  'uncheck',
+                  'press',
+                  'press_enter',
+                  'scroll',
+                  'get',
+                  'wait',
+                ],
               },
               index: { type: 'number', description: 'Element index from browser_snapshot_tab.' },
               selector: { type: 'string', description: 'CSS selector (alternative to index).' },
@@ -235,7 +252,19 @@ const ACT_TOOLS: BrowserTool[] = [
         },
         action: {
           type: 'string',
-          enum: ['click', 'fill', 'select', 'hover', 'check', 'uncheck', 'press', 'press_enter', 'scroll', 'get', 'wait'],
+          enum: [
+            'click',
+            'fill',
+            'select',
+            'hover',
+            'check',
+            'uncheck',
+            'press',
+            'press_enter',
+            'scroll',
+            'get',
+            'wait',
+          ],
           description: "Legacy single action (use 'actions' for sequences).",
         },
         index: { type: 'number' },
@@ -257,9 +286,7 @@ const ACT_TOOLS: BrowserTool[] = [
 const ACT_TOOL_NAMES = new Set(ACT_TOOLS.map(t => t.name));
 
 /** Tools to advertise given the current settings (read gated on browserToolsEnabled, act on browserControlEnabled). */
-export const getBrowserToolAnnotations = (
-  toolName: string,
-): { readOnly: boolean; destructive: boolean } | null => {
+export const getBrowserToolAnnotations = (toolName: string): { readOnly: boolean; destructive: boolean } | null => {
   const found = [...READ_TOOLS, ...ACT_TOOLS].find(t => t.name === toolName);
   if (!found) return null;
   return {
@@ -275,7 +302,8 @@ export async function getBrowserTools(): Promise<BrowserTool[]> {
 }
 
 /** MCP-style text result — matches what real tools return so the renderer + auto-insert work unchanged. */
-const textResult = (text: string) => ({ content: [{ type: 'text', text }] });
+const textResult = (text: string, isError = false) => ({ isError, content: [{ type: 'text', text }] });
+const errorResult = (text: string) => textResult(text, true);
 
 /** Returns a human-readable reason the tab can't be accessed, or null if it's fine. */
 export const tabExclusionReason = (tab: chrome.tabs.Tab, denylist: string[]): string | null => {
@@ -346,7 +374,7 @@ async function runWait(
     const t = await waitForComplete(tabId, timeout);
     const blocked = tabBlockedReason(t, denylist);
     if (blocked) return { note: `wait load: stopped (${blocked})`, matched: false, blocked };
-    return { note: `wait load: status ${t.status}`, matched: true };
+    return { note: `wait load: status ${t.status}`, matched: t.status === 'complete' && !t.discarded };
   }
   if (kind === 'url_substring') {
     const deadline = Date.now() + timeout;
@@ -364,8 +392,13 @@ async function runWait(
     return { note: `wait url_substring: ${matched ? 'matched' : 'timeout'}`, matched };
   }
   const blockedBefore = await checkBlocked();
-  if (blockedBefore) return { note: `wait ${kind}: stopped (${blockedBefore})`, matched: false, blocked: blockedBefore };
-  const [inj] = await chrome.scripting.executeScript({ target: { tabId }, func: waitInPage, args: [kind, arg, timeout] });
+  if (blockedBefore)
+    return { note: `wait ${kind}: stopped (${blockedBefore})`, matched: false, blocked: blockedBefore };
+  const [inj] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: waitInPage,
+    args: [kind, arg, timeout],
+  });
   const blockedAfter = await checkBlocked();
   if (blockedAfter) return { note: `wait ${kind}: stopped (${blockedAfter})`, matched: false, blocked: blockedAfter };
   const r = inj?.result;
@@ -384,10 +417,12 @@ export async function executeBrowserTool(
   try {
     const settings = await browserBridgeStorage.get();
     if (!settings.browserToolsEnabled) {
-      return textResult('Browser tools are off. Ask the user to turn on "AI can read your tabs" in the extension settings.');
+      return errorResult(
+        'Browser tools are off. Ask the user to turn on "AI can read your tabs" in the extension settings.',
+      );
     }
     if (ACT_TOOL_NAMES.has(toolName) && !settings.browserControlEnabled) {
-      return textResult(
+      return errorResult(
         'Tab control is off. Ask the user to turn on "AI can control tabs" in the extension settings to let the AI open, navigate, focus, or close tabs.',
       );
     }
@@ -417,12 +452,12 @@ export async function executeBrowserTool(
       case 'browser_close_tab':
         return await closeTab(args, denylist, callerTabId);
       default:
-        return textResult(`Unknown browser tool: ${toolName}`);
+        return errorResult(`Unknown browser tool: ${toolName}`);
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error(`[BrowserTools] ${toolName} failed:`, error);
-    return textResult(`Error running ${toolName}: ${message}`);
+    return errorResult(`Error running ${toolName}: ${message}`);
   }
 }
 
@@ -514,14 +549,14 @@ async function listTabs(denylist: string[]) {
 
 async function readTab(args: Record<string, unknown>) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_read_tab requires a numeric tabId (get one from browser_list_tabs).');
+  if (tabId === null) return errorResult('browser_read_tab requires a numeric tabId (get one from browser_list_tabs).');
 
   const mode = args.mode === 'full_text' || args.mode === 'article' ? args.mode : undefined;
   const maxChars = parseTabId(args.maxChars) ?? undefined;
   const includeLinks = args.include_links !== false;
 
   const result = await readTabRaw(tabId, { mode, maxChars, includeLinks });
-  if (!result.ok) return textResult(result.error);
+  if (!result.ok) return errorResult(result.error);
 
   const header = `Title: ${result.title}\nURL: ${result.url}\nTruncated: ${result.truncated}\n\n`;
   return textResult(header + result.content);
@@ -530,13 +565,13 @@ async function readTab(args: Record<string, unknown>) {
 async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   const tabId = parseTabId(args.tabId);
   if (tabId === null) {
-    return textResult('browser_snapshot_tab requires a numeric tabId (get one from browser_list_tabs).');
+    return errorResult('browser_snapshot_tab requires a numeric tabId (get one from browser_list_tabs).');
   }
-  if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
+  if (!(await hasAllUrls())) return errorResult(NEED_PERMISSION_MSG);
 
   let tab = await chrome.tabs.get(tabId);
   const reason = tabBlockedReason(tab, denylist);
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
 
   if (tab.discarded) {
     await chrome.tabs.reload(tabId);
@@ -546,7 +581,7 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   }
 
   const postWaitReason = tabBlockedReason(tab, denylist);
-  if (postWaitReason) return textResult(postWaitReason);
+  if (postWaitReason) return errorResult(postWaitReason);
 
   const maxElements = parseTabId(args.maxElements) ?? 60;
   const query = args.query != null ? String(args.query) : '';
@@ -558,7 +593,7 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
     args: [maxElements, query, scope],
   });
   const data = injection?.result;
-  if (!data) return textResult('Could not snapshot that tab (the page may block content extraction).');
+  if (!data) return errorResult('Could not snapshot that tab (the page may block content extraction).');
 
   const header = `Title: ${data.title}\nURL: ${data.url}\nInteractive elements: ${data.elements.length}\n\n`;
   const hash = snapshotHash(data.title, data.url, data.elements);
@@ -586,10 +621,10 @@ interface InteractStep {
 
 async function interactTab(args: Record<string, unknown>, denylist: string[], callerTabId?: number) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_interact_tab requires a numeric tabId.');
-  if (callerTabId != null && tabId === callerTabId) return textResult('Refusing to interact with the AI chat tab.');
+  if (tabId === null) return errorResult('browser_interact_tab requires a numeric tabId.');
+  if (callerTabId != null && tabId === callerTabId) return errorResult('Refusing to interact with the AI chat tab.');
 
-  if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
+  if (!(await hasAllUrls())) return errorResult(NEED_PERMISSION_MSG);
 
   // Re-checked before every step: a click or Enter can navigate the tab onto a blocked site.
   // Also checks pendingUrl, so a navigation still in flight to a blocked site stops the batch.
@@ -598,7 +633,7 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
     return tabBlockedReason(t, denylist);
   };
   const reason = await blocked();
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
 
   const steps: InteractStep[] =
     Array.isArray(args.actions) && args.actions.length
@@ -618,11 +653,24 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
         ];
 
   if (steps.length > MAX_INTERACT_ACTIONS) {
-    return textResult(`Too many actions (${steps.length}). Maximum is ${MAX_INTERACT_ACTIONS} per call.`);
+    return errorResult(`Too many actions (${steps.length}). Maximum is ${MAX_INTERACT_ACTIONS} per call.`);
   }
 
-  const VALID = ['click', 'fill', 'select', 'hover', 'check', 'uncheck', 'press', 'press_enter', 'scroll', 'get', 'wait'];
+  const VALID = [
+    'click',
+    'fill',
+    'select',
+    'hover',
+    'check',
+    'uncheck',
+    'press',
+    'press_enter',
+    'scroll',
+    'get',
+    'wait',
+  ];
   const results: string[] = [];
+  let completed = 0;
 
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
@@ -646,6 +694,7 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
       const w = await runWait(tabId, kind, arg, timeout, denylist);
       results.push(`step ${i + 1} ${w.note}`);
       if (!w.matched) break;
+      completed++;
       continue;
     }
 
@@ -672,30 +721,31 @@ async function interactTab(args: Record<string, unknown>, denylist: string[], ca
     // A click/Enter may navigate — settle before the next step so re-injection hits the new context.
     if (r.urlChanged) await waitForComplete(tabId, 4000);
     if (!r.ok) break;
+    completed++;
   }
 
   const finalTab = await chrome.tabs.get(tabId);
   const finalUrl = tabBlockedReason(finalTab, denylist) ? '(restricted)' : finalTab.url;
-  return textResult(results.join('\n') + `\nFinal URL: ${finalUrl}`);
+  return textResult(results.join('\n') + `\nFinal URL: ${finalUrl}`, completed !== steps.length);
 }
 
 async function waitTab(args: Record<string, unknown>, denylist: string[]) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_wait requires a numeric tabId.');
-  if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
+  if (tabId === null) return errorResult('browser_wait requires a numeric tabId.');
+  if (!(await hasAllUrls())) return errorResult(NEED_PERMISSION_MSG);
 
   const tab = await chrome.tabs.get(tabId);
   const reason = tabBlockedReason(tab, denylist);
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
 
   const kind = String(args.wait ?? 'load');
   const arg = args.value != null ? String(args.value) : '';
   const timeout = Math.min(Number(args.timeout) || 6000, 20000);
   const w = await runWait(tabId, kind, arg, timeout, denylist);
-  if (w.blocked) return textResult(w.blocked);
+  if (w.blocked) return errorResult(w.blocked);
   const finalTab = await chrome.tabs.get(tabId);
   const finalUrl = tabBlockedReason(finalTab, denylist) ? '(restricted)' : finalTab.url;
-  return textResult(`${w.note}\nURL: ${finalUrl}`);
+  return textResult(`${w.note}\nURL: ${finalUrl}`, !w.matched);
 }
 
 async function getSelection(args: Record<string, unknown>, denylist: string[]) {
@@ -707,15 +757,15 @@ async function getSelection(args: Record<string, unknown>, denylist: string[]) {
   } else {
     tab = await chrome.tabs.get(tabId);
   }
-  if (!tab || tabId === null) return textResult('No tab found to read a selection from.');
+  if (!tab || tabId === null) return errorResult('No tab found to read a selection from.');
 
   const reason = tabExclusionReason(tab, denylist);
-  if (reason) return textResult(reason);
-  if (!(await hasAllUrls())) return textResult(NEED_PERMISSION_MSG);
+  if (reason) return errorResult(reason);
+  if (!(await hasAllUrls())) return errorResult(NEED_PERMISSION_MSG);
 
   const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: extractSelection });
   const data = injection?.result;
-  if (!data) return textResult('Could not read the selection from that tab.');
+  if (!data) return errorResult('Could not read the selection from that tab.');
   if (!data.selection) return textResult(`No text is currently selected in "${data.title}".`);
   return textResult(`Selection from "${data.title}" (${data.url}):\n\n${data.selection}`);
 }
@@ -726,24 +776,25 @@ async function openTab(args: Record<string, unknown>, denylist: string[]) {
   try {
     u = new URL(raw);
   } catch {
-    return textResult('browser_open_tab requires a valid absolute URL.');
+    return errorResult('browser_open_tab requires a valid absolute URL.');
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return textResult('Only http(s) URLs can be opened.');
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return errorResult('Only http(s) URLs can be opened.');
   const host = normalizeHostname(u.hostname);
-  if (EXCLUDED_HOSTS.some(h => host === h || host.endsWith(`.${h}`))) return textResult('Browser store pages cannot be opened.');
-  if (isDeniedHostname(host, denylist)) return textResult('That destination is on your denylist.');
+  if (EXCLUDED_HOSTS.some(h => host === h || host.endsWith(`.${h}`)))
+    return errorResult('Browser store pages cannot be opened.');
+  if (isDeniedHostname(host, denylist)) return errorResult('That destination is on your denylist.');
   const tab = await chrome.tabs.create({ url: raw, active: !args.background });
   return textResult(JSON.stringify({ tabId: tab.id, url: raw }, null, 2));
 }
 
 async function navigate(args: Record<string, unknown>, denylist: string[], callerTabId?: number) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_navigate requires a numeric tabId.');
-  if (callerTabId != null && tabId === callerTabId) return textResult('Refusing to navigate the AI chat tab.');
+  if (tabId === null) return errorResult('browser_navigate requires a numeric tabId.');
+  if (callerTabId != null && tabId === callerTabId) return errorResult('Refusing to navigate the AI chat tab.');
 
   const tab = await chrome.tabs.get(tabId);
   const reason = tabExclusionReason(tab, denylist);
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
 
   const navAction = args.action != null ? String(args.action) : '';
   if (navAction === 'back' || navAction === 'forward' || navAction === 'reload') {
@@ -769,12 +820,13 @@ async function navigate(args: Record<string, unknown>, denylist: string[], calle
   try {
     u = new URL(raw);
   } catch {
-    return textResult('browser_navigate requires a valid absolute URL (or action: back/forward/reload).');
+    return errorResult('browser_navigate requires a valid absolute URL (or action: back/forward/reload).');
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return textResult('Only http(s) URLs are allowed.');
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return errorResult('Only http(s) URLs are allowed.');
   const host = normalizeHostname(u.hostname);
-  if (EXCLUDED_HOSTS.some(h => host === h || host.endsWith(`.${h}`))) return textResult('Browser store pages cannot be opened.');
-  if (isDeniedHostname(host, denylist)) return textResult('That destination is on your denylist.');
+  if (EXCLUDED_HOSTS.some(h => host === h || host.endsWith(`.${h}`)))
+    return errorResult('Browser store pages cannot be opened.');
+  if (isDeniedHostname(host, denylist)) return errorResult('That destination is on your denylist.');
 
   await chrome.tabs.update(tabId, { url: raw });
   return textResult(`Navigated tab ${tabId} to ${raw}.`);
@@ -782,10 +834,10 @@ async function navigate(args: Record<string, unknown>, denylist: string[], calle
 
 async function focusTab(args: Record<string, unknown>, denylist: string[]) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_focus_tab requires a numeric tabId.');
+  if (tabId === null) return errorResult('browser_focus_tab requires a numeric tabId.');
   const tab = await chrome.tabs.get(tabId);
   const reason = tabExclusionReason(tab, denylist);
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
   await chrome.tabs.update(tabId, { active: true });
   if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
   return textResult(`Focused tab ${tabId}.`);
@@ -793,11 +845,11 @@ async function focusTab(args: Record<string, unknown>, denylist: string[]) {
 
 async function closeTab(args: Record<string, unknown>, denylist: string[], callerTabId?: number) {
   const tabId = parseTabId(args.tabId);
-  if (tabId === null) return textResult('browser_close_tab requires a numeric tabId.');
-  if (callerTabId != null && tabId === callerTabId) return textResult('Refusing to close the AI chat tab.');
+  if (tabId === null) return errorResult('browser_close_tab requires a numeric tabId.');
+  if (callerTabId != null && tabId === callerTabId) return errorResult('Refusing to close the AI chat tab.');
   const tab = await chrome.tabs.get(tabId);
   const reason = tabExclusionReason(tab, denylist);
-  if (reason) return textResult(reason);
+  if (reason) return errorResult(reason);
   await chrome.tabs.remove(tabId);
   return textResult(`Closed tab ${tabId}.`);
 }

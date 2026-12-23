@@ -1,3 +1,6 @@
+import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
+import { useToolStore } from '../../../stores/tool.store';
+import { resolveToolName } from '../../../stores/toolEnablement';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';
 import { waitForCondition } from '../../../../../../packages/core-automation/src/automation-machine';
@@ -241,7 +244,12 @@ const applyLedgerStatusToCard = (
   status: 'none' | 'dispatched' | 'succeeded' | 'tool_error' | 'unknown',
 ): void => {
   if (!card || card.classList.contains('exec-running')) return;
-  if (status === 'succeeded' || status === 'tool_error') {
+  if (status === 'tool_error') {
+    card.dataset.ledgerStatus = status;
+    card.classList.add('exec-error');
+    renderLifecyclePill(card, { tone: 'error', label: 'Failed' });
+    showLedgerBanner(card, 'warning', 'Already executed — the tool returned an error. Review before retrying.');
+  } else if (status === 'succeeded') {
     card.dataset.ledgerStatus = status;
     showLedgerBanner(card, 'completed', 'Already executed — use Run again to rerun');
   } else if (status === 'unknown' || status === 'dispatched') {
@@ -642,9 +650,13 @@ const renderCard = (
         ? !rawContent.includes('</parameter>') ||
           rawContent.indexOf('</parameter>', rawContent.indexOf(`<parameter name="${paramName}"`)) === -1
         : !isComplete;
-    batchStreamingUpdate(`${cardId}-${paramName}`, () => {
-      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, isParamStreaming);
-    });
+    if (isParamStreaming) {
+      batchStreamingUpdate(`${cardId}-${paramName}`, () => {
+        createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, true);
+      });
+    } else {
+      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, false);
+    }
   }
 
   let completeParameters: Record<string, any> | null = null;
@@ -724,7 +736,18 @@ const renderCard = (
 
   const nameRowEl = header.querySelector<HTMLElement>('.function-name-row');
   if (nameRowEl) {
-    renderRiskBadge(nameRowEl, classifyCallRisk(functionName, completeParameters ?? partialParameters));
+    const catalog = useToolStore.getState().availableTools;
+    let resolved = functionName;
+    try {
+      resolved = resolveToolName(functionName, catalog);
+    } catch {
+      // An ambiguous alias has no authoritative definition. Execution will surface the ambiguity.
+    }
+    const tool = catalog.find(t => t.name === resolved);
+    renderRiskBadge(
+      nameRowEl,
+      classifyCallRisk(resolved, completeParameters ?? partialParameters, tool && toolHints(tool)),
+    );
   }
 
   if (isComplete || Boolean(error) || Boolean(splitFence)) {

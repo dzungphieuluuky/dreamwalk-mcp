@@ -11,7 +11,7 @@ before(async () => {
   const bundle = await build({
     stdin: {
       contents:
-        "export { renderFunctionCall } from './pages/content/src/render_prescript/src/renderer/functionBlock'; export { hostBusy } from './pages/content/src/services/automation-batch';",
+        "export { renderFunctionCall } from './pages/content/src/render_prescript/src/renderer/functionBlock'; export { hostBusy, armAutomationSession } from './pages/content/src/services/automation-batch';",
       resolveDir: process.cwd(),
     },
     bundle: true,
@@ -23,7 +23,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function fixture(t) {
+async function fixture(t, armed = true) {
   const page = await browser.newPage();
   t.after(() => page.close());
   await page.route('https://gemini.google.com/**', route =>
@@ -34,7 +34,7 @@ async function fixture(t) {
   );
   await page.goto('https://gemini.google.com/app/test');
   await page.addScriptTag({ content: script });
-  await page.evaluate(() => {
+  await page.evaluate(armed => {
     window.__mcpAutomationState = {
       autoSubmit: true,
       autoInsert: true,
@@ -44,6 +44,7 @@ async function fixture(t) {
       autoSubmitDelay: 0,
       autoDiscovery: true,
     };
+    if (armed) automation.armAutomationSession();
     window.runs = [];
     window.completedEvents = [];
     document.addEventListener('mcp:tool-execution-complete', e => {
@@ -74,7 +75,7 @@ async function fixture(t) {
       turn.appendChild(pre);
       automation.renderFunctionCall(pre, { current: false });
     };
-  });
+  }, armed);
   return page;
 }
 
@@ -91,9 +92,10 @@ test('executes multi-call JSONL blocks serially and dispatches completion events
   assert.match(events[1].result, /call_id="err"[\s\S]+fixture tool failed/);
 });
 
-test('executes calls across Turn 1 and Turn 2 without manual turn arming', async t => {
-  const page = await fixture(t);
+test('executes calls across Turn 1 and Turn 2 without rearming between turns', async t => {
+  const page = await fixture(t, false);
   await page.evaluate(() => addTurnWithCalls([10]));
+  await page.getByRole('button', { name: 'Run', exact: true }).click({ timeout: 5000 });
   await page.waitForFunction(() => window.completedEvents.length === 1, null, { timeout: 5000 });
   await page.evaluate(() => addTurnWithCalls([20, 21]));
   await page.waitForFunction(() => window.completedEvents.length === 3, null, { timeout: 5000 });

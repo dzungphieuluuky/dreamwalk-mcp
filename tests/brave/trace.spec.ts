@@ -21,7 +21,7 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   await expect.poll(() => lab.page.evaluate(() => window.submissions.length), { timeout: 14000 }).toBe(1);
   expect(await lab.page.evaluate(() => window.uploads.length)).toBe(2);
   await expect(panel.locator('summary')).toHaveText(['Call 1 · Execution succeeded', 'Call 2 · Execution succeeded']);
-  await expect(panel.locator('li').filter({ hasText: /Submission unconfirmed/ })).toBeVisible();
+  await expect(panel.locator('li').filter({ hasText: /Submission · Confirmed/ })).toBeVisible();
   await panel.screenshot({ path: info.outputPath('panel.png'), fullPage: true });
   await info.attach('counts', { body: String(lab.calls().filter(c => c.args.message !== 'arm-session').length) });
   await expect(panel.getByText(/Batch delivery/)).toHaveCount(1);

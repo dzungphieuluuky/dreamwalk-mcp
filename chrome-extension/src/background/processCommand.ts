@@ -1,3 +1,5 @@
+import { hasCommandInput, isProcessTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
+
 // Accept a small static subset of POSIX shell / PowerShell. Unknown syntax or a single unsafe stage
 // sends the entire original command to manual review. Never rewrite the command.
 const isPosixShell = (shell: string): boolean => /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh$/.test(shell);
@@ -5,7 +7,7 @@ const isPowerShell = (shell: string): boolean =>
   /^(?:[a-z]:\\windows\\system32\\(?:windowspowershell\\v1\.0\\)?)?(?:powershell|pwsh)(?:\.exe)?$/i.test(shell);
 const isCmdShell = (shell: string): boolean => /^(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?$/i.test(shell);
 
-function automaticStage([program, ...args]: string[]): boolean {
+function automaticStage([program, ...args]: string[]): boolean | 'project' {
   const name = program.replace(/^\/(?:usr\/)?bin\//, '');
   switch (name) {
     case 'git':
@@ -40,24 +42,29 @@ function automaticStage([program, ...args]: string[]): boolean {
       if (args[0] === 'run') args.shift();
       return (
         /^(test|build|build:chrome|typecheck|type-check)$/.test(args[0]) &&
-        args.slice(1).every(arg => /^(--|--run|--runInBand|--no-cache|--coverage|--silent)$/.test(arg))
+        args.slice(1).every(arg => /^(--|--run|--runInBand|--no-cache|--coverage|--silent)$/.test(arg)) &&
+        'project'
       );
     case 'cargo':
     case 'go':
       return (
         /^(build|test|check)$/.test(args[0]) &&
-        args.slice(1).every(arg => /^(--workspace|--release|--all|\.\/\.\.\.)$/.test(arg))
+        args.slice(1).every(arg => /^(--workspace|--release|--all|\.\/\.\.\.)$/.test(arg)) &&
+        'project'
       );
     case 'node':
-      return args.length === 1 && args[0] === '--test';
+      return args.length === 1 && args[0] === '--test' && 'project';
     case 'python':
     case 'python3':
       return (
-        args[0] === '-m' && /^(pytest|unittest)$/.test(args[1]) && args.slice(2).every(arg => /^(?:-q|-v)$/.test(arg))
+        args[0] === '-m' &&
+        /^(pytest|unittest)$/.test(args[1]) &&
+        args.slice(2).every(arg => /^(?:-q|-v)$/.test(arg)) &&
+        'project'
       );
     case 'pytest':
     case 'make':
-      return args.length === 0 || (args.length === 1 && /^(test|build|-q|-v)$/.test(args[0]));
+      return (args.length === 0 || (args.length === 1 && /^(test|build|-q|-v)$/.test(args[0]))) && 'project';
     case 'printf':
       return !args.some(arg => arg.startsWith('-v') || arg.includes('%n'));
     default:
@@ -67,7 +74,9 @@ function automaticStage([program, ...args]: string[]): boolean {
   }
 }
 
-export function canAutoRunProcess(args: { command?: unknown; shell?: unknown } | undefined, guardrail = true): boolean {
+type ProcessArgs = { command?: unknown; shell?: unknown } | undefined;
+
+function inspectProcess(args: ProcessArgs, guardrail = true): boolean | 'project' {
   const command = args?.command;
   if (typeof command !== 'string' || !command.trim() || command.includes('\0')) return false;
   if (
@@ -87,14 +96,21 @@ export function canAutoRunProcess(args: { command?: unknown; shell?: unknown } |
     /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
   let words: string[] = [];
   let seen = false;
+  let project = false;
+  function finishStage() {
+    if (!words.length) return true;
+    const stage = automaticStage(words);
+    if (stage === 'project') project = true;
+    words = [];
+    return Boolean(stage);
+  }
   while (token.lastIndex < command.length) {
     const start = token.lastIndex;
     const part = token.exec(command)?.[0];
     if (!part) return false;
     if (/^[ \t]/.test(part)) continue;
     if (/^[;&|\n]/.test(part)) {
-      if (words.length && !automaticStage(words)) return false;
-      words = [];
+      if (!finishStage()) return false;
       continue;
     }
     if (start && !/[ \t;|&\n]/.test(command[start - 1])) return false;
@@ -103,5 +119,42 @@ export function canAutoRunProcess(args: { command?: unknown; shell?: unknown } |
     words.push(/^['"]/.test(part) ? part.slice(1, -1) : part);
     seen = true;
   }
-  return seen && (!words.length || automaticStage(words));
+  return seen && finishStage() && (project ? 'project' : true);
+}
+
+export function canAutoRunProcess(args: ProcessArgs, guardrail = true): boolean {
+  return Boolean(inspectProcess(args, guardrail));
+}
+
+export interface ToolHints {
+  providerId?: string;
+  commandCompatible?: boolean;
+  readOnly?: boolean;
+  destructive?: boolean;
+}
+
+export function toolHints(tool: {
+  providerId?: string;
+  annotations?: Record<string, unknown>;
+  inputSchema?: unknown;
+  input_schema?: unknown;
+}): ToolHints {
+  return {
+    providerId: tool.providerId,
+    commandCompatible:
+      tool.inputSchema === undefined && tool.input_schema === undefined
+        ? undefined
+        : hasCommandInput(tool.inputSchema ?? tool.input_schema) === true,
+    readOnly: typeof tool.annotations?.readOnlyHint === 'boolean' ? tool.annotations.readOnlyHint : undefined,
+    destructive: tool.annotations?.destructiveHint === true,
+  };
+}
+
+export function callEffect(name: string, args: ProcessArgs, hints: ToolHints = {}) {
+  if (hints.commandCompatible !== false && isProcessTool(name, hints.providerId)) {
+    // Build and test scripts may change state even when the syntax guard permits them.
+    return inspectProcess(args) === true ? 'readonly' : 'shell';
+  }
+  if (hints.destructive || hints.readOnly === false) return 'mutating';
+  return hints.readOnly && !needsCommandGuard(name) ? 'readonly' : 'unknown';
 }

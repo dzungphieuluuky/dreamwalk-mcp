@@ -1,4 +1,4 @@
-import { canAutoRunProcess } from '../../../../../../chrome-extension/src/background/processCommand';
+import { callEffect, type ToolHints } from '../../../../../../chrome-extension/src/background/processCommand';
 import type {
   CallStage,
   TerminalOutcome,
@@ -44,26 +44,12 @@ export interface ActionStripOptions {
   actions: ActionStripAction[];
 }
 
-const READONLY_NAME_RE =
-  /\b(read|get|list|search|find|grep|echo|inspect|status|show|describe|fetch|query|lookup|check)\b/i;
-const MUTATING_NAME_RE =
-  /\b(delete|remove|drop|destroy|write|edit|create|patch|update|install|exec|run|kill|reset|clear)\b/i;
-const START_PROCESS_RE = /(?:^|[._-])start_process$/i;
-
-export function classifyCallRisk(
-  toolName: string,
-  args?: Record<string, unknown>,
-  toolMeta?: { readOnly?: boolean; destructive?: boolean },
-): CardRiskInfo {
-  if (START_PROCESS_RE.test(toolName)) {
-    if (canAutoRunProcess({ command: args?.command, shell: args?.shell }, true)) {
-      return {
-        level: 'readonly',
-        label: 'Read-only',
-        title: 'Read-only shell command (allowed by Command Guardrail)',
-        icon: '✓',
-      };
-    }
+export function classifyCallRisk(toolName: string, args?: Record<string, unknown>, toolMeta?: ToolHints): CardRiskInfo {
+  const effect = callEffect(toolName, args, toolMeta);
+  if (effect === 'readonly') {
+    return { level: 'readonly', label: 'Read-only', title: 'Read-only tool call', icon: '✓' };
+  }
+  if (effect === 'shell') {
     return {
       level: 'shell',
       label: 'Shell command',
@@ -71,8 +57,7 @@ export function classifyCallRisk(
       icon: '>_',
     };
   }
-
-  if (toolMeta?.destructive === true) {
+  if (effect === 'mutating') {
     return {
       level: 'mutating',
       label: 'Modifies state',
@@ -80,35 +65,6 @@ export function classifyCallRisk(
       icon: '!',
     };
   }
-
-  if (toolMeta?.readOnly === true) {
-    return {
-      level: 'readonly',
-      label: 'Read-only',
-      title: 'Read-only tool call',
-      icon: '✓',
-    };
-  }
-
-  const normalized = toolName.replace(/[._-]/g, ' ');
-  if (MUTATING_NAME_RE.test(normalized)) {
-    return {
-      level: 'mutating',
-      label: 'Modifies state',
-      title: 'Tool may modify files, data, or external state',
-      icon: '!',
-    };
-  }
-
-  if (READONLY_NAME_RE.test(normalized)) {
-    return {
-      level: 'readonly',
-      label: 'Read-only',
-      title: 'Read-only tool call',
-      icon: '✓',
-    };
-  }
-
   return {
     level: 'mutating',
     label: 'Action',
@@ -148,6 +104,9 @@ function blockedDetail(reason?: string): string {
 
 function reviewDetail(reason?: string): string {
   switch (reason) {
+    case 'receipt_unconfirmed':
+    case 'composer_not_cleared':
+      return 'Delivery unconfirmed. Check the conversation before sending again.';
     case 'attachment_unconfirmed':
       return 'Attachment unconfirmed — verify before sending';
     case 'host_restricted':
@@ -200,7 +159,7 @@ export function formatLifecycleStatus(
     case 'submitting':
       return { tone: 'info', label: 'Preparing reply…' };
     case 'submitted':
-      return { tone: 'success', label: 'Sent' };
+      return { tone: 'info', label: 'Confirming delivery…' };
     case 'completed':
       return { tone: 'success', label: 'Completed' };
     default:
@@ -444,6 +403,8 @@ export function ensureLifecycleCardSync(): void {
       if (cards.length === 0) continue;
       const display = formatLifecycleStatus(call, snapshot);
       for (const card of cards) {
+        // A turn can complete after a call was blocked or failed. The next attempt clears exec-error.
+        if (card.classList.contains('exec-error')) continue;
         const currentPill = card.querySelector<HTMLElement>('.dw-lifecycle-pill');
         const hasTimedCompletion =
           card.classList.contains('exec-success') &&

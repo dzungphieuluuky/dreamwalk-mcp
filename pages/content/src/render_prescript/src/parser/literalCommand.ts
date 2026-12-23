@@ -1,7 +1,11 @@
+import { toolCapability } from '../../../../../../packages/core-protocol/src/tool-identity';
+
 const SESSION_SENTINEL_RE = /^DW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?$/;
 const ENVELOPE_CALL_LINE_RE = /^[ \t]*@@DW_CALL\b/m;
 const ENVELOPE_HEADER_RE = /^[ \t]*@@DW_CALL[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\{.*\})[ \t]*$/;
+const ENVELOPE_PART_RE = /^[ \t]*@@DW_PART[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+([a-z][a-z0-9_]{0,31})[ \t]*$/;
 const ENVELOPE_END_RE = /^[ \t]*@@DW_END[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\d+)[.,;:`~\s]*$/;
+
 const HARMLESS_FENCE_RE = /^[ \t]*(?:`{3,}|~{3,})(?:[ \t]+\p{L}{1,32})?[.,;:`~\s]*$/u;
 const STRAY_TICKS_RE = /^[ \t]*[`~]{1,2}[ \t]*$/;
 const STRAY_PUNCT_RE = /^[.,;:!?`~\s]{1,8}$/;
@@ -56,11 +60,16 @@ function isHarmlessTrailingLine(line: string): boolean {
   return HARMLESS_FENCE_RE.test(line) || STRAY_TICKS_RE.test(line) || STRAY_PUNCT_RE.test(line);
 }
 
-function parseEnvelopeHeader(
-  line: string,
-):
-  | { ok: true; token: string; id: number; tool: string; timeout_ms: number; shell?: string }
-  | { ok: false; error: string; finalError: boolean } {
+type EnvelopeHeader = {
+  ok: true;
+  token: string;
+  id: number;
+  tool: string;
+  kind: 'read' | 'edit' | 'shell';
+  params: Record<string, unknown>;
+};
+
+function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error: string; finalError: boolean } {
   const match = ENVELOPE_HEADER_RE.exec(line);
   if (!match) {
     return { ok: false, error: 'Expected @@DW_CALL <token> <json> header.', finalError: false };
@@ -75,35 +84,81 @@ function parseEnvelopeHeader(
       return { ok: false, error: 'Invalid @@DW_CALL header JSON.', finalError: true };
     }
   }
-  const allowedKeys = new Set(['id', 'tool', 'timeout_ms', 'shell']);
-  const hasOnlyAllowed = Object.keys(header).every(k => allowedKeys.has(k));
   const validId = Number.isSafeInteger(header.id) && header.id >= 1;
   const validTool = typeof header.tool === 'string' && header.tool.trim().length > 0;
-  const validTimeout = Number.isSafeInteger(header.timeout_ms) && header.timeout_ms >= 1;
-  const validShell = header.shell === undefined || (typeof header.shell === 'string' && header.shell.trim().length > 0);
-  if (!hasOnlyAllowed || !validId || !validTool || !validTimeout || !validShell) {
+  if (!validId || !validTool) {
     return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
   }
-  return {
-    ok: true,
-    token: token!,
-    id: header.id,
-    tool: header.tool,
-    timeout_ms: header.timeout_ms,
-    ...(header.shell !== undefined ? { shell: header.shell } : {}),
-  };
+
+  const tool: string = header.tool;
+  const keys = Object.keys(header);
+
+  const capability = toolCapability(tool);
+  if (capability === 'read') {
+    const allowed = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes']);
+    const hasOnlyAllowed = keys.every(k => allowed.has(k));
+    const validPath = typeof header.path === 'string' && header.path.length > 0;
+    const validStart = header.start === undefined || (Number.isSafeInteger(header.start) && header.start >= 1);
+    const validEnd = header.end === undefined || (Number.isSafeInteger(header.end) && header.end >= 1);
+    const validRange = header.start === undefined || header.end === undefined || header.end >= header.start;
+    const validMaxBytes =
+      header.max_bytes === undefined || (Number.isSafeInteger(header.max_bytes) && header.max_bytes >= 1);
+    if (!hasOnlyAllowed || !validPath || !validStart || !validEnd || !validRange || !validMaxBytes) {
+      return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+    }
+    const params: Record<string, unknown> = { path: header.path };
+    if (header.start !== undefined) params.start = header.start;
+    if (header.end !== undefined) params.end = header.end;
+    if (header.max_bytes !== undefined) params.max_bytes = header.max_bytes;
+    return { ok: true, token: token!, id: header.id, tool, kind: 'read', params };
+  }
+
+  if (capability === 'edit') {
+    const allowed = new Set(['id', 'tool', 'path', 'mode', 'replace_all']);
+    const hasOnlyAllowed = keys.every(k => allowed.has(k));
+    const validPath = typeof header.path === 'string' && header.path.length > 0;
+    const validMode =
+      header.mode === undefined || header.mode === 'replace' || header.mode === 'write' || header.mode === 'append';
+    const validReplaceAll = header.replace_all === undefined || typeof header.replace_all === 'boolean';
+    if (!hasOnlyAllowed || !validPath || !validMode || !validReplaceAll) {
+      return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+    }
+    const params: Record<string, unknown> = { path: header.path };
+    if (header.mode !== undefined) params.mode = header.mode;
+    if (header.replace_all !== undefined) params.replace_all = header.replace_all;
+    return { ok: true, token: token!, id: header.id, tool, kind: 'edit', params };
+  }
+
+  if (capability !== 'sh' && capability !== 'start_process') {
+    return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+  }
+  const allowed = new Set(['id', 'tool', 'timeout_ms', 'shell', 'cwd']);
+  const hasOnlyAllowed = keys.every(k => allowed.has(k));
+  const validTimeout = Number.isSafeInteger(header.timeout_ms) && header.timeout_ms >= 1;
+  const validShell = header.shell === undefined || (typeof header.shell === 'string' && header.shell.trim().length > 0);
+  const validCwd = header.cwd === undefined || (typeof header.cwd === 'string' && header.cwd.trim().length > 0);
+  if (!hasOnlyAllowed || !validTimeout || !validShell || !validCwd) {
+    return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
+  }
+  const params: Record<string, unknown> = { timeout_ms: header.timeout_ms };
+  if (header.shell !== undefined) params.shell = header.shell;
+  if (header.cwd !== undefined) params.cwd = header.cwd;
+  return { ok: true, token: token!, id: header.id, tool, kind: 'shell', params };
+}
+
+function canonicalHeaderKey(header: EnvelopeHeader): string {
+  const sortedParams = Object.keys(header.params)
+    .sort()
+    .map(k => [k, header.params[k]]);
+  return JSON.stringify([header.token, header.id, header.tool, sortedParams]);
 }
 
 function parseTrailingEnvelope(tailLines: string[]): {
-  token: string;
-  id: number;
-  tool: string;
-  timeout_ms: number;
-  shell?: string;
+  header: EnvelopeHeader;
   body: string;
   afterEnd: string[];
 } | null {
-  if (tailLines.length < 3) return null;
+  if (tailLines.length < 2) return null;
   const header = parseEnvelopeHeader(tailLines[0]!);
   if (!header.ok) return null;
   let endIdx = -1;
@@ -117,11 +172,7 @@ function parseTrailingEnvelope(tailLines: string[]): {
   }
   if (endIdx < 0) return null;
   return {
-    token: header.token,
-    id: header.id,
-    tool: header.tool,
-    timeout_ms: header.timeout_ms,
-    ...(header.shell !== undefined ? { shell: header.shell } : {}),
+    header,
     body: tailLines.slice(1, endIdx).join('\n'),
     afterEnd: tailLines.slice(endIdx + 1),
   };
@@ -172,8 +223,8 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     };
   }
 
-  const value = lines.slice(1, endIdx).join('\n');
-  if (!value.trim()) return reject('Empty command.', true);
+  const bodyLines = lines.slice(1, endIdx);
+  const rawBody = bodyLines.join('\n');
 
   const tail = lines.slice(endIdx + 1);
   if (!tail.every(isHarmlessTrailingLine)) {
@@ -183,12 +234,8 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
       const second = parseTrailingEnvelope(tail.slice(secondIdx));
       const isExactDuplicate =
         second !== null &&
-        second.token === header.token &&
-        second.id === header.id &&
-        second.tool === header.tool &&
-        second.timeout_ms === header.timeout_ms &&
-        second.shell === header.shell &&
-        second.body === value &&
+        canonicalHeaderKey(second.header) === canonicalHeaderKey(header) &&
+        second.body === rawBody &&
         second.afterEnd.every(isHarmlessTrailingLine);
       if (isExactDuplicate) {
         return {
@@ -207,11 +254,77 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     };
   }
 
-  records.push(JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: header.timeout_ms }));
-  if (header.shell !== undefined) {
-    records.push(JSON.stringify({ type: 'parameter', key: 'shell', value: header.shell }));
+  if (header.kind === 'read') {
+    if (bodyLines.some(l => l.trim().length > 0)) {
+      return reject('Unexpected body in read call.', true);
+    }
+    for (const [key, value] of Object.entries(header.params)) {
+      records.push(JSON.stringify({ type: 'parameter', key, value }));
+    }
+    records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
+    return { records, call: { id: String(header.id), tool: header.tool } };
   }
-  records.push(JSON.stringify({ type: 'parameter', key: 'command', value }));
+
+  if (header.kind === 'edit') {
+    const parts: Array<{ idx: number; name: string }> = [];
+    for (let i = 0; i < bodyLines.length; i++) {
+      const m = ENVELOPE_PART_RE.exec(bodyLines[i]!);
+      if (m && m[1] === header.token) {
+        parts.push({ idx: i, name: m[2]! });
+      }
+    }
+    if (parts.length === 0 || bodyLines.slice(0, parts[0]!.idx).some(l => l.trim().length > 0)) {
+      return reject('Expected @@DW_PART section in edit call.', true);
+    }
+
+    const sections = parts.map((p, i) => {
+      const nextIdx = i + 1 < parts.length ? parts[i + 1]!.idx : bodyLines.length;
+      return { name: p.name, content: bodyLines.slice(p.idx + 1, nextIdx).join('\n') };
+    });
+
+    for (const [key, value] of Object.entries(header.params)) {
+      records.push(JSON.stringify({ type: 'parameter', key, value }));
+    }
+
+    const mode = header.params.mode as string | undefined;
+    if (mode === 'write' || mode === 'append') {
+      if (sections.length !== 1 || sections[0]!.name !== 'content') {
+        return reject('Expected a single content section for write/append edit call.', true);
+      }
+      records.push(JSON.stringify({ type: 'parameter', key: 'content', value: sections[0]!.content }));
+    } else {
+      if (sections.length < 2 || sections.length % 2 !== 0) {
+        return reject('Expected paired old/new sections in edit call.', true);
+      }
+      const pairs: Array<{ old: string; new: string }> = [];
+      for (let i = 0; i < sections.length; i += 2) {
+        const oldSec = sections[i]!;
+        const newSec = sections[i + 1]!;
+        if (oldSec.name !== 'old' || newSec.name !== 'new') {
+          return reject('Expected alternating old and new sections in edit call.', true);
+        }
+        if (oldSec.content.length === 0) {
+          return reject('Empty old section in edit call.', true);
+        }
+        pairs.push({ old: oldSec.content, new: newSec.content });
+      }
+      if (pairs.length === 1) {
+        records.push(JSON.stringify({ type: 'parameter', key: 'old', value: pairs[0]!.old }));
+        records.push(JSON.stringify({ type: 'parameter', key: 'new', value: pairs[0]!.new }));
+      } else {
+        records.push(JSON.stringify({ type: 'parameter', key: 'edits', value: pairs }));
+      }
+    }
+
+    records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
+    return { records, call: { id: String(header.id), tool: header.tool } };
+  }
+
+  if (!rawBody.trim()) return reject('Empty command.', true);
+  for (const [key, value] of Object.entries(header.params)) {
+    records.push(JSON.stringify({ type: 'parameter', key, value }));
+  }
+  records.push(JSON.stringify({ type: 'parameter', key: 'command', value: rawBody }));
   records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
   return { records, call: { id: String(header.id), tool: header.tool } };
 }

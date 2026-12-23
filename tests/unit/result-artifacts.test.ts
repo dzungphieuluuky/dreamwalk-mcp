@@ -1,15 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import {
-  ResultArtifactStore,
-  fetchHintMarkdown,
-  lineIndex,
-} from '../../pages/content/src/services/result-artifacts';
+import { ResultArtifactStore, fetchHintMarkdown, lineIndex } from '../../pages/content/src/services/result-artifacts';
 
 const TEXT = Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n');
 const SECTIONED = '# Tool result\n\n## Output\n\na\nb\n\n## Git status\n\nc\nd';
 
 describe('ResultArtifactStore', () => {
+  it('isolates lookups immediately on navigation, before another result arrives', () => {
+    const location = { href: 'https://chatgpt.com/c/one' };
+    vi.stubGlobal('location', location);
+    try {
+      const store = new ResultArtifactStore();
+      store.register('104', 'mcp-104.md', TEXT);
+      location.href += '?utm=campaign#top';
+      expect(store.has('104')).toBe(true);
+      location.href = 'https://chatgpt.com/c/two';
+      expect(store.getRange('mcp-104.md')).toBeNull();
+      expect(store.size).toBe(0);
+      store.register('104', 'mcp-104.md', 'new chat');
+      expect(store.getRange('104')?.text).toBe('new chat');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('returns the default first range and flags more below', () => {
     const store = new ResultArtifactStore();
     store.register('104', 'mcp-104.md', TEXT);

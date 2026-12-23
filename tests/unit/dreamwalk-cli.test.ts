@@ -21,7 +21,15 @@ it('creates the home config once and respects explicit config paths', () => {
     run('--config=custom.json');
     expect(existsSync(config)).toBe(false);
     run();
-    expect(JSON.parse(readFileSync(config, 'utf8')).mcpServers['desktop-commander'].command).toBe('npx');
+    const autoConfig = JSON.parse(readFileSync(config, 'utf8'));
+    expect(autoConfig).toEqual({ builtinTools: true, mcpServers: {} });
+    expect(readFileSync(config, 'utf8')).not.toContain('desktop-commander');
+    expect(readFileSync(config, 'utf8')).not.toContain('npx');
+    const help = spawnSync(process.execPath, ['scripts/dreamwalk.mjs', '--help'], {
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    expect(help.stdout + help.stderr).toContain('--no-builtin');
     const custom = '{"mcpServers":{}}';
     writeFileSync(config, custom);
     run('--port', '4000');

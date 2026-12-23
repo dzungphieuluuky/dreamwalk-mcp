@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
@@ -12,15 +13,41 @@ export class DreamwalkServerManager {
     requestTimeoutMs = 300_000,
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
+    builtinTools = false,
   } = {}) {
     this.logger = logger;
     this.version = version;
     this.requestTimeoutMs = requestTimeoutMs;
     this.reconnectDelayMs = reconnectDelayMs;
     this.maxReconnectAttempts = maxReconnectAttempts;
+    this.builtinTools = builtinTools;
     this.servers = new Map();
     this.config = null;
     this._closed = false;
+    if (this.builtinTools) {
+      this._registerBuiltinServer(false);
+    }
+  }
+
+  _registerBuiltinServer(log = true) {
+    if (this.servers.has('dreamwalk')) return;
+    this.servers.set('dreamwalk', {
+      name: 'dreamwalk',
+      builtin: true,
+      connected: true,
+      tools: BUILTIN_TOOLS,
+      resources: [],
+      prompts: [],
+      handler: executeBuiltinTool,
+      pending: new Map(),
+      child: null,
+      rl: null,
+      reconnectTimer: null,
+      reconnectAttempts: 0,
+    });
+    if (log) {
+      this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
+    }
   }
 
   async loadConfig(configPath) {
@@ -48,6 +75,20 @@ export class DreamwalkServerManager {
   async startAll(mcpServers = this.config?.mcpServers ?? {}) {
     if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers)) {
       throw new Error('Invalid mcpServers configuration');
+    }
+    const hasExplicitDreamwalk = Object.prototype.hasOwnProperty.call(mcpServers, 'dreamwalk');
+    if (hasExplicitDreamwalk) {
+      const existing = this.servers.get('dreamwalk');
+      if (existing?.builtin) {
+        this.servers.delete('dreamwalk');
+      }
+    } else if (this.builtinTools) {
+      const existing = this.servers.get('dreamwalk');
+      if (!existing) {
+        this._registerBuiltinServer(true);
+      } else if (existing.builtin) {
+        this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
+      }
     }
     const entries = Object.entries(mcpServers);
     await Promise.all(
@@ -260,43 +301,20 @@ export class DreamwalkServerManager {
     });
   }
 
-  _resolveToolTarget(rawName) {
-    if (typeof rawName !== 'string' || !rawName) {
-      return { error: { code: -32602, message: 'Tool name is required' } };
-    }
-
-    // Prefer exact longest server-name prefix match (`${serverName}.${toolName}`).
-    let bestPrefix = null;
-    for (const [serverName, entry] of this.servers) {
-      const prefix = `${serverName}.`;
-      if (rawName.startsWith(prefix)) {
-        if (!bestPrefix || serverName.length > bestPrefix.serverName.length) {
-          bestPrefix = { serverName, entry, toolName: rawName.slice(prefix.length) };
-        }
+  // Build from the current catalog so reconnects and built-in overrides cannot leave stale routes.
+  _routes(kind) {
+    const routes = new Map();
+    for (const [provider, entry] of this.servers) {
+      if (!entry.connected || !Array.isArray(entry[kind])) continue;
+      for (const item of entry[kind]) {
+        const member = kind === 'resources' ? item?.uri : item?.name;
+        if (typeof member !== 'string' || !member) continue;
+        const key = kind === 'resources' ? member : `${provider}.${member}`;
+        // A null route reserves the ambiguous key against both exact and short-name lookup.
+        routes.set(key, routes.has(key) ? null : { entry, provider, item });
       }
     }
-    if (bestPrefix) {
-      if (!bestPrefix.entry.connected) {
-        return { error: { code: -32000, message: `Server ${bestPrefix.serverName} is not connected` } };
-      }
-      return { entry: bestPrefix.entry, toolName: bestPrefix.toolName };
-    }
-
-    // Fallback: unique unprefixed match across connected servers.
-    const matches = [];
-    for (const entry of this.servers.values()) {
-      if (!entry.connected) continue;
-      if (Array.isArray(entry.tools) && entry.tools.some(t => t.name === rawName)) {
-        matches.push(entry);
-      }
-    }
-    if (matches.length === 1) {
-      return { entry: matches[0], toolName: rawName };
-    }
-    if (matches.length > 1) {
-      return { error: { code: -32602, message: `Ambiguous tool name: ${rawName}` } };
-    }
-    return { error: { code: -32601, message: `Tool not found: ${rawName}` } };
+    return routes;
   }
 
   async handleRequest(request) {
@@ -348,123 +366,68 @@ export class DreamwalkServerManager {
       return { jsonrpc: '2.0', id, result: {} };
     }
 
-    if (method === 'tools/list') {
-      const tools = [];
-      for (const [serverName, entry] of this.servers) {
-        if (!entry.connected || !Array.isArray(entry.tools)) continue;
-        for (const tool of entry.tools) {
-          tools.push({ ...tool, name: `${serverName}.${tool.name}` });
-        }
+    const [kind] = method.split('/');
+    if (method === 'tools/list' || method === 'prompts/list' || method === 'resources/list') {
+      const items = [];
+      for (const [key, route] of this._routes(kind)) {
+        if (!route) continue;
+        const { item, provider } = route;
+        if (kind === 'resources') items.push(item);
+        else if (kind === 'prompts') items.push({ ...item, name: key });
+        else items.push({ ...item, name: key, _meta: { ...item._meta, 'dreamwalk/provider': provider } });
       }
-      return { jsonrpc: '2.0', id, result: { tools } };
+      return { jsonrpc: '2.0', id, result: { [kind]: items } };
     }
 
-    if (method === 'tools/call') {
-      const target = this._resolveToolTarget(params?.name);
-      if (target.error) {
-        return { jsonrpc: '2.0', id, error: target.error };
-      }
-      try {
-        const result = await this._send(target.entry, 'tools/call', {
-          name: target.toolName,
-          arguments: params?.arguments ?? {},
-        });
-        return { jsonrpc: '2.0', id, result };
-      } catch (err) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: {
-            code: typeof err?.code === 'number' ? err.code : -32603,
-            message: err instanceof Error ? err.message : String(err),
-          },
-        };
-      }
+    if (method !== 'tools/call' && method !== 'prompts/get' && method !== 'resources/read') {
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
     }
 
-    if (method === 'resources/list') {
-      const resources = [];
-      for (const entry of this.servers.values()) {
-        if (!entry.connected || !Array.isArray(entry.resources)) continue;
-        for (const resource of entry.resources) {
-          resources.push(resource);
-        }
-      }
-      return { jsonrpc: '2.0', id, result: { resources } };
+    const key = kind === 'resources' ? params?.uri : params?.name;
+    const label = kind === 'resources' ? 'Resource URI' : kind === 'tools' ? 'Tool name' : 'Prompt name';
+    if (typeof key !== 'string' || !key) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: `${label} is required` } };
     }
-
-    if (method === 'resources/read') {
-      const uri = params?.uri;
-      const entry = [...this.servers.values()].find(
-        s => s.connected && Array.isArray(s.resources) && s.resources.some(r => r.uri === uri),
-      );
-      if (!entry) {
-        return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Resource not found' } };
-      }
-      try {
-        const result = await this._send(entry, 'resources/read', params ?? {});
-        return { jsonrpc: '2.0', id, result };
-      } catch (err) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: { code: typeof err?.code === 'number' ? err.code : -32603, message: err.message },
-        };
-      }
-    }
-
-    if (method === 'prompts/list') {
-      const prompts = [];
-      for (const [serverName, entry] of this.servers) {
-        if (!entry.connected || !Array.isArray(entry.prompts)) continue;
-        for (const prompt of entry.prompts) {
-          prompts.push({ ...prompt, name: `${serverName}.${prompt.name}` });
-        }
-      }
-      return { jsonrpc: '2.0', id, result: { prompts } };
-    }
-
-    if (method === 'prompts/get') {
-      const rawName = params?.name;
-      if (typeof rawName !== 'string' || !rawName) {
-        return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Prompt name is required' } };
-      }
-      let target = null;
-      for (const [serverName, entry] of this.servers) {
-        const prefix = `${serverName}.`;
-        if (rawName.startsWith(prefix) && entry.connected) {
-          target = { entry, name: rawName.slice(prefix.length) };
+    const routes = this._routes(kind);
+    let target = routes.get(key);
+    if (target === undefined && kind !== 'resources') {
+      for (const route of routes.values()) {
+        if (route?.item.name !== key) continue;
+        if (target) {
+          target = null;
           break;
         }
-      }
-      if (!target) {
-        const matches = [...this.servers.values()].filter(
-          s => s.connected && Array.isArray(s.prompts) && s.prompts.some(p => p.name === rawName),
-        );
-        if (matches.length === 1) target = { entry: matches[0], name: rawName };
-        else if (matches.length > 1) {
-          return { jsonrpc: '2.0', id, error: { code: -32602, message: `Ambiguous prompt name: ${rawName}` } };
-        }
-      }
-      if (!target) {
-        return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Prompt not found' } };
-      }
-      try {
-        const result = await this._send(target.entry, 'prompts/get', {
-          ...(params ?? {}),
-          name: target.name,
-        });
-        return { jsonrpc: '2.0', id, result };
-      } catch (err) {
-        return {
-          jsonrpc: '2.0',
-          id,
-          error: { code: typeof err?.code === 'number' ? err.code : -32603, message: err.message },
-        };
+        target = route;
       }
     }
-
-    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
+    if (target === null) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: `Ambiguous ${label.toLowerCase()}: ${key}` } };
+    }
+    if (!target) {
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `${label} not found: ${key}` } };
+    }
+    const { entry, item } = target;
+    try {
+      let result;
+      if (kind === 'tools') {
+        const args = params.arguments ?? {};
+        result = entry.builtin
+          ? await entry.handler(item.name, args)
+          : await this._send(entry, method, { name: item.name, arguments: args });
+      } else {
+        result = await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
+      }
+      return { jsonrpc: '2.0', id, result };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: typeof err?.code === 'number' ? err.code : -32603,
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+    }
   }
 
   async close() {
@@ -483,6 +446,7 @@ export class DreamwalkServerManager {
         entry.rl.close();
         entry.rl = null;
       }
+      if (entry.builtin) continue;
       const child = entry.child;
       if (child && child.exitCode === null && child.signalCode === null) {
         exits.push(

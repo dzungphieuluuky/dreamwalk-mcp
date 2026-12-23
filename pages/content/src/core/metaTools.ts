@@ -35,9 +35,29 @@ type ToolLike = {
 };
 
 const STOPWORDS: Record<string, true> = {
-  the: true, a: true, an: true, to: true, for: true, of: true, in: true, on: true, with: true,
-  and: true, or: true, is: true, are: true, by: true, from: true, your: true, my: true,
-  this: true, that: true, into: true, use: true, using: true, used: true,
+  the: true,
+  a: true,
+  an: true,
+  to: true,
+  for: true,
+  of: true,
+  in: true,
+  on: true,
+  with: true,
+  and: true,
+  or: true,
+  is: true,
+  are: true,
+  by: true,
+  from: true,
+  your: true,
+  my: true,
+  this: true,
+  that: true,
+  into: true,
+  use: true,
+  using: true,
+  used: true,
 };
 
 function schemaProps(tool: ToolLike): Array<[string, JsonProp]> {
@@ -45,15 +65,12 @@ function schemaProps(tool: ToolLike): Array<[string, JsonProp]> {
   if (typeof schema !== 'object' || schema === null || !('properties' in schema)) return [];
   const props = schema.properties;
   if (typeof props !== 'object' || props === null) return [];
-  return Object.entries(props).filter(
-    (e): e is [string, JsonProp] => typeof e[1] === 'object' && e[1] !== null,
-  );
+  return Object.entries(props).filter((e): e is [string, JsonProp] => typeof e[1] === 'object' && e[1] !== null);
 }
 
 function schemaRequired(tool: ToolLike): Set<string> {
   const schema = tool.input_schema;
-  const required =
-    typeof schema === 'object' && schema !== null && 'required' in schema ? schema.required : undefined;
+  const required = typeof schema === 'object' && schema !== null && 'required' in schema ? schema.required : undefined;
   return new Set(Array.isArray(required) ? required.filter((r): r is string => typeof r === 'string') : []);
 }
 
@@ -100,7 +117,12 @@ export function rankTools<T extends ToolLike>(tools: T[], query: string, limit =
   }));
   const avgLen = (get: (f: (typeof fields)[number]) => string[]) =>
     fields.reduce((sum, f) => sum + get(f).length, 0) / fields.length || 1;
-  const avgs = { name: avgLen(f => f.name), desc: avgLen(f => f.desc), params: avgLen(f => f.params), server: avgLen(f => f.server) };
+  const avgs = {
+    name: avgLen(f => f.name),
+    desc: avgLen(f => f.desc),
+    params: avgLen(f => f.params),
+    server: avgLen(f => f.server),
+  };
   const df = new Map<string, number>();
   for (const f of fields) {
     for (const term of new Set([...f.name, ...f.desc, ...f.params, ...f.server])) {
@@ -190,6 +212,7 @@ async function executeBatch(
   const calls = Array.isArray(args.calls) ? args.calls : [];
   if (!calls.length || calls.length > MAX_BATCH_CALLS) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',
@@ -198,29 +221,31 @@ async function executeBatch(
       ],
     };
   }
-  const sections: string[] = [];
-  let ok = 0;
-  for (let i = 0; i < calls.length; i++) {
-    const item = calls[i] as { name?: unknown; arguments?: unknown } | null;
+  const results: Array<{ name: string; isError: boolean; text: string }> = [];
+  for (const item of calls) {
     const name = typeof item?.name === 'string' ? item.name : '';
     if (!name || name === BATCH_CALL) {
-      sections.push(
-        `## ${i + 1}. ${name || '(unnamed)'} — ERROR\n${name === BATCH_CALL ? 'Nested batch_call is not allowed.' : 'Missing tool name.'}`,
-      );
+      results.push({
+        name,
+        isError: true,
+        text: name === BATCH_CALL ? 'Nested batch_call is not allowed.' : 'Missing tool name.',
+      });
       continue;
     }
-    const subArgs = (item?.arguments ?? {}) as Record<string, unknown>;
     try {
-      const text = toolResultText(await callTool(name, subArgs));
-      ok++;
-      sections.push(`## ${i + 1}. ${name} — ok\n${text}`);
+      const result = await callTool(name, item.arguments ?? {});
+      results.push({ name, isError: result?.isError === true, text: toolResultText(result) });
     } catch (error) {
-      sections.push(`## ${i + 1}. ${name} — ERROR\n${error instanceof Error ? error.message : String(error)}`);
+      results.push({ name, isError: true, text: error instanceof Error ? error.message : String(error) });
     }
   }
-  const text = `Batch of ${calls.length} calls (${ok} ok, ${calls.length - ok} failed):\n\n${sections.join('\n\n')}`;
+  const failed = results.filter(result => result.isError).length;
+  const sections = results.map(
+    ({ name, isError, text }, i) => `## ${i + 1}. ${name || '(unnamed)'} — ${isError ? 'ERROR' : 'ok'}\n${text}`,
+  );
+  const text = `Batch of ${calls.length} calls (${calls.length - failed} ok, ${failed} failed):\n\n${sections.join('\n\n')}`;
   tokenLedger.addChars(text.length);
-  return { content: [{ type: 'text', text }] };
+  return { isError: failed > 0, structuredContent: { results }, content: [{ type: 'text', text }] };
 }
 
 export function runMetaTool(
@@ -229,19 +254,20 @@ export function runMetaTool(
   callTool?: (name: string, args: Record<string, unknown>) => Promise<any>,
 ): any {
   if (name === BATCH_CALL) {
-    if (!callTool) return { content: [{ type: 'text', text: 'batch_call is unavailable in this context.' }] };
+    if (!callTool)
+      return { isError: true, content: [{ type: 'text', text: 'batch_call is unavailable in this context.' }] };
     return executeBatch(args, callTool);
   }
   if (name === GET_TOOL_RESULT_RANGE) {
-    const callId =
-      typeof args.call_id === 'string' ? args.call_id : typeof args.callId === 'string' ? args.callId : '';
+    const callId = typeof args.call_id === 'string' ? args.call_id : typeof args.callId === 'string' ? args.callId : '';
     const range = resultArtifacts.getRange(callId, toLineNumber(args.start_line), toLineNumber(args.end_line));
     if (!range) {
       return {
+        isError: true,
         content: [
           {
             type: 'text',
-            text: `No stored result for call_id "${callId}". Only the last 32 truncated results of this chat are kept; refer to the attached copy already delivered.`,
+            text: `No stored result for call_id "${callId}". Only the last 32 truncated results of this chat are kept.`,
           },
         ],
       };
@@ -277,7 +303,7 @@ export function runMetaTool(
     const text = found.length
       ? JSON.stringify(found) + (missing.length ? `\n\nUnknown tools: ${missing.join(', ')}` : '')
       : `No matching tools. Unknown: ${names.join(', ')}. Use ${TOOL_LOOKUP} to search.`;
-    return { content: [{ type: 'text', text }] };
+    return { isError: !found.length || missing.length > 0, content: [{ type: 'text', text }] };
   }
 
   // tool_lookup: ranked search; signatures for the top hits collapse the
