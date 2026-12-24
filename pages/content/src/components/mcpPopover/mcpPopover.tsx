@@ -347,19 +347,30 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     const rect = buttonRef.current.getBoundingClientRect();
     const overlayWidth = hoverOverlayRef.current?.offsetWidth || 160;
     const overlayHeight = hoverOverlayRef.current?.offsetHeight || 236;
+    const effHeight = Math.min(overlayHeight, Math.max(0, window.innerHeight - 20));
     let x = rect.right - overlayWidth + 10;
-    let y = rect.top - overlayHeight - 10;
     if (x < 10) x = 10;
     else if (x + overlayWidth > window.innerWidth - 10) x = window.innerWidth - overlayWidth - 10;
-    if (y < 10) y = rect.bottom + 10;
-    setHoverOverlayPosition({ x, y });
+
+    const spaceAbove = rect.top - 10 - 10;
+    const spaceBelow = window.innerHeight - 10 - (rect.bottom + 10);
+    let y;
+    if (spaceAbove >= effHeight) {
+      y = rect.top - effHeight - 10;
+    } else if (spaceBelow >= effHeight) {
+      y = rect.bottom + 10;
+    } else {
+      y = spaceAbove >= spaceBelow ? 10 : window.innerHeight - effHeight - 10;
+    }
+    const maxY = Math.max(10, window.innerHeight - effHeight - 10);
+    y = Math.max(10, Math.min(maxY, y));
+    setHoverOverlayPosition(prev => (prev.x === x && prev.y === y ? prev : { x, y }));
   }, []);
 
   const handleMouseEnter = useCallback(() => {
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    updateHoverOverlayPosition();
     setIsHoverOverlayVisible(true);
-  }, [updateHoverOverlayPosition]);
+  }, []);
 
   const handleMouseLeave = useCallback(() => {
     hoverTimeoutRef.current = setTimeout(() => setIsHoverOverlayVisible(false), 200);

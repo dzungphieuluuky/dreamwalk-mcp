@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { acceptKey, createFrameDecoder, encodeFrame } from './ws-frame.mjs';
 
@@ -38,7 +38,12 @@ function compileCorsPattern(item) {
   if (typeof item === 'string') {
     const match = /^\/(.+)\/([a-z]*)$/.exec(item);
     if (match) {
-      const regex = new RegExp(match[1], match[2]);
+      let regex;
+      try {
+        regex = new RegExp(match[1], match[2]);
+      } catch (err) {
+        throw new Error(`Invalid --cors regex pattern "${item}": ${err.message}`);
+      }
       return origin => regex.test(origin);
     }
     return origin => origin === item;
@@ -52,16 +57,33 @@ function createOriginValidator(cors) {
     const matchers = items.map(compileCorsPattern);
     return origin => matchers.some(match => match(origin));
   }
-  return origin => {
-    if (origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://')) return true;
-    try {
-      const parsed = new URL(origin);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      return LOOPBACK_HOSTS.has(extractHostname(parsed.host));
-    } catch {
-      return false;
+  return origin => origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://');
+}
+
+function constantTimeEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const aBuf = Buffer.from(a, 'utf8');
+  const bBuf = Buffer.from(b, 'utf8');
+  if (aBuf.length !== bBuf.length) return false;
+  return timingSafeEqual(aBuf, bBuf);
+}
+
+function isAuthorized(req, url, authToken, allowQueryToken = false) {
+  if (!authToken) return true;
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match && constantTimeEquals(match[1], authToken)) {
+      return true;
     }
-  };
+  }
+  if (allowQueryToken && url) {
+    const queryToken = url.searchParams.get('token');
+    if (queryToken && constantTimeEquals(queryToken, authToken)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function setCorsHeaders(res, origin) {
@@ -145,6 +167,9 @@ export function createProxyServer({
   port = 3006,
   outputTransport = 'sse',
   cors,
+  authToken,
+  maxHttpSessions = 1024,
+  httpSessionTtlMs = 24 * 60 * 60 * 1000,
   logger,
 }) {
   const transport = normalizeTransport(outputTransport);
@@ -157,6 +182,28 @@ export function createProxyServer({
 
   let actualPort = port;
   let closed = false;
+
+  const pruneHttpSessions = now => {
+    for (const [id, entry] of httpSessions) {
+      if (now - entry.lastSeenAt > httpSessionTtlMs) {
+        httpSessions.delete(id);
+      } else {
+        break;
+      }
+    }
+  };
+
+  const createHttpSession = now => {
+    pruneHttpSessions(now);
+    while (httpSessions.size >= maxHttpSessions) {
+      const oldest = httpSessions.keys().next().value;
+      if (oldest === undefined) break;
+      httpSessions.delete(oldest);
+    }
+    const id = randomUUID();
+    httpSessions.set(id, { createdAt: now, lastSeenAt: now });
+    return id;
+  };
 
   const openSse = (req, res, onCleanup) => {
     res.writeHead(200, {
@@ -211,6 +258,12 @@ export function createProxyServer({
       url = new URL(req.url || '/', `http://${req.headers.host}`);
     } catch {
       sendJson(res, 400, { error: 'Invalid URL' });
+      return;
+    }
+
+    const allowQueryToken = transport === 'sse' && req.method === 'GET' && url.pathname === '/sse';
+    if (!isAuthorized(req, url, authToken, allowQueryToken)) {
+      sendJson(res, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
       return;
     }
 
@@ -279,20 +332,23 @@ export function createProxyServer({
 
         const incomingSession = req.headers['mcp-session-id'];
         const isInit = !Array.isArray(message) && message?.method === 'initialize';
+        const now = Date.now();
+        pruneHttpSessions(now);
         let sessionId;
         if (typeof incomingSession === 'string' && incomingSession) {
-          if (httpSessions.has(incomingSession)) {
+          const existing = httpSessions.get(incomingSession);
+          if (existing) {
             sessionId = incomingSession;
+            httpSessions.delete(incomingSession);
+            httpSessions.set(incomingSession, { createdAt: existing.createdAt, lastSeenAt: now });
           } else if (isInit) {
-            sessionId = randomUUID();
-            httpSessions.set(sessionId, { createdAt: Date.now() });
+            sessionId = createHttpSession(now);
           } else {
             sendJson(res, 404, { error: 'Session not found' });
             return;
           }
         } else {
-          sessionId = randomUUID();
-          httpSessions.set(sessionId, { createdAt: Date.now() });
+          sessionId = createHttpSession(now);
         }
 
         if (message && !Array.isArray(message) && message.id === undefined) {
@@ -347,6 +403,12 @@ export function createProxyServer({
 
     if (url.pathname !== '/message') {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (!isAuthorized(req, url, authToken, true)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n\r\n');
       socket.destroy();
       return;
     }

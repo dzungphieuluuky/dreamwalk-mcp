@@ -4,7 +4,6 @@ import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-pr
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
-import 'webextension-polyfill';
 import { exampleThemeStorage } from '@extension/storage';
 import {
   runWithBackwardsCompatibility,

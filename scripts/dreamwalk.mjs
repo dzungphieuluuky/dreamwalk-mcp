@@ -26,6 +26,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --port <port>              Bind port (default: 3006)\n' +
       '  --outputTransport <type>   sse | streamableHttp | ws (default: sse)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
+      '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
       '  --no-builtin               Disable built-in read, edit, and sh tools\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
       '  --quiet                    Only warnings and errors\n' +
@@ -57,6 +58,7 @@ function getFlagValue(argv, name) {
 }
 
 const cors = getFlagValue(args, 'cors');
+const authToken = getFlagValue(args, 'token') ?? process.env.DREAMWALK_TOKEN;
 let configPath = getFlagValue(args, 'config');
 
 if (!configPath) {
@@ -105,6 +107,7 @@ logger.info(`  - config: ${configPath}`);
 logger.info(`  - host: ${host}`);
 logger.info(`  - port: ${port}`);
 if (cors !== undefined) logger.info(`  - CORS: ${cors}`);
+if (authToken) logger.info('  - auth: bearer token required');
 
 const manager = new DreamwalkServerManager({ logger, version: pkg.version });
 
@@ -124,6 +127,7 @@ const proxy = createProxyServer({
   port,
   outputTransport,
   cors,
+  authToken,
   logger,
 });
 

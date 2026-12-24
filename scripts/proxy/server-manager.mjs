@@ -133,6 +133,7 @@ export class DreamwalkServerManager {
       child = spawn(spec.command, spec.args, {
         env,
         cwd,
+        detached: process.platform !== 'win32',
         windowsHide: true,
         ...spec.options,
         stdio: ['pipe', 'pipe', 'pipe'],

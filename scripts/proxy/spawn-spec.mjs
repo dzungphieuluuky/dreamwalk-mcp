@@ -148,6 +148,14 @@ export function terminateChildProcess(child, { platform = process.platform, forc
       return;
     }
   }
+  if (platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM');
+      return;
+    } catch {
+      // fall through to direct child.kill
+    }
+  }
   try {
     child.kill(force ? 'SIGKILL' : undefined);
   } catch {

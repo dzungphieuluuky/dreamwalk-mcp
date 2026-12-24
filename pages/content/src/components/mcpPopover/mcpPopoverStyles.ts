@@ -524,14 +524,16 @@ input:checked + .mcp-toggle-slider:before {
   align-items: stretch !important;
   opacity: 0 !important;
   visibility: hidden !important;
-  transform: translateY(-8px) scale(0.95) !important;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transform: translateY(-4px) scale(0.98) !important;
+  transition: opacity 0.2s cubic-bezier(0.4, 0, 0.2, 1), transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), visibility 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
   z-index: 2147483647 !important;
   white-space: nowrap !important;
   pointer-events: none !important;
   width: 150px !important;
   min-width: 150px !important;
   max-width: 150px !important;
+  max-height: calc(100vh - 20px) !important;
+  overflow-y: auto !important;
   box-sizing: border-box !important;
   font-family: inherit !important;
   font-synthesis: none !important;

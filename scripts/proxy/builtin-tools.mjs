@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
@@ -115,19 +115,30 @@ function splitLinesPreserveCount(text) {
 }
 
 async function atomicWriteFile(filePath, content) {
-  const dir = dirname(filePath);
+  let targetPath = filePath;
+  let existingMode;
+  try {
+    targetPath = await realpath(filePath);
+    existingMode = (await stat(targetPath)).mode & 0o7777;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const dir = dirname(targetPath);
   const tmpPath = joinTempPath(dir);
   let wroteTmp = false;
   try {
     await writeFile(tmpPath, content, 'utf8');
     wroteTmp = true;
-    await rename(tmpPath, filePath);
+    if (existingMode !== undefined && process.platform !== 'win32') {
+      await chmod(tmpPath, existingMode);
+    }
+    await rename(tmpPath, targetPath);
   } catch (err) {
     if (wroteTmp) {
       await unlink(tmpPath).catch(() => {});
     }
     if (err && (err.code === 'EXDEV' || err.code === 'EPERM')) {
-      await writeFile(filePath, content, 'utf8');
+      await writeFile(targetPath, content, 'utf8');
       return;
     }
     throw err;
@@ -225,6 +236,9 @@ async function runRead(args = {}) {
   }
   if (info.isDirectory()) {
     return textResult(`Cannot read directory: ${resolved}`, true);
+  }
+  if (!info.isFile()) {
+    return textResult(`Cannot read non-regular file: ${resolved}`, true);
   }
   if (info.size > MAX_READ_FILE_BYTES) {
     return textResult(`File too large (${info.size} bytes; max ${MAX_READ_FILE_BYTES}): ${resolved}`, true);
@@ -514,6 +528,7 @@ async function runSh(args = {}) {
       child = spawn(spec.command, spec.args, {
         env: process.env,
         cwd,
+        detached: process.platform !== 'win32',
         windowsHide: true,
         ...spec.options,
         stdio: ['ignore', 'pipe', 'pipe'],
