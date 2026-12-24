@@ -36,6 +36,7 @@ import {
 
 // Import the automation service
 import { initializeAllServices, cleanupAllServices } from './services';
+import { canPromoteConversation } from '../../../packages/core-automation/src/conversation-scope';
 import { EPHEMERAL_SCOPE_PATHS, syncAutomationArmingForUrl } from './services/automation-batch';
 import { receiveCapture } from './services/capture-receiver';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -165,9 +166,7 @@ function startChat() {
     lastScopeHref = nextHref;
     syncAutomationArmingForUrl(nextHref);
     try {
-      const prevPath = new URL(prevHref).pathname;
-      const nextPath = new URL(nextHref).pathname;
-      if (EPHEMERAL_SCOPE_PATHS.has(prevPath) && !EPHEMERAL_SCOPE_PATHS.has(nextPath) && nextPath.length > 1) {
+      if (canPromoteConversation(prevHref, nextHref)) {
         void chrome.runtime
           .sendMessage({ type: 'mcp:promote-execution-scope', payload: { oldUrl: prevHref, newUrl: nextHref } })
           .catch(() => {});

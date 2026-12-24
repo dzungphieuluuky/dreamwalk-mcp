@@ -429,7 +429,8 @@ export const checkAndDisplayFunctionHistory = (
   // Fallback to filter method if exact match not found
   if (!exactMatch) {
     const filteredMatches = executedFunctions.filter(
-      func => func.callId === callId && func.contentSignature === contentSignature,
+      func =>
+        func.functionName === functionName && func.callId === callId && func.contentSignature === contentSignature,
     );
     filteredMatches.forEach(match => matchingExecutions.push(match));
   }

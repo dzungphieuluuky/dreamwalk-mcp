@@ -1,4 +1,7 @@
-import { normalizeConversationKey } from '../../../../packages/core-automation/src/automation-machine';
+import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../../packages/core-automation/src/conversation-scope';
 
 /**
  * Result artifact store — full (uncapped) post-processed tool-result texts,
@@ -98,6 +101,10 @@ export class ResultArtifactStore {
   private checkConversation(): void {
     const key = normalizeConversationKey(globalThis.location?.href ?? '');
     if (this.conversationKey !== key) {
+      if (this.conversationKey && canPromoteConversation(this.conversationKey, key)) {
+        this.conversationKey = key;
+        return;
+      }
       this.clear();
       this.conversationKey = key;
     }

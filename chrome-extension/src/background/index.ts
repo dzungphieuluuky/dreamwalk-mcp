@@ -41,6 +41,7 @@ import { callEffect, toolHints, type ToolHints } from './processCommand';
 import {
   executionLedger,
   canonicalJson,
+  checkExecutionDuplicate,
   computeExecutionKeys,
   normalizeExecutionScope,
   type ExecutionMode,
@@ -1013,10 +1014,15 @@ async function handleMcpMessage(
             : (sender.url ?? sender.tab?.url ?? 'extension://internal');
         const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
         const senderKey = sender.tab?.id != null ? `tab:${sender.tab.id}` : (sender.url ?? 'ext');
+        // Virtual browser tools execute locally in the background, not over MCP.
+        const isBrowserTool = isLocalBrowserTool(toolName);
+        const providerKey = isBrowserTool
+          ? 'local:browser'
+          : `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
         // Compute sync dedupe key and check/claim in-flight slot synchronously BEFORE the first await
         // so concurrent identical calls / double-clicks collapse to one execution.
         const syncKey = idempotencyKey
-          ? `${senderKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
+          ? `${senderKey}:${providerKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
           : null;
         const context = validate((payload as { diagnostic?: unknown }).diagnostic);
         const observe = (reason: Reason, start?: number) => {
@@ -1037,8 +1043,6 @@ async function handleMcpMessage(
           break;
         }
 
-        // Virtual browser tools execute locally in the background, not over MCP.
-        const isBrowserTool = isLocalBrowserTool(toolName);
         // Only an extension page or a validated manual click can authorize manual execution.
         const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
         const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
@@ -1061,6 +1065,7 @@ async function handleMcpMessage(
             callId: effectiveCallId,
             toolName,
             args: args || {},
+            providerKey,
           });
           await executionLedger.ready;
 
@@ -1078,29 +1083,35 @@ async function handleMcpMessage(
 
           // Step 3: Exact callKey persistent dedupe for automated calls.
           const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
-          if (derivedAutomated && priorExact) {
-            if (priorExact.status === 'succeeded' || priorExact.status === 'tool_error') {
-              observe('duplicateCompleted');
-              throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
-            }
-            if (priorExact.status === 'unknown' || priorExact.status === 'dispatched') {
-              observe('duplicateUnknown');
-              throw new Error(
-                'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
-              );
-            }
+          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+          const exactVerdict = checkExecutionDuplicate(executionLedger, keys, {
+            mutating,
+            mode: effectiveMode,
+            hasExact: Boolean(idempotencyKey),
+            confirmUnknown: tokenInfo.confirmUnknown,
+            includeSemantic: false,
+          });
+          if (derivedAutomated && exactVerdict === 'duplicate_completed') {
+            observe('duplicateCompleted');
+            throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+          }
+          if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
+            observe('duplicateUnknown');
+            throw new Error(
+              'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+            );
           }
 
           // Step 4: Unknown-outcome guard on manual click without explicit confirmation.
-          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
           if (!derivedAutomated && !isOptionsSender) {
-            const unknownPrior =
-              priorExact?.status === 'unknown'
-                ? priorExact
-                : mutating && priorSemantic?.status === 'unknown'
-                  ? priorSemantic
-                  : undefined;
-            if (unknownPrior && !tokenInfo.confirmUnknown) {
+            const manualVerdict = checkExecutionDuplicate(executionLedger, keys, {
+              mutating,
+              mode: effectiveMode,
+              hasExact: Boolean(idempotencyKey),
+              confirmUnknown: tokenInfo.confirmUnknown,
+              includeSemantic: true,
+            });
+            if (manualVerdict === 'duplicate_unknown') {
               observe('duplicateUnknown');
               throw new Error('Previous execution outcome is unknown. Check side effects and confirm rerun.');
             }
@@ -1138,11 +1149,19 @@ async function handleMcpMessage(
           }
 
           // Step 6: Repeated model-generated mutating command protection (cross-turn semanticKey).
-          if (derivedAutomated && mutating && priorSemantic) {
-            observe(priorSemantic.status === 'unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
-            throw new Error(
-              `Repeated model command blocked — identical command already ran (${priorSemantic.status}). This call requires manual approval.`,
-            );
+          if (derivedAutomated && mutating) {
+            const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
+              mutating,
+              mode: effectiveMode,
+              hasExact: false,
+              includeSemantic: true,
+            });
+            if (repeatVerdict !== 'allow') {
+              observe(repeatVerdict === 'duplicate_unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
+              throw new Error(
+                `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
+              );
+            }
           }
 
           // Step 7: WAL claim & persist dispatched BEFORE calling proxy.
@@ -1256,11 +1275,15 @@ async function handleMcpMessage(
         const entries: ExecutionStatusEntry[] = [];
         for (const item of list) {
           if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
+          const itemProviderKey = isLocalBrowserTool(item.toolName)
+            ? 'local:browser'
+            : `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
           const keys = await computeExecutionKeys({
             scopeUrl: effectiveScopeUrl,
             callId: item.callId,
             toolName: item.toolName,
             args: item.args || {},
+            providerKey: itemProviderKey,
           });
           const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
           const mutating = callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly';

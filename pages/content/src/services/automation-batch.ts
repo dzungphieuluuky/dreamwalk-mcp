@@ -1,5 +1,7 @@
 import {
   AutomationStateMachine,
+  EPHEMERAL_SCOPE_PATHS,
+  canPromoteConversation,
   normalizeConversationKey,
   waitForCondition,
   type CancelReason,
@@ -11,15 +13,7 @@ import type { AdapterPlugin } from '../plugins/plugin-types';
 
 export const automationMachine = new AutomationStateMachine();
 
-export const EPHEMERAL_SCOPE_PATHS = new Set([
-  '/',
-  '/new',
-  '/new/',
-  '/app',
-  '/app/',
-  '/prompts/new_chat',
-  '/prompts/new_chat/',
-]);
+export { EPHEMERAL_SCOPE_PATHS };
 
 interface ArmedSession {
   key: string;
@@ -55,12 +49,7 @@ export function syncAutomationArmingForUrl(href = typeof location !== 'undefined
   if (!armedSession) return false;
   const next = parseUrlParts(href);
   if (next.key === armedSession.key) return true;
-  if (
-    next.origin === armedSession.origin &&
-    EPHEMERAL_SCOPE_PATHS.has(armedSession.pathname) &&
-    !EPHEMERAL_SCOPE_PATHS.has(next.pathname) &&
-    next.pathname.length > 1
-  ) {
+  if (canPromoteConversation(armedSession.key, next.key)) {
     armedSession = next;
     return true;
   }
@@ -154,9 +143,9 @@ export async function clickWhenReady(
 
 export class AutomationBatch {
   trace?: Context;
-  readonly path = location.pathname;
+  path = location.pathname;
   readonly url = location.href;
-  readonly conversationKey = normalizeConversationKey(location.href);
+  conversationKey = normalizeConversationKey(location.href);
   readonly controller: AbortController;
   readonly signal: AbortSignal;
   readonly generation: number;
@@ -182,11 +171,22 @@ export class AutomationBatch {
     this.generation = session?.generation ?? 0;
   }
 
+  promoteIfPossible(href = location.href): boolean {
+    if (!canPromoteConversation(this.conversationKey, href)) return false;
+    this.conversationKey = normalizeConversationKey(href);
+    try {
+      this.path = new URL(href).pathname;
+    } catch {
+      this.path = location.pathname;
+    }
+    return true;
+  }
+
   get current() {
+    this.promoteIfPossible();
     return (
       active === this &&
       !this.signal.aborted &&
-      this.path === location.pathname &&
       this.conversationKey === normalizeConversationKey(location.href) &&
       (this.validTurn?.() ?? true)
     );
@@ -221,7 +221,8 @@ export function cancelAutomation(reason?: CancelReason) {
   cancelling = true;
   try {
     const navigated = active
-      ? active.conversationKey !== normalizeConversationKey(location.href) || active.url !== location.href
+      ? active.conversationKey !== normalizeConversationKey(location.href) &&
+        !canPromoteConversation(active.conversationKey, location.href)
       : false;
     const cancelReason: CancelReason = reason ?? (navigated ? 'navigation' : 'user_abort');
     if (cancelReason === 'navigation') syncAutomationArmingForUrl();

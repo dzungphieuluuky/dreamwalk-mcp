@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  callLabel,
   key,
   line,
   report,
@@ -36,8 +37,8 @@ function guidance(turn: Turn) {
   let approval = false;
   let running = false;
   let repeated = false;
-  turn.calls.forEach((call, index) => {
-    const label = 'Call ' + (index + 1);
+  turn.calls.forEach(call => {
+    const label = callLabel(turn, call[0]);
     const result = executionResult(call);
     if (result) updates.push(label + ' ' + result.outcome.toLowerCase() + '.');
     else if (call.some(e => e.reason === 'duplicateRepeat') && !call.some(e => e.reason === 'superseded')) {
@@ -92,9 +93,7 @@ function Timeline({ events, turn }: { events: StoredTrace[]; turn: Turn }) {
     <ol>
       {events.map((e, i) => (
         <li key={e.sequence} data-outcome={e.outcome}>
-          {delivery(e) &&
-            e.attemptId &&
-            'Call ' + (1 + turn.calls.findIndex(c => c[0].attemptId === e.attemptId)) + ' · '}
+          {delivery(e) && e.attemptId && callLabel(turn, e) + ' · '}
           {line(e)}
           {settings(e) !== settings(events[i - 1] ?? turn.first) && <small>{settings(e)}</small>}
         </li>
@@ -116,7 +115,7 @@ function Details({ turn }: { turn: Turn }) {
       {turn.calls.map((call, i) => (
         <details key={call[0].attemptId} open={i === 0}>
           <summary>
-            Call {i + 1} · {status(call)}
+            {callLabel(turn, call[0])} · {status(call)}
           </summary>
           <Timeline events={call.filter(e => !delivery(e))} turn={turn} />
         </details>

@@ -272,7 +272,7 @@ export function runMetaTool(
         ],
       };
     }
-    tokenLedger.trackPath(globalThis.location?.pathname ?? '');
+    tokenLedger.trackConversation(globalThis.location?.href ?? '');
     tokenLedger.addChars(range.text.length);
     const more = range.hasMoreAfter
       ? `\n\nMore below: call get_tool_result_range again with start_line=${range.endLine + 1}.`

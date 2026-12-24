@@ -6,6 +6,7 @@
 
 // Define the interface for stored function execution data
 import { createLogger } from '@extension/shared/lib/logger';
+import { normalizeConversationKey } from '../../../../../../packages/core-automation/src/conversation-scope';
 import { loadChromeJson, saveChromeJson } from '../../../stores/chromeStateStorage';
 
 const logger = createLogger('STORAGE_KEY');
@@ -169,7 +170,6 @@ export const storeExecutedFunction = (
   contentSignature: string,
   url = window.location.href,
 ): ExecutedFunction => {
-
   // Create the execution record
   let executionRecord: ExecutedFunction = {
     functionName,
@@ -187,17 +187,18 @@ export const storeExecutedFunction = (
 
   // Create a unique key for this function execution
   const executionKey = generateExecutionKey(functionName, callId, contentSignature);
+  const scopeKey = normalizeConversationKey(url);
 
   // Use transaction pattern to prevent race conditions
   const storage = getURLBasedStorage();
 
-  // Ensure this URL exists in storage
-  if (!storage[url]) {
-    storage[url] = {};
+  // Ensure this normalized URL scope exists in storage
+  if (!storage[scopeKey]) {
+    storage[scopeKey] = {};
   }
 
   // Add/update the execution record
-  storage[url][executionKey] = executionRecord;
+  storage[scopeKey][executionKey] = executionRecord;
 
   // Save back; on quota errors, prune once (which frees space) and retry.
   try {
@@ -207,8 +208,8 @@ export const storeExecutedFunction = (
     try {
       pruneFunctionHistory();
       const pruned = getURLBasedStorage();
-      if (!pruned[url]) pruned[url] = {};
-      pruned[url][executionKey] = executionRecord;
+      if (!pruned[scopeKey]) pruned[scopeKey] = {};
+      pruned[scopeKey][executionKey] = executionRecord;
       writeURLBasedStorage(pruned);
     } catch (retryError) {
       logger.error('Failed to store executed function after prune+retry:', retryError);
@@ -374,14 +375,15 @@ export const getExecutedFunctions = (): (ExecutedFunction & { url: string })[] =
  */
 export const getExecutedFunctionsForCurrentUrl = (): ExecutedFunction[] => {
   const currentUrl = window.location.href;
+  const scopeKey = normalizeConversationKey(currentUrl);
   const storage = getURLBasedStorage();
+  const bucket = storage[scopeKey] ?? storage[currentUrl];
 
-  // Direct access to current URL's functions
-  if (!storage[currentUrl]) {
+  if (!bucket) {
     return [];
   }
 
-  return Object.values(storage[currentUrl]);
+  return Object.values(bucket);
 };
 
 /**
@@ -391,14 +393,15 @@ export const getExecutedFunctionsForCurrentUrl = (): ExecutedFunction[] => {
  * @returns Array of executed function records for the specified URL
  */
 export const getExecutedFunctionsForUrl = (url: string): ExecutedFunction[] => {
+  const scopeKey = normalizeConversationKey(url);
   const storage = getURLBasedStorage();
+  const bucket = storage[scopeKey] ?? storage[url];
 
-  // Direct access to URL's functions
-  if (!storage[url]) {
+  if (!bucket) {
     return [];
   }
 
-  return Object.values(storage[url]);
+  return Object.values(bucket);
 };
 
 /**
@@ -415,10 +418,11 @@ export const getPreviousExecution = (
   contentSignature: string,
 ): ExecutedFunction | null => {
   const currentUrl = window.location.href;
+  const scopeKey = normalizeConversationKey(currentUrl);
   const storage = getURLBasedStorage();
+  const bucket = storage[scopeKey] ?? storage[currentUrl];
 
-  // Check if URL exists in storage
-  if (!storage[currentUrl]) {
+  if (!bucket) {
     return null;
   }
 
@@ -426,7 +430,7 @@ export const getPreviousExecution = (
   const executionKey = generateExecutionKey(functionName, callId, contentSignature);
 
   // Direct lookup by key
-  return storage[currentUrl][executionKey] || null;
+  return bucket[executionKey] || null;
 };
 
 /**
@@ -438,15 +442,16 @@ export const getPreviousExecution = (
  */
 export const getPreviousExecutionLegacy = (callId: string, contentSignature: string): ExecutedFunction | null => {
   const currentUrl = window.location.href;
+  const scopeKey = normalizeConversationKey(currentUrl);
   const storage = getURLBasedStorage();
+  const bucket = storage[scopeKey] ?? storage[currentUrl];
 
-  // Check if URL exists in storage
-  if (!storage[currentUrl]) {
+  if (!bucket) {
     return null;
   }
 
   // Find by callId and contentSignature
-  const functionEntry = Object.entries(storage[currentUrl]).find(
+  const functionEntry = Object.entries(bucket).find(
     ([_, func]) => func.callId === callId && func.contentSignature === contentSignature,
   );
 

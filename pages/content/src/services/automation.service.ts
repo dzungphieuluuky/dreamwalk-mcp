@@ -1,4 +1,5 @@
 import {
+  canPromoteConversation,
   normalizeConversationKey,
   waitForCondition,
   type AutomationStateMachine,
@@ -240,12 +241,22 @@ export class AutomationService {
     syncAutomationArmingForUrl();
     const nextKey = normalizeConversationKey(location.href);
     if (nextKey !== this.resultScope) {
-      this.resultScope = nextKey;
-      this.clearResults();
+      if (this.resultScope && canPromoteConversation(this.resultScope, nextKey)) {
+        this.resultScope = nextKey;
+        activeAutomationBatch()?.promoteIfPossible(location.href);
+      } else {
+        this.resultScope = nextKey;
+        this.clearResults();
+      }
     }
     const activeTurn = this.machine.activeTurn;
     if (!activeTurn || activeTurn.outcome) return false;
     if (nextKey === activeTurn.conversationKey) return false;
+    if (canPromoteConversation(activeTurn.conversationKey, nextKey)) {
+      this.machine.onConversationChange(nextKey);
+      activeAutomationBatch()?.promoteIfPossible(location.href);
+      return false;
+    }
     const navTrace = this.submission ?? activeAutomationBatch()?.trace;
     if (navTrace) record(navTrace, 'navigation');
     this.fallbackLogged.clear();
@@ -457,7 +468,7 @@ export class AutomationService {
     if (!this.machine.activeTurn || this.machine.activeTurn.outcome) {
       this.machine.beginTurn(convKey);
     }
-    const callKey = opaqueCallKey(detail.callId ?? detail.fileName ?? 'result');
+    const callKey = opaqueCallKey(detail.callId ?? detail.fileName ?? crypto.randomUUID());
     this.machine.registerCall(callKey, 'processed');
     this.machine.advanceCallTo(callKey, 'processed');
     return callKey;
@@ -580,7 +591,7 @@ export class AutomationService {
           detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
             ? detail.fileName
             : resultFilename(detail.functionName ?? 'mcp', callId);
-        tokenLedger.trackPath(globalThis.location?.pathname ?? '');
+        tokenLedger.trackConversation(globalThis.location?.href ?? '');
         const markdown = toResultMarkdown(detail.result, {
           capScale: tokenLedger.capScale(),
           isError: detail.isError === true,

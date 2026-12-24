@@ -1,3 +1,12 @@
+import {
+  canPromoteConversation,
+  isConcreteConversation as isConcreteConversationScope,
+  isEphemeralConversation as isEphemeralScope,
+  normalizeConversationKey as normalizeExecutionScope,
+} from '../../../packages/core-automation/src/conversation-scope';
+
+export { normalizeExecutionScope, isEphemeralScope, isConcreteConversationScope };
+
 export const EXECUTION_LEDGER_KEY = 'mcp_execution_ledger_v1';
 
 const LEDGER_VERSION = 1;
@@ -73,7 +82,6 @@ const EFFECTIVE_STATUSES = new Set<LedgerStatus>(['dispatched', 'succeeded', 'to
 const REPEAT_STATUSES = new Set<LedgerStatus>(['dispatched', 'succeeded', 'unknown']);
 const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const HEX64_RE = /^[a-f0-9]{64}$/;
-const EPHEMERAL_PATHS = new Set(['/', '/new', '/new/', '/app', '/app/', '/prompts/new_chat', '/prompts/new_chat/']);
 
 function canonicalize(value: unknown, inArray: boolean, seen: WeakSet<object>): string {
   if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
@@ -118,46 +126,6 @@ export function canonicalJson(value: unknown): string {
   return result === '' ? 'null' : result;
 }
 
-export function normalizeExecutionScope(url: string): string {
-  try {
-    const parsed = new URL(url);
-    parsed.hash = '';
-    const base = `${parsed.origin}${parsed.pathname}`;
-    if (parsed.hostname === 'www.google.com' && parsed.pathname === '/search') {
-      const stable = new URLSearchParams();
-      const q = parsed.searchParams.get('q');
-      const udm = parsed.searchParams.get('udm');
-      if (q !== null) stable.set('q', q);
-      if (udm !== null) stable.set('udm', udm);
-      const qs = stable.toString();
-      return qs ? `${base}?${qs}` : base;
-    }
-    return base;
-  } catch {
-    return String(url || '')
-      .split('#')[0]
-      .split('?')[0];
-  }
-}
-
-export function isEphemeralScope(url: string): boolean {
-  try {
-    return EPHEMERAL_PATHS.has(new URL(url).pathname);
-  } catch {
-    return false;
-  }
-}
-
-export function isConcreteConversationScope(url: string): boolean {
-  try {
-    const { pathname } = new URL(url);
-    if (EPHEMERAL_PATHS.has(pathname)) return false;
-    return /^\/(?:c|app|prompts|chat|conversation)\/[^/]+/.test(pathname) || pathname.length > 1;
-  } catch {
-    return false;
-  }
-}
-
 export async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
@@ -174,17 +142,64 @@ export async function computeExecutionKeys(input: {
   callId: string;
   toolName: string;
   args?: unknown;
+  providerKey?: string;
 }): Promise<ExecutionKeys> {
   const normalizedScope = normalizeExecutionScope(input.scopeUrl);
-  const [scopeHash, fingerprint] = await Promise.all([
-    sha256Hex(normalizedScope),
-    sha256Hex(`${input.toolName}\0${canonicalJson(input.args ?? {})}`),
-  ]);
+  const fingerprintInput = input.providerKey
+    ? `${input.providerKey}\0${input.toolName}\0${canonicalJson(input.args ?? {})}`
+    : `${input.toolName}\0${canonicalJson(input.args ?? {})}`;
+  const [scopeHash, fingerprint] = await Promise.all([sha256Hex(normalizedScope), sha256Hex(fingerprintInput)]);
   const [callKey, semanticKey] = await Promise.all([
     sha256Hex(`${scopeHash}\0${input.callId}\0${fingerprint}`),
     sha256Hex(`${scopeHash}\0${fingerprint}`),
   ]);
   return { scopeHash, fingerprint, callKey, semanticKey };
+}
+
+export type DuplicateCheckVerdict = 'allow' | 'duplicate_completed' | 'duplicate_unknown' | 'duplicate_repeat';
+
+export function checkExecutionDuplicate(
+  ledger: ExecutionLedger,
+  keys: ExecutionKeys,
+  opts: {
+    mutating: boolean;
+    mode: ExecutionMode;
+    confirmUnknown?: boolean;
+    idempotencyKey?: string;
+    hasExact?: boolean;
+    includeSemantic?: boolean;
+  },
+): DuplicateCheckVerdict {
+  const checkExact = opts.hasExact ?? (opts.idempotencyKey === undefined ? true : Boolean(opts.idempotencyKey));
+  const checkSemantic = opts.includeSemantic ?? true;
+  const priorExact = checkExact ? ledger.findLatestByCallKey(keys.callKey) : undefined;
+  const priorSemantic = checkSemantic && opts.mutating ? ledger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+
+  if (opts.mode === 'automatic') {
+    if (priorExact) {
+      if (priorExact.status === 'succeeded' || priorExact.status === 'tool_error') {
+        return 'duplicate_completed';
+      }
+      if (priorExact.status === 'unknown' || priorExact.status === 'dispatched') {
+        return 'duplicate_unknown';
+      }
+    }
+    if (checkSemantic && opts.mutating && priorSemantic) {
+      return priorSemantic.status === 'unknown' ? 'duplicate_unknown' : 'duplicate_repeat';
+    }
+    return 'allow';
+  }
+
+  const unknownPrior =
+    priorExact?.status === 'unknown'
+      ? priorExact
+      : checkSemantic && opts.mutating && priorSemantic?.status === 'unknown'
+        ? priorSemantic
+        : undefined;
+  if (unknownPrior && !opts.confirmUnknown) {
+    return 'duplicate_unknown';
+  }
+  return 'allow';
 }
 
 function validateRecord(raw: unknown): ExecutionLedgerRecord | undefined {
@@ -501,12 +516,7 @@ export class ExecutionLedger {
 
   async promoteScope(oldUrl: string, newUrl: string, tabId?: number): Promise<number> {
     await this.ready;
-    if (!isEphemeralScope(oldUrl) || !isConcreteConversationScope(newUrl)) return 0;
-    try {
-      if (new URL(oldUrl).origin !== new URL(newUrl).origin) return 0;
-    } catch {
-      return 0;
-    }
+    if (!canPromoteConversation(oldUrl, newUrl)) return 0;
     const [oldScopeHash, newScopeHash] = await Promise.all([
       sha256Hex(normalizeExecutionScope(oldUrl)),
       sha256Hex(normalizeExecutionScope(newUrl)),

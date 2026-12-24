@@ -1,4 +1,19 @@
 import { CircuitBreaker } from './circuit-breaker';
+import {
+  EPHEMERAL_SCOPE_PATHS,
+  canPromoteConversation,
+  isConcreteConversation,
+  isEphemeralConversation,
+  normalizeConversationKey,
+} from './conversation-scope';
+
+export {
+  EPHEMERAL_SCOPE_PATHS,
+  canPromoteConversation,
+  isConcreteConversation,
+  isEphemeralConversation,
+  normalizeConversationKey,
+};
 
 export type CallStage = 'detected' | 'parsed' | 'validated' | 'approved' | 'executed' | 'processed';
 export type DeliveryStage = 'idle' | 'attaching' | 'verified' | 'submitting' | 'submitted' | 'completed';
@@ -24,7 +39,7 @@ export interface CallLifecycle {
 
 export interface TurnSession {
   readonly turnId: string;
-  readonly conversationKey: string;
+  conversationKey: string;
   readonly generation: number;
   readonly controller: AbortController;
   readonly signal: AbortSignal;
@@ -103,25 +118,6 @@ export const ALLOWED_DELIVERY_TRANSITIONS: Record<DeliveryStage, readonly Delive
   submitted: ['completed'],
   completed: [],
 };
-
-export function normalizeConversationKey(url: string): string {
-  try {
-    const parsed = new URL(url);
-    const base = parsed.origin + parsed.pathname;
-    if (parsed.hostname === 'www.google.com' && parsed.pathname === '/search') {
-      const kept = new URLSearchParams();
-      for (const key of ['q', 'udm'] as const) {
-        const val = parsed.searchParams.get(key);
-        if (val !== null) kept.set(key, val);
-      }
-      const query = kept.toString();
-      return query ? `${base}?${query}` : base;
-    }
-    return base;
-  } catch {
-    return url.split('#')[0].split('?')[0];
-  }
-}
 
 export interface WaitForConditionOptions {
   check: () => boolean;
@@ -481,6 +477,11 @@ export class AutomationStateMachine {
     const turn = this.currentTurn;
     if (!turn || turn.outcome) return false;
     if (nextConversationKey === turn.conversationKey) return false;
+    if (canPromoteConversation(turn.conversationKey, nextConversationKey)) {
+      turn.conversationKey = nextConversationKey;
+      this.notify();
+      return false;
+    }
     return this.cancelTurn('navigation');
   }
 

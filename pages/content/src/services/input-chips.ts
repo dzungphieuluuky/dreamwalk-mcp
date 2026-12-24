@@ -1,3 +1,7 @@
+import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../../packages/core-automation/src/conversation-scope';
 import { hostBusy } from './automation-batch';
 import type { AdapterPlugin, ChipAnchors } from '../plugins/plugin-types';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -66,7 +70,7 @@ function shift(rgb: [number, number, number, number], percent: number): string {
 export type ChipSource = 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
 
 interface Chip {
-  resultPath?: string;
+  resultScope?: string;
   id: string;
   label: string;
   text: string;
@@ -258,12 +262,16 @@ class InputChipManager {
     const anchors = adapter.getChipAnchors?.();
     if (!anchors) return false;
     // Defensive: an explicit non-input target means a caller wants a specific element — leave it raw.
-    if (options?.targetElement && options.targetElement !== anchors.input && !anchors.input.contains(options.targetElement)) {
+    if (
+      options?.targetElement &&
+      options.targetElement !== anchors.input &&
+      !anchors.input.contains(options.targetElement)
+    ) {
       return false;
     }
     this.discardStaleResults();
     this.chips.push({
-      resultPath: options?.source === 'tool-result' ? location.pathname : undefined,
+      resultScope: options?.source === 'tool-result' ? normalizeConversationKey(location.href) : undefined,
       id: crypto.randomUUID(),
       label: options?.label ?? labelFor(options?.source, text),
       text,
@@ -279,7 +287,15 @@ class InputChipManager {
 
   // The same adapter instance can survive a SPA conversation switch.
   private discardStaleResults() {
-    const kept = this.chips.filter(chip => chip.resultPath === undefined || chip.resultPath === location.pathname);
+    const nextScope = normalizeConversationKey(location.href);
+    const kept = this.chips.filter(chip => {
+      if (chip.resultScope === undefined || chip.resultScope === nextScope) return true;
+      if (canPromoteConversation(chip.resultScope, nextScope)) {
+        chip.resultScope = nextScope;
+        return true;
+      }
+      return false;
+    });
     if (kept.length === this.chips.length) return;
     this.chips = kept;
     if (kept.length) this.renderBar();
@@ -572,10 +588,7 @@ class InputChipManager {
 
     const spaceAbove = anchor.top;
     const spaceBelow = vh - anchor.bottom;
-    let top =
-      spaceAbove >= height + gap || spaceAbove >= spaceBelow
-        ? anchor.top - height - gap
-        : anchor.bottom + gap;
+    let top = spaceAbove >= height + gap || spaceAbove >= spaceBelow ? anchor.top - height - gap : anchor.bottom + gap;
     top = Math.max(margin, Math.min(top, vh - height - margin));
 
     dialog.style.left = `${left}px`;

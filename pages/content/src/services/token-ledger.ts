@@ -1,3 +1,8 @@
+import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../../packages/core-automation/src/conversation-scope';
+
 /**
  * Session token ledger — estimates tokens delivered to the host model from
  * tool results (delivered attachment bodies + range fetches) at chars/3
@@ -19,16 +24,25 @@ export class TokenLedger {
   private chars = 0;
   private path: string | null = null;
 
-  /** Reset when the conversation path differs from the tracked one. */
-  trackPath(pathname: string): void {
+  /** Reset when the conversation key changes (SPA conversation switch), preserving on ephemeral promotion. */
+  trackConversation(urlOrPath: string): void {
+    const nextKey = normalizeConversationKey(urlOrPath);
     if (this.path === null) {
-      this.path = pathname;
+      this.path = nextKey;
       return;
     }
-    if (this.path !== pathname) {
-      this.path = pathname;
-      this.chars = 0;
+    if (this.path === nextKey) return;
+    if (canPromoteConversation(this.path, nextKey)) {
+      this.path = nextKey;
+      return;
     }
+    this.path = nextKey;
+    this.chars = 0;
+  }
+
+  /** Reset when the conversation path differs from the tracked one. */
+  trackPath(pathname: string): void {
+    this.trackConversation(pathname);
   }
 
   addChars(count: number): void {

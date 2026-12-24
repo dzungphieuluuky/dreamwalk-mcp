@@ -7,6 +7,7 @@ import { NativeMessagingTransport, installationToken } from './native-transport'
 import { evaluateCallGate } from '../../../../chrome-extension/src/background/callGate';
 import { callEffect, toolHints } from '../../../../chrome-extension/src/background/processCommand';
 import {
+  checkExecutionDuplicate,
   executionLedger,
   computeExecutionKeys,
   type ExecutionMode,
@@ -166,22 +167,28 @@ export async function bridgeRequest(
           : (sender.url ?? sender.tab?.url ?? 'extension://internal');
       const effectiveCallId = message.idempotencyKey || crypto.randomUUID();
       await executionLedger.ready;
+      const effectiveMode: ExecutionMode = isOptionsSender ? 'manual' : 'automatic';
       const keys = await computeExecutionKeys({
         scopeUrl,
         callId: effectiveCallId,
         toolName: desc.name,
         args: message.args || {},
+        providerKey: `bridge:${mode}`,
       });
-      const priorExact = message.idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
-      if (derivedAutomated && priorExact) {
-        if (priorExact.status === 'succeeded' || priorExact.status === 'tool_error') {
-          throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
-        }
-        if (priorExact.status === 'unknown' || priorExact.status === 'dispatched') {
-          throw new Error(
-            'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
-          );
-        }
+      const exactVerdict = checkExecutionDuplicate(executionLedger, keys, {
+        mutating,
+        mode: effectiveMode,
+        hasExact: Boolean(message.idempotencyKey),
+        confirmUnknown: message.confirmUnknown,
+        includeSemantic: false,
+      });
+      if (derivedAutomated && exactVerdict === 'duplicate_completed') {
+        throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+      }
+      if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
+        throw new Error(
+          'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+        );
       }
       const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
       const decision = evaluateCallGate({
@@ -198,10 +205,18 @@ export async function bridgeRequest(
       if (!decision.ok) {
         throw new Error(decision.reason || `Tool "${desc.name}" is not permitted`);
       }
-      if (derivedAutomated && mutating && priorSemantic) {
-        throw new Error(
-          `Repeated model command blocked — identical command already ran (${priorSemantic.status}). This call requires manual approval.`,
-        );
+      if (derivedAutomated && mutating) {
+        const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
+          mutating,
+          mode: effectiveMode,
+          hasExact: false,
+          includeSemantic: true,
+        });
+        if (repeatVerdict !== 'allow') {
+          throw new Error(
+            `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
+          );
+        }
       }
       // Recheck generation after the gate storage await so a mode switch or disable
       // never lets an in-flight call run on the old bridge.

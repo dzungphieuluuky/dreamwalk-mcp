@@ -80,6 +80,7 @@ const adapters = [
 ] as const;
 export type Context = {
   turnId: string;
+  callId?: string;
   attemptId?: string;
   batchId?: string;
   adapter: (typeof adapters)[number];
@@ -104,6 +105,7 @@ export function validate(value: unknown) {
   const {
     version,
     turnId,
+    callId,
     attemptId,
     batchId,
     adapter,
@@ -119,6 +121,7 @@ export function validate(value: unknown) {
   if (
     version !== 1 ||
     !uuid(turnId) ||
+    (callId !== undefined && !uuid(callId)) ||
     (attemptId !== undefined && !uuid(attemptId)) ||
     (batchId !== undefined && !uuid(batchId)) ||
     !adapters.includes(adapter) ||
@@ -135,12 +138,12 @@ export function validate(value: unknown) {
   if (rpc !== (adapter === 'RPC')) return;
   if (
     rpc
-      ? attemptId || batchId
+      ? callId || attemptId || batchId
       : !batchId || (!attemptId && stage !== 'Submission' && stage !== 'Delivery' && stage !== 'Adapter health')
   )
     return;
   return diagnostic(
-    { turnId, attemptId, batchId, adapter, connection, autoExecute, autoInsert, autoSubmit },
+    { turnId, callId, attemptId, batchId, adapter, connection, autoExecute, autoInsert, autoSubmit },
     reason,
     elapsed,
   );
@@ -205,6 +208,22 @@ export function turns(events: StoredTrace[]) {
     .sort((a, b) => b.last.sequence - a.last.sequence);
 }
 export type Turn = ReturnType<typeof turns>[number];
+export function callLabel(turn: Turn, row: Pick<StoredTrace, 'callId' | 'attemptId'>): string {
+  const logicalId = row.callId ?? row.attemptId;
+  if (!logicalId) return '';
+  const logicalIds: string[] = [];
+  for (const call of turn.calls) {
+    const id = call[0]?.callId ?? call[0]?.attemptId;
+    if (id && !logicalIds.includes(id)) logicalIds.push(id);
+  }
+  const callIndex = logicalIds.indexOf(logicalId);
+  if (callIndex === -1) return '';
+  const attempts = turn.calls.filter(c => (c[0]?.callId ?? c[0]?.attemptId) === logicalId);
+  const label = `Call ${callIndex + 1}`;
+  if (attempts.length <= 1 || !row.attemptId) return label;
+  const attemptIndex = attempts.findIndex(c => c[0]?.attemptId === row.attemptId);
+  return attemptIndex === -1 ? label : `${label} · Attempt ${attemptIndex + 1}`;
+}
 export function line(e: StoredTrace) {
   const detail: readonly string[] = stages[e.reason];
   return detail.join(' · ') + (e.elapsed === undefined ? '' : ' · ' + (e.elapsed / 1000).toFixed(2) + ' s');
@@ -231,7 +250,7 @@ export function report(turn: Turn, version: string) {
     ...turn.rows.map(e =>
       [
         new Date(e.time).toISOString(),
-        e.attemptId ? 'Call ' + (1 + turn.calls.findIndex(c => c[0].attemptId === e.attemptId)) : '',
+        e.attemptId ? callLabel(turn, e) : '',
         e.batchId ? 'Batch ' + (1 + ids.indexOf(e.batchId)) : '',
         line(e),
         settings(e),

@@ -65,11 +65,13 @@ export function cardTrace(card: Element | null, run?: 'automatic' | 'manual' | '
     let context = cards.get(card);
     if (!context || (run && started.has(context))) {
       if (context) record(context, 'superseded');
-      const previous = context ?? replies.get(reply);
+      const previousCard = cards.get(card);
+      const previous = previousCard ?? replies.get(reply);
       context = snapshot({
         turnId: previous?.turnId ?? crypto.randomUUID(),
+        callId: previousCard?.callId ?? crypto.randomUUID(),
         attemptId: crypto.randomUUID(),
-        batchId: cards.has(card) ? crypto.randomUUID() : (previous?.batchId ?? crypto.randomUUID()),
+        batchId: previousCard ? crypto.randomUUID() : (previous?.batchId ?? crypto.randomUUID()),
         adapter: hosts[location.hostname] ?? 'Other',
         connection: 'unknown',
         autoExecute: null,
