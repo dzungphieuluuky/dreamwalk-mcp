@@ -1,5 +1,8 @@
-import { generateInstructionsJson } from './instructionGeneratorJson';
-import { generateInstructionsCompact, resetSessionDelimiterForTests } from './instructionGeneratorCompact';
+import {
+  generateInstructionsCompact,
+  generateInstructionsJson,
+  resetSessionDelimiterForTests,
+} from './instructionGeneratorCompact';
 import { useConnectionStore } from '../../../stores/connection.store';
 import { useToolStore } from '../../../stores/tool.store';
 import { useUIStore } from '../../../stores/ui.store';

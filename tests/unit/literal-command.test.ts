@@ -30,11 +30,11 @@ import {
 import {
   filterPromptTools,
   generateInstructionsCompact,
+  generateInstructionsJson,
   generateSessionDelimiter,
   getSessionDelimiter,
   resetSessionDelimiterForTests,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
 
 import { incident, literal } from '../google-literal';
 

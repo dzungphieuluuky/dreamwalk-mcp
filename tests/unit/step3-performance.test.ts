@@ -385,42 +385,13 @@ describe('Pillar 2 — Lazy-mounted Sidebar', () => {
 });
 
 describe('Pillar 3 — Eliminate idle setInterval polling', () => {
-  it('PerformanceMonitor does not call setInterval when enableRuntimeMonitoring is false, and cleans up when true', async () => {
-    vi.useFakeTimers();
-    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
-    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
-    const { PerformanceMonitor } = await import('../../pages/content/src/core/performance');
-
-    const prevMemory = (performance as any).memory;
-    Object.defineProperty(performance, 'memory', {
-      configurable: true,
-      value: { usedJSHeapSize: 100, totalJSHeapSize: 200, jsHeapSizeLimit: 1000 },
-    });
-
-    try {
-      const prodMonitor = new PerformanceMonitor();
-      prodMonitor.initialize(eventBus, { enableRuntimeMonitoring: false } as any);
-      expect(intervalSpy).not.toHaveBeenCalled();
-
-      expect(prodMonitor.time('sync-op', () => 42)).toBe(42);
-      prodMonitor.mark('m1');
-      prodMonitor.mark('m2');
-      expect(prodMonitor.measure('diff', 'm1', 'm2')).not.toBeNull();
-      expect(prodMonitor.getStats().measurements.length).toBeGreaterThanOrEqual(3);
-      expect(() => prodMonitor.cleanup()).not.toThrow();
-
-      const devMonitor = new PerformanceMonitor();
-      devMonitor.initialize(eventBus, { enableRuntimeMonitoring: true } as any);
-      expect(intervalSpy).toHaveBeenCalledTimes(1);
-      devMonitor.cleanup();
-      expect(clearSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      if (prevMemory === undefined) {
-        delete (performance as any).memory;
-      } else {
-        Object.defineProperty(performance, 'memory', { configurable: true, value: prevMemory });
-      }
-    }
+  it('removes PerformanceMonitor and keeps no idle setInterval monitor in core/index.ts', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    expect(existsSync(resolve(process.cwd(), 'pages/content/src/core/performance.ts'))).toBe(false);
+    const coreIndex = readFileSync(resolve(process.cwd(), 'pages/content/src/core/index.ts'), 'utf8');
+    expect(coreIndex).not.toMatch(/performanceMonitor|PerformanceMonitor|\.\/performance/);
+    expect(coreIndex).not.toContain('setInterval');
   });
 
   it('ContextBridge uses throttled visibilitychange/focus listeners instead of a 30s setInterval', async () => {

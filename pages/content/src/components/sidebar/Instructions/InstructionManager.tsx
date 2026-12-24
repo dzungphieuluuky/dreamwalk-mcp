@@ -1,7 +1,6 @@
 import type React from 'react';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { generateInstructionsJson } from './instructionGeneratorJson';
-import { generateInstructionsCompact, insertionTextFor } from './instructionGeneratorCompact';
+import { generateInstructionsCompact, generateInstructionsJson, insertionTextFor } from './instructionGeneratorCompact';
 import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
 import { cn } from '@src/lib/utils';

@@ -5,9 +5,9 @@ import {
   catalogHash,
   filterPromptTools,
   generateInstructionsCompact,
+  generateInstructionsJson,
   insertionTextFor,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
 
 const sampleTools = [
   {

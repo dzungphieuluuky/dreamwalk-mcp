@@ -1,8 +1,6 @@
 // plugins/plugin-registry.ts
 import { eventBus } from '../events/event-bus';
 import type { EventMap } from '../events';
-import performanceMonitor from '../core/performance';
-import globalErrorHandler from '../core/error-handler';
 import { useAdapterStore } from '../stores/adapter.store';
 import type {
   AdapterPlugin,
@@ -209,12 +207,7 @@ function matchesHostname(hostnames: (string | RegExp)[], hostname: string): numb
 
 const reportError = (error: unknown, operation: string, details: Record<string, any>): string => {
   const errorMessage = error instanceof Error ? error.message : `Unknown ${operation} error`;
-  globalErrorHandler.handleError(error as Error, {
-    component: 'plugin-registry',
-    operation,
-    source: '[PluginRegistry]',
-    details,
-  });
+  logger.error(`[PluginRegistry] ${operation} failed:`, errorMessage, details, error);
   return errorMessage;
 };
 
@@ -396,7 +389,7 @@ class PluginRegistry {
         await this.deactivateCurrentPlugin();
       }
       const pluginInstance = registration.plugin;
-      await performanceMonitor.time(`plugin-activation-${pluginName}`, () => pluginInstance.activate());
+      await pluginInstance.activate();
 
       if (pluginName !== 'sidebar-plugin') this.activePlugin = pluginInstance;
       registration.instance = pluginInstance;
@@ -421,7 +414,7 @@ class PluginRegistry {
     if (!this.activePlugin) return;
     const pluginName = this.activePlugin.name;
     try {
-      await performanceMonitor.time(`plugin-deactivation-${pluginName}`, () => this.activePlugin!.deactivate());
+      await this.activePlugin!.deactivate();
       try {
         await useAdapterStore.getState().deactivateAdapter(pluginName, 'manual-deactivation');
       } catch (err) {

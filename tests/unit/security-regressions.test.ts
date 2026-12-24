@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { autoRun, jsonObjects, stableHash } from '../../packages/core-rust/src';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { assertValidToken, authenticatedProxy } from '../../apps/native-host/src/proxy';
-import { geminiInstructions } from '../../pages/content/src/components/sidebar/Instructions/website_specific_instruction/gemini';
+import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { resolveEnablement, resolveToolName } from '../../pages/content/src/stores/toolEnablement';
 import { sanitizeTools } from '../../packages/core-protocol/src/schema-sanitizer';
 import { McpClient, normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
@@ -189,8 +189,26 @@ describe('Step 2 regressions: native-host proxy & Gemini prompt rules', () => {
     }
   });
 
-  it('enforces single-call start_process batching in Gemini instructions', () => {
-    expect(geminiInstructions).toMatch(/ONE single start_process call/i);
+  it('enforces single-call batching and no python/native wrappers in Gemini instructions', () => {
+    const prompt = generateInstructionsCompact(
+      [
+        {
+          name: 'desktop.start_process',
+          description: 'Run shell command.',
+          schema: JSON.stringify({
+            type: 'object',
+            properties: { command: { type: 'string' }, timeout_ms: { type: 'number' } },
+            required: ['command', 'timeout_ms'],
+          }),
+        },
+      ],
+      undefined,
+      false,
+      'unix',
+      'gemini.google.com',
+    );
+    expect(prompt).toMatch(/batch all necessary terminal commands.*ONE desktop\.start_process call/i);
+    expect(prompt).toMatch(/No native tools\/python\/canvas/i);
   });
 });
 

@@ -9,8 +9,10 @@ import {
   jsonBlockText,
 } from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
 
-import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { generateInstructionsJson } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorJson';
+import {
+  generateInstructionsCompact,
+  generateInstructionsJson,
+} from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { literalRows } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import { GoogleRequest } from '../../pages/content/src/google-request';
 import { incident, literal } from '../google-literal';
