@@ -1,5 +1,14 @@
 # Dreamwalk MCP changelog
 
+## v0.9.0 (2026-12-24)
+
+- **Self-framed v2 tool-call envelope (`@@DW_CALL` / `@@DW_PART` / `@@DW_END`).** Per-session random tokens, `~~~text` outer fences, verbatim script and edit bodies (no JSON-escaping), split-block diagnostics, and raw-view inspection.
+- **Built-in local proxy tools (`dreamwalk.read`, `dreamwalk.edit`, `dreamwalk.sh`).** Enabled out of the box with zero external MCP servers required (override with explicit config or disable with `--no-builtin`).
+- **Cross-platform Windows & macOS support.** Unified proxy process spawning, command guardrails, and OS-aware prompts (`PowerShell` vs `Bash`).
+- **9-phase ontology & reliability hardening (Phases 1–9).** Explicit `(owner, member)` routing rejecting ambiguous dotted names, exact registered local browser tools, argument-bound single-use manual approval tokens, explicit `isError` & delivery receipts, canonical `conversationKey` scoping, negotiated protocol versions & monotonic connection snapshots, provider-scoped preferences & canonical schema hashing, typed `CallErrorCode` error routing, FIFO capture queues & scoped browser snapshot baselines, adapter capability taxonomy, native-host framing ID preservation, best-effort `notifications/cancelled` on timeout, and dead parallel-stack removal.
+- **Prompt, RAM & runtime efficiency (Phases A–D).** 52–67% smaller MCP system instructions (`1,097–1,128` chars core suite), hash-only `ResultDedup` (−99% dedup RAM), detached DOM pruning & bounded stream maps, Navigation API zero-polling & hidden-tab timer pausing, lazy WASM loading above 16 KB / 256 rows, consolidated single `document.body` `MutationObserver`, and 12 dead/redundant modules pruned (`dist/content/index.iife.js` ~907 KB / 67.2% budget).
+- **Visual & store polish.** New Lunar Bridge icon and favicon, Chrome Web Store package prep, and manual **Run** click required to arm automation on page open.
+
 ## v0.8.0 (2026-12-22)
 
 - **Self-contained, zero-dependency proxy.** `npx -y dzungphieuluuky/dreamwalk-mcp` now runs Dreamwalk's built-in Node.js proxy supporting SSE, Streamable HTTP, and WebSocket without external proxy packages.

@@ -1,6 +1,6 @@
 {
   "name": "dreamwalk-mcp",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Connect AI chat websites (ChatGPT, Claude, Gemini, AI Studio, DeepSeek & more) to local MCP tools with a zero-dependency proxy, live execution cards, and safety guardrails.",
   "homepage": "https://dzungphieuluuky.github.io/dreamwalk-mcp/",
   "author": "dzungphieuluuky",
