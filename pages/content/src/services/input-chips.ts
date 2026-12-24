@@ -725,8 +725,16 @@ class InputChipManager {
   private ensureWatchdog(): void {
     if (this.watchdog != null) return;
     this.watchdog = window.setInterval(() => {
+      if (this.chips.length === 0) {
+        this.stopWatchdog();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden === true) return;
       this.discardStaleResults();
-      if (!this.chips.length) return;
+      if (this.chips.length === 0) {
+        this.stopWatchdog();
+        return;
+      }
       const anchors = this.adapter?.getChipAnchors?.();
       if (!anchors) {
         // Input not on page right now — drop the UI but keep chips for its return.

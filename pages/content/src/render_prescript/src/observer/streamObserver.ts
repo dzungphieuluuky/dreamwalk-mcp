@@ -38,6 +38,36 @@ export const resyncingBlocks = new Set<string>();
 // Map to track which blocks have completed streaming
 export const completedStreams = new Map<string, boolean>();
 
+const MAX_TRACKED_STREAMS = 200;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_TRACKED_STREAMS): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function addBounded<T>(set: Set<T>, value: T, limit = MAX_TRACKED_STREAMS): void {
+  if (set.has(value)) set.delete(value);
+  set.add(value);
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+export const recordCompletedStream = (blockId: string): void => {
+  setBounded(completedStreams, blockId, true);
+};
+
+export const touchStreamUpdated = (blockId: string, timestamp = Date.now()): void => {
+  setBounded(streamingLastUpdated, blockId, timestamp);
+};
+
 // Track completion stability to prevent rapid state changes that cause jitter
 const completionStabilityTracker = new Map<
   string,
@@ -200,7 +230,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   }
 
   // Initialize the last updated timestamp
-  streamingLastUpdated.set(blockId, Date.now());
+  touchStreamUpdated(blockId);
 
   // Set an attribute on the node for easier identification
   node.setAttribute('data-monitored-node', blockId);
@@ -273,7 +303,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
           !functionBlock.querySelector('.execute-button') &&
           !functionBlock.matches('.exec-running, .exec-success, .exec-error')
         ) {
-          abruptlyEndedStreams.add(blockId);
+          addBounded(abruptlyEndedStreams, blockId);
 
           // Use our custom event to trigger stalled stream handling
           const event = new CustomEvent('stream-abruptly-ended', {
@@ -353,7 +383,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       lastContentLength = node.textContent?.length || 0;
 
       // Update the last updated timestamp when content changes
-      streamingLastUpdated.set(blockId, Date.now());
+      touchStreamUpdated(blockId);
 
       // Remove from abruptly ended if it was previously marked
       if (abruptlyEndedStreams.has(blockId)) {
@@ -478,7 +508,7 @@ const performSeamlessCompletion = (blockId: string, finalContent: string): void 
       functionBlock.removeAttribute('data-completing');
 
       // Mark as completed
-      completedStreams.set(blockId, true);
+      recordCompletedStream(blockId);
     });
   });
 };
@@ -597,7 +627,7 @@ export const resyncWithOriginalContent = (blockId: string): void => {
       performSeamlessCompletion(blockId, originalContent);
     } else if (isAlreadyComplete || !isCurrentlyLoading) {
       // Already in a stable state, just clean up
-      completedStreams.set(blockId, true);
+      recordCompletedStream(blockId);
     }
 
     // Always clean up the resync state quickly

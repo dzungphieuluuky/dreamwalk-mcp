@@ -25,8 +25,14 @@ interface Core {
   ): number;
 }
 
+const WASM_MIN_CHARS = 16_384;
+const WASM_MIN_ROWS = 256;
+
 let instance: Core | undefined;
 let blocked: WebAssembly.CompileError | undefined;
+export function isWasmLoaded(): boolean {
+  return instance !== undefined;
+}
 function optionalCore() {
   if (blocked) return undefined;
   if (!instance) {
@@ -64,7 +70,7 @@ function scan(wasm: Core, mode: number, option = false) {
 }
 
 export function jsonObjects(text: string, partial = false): string[] {
-  if (!optionalCore()) return restricted.jsonObjects(text, partial);
+  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.jsonObjects(text, partial);
   const spans = scan(prepare(text), 0, partial);
   const objects: string[] = [];
   for (let i = 0; i < spans.length; i += 2) objects.push(text.slice(spans[i], spans[i + 1]));
@@ -82,7 +88,7 @@ export interface CallGroup {
 export function callGroups(
   rows: { parsed: { type: string; call_id?: number | string; key?: string } | null; valid?: boolean }[],
 ): CallGroup[] {
-  const wasm = optionalCore();
+  const wasm = rows.length >= WASM_MIN_ROWS ? optionalCore() : undefined;
   const start = wasm?.prepare(rows.length);
   const input = wasm ? new Uint16Array(wasm.memory.buffer, start, rows.length) : new Uint16Array(rows.length);
 
@@ -166,13 +172,13 @@ export function parseTurnCalls(text: string, options: { includeFenced?: boolean 
 
 // Use synchronously before another parser or hash overwrites the shared input.
 export function parameterScanner(text: string, inInvoke: boolean) {
-  if (!optionalCore()) return restricted.parameterScanner(text, inInvoke);
+  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.parameterScanner(text, inInvoke);
   const wasm = prepare(text);
   return (start: number) => wasm.parameter_end(start, inInvoke);
 }
 
 export function toolHash(text: string) {
-  if (!optionalCore()) return restricted.toolHash(text);
+  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.toolHash(text);
   return BigInt.asUintN(64, prepare(text).tool_hash()).toString(16).padStart(16, '0');
 }
 

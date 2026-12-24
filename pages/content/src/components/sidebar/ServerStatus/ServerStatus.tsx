@@ -276,9 +276,22 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
 
     checkBackgroundAvailability();
 
-    // Check less frequently to reduce excessive calls - reduced from 10s to 30s
-    const intervalId = setInterval(checkBackgroundAvailability, 30000);
-    return () => clearInterval(intervalId);
+    // Check less frequently to reduce excessive calls - reduced from 10s to 30s,
+    // and skip polling while the tab is hidden.
+    const intervalId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden === true) return;
+      checkBackgroundAvailability();
+    }, 30000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden === false) {
+        checkBackgroundAvailability();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [communicationMethods, hasBackgroundError]);
 
   useEffect(() => {

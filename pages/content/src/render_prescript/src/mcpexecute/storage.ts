@@ -311,6 +311,14 @@ export const pruneFunctionHistory = (): void => {
  * schedule periodic re-prune once. Idempotent — safe to call on every init.
  */
 let cleanupScheduled = false;
+let cleanupTimer: ReturnType<typeof setInterval> | null = null;
+export const stopPeriodicHistoryCleanup = (): void => {
+  if (cleanupTimer !== null) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = null;
+  }
+  cleanupScheduled = false;
+};
 export const runStorageCleanup = (): void => {
   pruneFunctionHistory();
 
@@ -323,7 +331,10 @@ export const runStorageCleanup = (): void => {
 
   if (!cleanupScheduled) {
     cleanupScheduled = true;
-    setInterval(pruneFunctionHistory, CLEANUP.PERIODIC_MS);
+    cleanupTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden === true) return;
+      pruneFunctionHistory();
+    }, CLEANUP.PERIODIC_MS);
   }
 };
 

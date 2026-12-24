@@ -145,6 +145,18 @@ const parseXmlContent = (
 export const processedElements = new WeakSet<HTMLElement>();
 export const renderedFunctionBlocks = new Map<string, HTMLDivElement>();
 
+export const pruneDetachedFunctionBlocks = (): number => {
+  let pruned = 0;
+  for (const [blockId, el] of renderedFunctionBlocks) {
+    if (!el.isConnected) {
+      (el as HTMLDivElement & { _mcpSource?: HTMLElement })._mcpSource = undefined;
+      renderedFunctionBlocks.delete(blockId);
+      pruned++;
+    }
+  }
+  return pruned;
+};
+
 interface ExecutionTracker {
   attempts: Map<string, number>;
   executed: Set<string>;
@@ -811,6 +823,7 @@ export const renderFunctionCall = (
   _isProcessingRef: { current: boolean },
   allowAuto = true,
 ): boolean => {
+  if (renderedFunctionBlocks.size > 24) pruneDetachedFunctionBlocks();
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
 
   const functionInfo = containsFunctionCalls(block);
@@ -950,6 +963,7 @@ export const createOrUpdateParamElement = (
 
 export const performanceCleanup = {
   clearAllCaches: (): void => {
+    pruneDetachedFunctionBlocks();
     renderedFunctionBlocks.clear();
     streamingPendingOps.clear();
   },

@@ -147,8 +147,10 @@ function startChat() {
       scopeWatchTimer = null;
     }
   };
+  const navTarget = (window as { navigation?: EventTarget }).navigation ?? null;
+  const hasNavigationApi = typeof navTarget?.addEventListener === 'function';
   const syncScopeFallback = (): void => {
-    if (EPHEMERAL_SCOPE_PATHS.has(location.pathname)) {
+    if (!hasNavigationApi && EPHEMERAL_SCOPE_PATHS.has(location.pathname)) {
       if (scopeWatchTimer === null) {
         scopeWatchTimer = window.setInterval(checkScopePromotion, 500);
       }
@@ -177,7 +179,6 @@ function startChat() {
       syncScopeFallback();
     }
   };
-  const navTarget = (window as { navigation?: EventTarget }).navigation ?? null;
   window.addEventListener('popstate', checkScopePromotion);
   window.addEventListener('hashchange', checkScopePromotion);
   navTarget?.addEventListener('navigatesuccess', checkScopePromotion);

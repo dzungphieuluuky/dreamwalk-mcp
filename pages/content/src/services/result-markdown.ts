@@ -252,33 +252,42 @@ export function toResultMarkdown(
 
 // Exact-duplicate stub: when the same post-processed result text is delivered
 // again in a chat, attach a stub referencing the first delivery instead of the
-// full body. Equality is exact (hash only buckets candidates); error results
-// are exempt — a repeated error is diagnostic signal, not waste.
+// full body. Entries store only length + a 128-bit fingerprint (~40 bytes) so
+// long chats never retain raw result payloads in memory. Error results are
+// exempt — a repeated error is diagnostic signal, not waste.
 const MAX_SEEN_RESULTS = 64;
 
-function fnvBucket(body: string): string {
-  let hash = 0x811c9dc5;
+function fingerprintBody(body: string): string {
+  // Two independent 64-bit hashes (four 32-bit limbs = 128 bits) + length.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x84222325;
+  let h3 = 0x9e3779b9;
+  let h4 = 0x7f4a7c15;
   for (let i = 0; i < body.length; i++) {
-    hash ^= body.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+    const c = body.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (c ^ (i << 1)), 0xc2b2ae35);
+    h4 = Math.imul(h4 ^ ((c << 7) | (c >>> 9)), 0x27d4eb2f);
   }
-  return `${body.length}:${(hash >>> 0).toString(16)}`;
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return `${body.length}:${hex(h1)}${hex(h2)}:${hex(h3)}${hex(h4)}`;
 }
 
 interface SeenResult {
   callId: string;
   fileName: string;
-  body: string;
+  fingerprint: string;
 }
 
 export class ResultDedup {
-  private seen = new Map<string, SeenResult[]>();
+  private seen = new Map<string, SeenResult>();
 
   /** Non-mutating check: returns stub markdown when `body` duplicates an earlier delivery, else null. */
   peekStubFor(_callId: string, fileName: string, body: string, isError = false): string | null {
     if (isError) return null;
-    const bucket = fnvBucket(body);
-    const prior = (this.seen.get(bucket) ?? []).find(entry => entry.body === body);
+    const fingerprint = fingerprintBody(body);
+    const prior = this.seen.get(fingerprint);
     if (prior) {
       if (prior.fileName === fileName) return null;
       return (
@@ -292,11 +301,9 @@ export class ResultDedup {
   /** Explicitly record a delivered result for future duplicate detection. */
   record(callId: string, fileName: string, body: string, isError = false): void {
     if (isError) return;
-    const bucket = fnvBucket(body);
-    const entries = this.seen.get(bucket) ?? [];
-    if (entries.some(entry => entry.body === body)) return;
-    entries.push({ callId, fileName, body });
-    this.seen.set(bucket, entries);
+    const fingerprint = fingerprintBody(body);
+    if (this.seen.has(fingerprint)) return;
+    this.seen.set(fingerprint, { callId, fileName, fingerprint });
     while (this.seen.size > MAX_SEEN_RESULTS) {
       const oldest = this.seen.keys().next().value;
       if (oldest === undefined) break;
@@ -311,5 +318,9 @@ export class ResultDedup {
     if (stub) return stub;
     this.record(callId, fileName, body, isError);
     return null;
+  }
+
+  clear(): void {
+    this.seen.clear();
   }
 }

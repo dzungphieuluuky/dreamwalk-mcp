@@ -118,6 +118,7 @@ export class AutomationService {
   private userEditListener: ((event: Event) => void) | null = null;
   private navListener: (() => void) | null = null;
   private navApiListener: (() => void) | null = null;
+  private navPollListener: (() => void) | null = null;
   private navPollTimer: number | null = null;
   private pendingSubmitTimer: number | null = null;
   private pendingSubmitAbort: AbortController | null = null;
@@ -203,6 +204,19 @@ export class AutomationService {
   }
 
   private startNavPoll(): void {
+    const nav = (window as any).navigation;
+    if (typeof nav?.addEventListener === 'function') {
+      if (this.navPollListener) return;
+      this.navPollListener = () => {
+        if (!this.machine.activeTurn || this.machine.activeTurn.outcome) {
+          this.stopNavPoll();
+          return;
+        }
+        this.checkConversation();
+      };
+      nav.addEventListener('currententrychange', this.navPollListener);
+      return;
+    }
     if (this.navPollTimer !== null) return;
     // MV3 isolated-world monkey-patching cannot intercept main-world history.pushState calls.
     this.navPollTimer = window.setInterval(() => {
@@ -215,6 +229,11 @@ export class AutomationService {
   }
 
   private stopNavPoll(): void {
+    if (this.navPollListener) {
+      const nav = (window as any).navigation;
+      nav?.removeEventListener?.('currententrychange', this.navPollListener);
+      this.navPollListener = null;
+    }
     if (this.navPollTimer !== null) {
       clearInterval(this.navPollTimer);
       this.navPollTimer = null;

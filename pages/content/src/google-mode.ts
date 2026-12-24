@@ -235,8 +235,38 @@ export function watchGoogleMode() {
       })
       .catch(error => console.error('Google AI Mode setup failed', error));
   }
-  // History API updates do not always mutate the DOM or fire popstate.
-  window.setInterval(sync, 200);
+  // Prefer Chromium's Navigation API + DOM MutationObserver when available
+  // (AI Mode mounts/replaces the composer in-place without changing the URL);
+  // fall back to 200ms polling when the Navigation API is absent.
+  const navTarget = (window as { navigation?: EventTarget }).navigation;
+  const syncWhenVisible = () => {
+    if (typeof document !== 'undefined' && document.hidden === true) return;
+    sync();
+  };
+  let syncInterval: number | null = null;
+  let syncRaf: number | null = null;
+  let composerObserver: MutationObserver | null = null;
+  const scheduleSync = () => {
+    if (typeof document !== 'undefined' && document.hidden === true) return;
+    if (syncRaf !== null) return;
+    syncRaf = window.requestAnimationFrame(() => {
+      syncRaf = null;
+      syncWhenVisible();
+    });
+  };
+  if (typeof navTarget?.addEventListener === 'function') {
+    navTarget.addEventListener('currententrychange', syncWhenVisible);
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      composerObserver = new MutationObserver(scheduleSync);
+      composerObserver.observe(document.documentElement, { childList: true, subtree: true });
+    }
+  } else {
+    syncInterval = window.setInterval(syncWhenVisible, 200);
+  }
+  const onVisibilityChange = () => {
+    if (typeof document !== 'undefined' && document.hidden === false) sync();
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('popstate', () => {
     session.request.restored = true;
     disarmAutomationSession();
@@ -248,6 +278,20 @@ export function watchGoogleMode() {
     session.request.restored = true;
     disarmAutomationSession();
     url = '';
+    if (syncInterval !== null) {
+      window.clearInterval(syncInterval);
+      syncInterval = null;
+    }
+    if (syncRaf !== null) {
+      window.cancelAnimationFrame(syncRaf);
+      syncRaf = null;
+    }
+    composerObserver?.disconnect();
+    composerObserver = null;
+    if (typeof navTarget?.removeEventListener === 'function') {
+      navTarget.removeEventListener('currententrychange', syncWhenVisible);
+    }
+    document.removeEventListener('visibilitychange', onVisibilityChange);
   });
   window.addEventListener('pageshow', sync);
   sync();
