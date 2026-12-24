@@ -1,80 +1,58 @@
-// hooks/useAdapter.ts
 import { useCallback, useEffect, useState } from 'react';
 import { useActiveAdapter, useRegisteredAdapters } from './useStores';
 import { useEventListener, useEventEmitter } from './useEventBus';
 import type { AdapterPlugin, AdapterCapability } from '../plugins/plugin-types';
 import { createLogger } from '@extension/shared/lib/logger';
 
-// Hook for current adapter operations
-
 const logger = createLogger('UseAdapter');
+
+type InsertOptions = {
+  targetElement?: HTMLElement;
+  source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
+  label?: string;
+};
 
 export function useCurrentAdapter() {
   const { activeAdapterName, plugin, status, currentCapabilities, error } = useActiveAdapter();
   const emit = useEventEmitter();
 
-  const insertText = useCallback(async (
-    text: string,
-    options?: { targetElement?: HTMLElement; source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown'; label?: string },
-  ): Promise<boolean> => {
-    if (!plugin || !plugin.insertText) {
-      logger.warn('[useCurrentAdapter] No active plugin for insertText');
-      return false;
-    }
+  const run = useCallback(
+    async (toolName: string, fn: () => Promise<boolean>): Promise<boolean> => {
+      try {
+        emit('tool:execution-started', { toolName, callId: `adapter-${Date.now()}` });
+        return await fn();
+      } catch (e) {
+        emit('tool:execution-failed', {
+          toolName,
+          error: e instanceof Error ? e.message : 'Unknown error',
+          callId: `adapter-${Date.now()}`,
+        });
+        return false;
+      }
+    },
+    [emit],
+  );
 
-    try {
-      emit('tool:execution-started', { toolName: 'insertText', callId: `adapter-${Date.now()}` });
-      const result = await plugin.insertText(text, options);
-      return result;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      emit('tool:execution-failed', { toolName: 'insertText', error: errorMessage, callId: `adapter-${Date.now()}` });
-      return false;
-    }
-  }, [plugin, emit]);
-
-  const submitForm = useCallback(async (): Promise<boolean> => {
-    if (!plugin || !plugin.submitForm) {
-      logger.warn('[useCurrentAdapter] No active plugin for submitForm');
-      return false;
-    }
-
-    try {
-      emit('tool:execution-started', { toolName: 'submitForm', callId: `adapter-${Date.now()}` });
-      const result = await plugin.submitForm();
-      return result;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      emit('tool:execution-failed', { toolName: 'submitForm', error: errorMessage, callId: `adapter-${Date.now()}` });
-      return false;
-    }
-  }, [plugin, emit]);
-
-  const attachFile = useCallback(async (file: File): Promise<boolean> => {
-    if (!plugin) {
-      logger.warn('[useCurrentAdapter] No active plugin for attachFile');
-      return false;
-    }
-
-    if (!plugin.capabilities.includes('file-attachment')) {
-      logger.warn('[useCurrentAdapter] Active plugin does not support file attachment');
-      return false;
-    }
-
-    try {
-      emit('tool:execution-started', { toolName: 'attachFile', callId: `adapter-${Date.now()}` });
-      const result = await plugin.attachFile!(file);
-      return result;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      emit('tool:execution-failed', { toolName: 'attachFile', error: errorMessage, callId: `adapter-${Date.now()}` });
-      return false;
-    }
-  }, [plugin, emit]);
-
-  const hasCapability = useCallback((capability: AdapterCapability): boolean => {
-    return currentCapabilities.includes(capability);
-  }, [currentCapabilities]);
+  const insertText = useCallback(
+    (text: string, options?: InsertOptions) =>
+      plugin?.insertText ? run('insertText', () => plugin.insertText!(text, options)) : Promise.resolve(false),
+    [plugin, run],
+  );
+  const submitForm = useCallback(
+    () => (plugin?.submitForm ? run('submitForm', () => plugin.submitForm!()) : Promise.resolve(false)),
+    [plugin, run],
+  );
+  const attachFile = useCallback(
+    (file: File) =>
+      plugin?.capabilities.includes('file-attachment') && plugin.attachFile
+        ? run('attachFile', () => plugin.attachFile!(file))
+        : Promise.resolve(false),
+    [plugin, run],
+  );
+  const hasCapability = useCallback(
+    (cap: AdapterCapability) => currentCapabilities.includes(cap),
+    [currentCapabilities],
+  );
 
   return {
     activeAdapterName,
@@ -86,58 +64,40 @@ export function useCurrentAdapter() {
     submitForm,
     attachFile,
     hasCapability,
-    isReady: !!plugin && status === 'active' && !error
+    isReady: !!plugin && status === 'active' && !error,
   };
 }
 
-// Hook for adapter management
 export function useAdapterManagement() {
   const { adapters, registerPlugin, unregisterPlugin } = useRegisteredAdapters();
+  const { activeAdapterName } = useActiveAdapter();
   const emit = useEventEmitter();
 
-  const activateAdapter = useCallback(async (adapterName: string): Promise<boolean> => {
-    try {
+  const activateAdapter = useCallback(
+    async (adapterName: string): Promise<boolean> => {
       emit('plugin:activation-requested', { pluginName: adapterName, timestamp: Date.now() });
-      // The plugin registry will handle the actual activation
       return true;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      logger.error('[useAdapterManagement] Failed to activate adapter:', errorMessage);
-      return false;
-    }
-  }, [emit]);
+    },
+    [emit],
+  );
 
   const deactivateCurrentAdapter = useCallback(async (): Promise<boolean> => {
-    try {
-      // Get current active adapter name first
-      const { activeAdapterName } = useActiveAdapter();
-      if (activeAdapterName) {
-        emit('plugin:deactivation-requested', { pluginName: activeAdapterName, timestamp: Date.now() });
-        return true;
-      }
-      return false;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      logger.error('[useAdapterManagement] Failed to deactivate adapter:', errorMessage);
-      return false;
-    }
-  }, [emit]);
+    if (!activeAdapterName) return false;
+    emit('plugin:deactivation-requested', { pluginName: activeAdapterName, timestamp: Date.now() });
+    return true;
+  }, [activeAdapterName, emit]);
 
-  const getAdapterForHostname = useCallback((hostname: string): AdapterPlugin | null => {
-    return adapters.find(adapter => {
-      if (Array.isArray(adapter.plugin.hostnames)) {
-        return adapter.plugin.hostnames.some(pattern => {
-          if (typeof pattern === 'string') {
-            return pattern === '*' || hostname.includes(pattern);
-          } else if (pattern instanceof RegExp) {
-            return pattern.test(hostname);
-          }
-          return false;
-        });
-      }
-      return false;
-    })?.plugin || null;
-  }, [adapters]);
+  const getAdapterForHostname = useCallback(
+    (hostname: string): AdapterPlugin | null =>
+      adapters.find(
+        a =>
+          Array.isArray(a.plugin.hostnames) &&
+          a.plugin.hostnames.some(p =>
+            typeof p === 'string' ? p === '*' || hostname.includes(p) : p instanceof RegExp ? p.test(hostname) : false,
+          ),
+      )?.plugin || null,
+    [adapters],
+  );
 
   return {
     adapters,
@@ -145,113 +105,61 @@ export function useAdapterManagement() {
     unregisterPlugin,
     activateAdapter,
     deactivateCurrentAdapter,
-    getAdapterForHostname
+    getAdapterForHostname,
   };
 }
 
-// Hook for adapter capabilities
 export function useAdapterCapabilities() {
   const { plugin } = useCurrentAdapter();
   const [availableCapabilities, setAvailableCapabilities] = useState<AdapterCapability[]>([]);
-
   useEffect(() => {
-    if (plugin) {
-      setAvailableCapabilities(plugin.capabilities);
-    } else {
-      setAvailableCapabilities([]);
-    }
+    setAvailableCapabilities(plugin ? plugin.capabilities : []);
   }, [plugin]);
-
-  const supportsTextInsertion = availableCapabilities.includes('text-insertion');
-  const supportsFormSubmission = availableCapabilities.includes('form-submission');
-  const supportsFileUpload = availableCapabilities.includes('file-attachment');
-  const supportsUrlNavigation = availableCapabilities.includes('url-navigation');
-  const supportsElementSelection = availableCapabilities.includes('element-selection');
-  const supportsScreenshotCapture = availableCapabilities.includes('screenshot-capture');
-  const supportsDomManipulation = availableCapabilities.includes('dom-manipulation');
-
+  const has = (c: AdapterCapability) => availableCapabilities.includes(c);
   return {
     availableCapabilities,
-    supportsTextInsertion,
-    supportsFormSubmission,
-    supportsFileUpload,
-    supportsUrlNavigation,
-    supportsElementSelection,
-    supportsScreenshotCapture,
-    supportsDomManipulation,
-    hasAnyCapability: availableCapabilities.length > 0
+    supportsTextInsertion: has('text-insertion'),
+    supportsFormSubmission: has('form-submission'),
+    supportsFileUpload: has('file-attachment'),
+    supportsUrlNavigation: has('url-navigation'),
+    supportsElementSelection: has('element-selection'),
+    supportsScreenshotCapture: has('screenshot-capture'),
+    supportsDomManipulation: has('dom-manipulation'),
+    hasAnyCapability: availableCapabilities.length > 0,
   };
 }
 
-// Hook for adapter status monitoring
 export function useAdapterStatus() {
-  const [adapterEvents, setAdapterEvents] = useState<Array<{
-    type: string;
-    adapterName?: string;
-    timestamp: number;
-    data?: any;
-  }>>([]);
-
-  useEventListener('adapter:activated', (data) => {
-    setAdapterEvents(prev => [...prev, {
-      type: 'activated',
-      adapterName: data.pluginName,
-      timestamp: data.timestamp,
-      data
-    }]);
-  });
-
-  useEventListener('adapter:deactivated', (data) => {
-    setAdapterEvents(prev => [...prev, {
-      type: 'deactivated',
-      adapterName: data.pluginName,
-      timestamp: data.timestamp,
-      data
-    }]);
-  });
-
-  useEventListener('adapter:error', (data) => {
-    setAdapterEvents(prev => [...prev, {
-      type: 'error',
-      adapterName: data.name,
-      timestamp: Date.now(),
-      data
-    }]);
-  });
-
-  const clearEvents = useCallback(() => {
-    setAdapterEvents([]);
-  }, []);
-
-  const getEventsForAdapter = useCallback((adapterName: string) => {
-    return adapterEvents.filter(event => event.adapterName === adapterName);
-  }, [adapterEvents]);
-
-  return {
-    adapterEvents,
-    eventCount: adapterEvents.length,
-    clearEvents,
-    getEventsForAdapter
-  };
+  const [adapterEvents, setAdapterEvents] = useState<
+    Array<{ type: string; adapterName?: string; timestamp: number; data?: unknown }>
+  >([]);
+  useEventListener('adapter:activated', d =>
+    setAdapterEvents(p => [...p, { type: 'activated', adapterName: d.pluginName, timestamp: d.timestamp, data: d }]),
+  );
+  useEventListener('adapter:deactivated', d =>
+    setAdapterEvents(p => [...p, { type: 'deactivated', adapterName: d.pluginName, timestamp: d.timestamp, data: d }]),
+  );
+  useEventListener('adapter:error', d =>
+    setAdapterEvents(p => [...p, { type: 'error', adapterName: d.name, timestamp: Date.now(), data: d }]),
+  );
+  const clearEvents = useCallback(() => setAdapterEvents([]), []);
+  const getEventsForAdapter = useCallback(
+    (name: string) => adapterEvents.filter(e => e.adapterName === name),
+    [adapterEvents],
+  );
+  return { adapterEvents, eventCount: adapterEvents.length, clearEvents, getEventsForAdapter };
 }
 
-// Hook for automatic adapter switching
 export function useAutoAdapterSwitching(enabled = true) {
   const { getAdapterForHostname, activateAdapter } = useAdapterManagement();
   const { activeAdapterName } = useCurrentAdapter();
-
   useEventListener('app:site-changed', async ({ hostname }) => {
     if (!enabled) return;
-
-    const suitableAdapter = getAdapterForHostname(hostname);
-    if (suitableAdapter && suitableAdapter.name !== activeAdapterName) {
-      logger.debug(`Switching to ${suitableAdapter.name} for ${hostname}`);
-      await activateAdapter(suitableAdapter.name);
+    const suitable = getAdapterForHostname(hostname);
+    if (suitable && suitable.name !== activeAdapterName) {
+      logger.debug(`Switching to ${suitable.name} for ${hostname}`);
+      await activateAdapter(suitable.name);
     }
   });
-
-  return {
-    enabled,
-    activeAdapterName
-  };
+  return { enabled, activeAdapterName };
 }

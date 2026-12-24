@@ -21,6 +21,13 @@ import { createLogger } from '@extension/shared/lib/logger';
 let isProcessing = false;
 let functionCallObserver: MutationObserver | null = null;
 let updateThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+let functionResultMutationCallback: ((mutations: MutationRecord[]) => void) | null = null;
+
+export const setFunctionResultObserverCallback = (cb: ((mutations: MutationRecord[]) => void) | null): void => {
+  functionResultMutationCallback = cb;
+};
+
+export const isDirectMonitoringActive = (): boolean => functionCallObserver !== null;
 
 const logger = createLogger('MutationObserver');
 
@@ -194,16 +201,18 @@ const hasCallPattern = (text: string, allowArray = false): boolean =>
  * Start direct monitoring of content for function calls
  */
 export const startDirectMonitoring = (): void => {
-  if (!CONFIG.enableDirectMonitoring) return;
+  if (!CONFIG.enableDirectMonitoring && !functionResultMutationCallback) return;
 
   // Start with a clean slate
   stopDirectMonitoring();
 
-  // Process any existing function calls
-  processFunctionCalls();
+  if (CONFIG.enableDirectMonitoring) {
+    // Process any existing function calls
+    processFunctionCalls();
 
-  // Set up stalled stream detection
-  startStalledStreamDetection();
+    // Set up stalled stream detection
+    startStalledStreamDetection();
+  }
 
   // Define a function to observe DOM changes and process new function calls
   const handleDomChanges = debounce(() => {
@@ -215,66 +224,70 @@ export const startDirectMonitoring = (): void => {
     }
   }, CONFIG.updateThrottle);
 
-  // Create a mutation observer to watch for changes to the DOM
+  // Create a shared mutation observer to watch for changes to the DOM
   functionCallObserver = new MutationObserver(mutations => {
-    const targetSel = CONFIG.targetSelectors;
-    const targetSelJoined = targetSel.join(',');
-    const streamSel = CONFIG.streamingContainerSelectors;
-    const streamSelJoined = streamSel.join(',');
-    let shouldProcess = false;
-    let potentialFunctionCall = false;
+    if (CONFIG.enableDirectMonitoring) {
+      const targetSel = CONFIG.targetSelectors;
+      const targetSelJoined = targetSel.join(',');
+      const streamSel = CONFIG.streamingContainerSelectors;
+      const streamSelJoined = streamSel.join(',');
+      let shouldProcess = false;
+      let potentialFunctionCall = false;
 
-    for (const mutation of mutations) {
-      // Per-block observers own already-monitored subtrees; the doc observer only needs
-      // to detect *new* blocks. Skip mutations inside a monitored node or rendered block
-      // so streaming chunks don't trigger a full-document rescan (O(n²) with chat length).
-      const t: Node = mutation.target;
-      const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
-      if (el && (el.closest('[data-monitored-node]') || el.closest('.function-block'))) continue;
+      for (const mutation of mutations) {
+        // Per-block observers own already-monitored subtrees; the doc observer only needs
+        // to detect *new* blocks. Skip mutations inside a monitored node or rendered block
+        // so streaming chunks don't trigger a full-document rescan (O(n²) with chat length).
+        const t: Node = mutation.target;
+        const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
+        if (el && (el.closest('[data-monitored-node]') || el.closest('.function-block'))) continue;
 
-      // Check if any added nodes might contain function calls
-      if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-        for (const node of Array.from(mutation.addedNodes)) {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            const element = node as Element;
-            if (element.classList.contains('function-block')) continue; // our own card
+        // Check if any added nodes might contain function calls
+        if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
+          for (const node of Array.from(mutation.addedNodes)) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              const element = node as Element;
+              if (element.classList.contains('function-block')) continue; // our own card
 
-            // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
-            if (
-              targetSel.some(sel => element.matches(sel)) ||
-              element.querySelector(targetSelJoined) ||
-              streamSel.some(sel => element.matches(sel)) ||
-              element.querySelector(streamSelJoined) ||
-              hasCallPattern(element.textContent || '')
-            ) {
+              // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
+              if (
+                targetSel.some(sel => element.matches(sel)) ||
+                element.querySelector(targetSelJoined) ||
+                streamSel.some(sel => element.matches(sel)) ||
+                element.querySelector(streamSelJoined) ||
+                hasCallPattern(element.textContent || '')
+              ) {
+                potentialFunctionCall = true;
+                shouldProcess = true;
+                break;
+              }
+            } else if (node.nodeType === Node.TEXT_NODE && hasCallPattern(node.textContent || '')) {
               potentialFunctionCall = true;
               shouldProcess = true;
               break;
             }
-          } else if (node.nodeType === Node.TEXT_NODE && hasCallPattern(node.textContent || '')) {
-            potentialFunctionCall = true;
-            shouldProcess = true;
-            break;
           }
+        } else if (mutation.type === 'characterData' && hasCallPattern(mutation.target.textContent || '', true)) {
+          potentialFunctionCall = true;
+          shouldProcess = true;
         }
-      } else if (mutation.type === 'characterData' && hasCallPattern(mutation.target.textContent || '', true)) {
-        potentialFunctionCall = true;
-        shouldProcess = true;
+
+        if (shouldProcess) break;
       }
 
-      if (shouldProcess) break;
+      if (shouldProcess) {
+        if (potentialFunctionCall && CONFIG.debug) {
+          logger.debug('Potential function call detected, processing DOM changes');
+        }
+        // MutationObserver callbacks run before the next paint: rendering here (not after a
+        // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
+        // blocks are skipped above, so this only scans until a new block gets its card.
+        if (!isProcessing) checkForUnprocessedFunctionCalls();
+        else handleDomChanges();
+      }
     }
 
-    if (shouldProcess) {
-      if (potentialFunctionCall && CONFIG.debug) {
-        logger.debug('Potential function call detected, processing DOM changes');
-      }
-      // MutationObserver callbacks run before the next paint: rendering here (not after a
-      // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
-      // blocks are skipped above, so this only scans until a new block gets its card.
-      if (!isProcessing) checkForUnprocessedFunctionCalls();
-      else handleDomChanges();
-    }
+    functionResultMutationCallback?.(mutations);
   });
 
   // Configure the observer to watch for changes to the document

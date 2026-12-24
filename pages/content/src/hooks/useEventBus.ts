@@ -1,168 +1,129 @@
-// hooks/useEventBus.ts
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { eventBus } from '../events/event-bus';
 import type { EventMap, EventCallback } from '../events/event-types';
 import { createLogger } from '@extension/shared/lib/logger';
-
-// Hook for listening to events
 
 const logger = createLogger('UseEventBus');
 
 export function useEventListener<K extends keyof EventMap>(
   event: K,
   callback: EventCallback<EventMap[K]>,
-  deps: React.DependencyList = []
+  deps: React.DependencyList = [],
 ) {
-  const callbackRef = useRef(callback);
-
-  // Update callback ref when dependencies change
+  const ref = useRef(callback);
   useEffect(() => {
-    callbackRef.current = callback;
+    ref.current = callback;
   }, deps);
-
-  useEffect(() => {
-    const wrappedCallback = (data: EventMap[K]) => {
-      try {
-        callbackRef.current(data);
-      } catch (error) {
-        logger.error(`Error in event listener for ${String(event)}:`, error);
-      }
-    };
-
-    const unsubscribe = eventBus.on(event, wrappedCallback);
-
-    return unsubscribe;
-  }, [event]);
+  useEffect(
+    () =>
+      eventBus.on(event, (data: EventMap[K]) => {
+        try {
+          ref.current(data);
+        } catch (e) {
+          logger.error(`Error in event listener for ${String(event)}:`, e);
+        }
+      }),
+    [event],
+  );
 }
 
-// Hook for emitting events
 export function useEventEmitter() {
   return useCallback(<K extends keyof EventMap>(event: K, data: EventMap[K]) => {
     try {
       eventBus.emit(event, data);
-    } catch (error) {
-      logger.error(`Error emitting event ${String(event)}:`, error);
+    } catch (e) {
+      logger.error(`Error emitting event ${String(event)}:`, e);
     }
   }, []);
 }
 
-// Hook for one-time event listening
 export function useEventOnce<K extends keyof EventMap>(
   event: K,
   callback: EventCallback<EventMap[K]>,
-  deps: React.DependencyList = []
+  deps: React.DependencyList = [],
 ) {
-  const callbackRef = useRef(callback);
-  const hasTriggered = useRef(false);
-
+  const ref = useRef(callback);
+  const fired = useRef(false);
   useEffect(() => {
-    callbackRef.current = callback;
-    hasTriggered.current = false; // Reset trigger if deps change
+    ref.current = callback;
+    fired.current = false;
   }, deps);
-
   useEffect(() => {
-    if (hasTriggered.current) return;
-
-    const wrappedCallback = (data: EventMap[K]) => {
-      if (hasTriggered.current) return;
-      hasTriggered.current = true;
-      
+    if (fired.current) return;
+    return eventBus.once(event, (data: EventMap[K]) => {
+      if (fired.current) return;
+      fired.current = true;
       try {
-        callbackRef.current(data);
-      } catch (error) {
-        logger.error(`Error in once listener for ${String(event)}:`, error);
+        ref.current(data);
+      } catch (e) {
+        logger.error(`Error in once listener for ${String(event)}:`, e);
       }
-    };
-
-    const unsubscribe = eventBus.once(event, wrappedCallback);
-
-    return unsubscribe;
-  }, [event]); // Only re-subscribe if event name changes
+    });
+  }, [event]);
 }
 
-// Hook for event-driven state synchronization
 export function useEventSync<T, K extends keyof EventMap>(
   event: K,
   initialValue: T,
-  extractor: (eventData: EventMap[K]) => T
+  extractor: (eventData: EventMap[K]) => T,
 ): T {
   const [value, setValue] = useState<T>(initialValue);
-
-  useEventListener(event, (data) => {
+  useEventListener(event, data => {
     try {
-      const newValue = extractor(data);
-      setValue(newValue);
-    } catch (error) {
-      logger.error(`Error extracting value from event ${String(event)}:`, error);
+      setValue(extractor(data));
+    } catch (e) {
+      logger.error(`Error extracting value from event ${String(event)}:`, e);
     }
   });
-
   return value;
 }
 
-// Hook for conditional event listening
 export function useConditionalEventListener<K extends keyof EventMap>(
   event: K,
   callback: EventCallback<EventMap[K]>,
   condition: boolean,
-  deps: React.DependencyList = []
+  deps: React.DependencyList = [],
 ) {
-  const callbackRef = useRef(callback);
-
+  const ref = useRef(callback);
   useEffect(() => {
-    callbackRef.current = callback;
+    ref.current = callback;
   }, deps);
-
   useEffect(() => {
     if (!condition) return;
-
-    const wrappedCallback = (data: EventMap[K]) => {
+    return eventBus.on(event, (data: EventMap[K]) => {
       try {
-        callbackRef.current(data);
-      } catch (error) {
-        logger.error(`Error in conditional listener for ${String(event)}:`, error);
+        ref.current(data);
+      } catch (e) {
+        logger.error(`Error in conditional listener for ${String(event)}:`, e);
       }
-    };
-
-    const unsubscribe = eventBus.on(event, wrappedCallback);
-
-    return unsubscribe;
+    });
   }, [event, condition]);
 }
 
-// Hook for multiple event listening
 export function useMultipleEventListeners(
   eventCallbacks: Partial<{ [K in keyof EventMap]: EventCallback<EventMap[K]> }>,
-  deps: React.DependencyList = []
+  deps: React.DependencyList = [],
 ) {
-  const eventCallbacksRef = useRef(eventCallbacks);
-
+  const ref = useRef(eventCallbacks);
   useEffect(() => {
-    eventCallbacksRef.current = eventCallbacks;
+    ref.current = eventCallbacks;
   }, deps);
-
   useEffect(() => {
-    const unsubscribers: (() => void)[] = [];
-
-    Object.entries(eventCallbacksRef.current).forEach(([event, callback]) => {
-      if (callback) {
-        const eventName = event as keyof EventMap;
-        const typedCallback = callback as EventCallback<EventMap[keyof EventMap]>; // General type for safety
-        
-        const wrappedCallback = (data: any) => { // data is 'any' due to generic callback
+    const unsubs = Object.entries(ref.current).flatMap(([event, cb]) => {
+      if (!cb) return [];
+      const name = event as keyof EventMap;
+      const typed = cb as EventCallback<EventMap[keyof EventMap]>;
+      return [
+        eventBus.on(name, (data: EventMap[keyof EventMap]) => {
           try {
-            typedCallback(data);
-          } catch (error) {
-            logger.error(`Error in listener for ${String(eventName)}:`, error);
+            typed(data);
+          } catch (e) {
+            logger.error(`Error in listener for ${String(name)}:`, e);
           }
-        };
-        unsubscribers.push(eventBus.on(eventName, wrappedCallback));
-      }
+        }),
+      ];
     });
-
-    return () => {
-      unsubscribers.forEach(unsubscribe => unsubscribe());
-    };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deps]); // Rerun if deps change, which includes the eventCallbacks map itself
+    return () => unsubs.forEach(u => u());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deps]);
 }

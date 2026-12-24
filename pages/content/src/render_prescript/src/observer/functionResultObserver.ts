@@ -1,13 +1,19 @@
 import { CONFIG } from '../core/config';
 import { renderFunctionResult, processedResultElements } from '../renderer/functionResult';
 import { createLogger } from '@extension/shared/lib/logger';
+import {
+  isDirectMonitoringActive,
+  setFunctionResultObserverCallback,
+  startDirectMonitoring,
+  stopDirectMonitoring,
+} from './mutationObserver';
 
 // State for processing and observers
 
 const logger = createLogger('FunctionResultObserver');
 
 const isProcessing = false;
-let functionResultObserver: MutationObserver | null = null;
+let isMonitoringFunctionResults = false;
 
 /**
  * Process all function results in the document
@@ -189,7 +195,66 @@ const handleDomChanges = (): void => {
 };
 
 /**
- * Start direct monitoring of content for function results
+ * Inspect mutations forwarded from the shared MutationObserver for function results
+ */
+const handleFunctionResultMutations = (mutations: MutationRecord[]): void => {
+  let shouldProcess = false;
+  let potentialFunctionResult = false;
+
+  for (const mutation of mutations) {
+    if (mutation.type === 'childList') {
+      for (const node of Array.from(mutation.addedNodes)) {
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const element = node as Element;
+
+          // Short-circuit; querySelector stops at the first match and textContent is read once.
+          const matchesOrContains = (selector: string): boolean => {
+            try {
+              return element.matches(selector) || element.querySelector(selector) !== null;
+            } catch {
+              return false;
+            }
+          };
+          const text = element.textContent || '';
+          if (
+            CONFIG.function_result_selector?.some(matchesOrContains) ||
+            text.includes('<function_result') ||
+            text.includes('</function_result>')
+          ) {
+            potentialFunctionResult = true;
+            shouldProcess = true;
+            break;
+          }
+        } else if (node.nodeType === Node.TEXT_NODE) {
+          const textContent = node.textContent || '';
+          if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
+            potentialFunctionResult = true;
+            shouldProcess = true;
+            break;
+          }
+        }
+      }
+    } else if (mutation.type === 'characterData') {
+      const textContent = mutation.target.textContent || '';
+      if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
+        potentialFunctionResult = true;
+        shouldProcess = true;
+      }
+    }
+
+    if (shouldProcess) break;
+  }
+
+  if (shouldProcess) {
+    if (potentialFunctionResult && CONFIG.debug) {
+      logger.debug('Potential function result detected, processing DOM changes');
+    }
+    handleDomChanges();
+  }
+};
+
+/**
+ * Start direct monitoring of content for function results using the shared observer
  */
 export const startFunctionResultMonitoring = (): void => {
   if (!CONFIG.function_result_selector || CONFIG.function_result_selector.length === 0) {
@@ -199,10 +264,6 @@ export const startFunctionResultMonitoring = (): void => {
     return;
   }
 
-  if (functionResultObserver) {
-    stopFunctionResultMonitoring();
-  }
-
   if (CONFIG.debug) {
     logger.debug('Starting function result monitoring');
   }
@@ -210,72 +271,12 @@ export const startFunctionResultMonitoring = (): void => {
   // Initial processing
   processFunctionResults();
 
-  // Create a new mutation observer
-  functionResultObserver = new MutationObserver(mutations => {
-    let shouldProcess = false;
-    let potentialFunctionResult = false;
+  isMonitoringFunctionResults = true;
+  setFunctionResultObserverCallback(handleFunctionResultMutations);
 
-    // Check if any mutation might contain a function result
-    for (const mutation of mutations) {
-      if (mutation.type === 'childList') {
-        for (const node of Array.from(mutation.addedNodes)) {
-          if (node.nodeType === Node.ELEMENT_NODE) {
-            const element = node as Element;
-
-            // Short-circuit; querySelector stops at the first match and textContent is read once.
-            const matchesOrContains = (selector: string): boolean => {
-              try {
-                return element.matches(selector) || element.querySelector(selector) !== null;
-              } catch {
-                return false;
-              }
-            };
-            const text = element.textContent || '';
-            if (
-              CONFIG.function_result_selector?.some(matchesOrContains) ||
-              text.includes('<function_result') ||
-              text.includes('</function_result>')
-            ) {
-              potentialFunctionResult = true;
-              shouldProcess = true;
-              break;
-            }
-          } else if (node.nodeType === Node.TEXT_NODE) {
-            // Also check text nodes for function result patterns
-            const textContent = node.textContent || '';
-            if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
-              potentialFunctionResult = true;
-              shouldProcess = true;
-              break;
-            }
-          }
-        }
-      } else if (mutation.type === 'characterData') {
-        // Check if the characterData mutation might be adding function result content
-        const textContent = mutation.target.textContent || '';
-        if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
-          potentialFunctionResult = true;
-          shouldProcess = true;
-        }
-      }
-
-      if (shouldProcess) break;
-    }
-
-    if (shouldProcess) {
-      if (potentialFunctionResult && CONFIG.debug) {
-        logger.debug('Potential function result detected, processing DOM changes');
-      }
-      handleDomChanges();
-    }
-  });
-
-  // Configure the observer to watch for changes to the document
-  functionResultObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
+  if (!isDirectMonitoringActive()) {
+    startDirectMonitoring();
+  }
 
   if (CONFIG.debug) {
     logger.debug('Function result monitoring started');
@@ -286,13 +287,19 @@ export const startFunctionResultMonitoring = (): void => {
  * Stop direct monitoring of content for function results
  */
 export const stopFunctionResultMonitoring = (): void => {
-  if (functionResultObserver) {
-    functionResultObserver.disconnect();
-    functionResultObserver = null;
+  if (!isMonitoringFunctionResults) {
+    return;
+  }
 
-    if (CONFIG.debug) {
-      logger.debug('Function result monitoring stopped');
-    }
+  isMonitoringFunctionResults = false;
+  setFunctionResultObserverCallback(null);
+
+  if (!CONFIG.enableDirectMonitoring && isDirectMonitoringActive()) {
+    stopDirectMonitoring();
+  }
+
+  if (CONFIG.debug) {
+    logger.debug('Function result monitoring stopped');
   }
 };
 

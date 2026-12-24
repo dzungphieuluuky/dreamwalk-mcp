@@ -1,345 +1,215 @@
-// hooks/useStores.ts
+import { useShallow } from 'zustand/shallow';
 import { useAppStore } from '../stores/app.store';
+import type { AppState } from '../stores/app.store';
 import { useConnectionStore } from '../stores/connection.store';
 import { useToolStore } from '../stores/tool.store';
-import type { AppState } from '../stores/app.store';
 import { useUIStore } from '../stores/ui.store';
 import { useAdapterStore } from '../stores/adapter.store';
-import { useShallow } from 'zustand/shallow';
 
-// Composed store hook for components that need multiple stores
-export const useStores = () => {
-  const app = useAppStore();
-  const connection = useConnectionStore();
-  const tools = useToolStore();
-  const ui = useUIStore();
-  const adapters = useAdapterStore();
+export const useStores = () => ({
+  app: useAppStore(),
+  connection: useConnectionStore(),
+  tools: useToolStore(),
+  ui: useUIStore(),
+  adapters: useAdapterStore(),
+});
 
-  return {
-    app,
-    connection,
-    tools,
-    ui,
-    adapters,
-  };
-};
-
-// Granular hooks for specific store slices with shallow comparison
-// App Store hooks
 export const useAppInitialization = () =>
   useAppStore(
-    useShallow((state: AppState) => ({
-      isInitialized: state.isInitialized,
-      initialize: state.initialize,
-      initializationError: state.initializationError,
+    useShallow((s: AppState) => ({
+      isInitialized: s.isInitialized,
+      initialize: s.initialize,
+      initializationError: s.initializationError,
     })),
   );
-
 export const useGlobalSettings = () =>
   useAppStore(
-    useShallow(state => ({
-      settings: state.globalSettings,
-      updateSettings: state.updateSettings,
+    useShallow(s => ({
+      settings: s.globalSettings,
+      updateSettings: s.updateSettings,
     })),
   );
-
 export const useCurrentSite = () =>
   useAppStore(
-    useShallow(state => ({
-      site: state.currentSite,
-      host: state.currentHost,
-      setSite: state.setCurrentSite,
+    useShallow(s => ({
+      site: s.currentSite,
+      host: s.currentHost,
+      setSite: s.setCurrentSite,
+    })),
+  );
+export const useAppError = () =>
+  useAppStore(
+    useShallow(s => ({
+      error: s.initializationError,
+      resetState: s.resetState,
     })),
   );
 
 export const useConnectionStatus = () =>
   useConnectionStore(
-    useShallow(state => ({
-      status: state.status,
-      isConnected: state.status === 'connected',
-      isConnecting: state.status === 'connecting',
-      isReconnecting: state.isReconnecting,
-      error: state.error,
-      revision: state.revision,
-      serverInfo: state.serverInfo,
-      discoveryStatus: state.discoveryStatus,
-      serverConfig: state.serverConfig,
-      lastConnectedAt: state.lastConnectedAt,
-      connectionAttempts: state.connectionAttempts,
-      maxRetryAttempts: state.serverConfig.retryAttempts,
+    useShallow(s => ({
+      status: s.status,
+      isConnected: s.status === 'connected',
+      isConnecting: s.status === 'connecting',
+      isReconnecting: s.isReconnecting,
+      error: s.error,
+      revision: s.revision,
+      serverInfo: s.serverInfo,
+      discoveryStatus: s.discoveryStatus,
+      serverConfig: s.serverConfig,
+      lastConnectedAt: s.lastConnectedAt,
+      connectionAttempts: s.connectionAttempts,
+      maxRetryAttempts: s.serverConfig.retryAttempts,
     })),
   );
-
 export const useServerConfig = () =>
   useConnectionStore(
-    useShallow(state => ({
-      config: state.serverConfig,
-      setConfig: state.setServerConfig,
+    useShallow(s => ({
+      config: s.serverConfig,
+      setConfig: s.setServerConfig,
     })),
   );
+export const useConnectionHealth = () => useConnectionStore(useShallow(s => ({ lastConnectedAt: s.lastConnectedAt })));
 
 export const useAvailableTools = () =>
   useToolStore(
-    useShallow(state => ({
-      tools: state.availableTools,
-      setAvailableTools: state.setAvailableTools,
+    useShallow(s => ({
+      tools: s.availableTools,
+      setAvailableTools: s.setAvailableTools,
     })),
   );
-
 export const useDetectedTools = () =>
   useToolStore(
-    useShallow(state => ({
-      tools: state.detectedTools,
-      addTool: state.addDetectedTool,
-      clearTools: state.clearDetectedTools,
+    useShallow(s => ({
+      tools: s.detectedTools,
+      addTool: s.addDetectedTool,
+      clearTools: s.clearDetectedTools,
     })),
   );
-
 export const useToolExecution = () =>
   useToolStore(
-    useShallow(state => ({
-      executions: state.toolExecutions,
-      isExecuting: state.isExecuting,
-      lastExecutionId: state.lastExecutionId,
-      startExecution: state.startToolExecution,
-      updateExecution: state.updateToolExecution,
-      completeExecution: state.completeToolExecution,
-      getExecution: state.getToolExecution,
+    useShallow(s => ({
+      executions: s.toolExecutions,
+      isExecuting: s.isExecuting,
+      lastExecutionId: s.lastExecutionId,
+      startExecution: s.startToolExecution,
+      updateExecution: s.updateToolExecution,
+      completeExecution: s.completeToolExecution,
+      getExecution: s.getToolExecution,
     })),
   );
-
 export const useToolEnablement = () =>
   useToolStore(
-    useShallow(state => ({
-      enabledTools: state.enabledTools,
-      isLoadingEnablement: state.isLoadingEnablement,
-      setToolsEnabled: state.setToolsEnabled,
-      enablementError: state.enablementError,
-      isToolEnabled: state.isToolEnabled,
-      loadToolEnablementState: state.loadToolEnablementState,
+    useShallow(s => ({
+      enabledTools: s.enabledTools,
+      isLoadingEnablement: s.isLoadingEnablement,
+      setToolsEnabled: s.setToolsEnabled,
+      enablementError: s.enablementError,
+      isToolEnabled: s.isToolEnabled,
+      loadToolEnablementState: s.loadToolEnablementState,
     })),
   );
+export const useToolActions = () => useToolStore(useShallow(s => ({ getExecution: s.getToolExecution })));
 
-// Additional Tool Store hooks
-export const useToolActions = () =>
-  useToolStore(
-    useShallow(state => ({
-      getExecution: state.getToolExecution,
-    })),
-  );
-
-// UI Store hooks
 export const useSidebar = () =>
   useUIStore(
-    useShallow(state => ({
-      isVisible: state.sidebar.isVisible,
-      width: state.sidebar.width,
-      isMinimized: state.sidebar.isMinimized,
-      position: state.sidebar.position,
-      toggle: state.toggleSidebar,
-      toggleMinimize: state.toggleMinimize,
-      resize: state.resizeSidebar,
-      setVisibility: state.setSidebarVisibility,
+    useShallow(s => ({
+      isVisible: s.sidebar.isVisible,
+      width: s.sidebar.width,
+      isMinimized: s.sidebar.isMinimized,
+      position: s.sidebar.position,
+      toggle: s.toggleSidebar,
+      toggleMinimize: s.toggleMinimize,
+      resize: s.resizeSidebar,
+      setVisibility: s.setSidebarVisibility,
     })),
   );
-
-export const useTheme = () =>
-  useUIStore(
-    useShallow(state => ({
-      theme: state.theme,
-      setTheme: state.setTheme,
-    })),
-  );
-
-export const useNotifications = () =>
-  useUIStore(
-    useShallow(state => ({
-      notifications: state.notifications,
-      addNotification: state.addNotification,
-      removeNotification: state.removeNotification,
-      clearNotifications: state.clearNotifications,
-    })),
-  );
-
-export const usePreferences = () =>
-  useUIStore(
-    useShallow(state => ({
-      preferences: state.preferences,
-      updatePreferences: state.updatePreferences,
-    })),
-  );
-
-export const useUILoading = () =>
-  useUIStore(
-    useShallow(state => ({
-      isLoading: state.isLoading,
-      setLoading: state.setGlobalLoading,
-    })),
-  );
-
-export const useUIError = () =>
-  useUIStore(
-    useShallow(state => ({
-      activeModal: state.activeModal,
-      openModal: state.openModal,
-      closeModal: state.closeModal,
-    })),
-  );
-
-// Additional UI Store hooks - using more descriptive names
 export const useSidebarState = () =>
   useUIStore(
-    useShallow(state => ({
-      isVisible: state.sidebar.isVisible,
-      isMinimized: state.sidebar.isMinimized,
-      position: state.sidebar.position,
-      width: state.sidebar.width,
-      toggleSidebar: state.toggleSidebar,
-      toggleMinimize: state.toggleMinimize,
-      resizeSidebar: state.resizeSidebar,
-      setSidebarVisibility: state.setSidebarVisibility,
+    useShallow(s => ({
+      isVisible: s.sidebar.isVisible,
+      isMinimized: s.sidebar.isMinimized,
+      position: s.sidebar.position,
+      width: s.sidebar.width,
+      toggleSidebar: s.toggleSidebar,
+      toggleMinimize: s.toggleMinimize,
+      resizeSidebar: s.resizeSidebar,
+      setSidebarVisibility: s.setSidebarVisibility,
     })),
   );
-
-export const useUserPreferences = () =>
+export const useTheme = () => useUIStore(useShallow(s => ({ theme: s.theme, setTheme: s.setTheme })));
+export const useNotifications = () =>
   useUIStore(
-    useShallow(state => ({
-      preferences: state.preferences,
-      updatePreferences: state.updatePreferences,
+    useShallow(s => ({
+      notifications: s.notifications,
+      addNotification: s.addNotification,
+      removeNotification: s.removeNotification,
+      clearNotifications: s.clearNotifications,
     })),
   );
-
-// Hook for MCP toggle state management
-export const useMCPState = () =>
+export const usePreferences = () =>
   useUIStore(
-    useShallow(state => ({
-      mcpEnabled: state.mcpEnabled,
-      setMCPEnabled: state.setMCPEnabled,
+    useShallow(s => ({
+      preferences: s.preferences,
+      updatePreferences: s.updatePreferences,
     })),
   );
-
+export const useUserPreferences = usePreferences;
+export const useUILoading = () =>
+  useUIStore(useShallow(s => ({ isLoading: s.isLoading, setLoading: s.setGlobalLoading })));
 export const useModal = () =>
   useUIStore(
-    useShallow(state => ({
-      activeModal: state.activeModal,
-      openModal: state.openModal,
-      closeModal: state.closeModal,
+    useShallow(s => ({
+      activeModal: s.activeModal,
+      openModal: s.openModal,
+      closeModal: s.closeModal,
     })),
   );
+export const useUIError = useModal;
+export const useMCPState = () =>
+  useUIStore(useShallow(s => ({ mcpEnabled: s.mcpEnabled, setMCPEnabled: s.setMCPEnabled })));
 
-// Adapter Store hooks
 export const useAdapterStatus = () =>
   useAdapterStore(
-    useShallow(state => ({
-      activeAdapterName: state.activeAdapterName,
-      currentCapabilities: state.currentCapabilities,
-      lastError: state.lastAdapterError,
-      getActiveAdapter: state.getActiveAdapter,
+    useShallow(s => ({
+      activeAdapterName: s.activeAdapterName,
+      currentCapabilities: s.currentCapabilities,
+      lastError: s.lastAdapterError,
+      getActiveAdapter: s.getActiveAdapter,
     })),
   );
-
 export const useActiveAdapter = () =>
   useAdapterStore(
-    useShallow(state => {
-      const activeAdapterRegistration = state.getActiveAdapter();
+    useShallow(s => {
+      const reg = s.getActiveAdapter();
       return {
-        activeAdapterName: state.activeAdapterName,
-        activeAdapterRegistration,
-        plugin: activeAdapterRegistration?.plugin,
-        status: activeAdapterRegistration?.status,
-        currentCapabilities: state.currentCapabilities,
-        error: state.lastAdapterError,
+        activeAdapterName: s.activeAdapterName,
+        activeAdapterRegistration: reg,
+        plugin: reg?.plugin,
+        status: reg?.status,
+        currentCapabilities: s.currentCapabilities,
+        error: s.lastAdapterError,
       };
     }),
   );
-
 export const useRegisteredAdapters = () =>
   useAdapterStore(
-    useShallow(state => ({
-      registeredPlugins: state.registeredPlugins,
-      adapters: Object.values(state.registeredPlugins).map(reg => ({
-        name: reg.plugin.name,
-        plugin: reg.plugin,
-        config: reg.config,
-        status: reg.status,
-        error: reg.error,
-        registeredAt: reg.registeredAt,
-        lastUsedAt: reg.lastUsedAt,
+    useShallow(s => ({
+      registeredPlugins: s.registeredPlugins,
+      adapters: Object.values(s.registeredPlugins).map(r => ({
+        name: r.plugin.name,
+        plugin: r.plugin,
+        config: r.config,
+        status: r.status,
+        error: r.error,
+        registeredAt: r.registeredAt,
+        lastUsedAt: r.lastUsedAt,
       })),
-      registerPlugin: state.registerPlugin,
-      unregisterPlugin: state.unregisterPlugin,
+      registerPlugin: s.registerPlugin,
+      unregisterPlugin: s.unregisterPlugin,
     })),
   );
 
-// Performance-optimized hooks for specific use cases
-export const useConnectionHealth = () =>
-  useConnectionStore(
-    useShallow(state => ({
-      lastConnectedAt: state.lastConnectedAt,
-    })),
-  );
-
-export const useAppError = () =>
-  useAppStore(
-    useShallow(state => ({
-      error: state.initializationError,
-      resetState: state.resetState,
-    })),
-  );
-
-// Combined hooks for common patterns
-export const useAppStatus = () => {
-  const { isInitialized, initializationError } = useAppInitialization();
-  const { status: connectionStatus, isConnected } = useConnectionStatus();
-  const { activeAdapterName, currentCapabilities } = useAdapterStatus();
-
-  return {
-    isAppInitialized: isInitialized,
-    initializationError,
-    connectionStatus,
-    isConnected,
-    activeAdapterName,
-    currentCapabilities,
-    isFullyReady: isInitialized && isConnected && !!activeAdapterName,
-  };
-};
-
-export const useToolManagement = () => {
-  const { tools: availableTools } = useAvailableTools();
-  const { tools: detectedTools, addTool, clearTools } = useDetectedTools();
-  const { executions, startExecution } = useToolExecution();
-
-  return {
-    availableTools,
-    detectedTools,
-    executions,
-    addTool,
-    clearTools,
-    startExecution,
-    totalTools: availableTools.length + detectedTools.length,
-  };
-};
-
-export const useUIState = () => {
-  const { isVisible: sidebarVisible, width: sidebarWidth } = useSidebar();
-  const { theme } = useTheme();
-  const { notifications } = useNotifications();
-  const { isLoading } = useUILoading();
-  const { activeModal } = useUIError();
-
-  return {
-    sidebarVisible,
-    sidebarWidth,
-    theme,
-    notifications,
-    isLoading,
-    activeModal,
-    hasNotifications: notifications.length > 0,
-    hasActiveModal: !!activeModal,
-  };
-};
-
-// Utility hook for getting all store states (use sparingly)
 export const useAllStoreStates = () => ({
   app: useAppStore.getState(),
   connection: useConnectionStore.getState(),
@@ -347,10 +217,3 @@ export const useAllStoreStates = () => ({
   ui: useUIStore.getState(),
   adapters: useAdapterStore.getState(),
 });
-
-// Legacy compatibility - these should be deprecated in favor of specific hooks
-export const useAppState = () => useAppStore();
-export const useConnectionState = () => useConnectionStore();
-export const useToolState = () => useToolStore();
-export const useUIStoreState = () => useUIStore();
-export const useAdapterState = () => useAdapterStore();
