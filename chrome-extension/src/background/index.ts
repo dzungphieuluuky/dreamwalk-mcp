@@ -194,6 +194,10 @@ function waitForInitialization(): Promise<void> {
  * Get the current server URL
  * Replaces mcpInterface.getServerUrl()
  */
+function activeRemoteScopeKey(): string {
+  return `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
+}
+
 function getServerUrl(): string {
   return serverUrl;
 }
@@ -796,7 +800,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === 'mcp:tool-enablement') {
     if (sender.id !== chrome.runtime.id) return false;
-    void updateToolEnablement(message.change).then(
+    void updateToolEnablement(message.change, activeRemoteScopeKey()).then(
       enabled => sendResponse({ enabled }),
       error => sendResponse({ error: String(error) }),
     );
@@ -1123,10 +1127,22 @@ async function handleMcpMessage(
           // Step 5: Fail-closed background gate: enforce enablement, guardrail, and bridge policy.
           const gateStorage = await chrome.storage.local.get([
             'mcp_tool_enablement',
+            'mcp_tool_preferences_by_scope',
             'mcpBridgePolicies',
             'mcpTrustedBridges',
             'mcpAllowedTools',
           ]);
+          const preferencesByScope =
+            gateStorage.mcp_tool_preferences_by_scope &&
+            typeof gateStorage.mcp_tool_preferences_by_scope === 'object' &&
+            !Array.isArray(gateStorage.mcp_tool_preferences_by_scope)
+              ? (gateStorage.mcp_tool_preferences_by_scope as Record<string, { enabled?: unknown }>)
+              : undefined;
+          const scopedBucket = preferencesByScope?.[isBrowserTool ? 'local:browser' : providerKey];
+          const storedEnablement =
+            scopedBucket && Array.isArray(scopedBucket.enabled)
+              ? scopedBucket.enabled
+              : gateStorage.mcp_tool_enablement;
           const gateDecision = evaluateCallGate({
             toolName,
             args: cachedToolAnnotations.has(toolName) ? args : undefined,
@@ -1134,7 +1150,7 @@ async function handleMcpMessage(
             commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? await commandGuardrail(sender) : true,
             bridgeMode: connectionType,
             ...derivedHints,
-            storedEnablement: gateStorage.mcp_tool_enablement,
+            storedEnablement,
             bridgePolicies: gateStorage.mcpBridgePolicies,
             trustedBridges: gateStorage.mcpTrustedBridges,
             allowedTools: gateStorage.mcpAllowedTools,

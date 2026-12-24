@@ -24,6 +24,7 @@ export interface Tool {
   name: string;
   providerId?: string;
   annotations?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   description: string;
   // Legacy field used in some UI components
   schema?: any;

@@ -78,15 +78,14 @@ const ToolItem: React.FC<ToolItemProps> = ({ tool, isEnabled, expanded, onToggle
           <pre className="text-[11px] font-mono p-2 rounded-md max-h-48 overflow-y-auto whitespace-pre-wrap bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800">
             {(() => {
               try {
-                const schema = (tool as any).schema || (tool as any).input_schema;
-                if (!schema) return 'No schema available';
-
-                const schemaObject = typeof schema === 'string' ? JSON.parse(schema) : schema;
-                return JSON.stringify(schemaObject, null, 2);
+                const schema = (tool as { input_schema?: unknown }).input_schema;
+                if (!schema || (typeof schema === 'object' && Object.keys(schema as object).length === 0)) {
+                  return 'No schema available';
+                }
+                return JSON.stringify(schema, null, 2);
               } catch (error) {
                 logger.error('Error processing tool schema:', error);
-                const schema = (tool as any).schema || (tool as any).input_schema;
-                return typeof schema === 'string' ? schema : 'Invalid schema format';
+                return 'Invalid schema format';
               }
             })()}
           </pre>

@@ -6,6 +6,8 @@ import {
 } from '../../../packages/core-protocol/src/tool-identity';
 import { callEffect, canAutoRunProcess, type ToolHints } from './processCommand';
 
+export type BridgePolicyState = 'explicit_policy' | 'legacy_policy' | 'local_default_deny' | 'no_policy';
+
 export interface BridgePolicy {
   trusted: boolean;
   allowedTools: string[];
@@ -43,13 +45,36 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function normalizeBridgePolicy(raw: unknown): BridgePolicy | undefined {
+export function normalizeBridgePolicy(raw: unknown, mode?: string): BridgePolicy | undefined {
   if (!isPlainObject(raw)) return undefined;
   const trusted = raw.trusted === true;
   const allowedTools = Array.isArray(raw.allowedTools)
-    ? [...new Set(raw.allowedTools.filter((t): t is string => typeof t === 'string' && t.trim().length > 0))]
+    ? [
+        ...new Set(
+          raw.allowedTools
+            .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+            .filter(entry => {
+              if (!mode) return true;
+              const colon = entry.indexOf(':');
+              return colon <= 0 || entry.slice(0, colon) === mode;
+            }),
+        ),
+      ]
     : [];
   return { trusted, allowedTools };
+}
+
+export function describeBridgePolicyState(
+  input: Pick<CallGateInput, 'bridgeMode' | 'bridgePolicies' | 'trustedBridges' | 'allowedTools'>,
+): BridgePolicyState {
+  const scopedPolicy =
+    input.bridgeMode && isPlainObject(input.bridgePolicies)
+      ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
+      : undefined;
+  if (scopedPolicy) return 'explicit_policy';
+  if (input.bridgeMode && LOCAL_BRIDGE_MODES.has(input.bridgeMode)) return 'local_default_deny';
+  if (Array.isArray(input.trustedBridges) || Array.isArray(input.allowedTools)) return 'legacy_policy';
+  return 'no_policy';
 }
 
 export interface LegacyBridgeMigrationResult {
@@ -79,7 +104,7 @@ export function migrateLegacyBridgePolicies(stored: {
   const bridgePolicies: BridgePolicies = {};
   if (isPlainObject(stored.mcpBridgePolicies)) {
     for (const [mode, raw] of Object.entries(stored.mcpBridgePolicies)) {
-      const normalized = normalizeBridgePolicy(raw);
+      const normalized = normalizeBridgePolicy(raw, mode);
       if (normalized) bridgePolicies[mode] = normalized;
     }
   }
@@ -182,8 +207,7 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   //   destructive automated calls are still blocked while enabled non-destructive tools may auto-run.
   const isBrowserTool = isLocalBrowserTool(toolName);
   if (!isBrowserTool && input.automated === true) {
-    const isLocalBridge = input.bridgeMode === 'native' || input.bridgeMode === 'loopback';
-    const hasTrustPolicy = Array.isArray(input.trustedBridges) || Array.isArray(input.allowedTools);
+    const policyState = describeBridgePolicyState(input);
     const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
     if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail)) {
       return {
@@ -193,11 +217,11 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
       };
     }
     const scopedPolicy =
-      input.bridgeMode && isPlainObject(input.bridgePolicies)
-        ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode])
+      policyState === 'explicit_policy' && input.bridgeMode && isPlainObject(input.bridgePolicies)
+        ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
         : undefined;
 
-    if (scopedPolicy || isLocalBridge || hasTrustPolicy) {
+    if (policyState !== 'no_policy') {
       const allowed = scopedPolicy?.allowedTools ?? (Array.isArray(input.allowedTools) ? input.allowedTools : []);
       const trusted =
         scopedPolicy?.trusted ??

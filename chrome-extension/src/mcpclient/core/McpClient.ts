@@ -437,6 +437,7 @@ export class McpClient extends EventEmitter<AllEvents> {
           ...(def.providerId && { providerId: def.providerId }),
           description: def.description,
           ...(def.annotations && { annotations: def.annotations }),
+          ...(def.outputSchema && { outputSchema: def.outputSchema }),
           input_schema: def.inputSchema,
           schema: JSON.stringify(def.inputSchema),
         };

@@ -1,3 +1,4 @@
+import { normalizeToolRecord, type CanonicalTool } from '../../../../packages/core-protocol/src/schema-sanitizer';
 import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import { useCallback, useEffect, useState, useMemo } from 'react';
 import { mcpClient } from '../core/mcp-client';
@@ -285,16 +286,7 @@ export const useMcpCommunication = () => {
   // Normalize tools for consistent interface across components - MEMOIZED to prevent unnecessary re-renders
   const normalizedTools = useMemo(() => {
     // First normalize the tools structure
-    const normalized = tools.map((tool: Tool) => ({
-      name: tool.name,
-      ...(tool.providerId && { providerId: tool.providerId }),
-      ...(tool.annotations && { annotations: tool.annotations }),
-      description: tool.description || '',
-      // Ensure schema is always a string for legacy compatibility
-      schema: typeof (tool as any).schema === 'string' ? (tool as any).schema : JSON.stringify(tool.input_schema || {}),
-      // Keep original input_schema for new components
-      input_schema: tool.input_schema,
-    }));
+    const normalized = tools.map(normalizeToolRecord).filter((t): t is CanonicalTool => t !== null);
 
     // Then filter out disabled tools
     const enabledTools = normalized.filter(tool => isToolEnabled(tool.name));

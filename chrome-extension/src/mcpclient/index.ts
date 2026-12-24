@@ -280,6 +280,11 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
       : isRecord(tool.input_schema)
         ? tool.input_schema
         : { type: 'object', properties: {} },
+    ...(isRecord(tool.outputSchema)
+      ? { outputSchema: tool.outputSchema }
+      : isRecord(tool.output_schema)
+        ? { outputSchema: tool.output_schema }
+        : {}),
     ...(isRecord(tool.annotations) ? { annotations: tool.annotations } : {}),
   }));
   const { tools } = sanitizeTools(adapted);
@@ -292,6 +297,7 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
       description: clean.description,
       input_schema: clean.inputSchema,
       schema: JSON.stringify(clean.inputSchema),
+      ...(clean.outputSchema && { outputSchema: clean.outputSchema }),
       ...(clean.annotations && { annotations: clean.annotations }),
       ...(orig?.uri && { uri: orig.uri }),
       ...(orig?.arguments && { arguments: orig.arguments }),

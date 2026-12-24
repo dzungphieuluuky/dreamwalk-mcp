@@ -56,19 +56,87 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(',')}}`;
 }
 
-/** Deterministic 64-bit FNV-1a hex hash over the full tool definition (name + description + schema + annotations). */
+export interface CanonicalTool {
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  schema: string;
+  providerId?: string;
+  annotations?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  uri?: string;
+  arguments?: unknown[];
+}
+
+/** Normalize any tool record shape into canonical object `input_schema` + JSON string `schema`. */
+export function normalizeToolRecord(raw: unknown): CanonicalTool | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string') return null;
+  const name = raw.name.trim();
+  if (!name) return null;
+
+  let inputSchema: Record<string, unknown> = {};
+  if (isRecord(raw.inputSchema)) {
+    inputSchema = raw.inputSchema;
+  } else if (isRecord(raw.input_schema)) {
+    inputSchema = raw.input_schema;
+  } else if (typeof raw.schema === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw.schema);
+      if (isRecord(parsed)) inputSchema = parsed;
+    } catch {
+      inputSchema = {};
+    }
+  } else if (isRecord(raw.schema)) {
+    inputSchema = raw.schema;
+  }
+
+  const out: CanonicalTool = {
+    name,
+    description: typeof raw.description === 'string' ? raw.description : '',
+    input_schema: inputSchema,
+    schema: JSON.stringify(inputSchema),
+  };
+
+  if (typeof raw.providerId === 'string' && raw.providerId.length > 0) {
+    out.providerId = raw.providerId;
+  }
+  if (isRecord(raw.annotations)) {
+    out.annotations = raw.annotations;
+  }
+  const outputSchema = isRecord(raw.outputSchema)
+    ? raw.outputSchema
+    : isRecord(raw.output_schema)
+      ? raw.output_schema
+      : undefined;
+  if (outputSchema) {
+    out.outputSchema = outputSchema;
+  }
+  if (typeof raw.uri === 'string' && raw.uri.length > 0) {
+    out.uri = raw.uri;
+  }
+  if (Array.isArray(raw.arguments)) {
+    out.arguments = raw.arguments;
+  }
+  return out;
+}
+
+/** Deterministic 64-bit FNV-1a hex hash over the full tool definition (name + description + schema + annotations + optional outputSchema). */
 export function toolDefinitionHash(tool: {
   name: string;
   description?: string;
   inputSchema?: unknown;
   input_schema?: unknown;
+  outputSchema?: unknown;
+  output_schema?: unknown;
   annotations?: unknown;
 }): string {
+  const outputSchema = tool.outputSchema ?? tool.output_schema;
   const payload = canonicalJson({
     name: tool.name,
     description: tool.description ?? '',
     inputSchema: tool.inputSchema ?? tool.input_schema ?? null,
     annotations: tool.annotations ?? null,
+    ...(outputSchema !== undefined ? { outputSchema } : {}),
   });
   return toolHash(payload);
 }

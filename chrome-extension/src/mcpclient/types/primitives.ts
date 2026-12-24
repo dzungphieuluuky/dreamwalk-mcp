@@ -16,6 +16,8 @@ export interface PrimitiveValue {
   uri?: string;
   inputSchema?: any;
   input_schema?: any; // snake_case variant for compatibility
+  outputSchema?: Record<string, unknown>;
+  output_schema?: Record<string, unknown>;
   arguments?: any[];
   schema?: string; // JSON string representation for legacy compatibility
 }
@@ -31,6 +33,7 @@ export interface NormalizedTool {
   description: string;
   annotations?: ToolAnnotations;
   input_schema: any;
+  outputSchema?: Record<string, unknown>;
   schema: string;
   uri?: string;
   arguments?: any[];

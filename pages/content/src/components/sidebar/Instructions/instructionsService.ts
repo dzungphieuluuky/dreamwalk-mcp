@@ -65,10 +65,7 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
       name: tool.name,
       providerId: tool.providerId,
       description: tool.description || '',
-      schema:
-        typeof (tool as { schema?: unknown }).schema === 'string'
-          ? (tool as { schema: string }).schema
-          : JSON.stringify(tool.input_schema || {}),
+      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {}),
     }));
 }
 

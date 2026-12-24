@@ -1,3 +1,4 @@
+import { normalizeToolRecord, type CanonicalTool } from '../../../../packages/core-protocol/src/schema-sanitizer';
 import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
 import { contextBridge } from './context-bridge';
@@ -367,15 +368,7 @@ class McpClient {
     logMessage(`[McpClient] Received tool update with ${tools.length} tools`);
 
     // Normalize tool data to ensure consistent schema
-    const normalizedTools = tools.map(tool => ({
-      name: tool.name,
-      ...(tool.providerId && { providerId: tool.providerId }),
-      ...(tool.annotations && { annotations: tool.annotations }),
-      description: tool.description || '',
-      input_schema: tool.input_schema || tool.schema || {},
-      // Legacy support
-      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {}),
-    }));
+    const normalizedTools = tools.map(normalizeToolRecord).filter((t): t is CanonicalTool => t !== null);
 
     useToolStore.getState().setAvailableTools(normalizedTools);
     eventBus.emit('tool:list-updated', { tools: normalizedTools });
@@ -673,15 +666,7 @@ class McpClient {
 
       // Validate and normalize tools
       const validatedTools = Array.isArray(tools) ? tools : [];
-      const normalizedTools = validatedTools.map(tool => ({
-        name: tool.name,
-        ...(tool.providerId && { providerId: tool.providerId }),
-        ...(tool.annotations && { annotations: tool.annotations }),
-        description: tool.description || '',
-        input_schema: tool.input_schema || tool.schema || {},
-        // Legacy support
-        schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {}),
-      }));
+      const normalizedTools = validatedTools.map(normalizeToolRecord).filter((t): t is CanonicalTool => t !== null);
 
       // Update store for consumers
       useToolStore.getState().setAvailableTools(normalizedTools);

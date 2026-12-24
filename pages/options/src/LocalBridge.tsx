@@ -1,12 +1,21 @@
 import { useEffect, useState } from 'react';
 import {
+  describeBridgePolicyState,
   migrateLegacyBridgePolicies,
   type BridgePolicies,
   type BridgePolicy,
+  type BridgePolicyState,
 } from '../../../chrome-extension/src/background/callGate';
 import { Card, buttonClass, inputClass } from './ui';
 
 const EMPTY_POLICY: BridgePolicy = { trusted: false, allowedTools: [] };
+
+const POLICY_STATE_LABELS: Record<BridgePolicyState, string> = {
+  explicit_policy: 'Explicit policy configured',
+  local_default_deny: 'Default-deny (fail-closed; no tools auto-approved)',
+  legacy_policy: 'Legacy proxy policy active',
+  no_policy: 'No explicit policy',
+};
 
 export function LocalBridge() {
   const [mode, setMode] = useState('off');
@@ -32,6 +41,8 @@ export function LocalBridge() {
   }, []);
 
   const currentPolicy: BridgePolicy = policies[mode] ?? EMPTY_POLICY;
+  const policyState =
+    mode === 'off' ? undefined : describeBridgePolicyState({ bridgeMode: mode, bridgePolicies: policies });
 
   async function saveModePolicy(targetMode: string, nextPolicy: BridgePolicy) {
     const nextPolicies: BridgePolicies = { ...policies, [targetMode]: nextPolicy };
@@ -71,6 +82,11 @@ export function LocalBridge() {
           <option value="native">Native Messaging</option>
         </select>
       </label>
+      {policyState && (
+        <p className="text-xs text-slate-600 dark:text-slate-300" data-policy-state={policyState}>
+          Policy state: {POLICY_STATE_LABELS[policyState]}
+        </p>
+      )}
       {mode !== 'off' && (
         <label>
           <input
@@ -123,8 +139,8 @@ export function LocalBridge() {
       {legacyRetained && (
         <div>
           <p role="note">
-            Legacy shared proxy restrictions are still active for standard MCP servers because they could not be
-            scoped automatically.
+            Legacy shared proxy restrictions are still active for standard MCP servers because they could not be scoped
+            automatically.
           </p>
           <button className={buttonClass} onClick={() => void clearLegacyRestrictions()}>
             Clear legacy proxy restrictions
