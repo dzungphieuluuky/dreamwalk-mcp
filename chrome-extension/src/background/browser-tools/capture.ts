@@ -14,6 +14,7 @@ const logger = createLogger('CaptureFlow');
 
 const CAPTURE_MAX_CHARS = 20000;
 const PENDING_TTL = 90_000;
+const PENDING_MAX_QUEUE = 10;
 const PENDING_KEY_PREFIX = 'browser-bridge:pending-capture:';
 
 interface PendingCapture {
@@ -26,26 +27,56 @@ const getPendingStore = () => chrome.storage?.session ?? chrome.storage.local;
 const pendingKey = (tabId: number) => `${PENDING_KEY_PREFIX}${tabId}`;
 const drainingTabs = new Set<number>();
 
+function readPendingQueue(raw: unknown, now = Date.now()): PendingCapture[] {
+  const isFresh = (entry: unknown): entry is PendingCapture => {
+    if (!entry || typeof entry !== 'object') return false;
+    const candidate = entry as Partial<PendingCapture>;
+    return (
+      typeof candidate.text === 'string' &&
+      typeof candidate.autoSubmit === 'boolean' &&
+      typeof candidate.ts === 'number' &&
+      now - candidate.ts < PENDING_TTL
+    );
+  };
+  if (Array.isArray(raw)) {
+    return raw.filter(isFresh);
+  }
+  return isFresh(raw) ? [raw] : [];
+}
+
 async function pruneExpiredPending(): Promise<void> {
   const store = getPendingStore();
   const all = await store.get(null);
   const now = Date.now();
   const expired: string[] = [];
+  const updates: Record<string, PendingCapture[]> = {};
   for (const [k, v] of Object.entries(all ?? {})) {
     if (!k.startsWith(PENDING_KEY_PREFIX)) continue;
-    const entry = v as Partial<PendingCapture> | undefined;
-    if (!entry || typeof entry.ts !== 'number' || now - entry.ts >= PENDING_TTL) {
+    const fresh = readPendingQueue(v, now);
+    if (fresh.length === 0) {
       expired.push(k);
+    } else if (Array.isArray(v) && fresh.length < v.length) {
+      updates[k] = fresh;
     }
   }
   if (expired.length > 0) {
     await store.remove(expired);
   }
+  if (Object.keys(updates).length > 0) {
+    await store.set(updates);
+  }
 }
 
-async function queuePending(tabId: number, text: string, autoSubmit: boolean): Promise<void> {
+/** Queue a pending capture for a tab in a bounded FIFO queue (max 10, 90 s TTL). */
+export async function queuePendingCapture(tabId: number, text: string, autoSubmit: boolean): Promise<void> {
   const store = getPendingStore();
-  await store.set({ [pendingKey(tabId)]: { text, autoSubmit, ts: Date.now() } });
+  const key = pendingKey(tabId);
+  const now = Date.now();
+  const existing = await store.get(key);
+  const queue = readPendingQueue(existing?.[key], now);
+  queue.push({ text, autoSubmit, ts: now });
+  const bounded = queue.length > PENDING_MAX_QUEUE ? queue.slice(queue.length - PENDING_MAX_QUEUE) : queue;
+  await store.set({ [key]: bounded });
   void pruneExpiredPending().catch(() => {});
 }
 
@@ -63,7 +94,10 @@ export function initCaptureFlow(): void {
  */
 export function handleContentReady(
   sender: chrome.runtime.MessageSender,
-  sendResponse: (response: { pending?: { text: string; autoSubmit: boolean } }) => void,
+  sendResponse: (response: {
+    pending?: { text: string; autoSubmit: boolean };
+    pendingQueue?: Array<{ text: string; autoSubmit: boolean }>;
+  }) => void,
 ): void {
   const tabId = sender.tab?.id;
   if (tabId == null) {
@@ -81,13 +115,14 @@ export function handleContentReady(
       const store = getPendingStore();
       const key = pendingKey(tabId);
       const data = await store.get(key);
-      const payload = data?.[key] as PendingCapture | undefined;
-      if (payload) {
+      const queue = readPendingQueue(data?.[key], Date.now());
+      if (data && key in data) {
         await store.remove(key);
-        if (typeof payload.ts === 'number' && Date.now() - payload.ts < PENDING_TTL) {
-          sendResponse({ pending: { text: payload.text, autoSubmit: payload.autoSubmit } });
-          return;
-        }
+      }
+      if (queue.length > 0) {
+        const pendingQueue = queue.map(({ text, autoSubmit }) => ({ text, autoSubmit }));
+        sendResponse({ pendingQueue, pending: pendingQueue[0] });
+        return;
       }
       void pruneExpiredPending().catch(() => {});
       sendResponse({});
@@ -161,13 +196,16 @@ async function routeToTarget(
         await chrome.tabs.update(target.id, { active: true });
         if (target.windowId != null) await chrome.windows.update(target.windowId, { focused: true });
         try {
-          await chrome.tabs.sendMessage(target.id, {
+          const reply = (await chrome.tabs.sendMessage(target.id, {
             type: 'browser-bridge:insert-capture',
             payload: { text, autoSubmit },
-          });
+          })) as { success?: boolean } | undefined;
+          if (reply?.success !== true) {
+            await queuePendingCapture(target.id, text, autoSubmit);
+          }
         } catch {
           // Content script not ready yet — queue for its content-ready ping.
-          await queuePending(target.id, text, autoSubmit);
+          await queuePendingCapture(target.id, text, autoSubmit);
         }
         return;
       }
@@ -176,17 +214,19 @@ async function routeToTarget(
 
   const created = await chrome.tabs.create({ url: platform.newChatUrl });
   if (created.id != null) {
-    await queuePending(created.id, text, autoSubmit);
-    // If the new tab's content script already fired content-ready before queuePending landed,
+    await queuePendingCapture(created.id, text, autoSubmit);
+    // If the new tab's content script already fired content-ready before queuePendingCapture landed,
     // push directly and clear the pending entry on success (no duplicate delivery).
     if (!drainingTabs.has(created.id)) {
       drainingTabs.add(created.id);
       try {
-        await chrome.tabs.sendMessage(created.id, {
+        const reply = (await chrome.tabs.sendMessage(created.id, {
           type: 'browser-bridge:insert-capture',
           payload: { text, autoSubmit },
-        });
-        await getPendingStore().remove(pendingKey(created.id));
+        })) as { success?: boolean } | undefined;
+        if (reply?.success === true) {
+          await getPendingStore().remove(pendingKey(created.id));
+        }
       } catch {
         // Content script not ready yet — it will drain via content-ready ping (with retry).
       } finally {

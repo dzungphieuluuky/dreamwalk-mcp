@@ -7,6 +7,7 @@ import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/
 import { NativeMessagingTransport, installationToken } from './native-transport';
 import { evaluateCallGate } from '../../../../chrome-extension/src/background/callGate';
 import { callEffect, toolHints } from '../../../../chrome-extension/src/background/processCommand';
+import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import {
   checkExecutionDuplicate,
   executionLedger,
@@ -67,6 +68,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+function resolveScopedEnablement(storage: Record<string, unknown>, scopeKey: string): unknown {
+  const preferencesByScope =
+    storage.mcp_tool_preferences_by_scope &&
+    typeof storage.mcp_tool_preferences_by_scope === 'object' &&
+    !Array.isArray(storage.mcp_tool_preferences_by_scope)
+      ? (storage.mcp_tool_preferences_by_scope as Record<string, { enabled?: unknown }>)
+      : undefined;
+  const scopedBucket = preferencesByScope?.[scopeKey];
+  return scopedBucket && Array.isArray(scopedBucket.enabled) ? scopedBucket.enabled : storage.mcp_tool_enablement;
+}
+
 export async function bridgeRequest(
   message: {
     op: string;
@@ -124,11 +136,14 @@ export async function bridgeRequest(
       return { manifest: catalog.manifest(), warnings };
     case 'describe': {
       const targetName = message.name || '';
-      const gateStorage = await chrome.storage.local.get('mcp_tool_enablement');
+      if (isLocalBrowserTool(targetName)) {
+        throw new McpCallError('policy_denied', `Local browser tool "${targetName}" is not permitted via local bridge`);
+      }
+      const gateStorage = await chrome.storage.local.get(['mcp_tool_enablement', 'mcp_tool_preferences_by_scope']);
       const enabledDecision = evaluateCallGate({
         toolName: targetName,
         automated: false,
-        storedEnablement: gateStorage.mcp_tool_enablement,
+        storedEnablement: resolveScopedEnablement(gateStorage, `bridge:${mode}`),
       });
       if (!enabledDecision.ok) {
         throw new McpCallError(
@@ -141,11 +156,17 @@ export async function bridgeRequest(
     case 'call': {
       if (message.name === 'describe_tool') {
         const targetName = String(message.args?.name ?? '');
-        const gateStorage = await chrome.storage.local.get('mcp_tool_enablement');
+        if (isLocalBrowserTool(targetName)) {
+          throw new McpCallError(
+            'policy_denied',
+            `Local browser tool "${targetName}" is not permitted via local bridge`,
+          );
+        }
+        const gateStorage = await chrome.storage.local.get(['mcp_tool_enablement', 'mcp_tool_preferences_by_scope']);
         const enabledDecision = evaluateCallGate({
           toolName: targetName,
           automated: false,
-          storedEnablement: gateStorage.mcp_tool_enablement,
+          storedEnablement: resolveScopedEnablement(gateStorage, `bridge:${mode}`),
         });
         if (!enabledDecision.ok) {
           throw new McpCallError(
@@ -156,9 +177,17 @@ export async function bridgeRequest(
         const tool = catalog.describe_tool({ name: targetName });
         return { result: { content: [{ type: 'text', text: JSON.stringify(tool) }] }, isToolError: false };
       }
-      const desc = catalog.describe_tool({ name: message.name || '' });
+      const requestedName = message.name || '';
+      if (isLocalBrowserTool(requestedName)) {
+        throw new McpCallError(
+          'policy_denied',
+          `Local browser tool "${requestedName}" is not permitted via local bridge`,
+        );
+      }
+      const desc = catalog.describe_tool({ name: requestedName });
       const gateStorage = await chrome.storage.local.get([
         'mcp_tool_enablement',
+        'mcp_tool_preferences_by_scope',
         'mcpBridgePolicies',
         'mcpTrustedBridges',
         'mcpAllowedTools',
@@ -208,7 +237,7 @@ export async function bridgeRequest(
         automated: derivedAutomated,
         bridgeMode: mode,
         ...hints,
-        storedEnablement: gateStorage.mcp_tool_enablement,
+        storedEnablement: resolveScopedEnablement(gateStorage, `bridge:${mode}`),
         bridgePolicies: gateStorage.mcpBridgePolicies,
         trustedBridges: gateStorage.mcpTrustedBridges,
         allowedTools: gateStorage.mcpAllowedTools,

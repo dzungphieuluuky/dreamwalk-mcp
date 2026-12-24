@@ -8,6 +8,7 @@ import {
 } from '../../../../packages/core-automation/src/automation-machine';
 import { deliveries, previews, record, type Context } from './diagnostics';
 import { resultFilename } from './result-filename';
+import { resolveAdapterCapability } from '../plugins/adapters/base.adapter';
 import { createLogger } from '@extension/shared/lib/logger';
 import { useUIStore } from '../stores/ui.store';
 import { useAdapterStore } from '../stores/adapter.store';
@@ -556,14 +557,22 @@ export class AutomationService {
         }
       }
 
+      const attachmentCapability = resolveAdapterCapability(
+        plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>,
+        'file-attachment',
+        'attachFile',
+      );
+      const attachmentSupported = attachmentCapability === 'supported';
       const attachmentBroken = !!health && health.capabilities.attachment.status === 'broken';
       const effectiveAttachFile =
-        attachFile && (!health || health.effectiveAutomation.allowAutoAttach) ? attachFile : null;
-      if (attachFile && attachmentBroken) {
+        attachmentSupported && attachFile && (!health || health.effectiveAutomation.allowAutoAttach)
+          ? attachFile
+          : null;
+      if (attachmentSupported && attachFile && attachmentBroken) {
         record(trace, 'selectorBroken');
       }
 
-      if (detail.isFileAttachment && detail.file && attachFile) {
+      if (detail.isFileAttachment && detail.file && attachmentSupported && attachFile) {
         if (!effectiveAttachFile) {
           this.machine.settleTurn('review_needed', 'selector_broken');
           retireAutomationBatch();

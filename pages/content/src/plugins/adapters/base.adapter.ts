@@ -5,6 +5,40 @@ import {
   type AdapterHealthSpec,
 } from '../../../../../packages/host-adapters/src/health';
 
+export type AdapterCapabilityStatus = 'supported' | 'unsupported' | 'unavailable';
+
+const CAPABILITY_METHOD_MAP: Partial<Record<AdapterCapability, keyof BaseAdapterPlugin>> = {
+  'text-insertion': 'insertText',
+  'form-submission': 'submitForm',
+  'file-attachment': 'attachFile',
+  'screenshot-capture': 'captureScreenshot',
+  'element-selection': 'selectElement',
+  'url-navigation': 'navigateToUrl',
+};
+
+/**
+ * Resolve whether a plugin genuinely supports a capability or merely inherits
+ * an un-overridden BaseAdapterPlugin stub.
+ */
+export function resolveAdapterCapability(
+  plugin: (Partial<Pick<AdapterPlugin, 'capabilities'>> & Record<string, unknown>) | null | undefined,
+  capability: AdapterCapability,
+  method?: string,
+): AdapterCapabilityStatus {
+  if (!plugin) return 'unavailable';
+  if (Array.isArray(plugin.capabilities) && !plugin.capabilities.includes(capability)) {
+    return 'unsupported';
+  }
+  const methodName = method ?? CAPABILITY_METHOD_MAP[capability];
+  if (methodName) {
+    const impl = plugin[methodName];
+    if (typeof impl !== 'function') return 'unsupported';
+    const baseImpl = (BaseAdapterPlugin.prototype as unknown as Record<string, unknown>)[methodName];
+    if (baseImpl && impl === baseImpl) return 'unsupported';
+  }
+  return 'supported';
+}
+
 /**
  * BaseAdapterPlugin provides a foundational class for all adapter plugins.
  * It includes common lifecycle methods and utility functions that can be overridden or extended by specific adapters.

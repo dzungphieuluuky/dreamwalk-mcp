@@ -222,6 +222,11 @@ class ContextBridge {
         return false;
       }
 
+      // Let pages/content/src/index.ts own browser-bridge:* async acknowledgments.
+      if (typeof message.type === 'string' && message.type.startsWith('browser-bridge:')) {
+        return false;
+      }
+
       // Create properly structured ContextMessage
       const contextMessage: ContextMessage = {
         type: message.type || message.command || 'unknown',

@@ -1,4 +1,5 @@
 import type { BrowserToolName } from '../../../../packages/core-protocol/src/tool-identity';
+import { normalizeConversationKey } from '../../../../packages/core-automation/src/conversation-scope';
 /**
  * Virtual "browser" tool server. Exposes browser_* tools that appear in the
  * sidebar / instruction prompt like real MCP tools but execute locally in the
@@ -25,18 +26,23 @@ const DEFAULT_MAX_CHARS = 8000;
 const MAX_ALLOWED_CHARS = 200_000;
 const MAX_INTERACT_ACTIONS = 25;
 
-// Per-tab last snapshot identity (bounded worker-lifetime LRU): unchanged pages dedup to a stub.
+// Per-caller-scope + target-tab last snapshot identity (bounded worker-lifetime LRU): unchanged pages dedup to a stub.
 const MAX_SNAPSHOT_HASHES = 100;
-const lastSnapshotHashes = new Map<number, string>();
+const lastSnapshotHashes = new Map<string, string>();
 
-function setLastSnapshotHash(tabId: number, hash: string): void {
-  lastSnapshotHashes.delete(tabId);
-  lastSnapshotHashes.set(tabId, hash);
+function setLastSnapshotHash(cacheKey: string, hash: string): void {
+  lastSnapshotHashes.delete(cacheKey);
+  lastSnapshotHashes.set(cacheKey, hash);
   while (lastSnapshotHashes.size > MAX_SNAPSHOT_HASHES) {
     const oldest = lastSnapshotHashes.keys().next().value;
     if (oldest === undefined) break;
     lastSnapshotHashes.delete(oldest);
   }
+}
+
+/** Clear cached snapshot hashes for tests. */
+export function clearSnapshotCacheForTests(): void {
+  lastSnapshotHashes.clear();
 }
 const NEED_PERMISSION_MSG =
   'Browser tools need browser access to read tabs. Ask the user to click "Allow access" under Browser access in the extension settings, then try again.';
@@ -436,7 +442,7 @@ export async function executeBrowserTool(
       case 'browser_read_tab':
         return await readTab(args);
       case 'browser_snapshot_tab':
-        return await snapshotTab(args, denylist);
+        return await snapshotTab(args, denylist, sender);
       case 'browser_get_selection':
         return await getSelection(args, denylist);
       case 'browser_wait':
@@ -562,7 +568,7 @@ async function readTab(args: Record<string, unknown>) {
   return textResult(header + result.content);
 }
 
-async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
+async function snapshotTab(args: Record<string, unknown>, denylist: string[], sender?: chrome.runtime.MessageSender) {
   const tabId = parseTabId(args.tabId);
   if (tabId === null) {
     return errorResult('browser_snapshot_tab requires a numeric tabId (get one from browser_list_tabs).');
@@ -596,13 +602,16 @@ async function snapshotTab(args: Record<string, unknown>, denylist: string[]) {
   if (!data) return errorResult('Could not snapshot that tab (the page may block content extraction).');
 
   const header = `Title: ${data.title}\nURL: ${data.url}\nInteractive elements: ${data.elements.length}\n\n`;
+  const callerTabId = sender?.tab?.id ?? 'none';
+  const callerConversationKey = sender?.tab?.url ? normalizeConversationKey(sender.tab.url) : 'none';
+  const cacheKey = `${callerTabId}:${callerConversationKey}:${tabId}`;
   const hash = snapshotHash(data.title, data.url, data.elements);
-  if (lastSnapshotHashes.get(tabId) === hash) {
+  if (lastSnapshotHashes.get(cacheKey) === hash) {
     return textResult(
       `${header}Snapshot unchanged since the last snapshot of this page (same elements, same indices) — act on the previous list.`,
     );
   }
-  setLastSnapshotHash(tabId, hash);
+  setLastSnapshotHash(cacheKey, hash);
   return textResult(header + snapshotToTsv(data.elements));
 }
 

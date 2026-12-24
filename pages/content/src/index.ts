@@ -245,9 +245,16 @@ function startChat() {
           }
           try {
             const readyResponse = await chrome.runtime.sendMessage({ type: 'browser-bridge:content-ready' });
-            if (readyResponse?.pending) {
-              logMessage('[Browser Bridge] Received pending capture on content-ready');
-              receiveCapture(readyResponse.pending);
+            const queue = Array.isArray(readyResponse?.pendingQueue)
+              ? readyResponse.pendingQueue
+              : readyResponse?.pending
+                ? [readyResponse.pending]
+                : [];
+            if (queue.length > 0) {
+              logMessage(`[Browser Bridge] Received ${queue.length} pending capture(s) on content-ready`);
+              for (const item of queue) {
+                await receiveCapture(item);
+              }
               return;
             }
           } catch (captureError) {
@@ -477,8 +484,10 @@ function startChat() {
     }
     // Browser Bridge: capture pushed from the background (capture shortcut)
     else if (message.type === 'browser-bridge:insert-capture') {
-      receiveCapture(message.payload);
-      sendResponse({ success: true });
+      void receiveCapture(message.payload)
+        .then(outcome => sendResponse({ success: outcome !== 'failed' }))
+        .catch(() => sendResponse({ success: false }));
+      return true; // Async response
     }
     // App version update handling
     else if (message.type === 'app:version-updated') {

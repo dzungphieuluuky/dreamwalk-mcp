@@ -1,0 +1,88 @@
+import { expect } from '@playwright/test';
+import { call, test, turnAndRun } from './fixture';
+
+test('multiple browser-bridge:insert-capture messages acknowledge and preserve FIFO order', async ({ lab }, info) => {
+  const { page, worker } = lab;
+
+  const firstText = 'First queued capture payload';
+  const secondText = 'Second queued capture payload';
+
+  const acks = await worker.evaluate(
+    async ({ firstText, secondText }) => {
+      const [tab] = await chrome.tabs.query({ url: 'https://chatgpt.com/c/dreamwalk-local' });
+      if (!tab?.id) throw new Error('Simulated chat tab not found');
+      const ack1 = await chrome.tabs.sendMessage(tab.id, {
+        type: 'browser-bridge:insert-capture',
+        payload: { text: firstText, autoSubmit: false },
+      });
+      const ack2 = await chrome.tabs.sendMessage(tab.id, {
+        type: 'browser-bridge:insert-capture',
+        payload: { text: secondText, autoSubmit: false },
+      });
+      return [ack1, ack2];
+    },
+    { firstText, secondText },
+  );
+
+  expect(acks).toEqual([{ success: true }, { success: true }]);
+
+  // On adapters with chip support, captures appear as ordered chips above the composer
+  // ("First queued capture payload" = 28 chars, "Second queued capture payload" = 29 chars).
+  const chips = page.getByText(/Captured page/);
+  const input = page.locator('#prompt-textarea');
+  await expect(async () => {
+    const chipCount = await chips.count();
+    if (chipCount >= 2) {
+      const texts = await page.locator('[class*="chip"], [data-chip], button, span, div').evaluateAll(
+        (els, pair) => {
+          const hits: string[] = [];
+          for (const el of els) {
+            const t = el.textContent?.trim() ?? '';
+            if (
+              t === `Captured page${pair[0]} chars` ||
+              t === `Captured page${pair[1]} chars` ||
+              /^Captured page\s+(28|29)\s+chars$/.test(t)
+            ) {
+              if (!hits.includes(t)) hits.push(t);
+            }
+          }
+          return hits;
+        },
+        [firstText.length, secondText.length],
+      );
+      expect(texts.join(' | ')).toMatch(/28 chars.*29 chars/);
+    } else {
+      await expect(input).toHaveValue(new RegExp(`${firstText}[\\s\\S]*${secondText}`));
+    }
+  }).toPass({ timeout: 8000 });
+
+  await page.screenshot({ path: info.outputPath('capture-ordered.png') });
+});
+
+test('normal tool-call delivery smoke test after dead-stack removal', async ({ lab }, info) => {
+  const { page, calls } = lab;
+  await lab.connect('sse');
+
+  const cards = await turnAndRun(page, call('echo', 901, 'post-cleanup smoke'));
+  await expect(cards.first().getByRole('status')).toHaveText('sample.echo finished');
+
+  const insertBtn = cards.first().getByRole('button', { name: 'Insert', exact: true });
+  if (await insertBtn.isVisible().catch(() => false)) {
+    await insertBtn.click();
+  }
+
+  // On adapters with chip support, inserted tool results appear as a chip above the composer;
+  // otherwise they are inserted directly into #prompt-textarea.
+  const chip = page.getByText(/Tool result #901/);
+  const input = page.locator('#prompt-textarea');
+  await expect(chip.or(input.filter({ hasText: /post-cleanup smoke/ })).first()).toBeVisible({ timeout: 8000 });
+  if (!(await chip.isVisible().catch(() => false))) {
+    await expect(input).toHaveValue(/post-cleanup smoke/);
+  }
+
+  const executed = calls().filter(c => c.name === 'echo');
+  expect(executed).toHaveLength(1);
+  expect(executed[0]!.args.message).toBe('post-cleanup smoke');
+
+  await page.screenshot({ path: info.outputPath('post-cleanup-delivery.png') });
+});
