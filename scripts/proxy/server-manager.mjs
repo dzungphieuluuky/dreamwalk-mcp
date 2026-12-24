@@ -9,7 +9,7 @@ const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 export class DreamwalkServerManager {
   constructor({
     logger,
-    version = '0.9.0',
+    version = '0.9.1',
     hostOs = process.platform === 'win32' ? 'windows' : 'unix',
     requestTimeoutMs = 300_000,
     reconnectDelayMs = 2000,

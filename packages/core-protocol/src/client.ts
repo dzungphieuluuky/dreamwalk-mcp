@@ -182,7 +182,7 @@ export class McpClient {
     this.version = LEGACY;
     const result = await this.request(
       'initialize',
-      { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: 'Dreamwalk MCP', version: '0.9.0' } },
+      { protocolVersion: LEGACY, capabilities: {}, clientInfo: { name: 'Dreamwalk MCP', version: '0.9.1' } },
       trace,
     );
     const accepted = this.opts.acceptCompatVersions

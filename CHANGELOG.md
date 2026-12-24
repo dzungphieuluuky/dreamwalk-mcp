@@ -1,5 +1,11 @@
 # Dreamwalk MCP changelog
 
+## v0.9.1 (2026-12-24)
+
+- **Fix MCP hover overlay positioning.** Measured actual overlay dimensions inside `useLayoutEffect` so `.mcp-hover-overlay` no longer overlaps the **MCP** button or intercepts clicks.
+- **Fix Command Guardrail warning hit-test on Linux fonts.** Made the warning `<strong>` block-level so wrapped multi-line text forms one solid hit-test box.
+- **CI hardening & Node 24 actions.** Added CI-aware Brave Playwright timeouts/parallelism, workflow `concurrency` cancellation groups, and upgraded GitHub Actions to Node 24-native majors (`checkout@v7`, `setup-node@v7`, `upload-artifact@v7`, `pnpm/action-setup@v6`, Pages actions).
+
 ## v0.9.0 (2026-12-24)
 
 - **Self-framed v2 tool-call envelope (`@@DW_CALL` / `@@DW_PART` / `@@DW_END`).** Per-session random tokens, `~~~text` outer fences, verbatim script and edit bodies (no JSON-escaping), split-block diagnostics, and raw-view inspection.
