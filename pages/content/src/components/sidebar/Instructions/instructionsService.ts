@@ -1,3 +1,4 @@
+import { resolveToolInputSchema } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import {
   generateInstructionsCompact,
   generateInstructionsJson,
@@ -68,7 +69,7 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
       name: tool.name,
       providerId: tool.providerId,
       description: tool.description || '',
-      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(tool.input_schema || {}),
+      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(resolveToolInputSchema(tool) ?? {}),
     }));
 }
 

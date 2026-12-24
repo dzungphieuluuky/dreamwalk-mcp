@@ -130,7 +130,7 @@ export class AutomationService {
   private completionQueue: Promise<void> = Promise.resolve();
   private trailerDiagnosesSent = new Set<string>();
   private fallbackLogged = new Set<string>();
-  private resultScope = normalizeConversationKey(globalThis.location?.href ?? '');
+  private conversationKey = normalizeConversationKey(globalThis.location?.href ?? '');
   private pendingResults: Array<{ callId: string; fileName: string; markdown: string; capped: boolean }> = [];
   private resultDedup = new ResultDedup();
   private resultDelta = new ResultDeltaTracker();
@@ -260,12 +260,12 @@ export class AutomationService {
   private checkConversation(): boolean {
     syncAutomationArmingForUrl();
     const nextKey = normalizeConversationKey(location.href);
-    if (nextKey !== this.resultScope) {
-      if (this.resultScope && canPromoteConversation(this.resultScope, nextKey)) {
-        this.resultScope = nextKey;
+    if (nextKey !== this.conversationKey) {
+      if (this.conversationKey && canPromoteConversation(this.conversationKey, nextKey)) {
+        this.conversationKey = nextKey;
         activeAutomationBatch()?.promoteIfPossible(location.href);
       } else {
-        this.resultScope = nextKey;
+        this.conversationKey = nextKey;
         this.clearResults();
       }
     }
@@ -537,7 +537,7 @@ export class AutomationService {
       turn !== this.machine.activeTurn ||
       turn.signal.aborted ||
       this.checkConversation() ||
-      turn.conversationKey !== this.resultScope ||
+      turn.conversationKey !== this.conversationKey ||
       (turn.outcome && turn.reason !== 'attachment_timeout');
     const batch = activeAutomationBatch();
     const trace = deliveries.get(detail);

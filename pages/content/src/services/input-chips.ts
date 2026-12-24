@@ -70,7 +70,7 @@ function shift(rgb: [number, number, number, number], percent: number): string {
 export type ChipSource = 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
 
 interface Chip {
-  resultScope?: string;
+  conversationKey?: string;
   id: string;
   label: string;
   text: string;
@@ -271,7 +271,7 @@ class InputChipManager {
     }
     this.discardStaleResults();
     this.chips.push({
-      resultScope: options?.source === 'tool-result' ? normalizeConversationKey(location.href) : undefined,
+      conversationKey: options?.source === 'tool-result' ? normalizeConversationKey(location.href) : undefined,
       id: crypto.randomUUID(),
       label: options?.label ?? labelFor(options?.source, text),
       text,
@@ -289,9 +289,9 @@ class InputChipManager {
   private discardStaleResults() {
     const nextScope = normalizeConversationKey(location.href);
     const kept = this.chips.filter(chip => {
-      if (chip.resultScope === undefined || chip.resultScope === nextScope) return true;
-      if (canPromoteConversation(chip.resultScope, nextScope)) {
-        chip.resultScope = nextScope;
+      if (chip.conversationKey === undefined || chip.conversationKey === nextScope) return true;
+      if (canPromoteConversation(chip.conversationKey, nextScope)) {
+        chip.conversationKey = nextScope;
         return true;
       }
       return false;

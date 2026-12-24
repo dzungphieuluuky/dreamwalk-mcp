@@ -68,27 +68,30 @@ export interface CanonicalTool {
   arguments?: unknown[];
 }
 
+/** Resolve a tool's input schema record with priority: `inputSchema` > `input_schema` > parsed `schema`. */
+export function resolveToolInputSchema(tool: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(tool)) return undefined;
+  for (const candidate of [tool.inputSchema, tool.input_schema, tool.schema]) {
+    if (isRecord(candidate)) return candidate;
+    if (typeof candidate === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(candidate);
+        if (isRecord(parsed)) return parsed;
+      } catch {
+        // Ignore invalid JSON and fall through to lower-priority candidate.
+      }
+    }
+  }
+  return undefined;
+}
+
 /** Normalize any tool record shape into canonical object `input_schema` + JSON string `schema`. */
 export function normalizeToolRecord(raw: unknown): CanonicalTool | null {
   if (!isRecord(raw) || typeof raw.name !== 'string') return null;
   const name = raw.name.trim();
   if (!name) return null;
 
-  let inputSchema: Record<string, unknown> = {};
-  if (isRecord(raw.inputSchema)) {
-    inputSchema = raw.inputSchema;
-  } else if (isRecord(raw.input_schema)) {
-    inputSchema = raw.input_schema;
-  } else if (typeof raw.schema === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(raw.schema);
-      if (isRecord(parsed)) inputSchema = parsed;
-    } catch {
-      inputSchema = {};
-    }
-  } else if (isRecord(raw.schema)) {
-    inputSchema = raw.schema;
-  }
+  const inputSchema = resolveToolInputSchema(raw) ?? {};
 
   const out: CanonicalTool = {
     name,

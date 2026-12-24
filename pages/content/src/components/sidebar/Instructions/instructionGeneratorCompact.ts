@@ -1,3 +1,4 @@
+import { resolveToolInputSchema } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import {
   hasCommandInput,
   isLocalBrowserTool,
@@ -27,7 +28,7 @@ type PromptTool = ToolIdentity & { schema?: unknown; inputSchema?: unknown; inpu
 function promptRole(tool: PromptTool) {
   const role = toolCapability(tool.name, tool.providerId);
   if (role === 'sh' || role === 'start_process') {
-    if (hasCommandInput(tool.inputSchema ?? tool.input_schema ?? tool.schema) === false) return undefined;
+    if (hasCommandInput(resolveToolInputSchema(tool)) === false) return undefined;
   }
   return role;
 }
@@ -118,9 +119,11 @@ export function getSessionToken(): string {
   return getSessionDelimiter().replace(/^DW_END_/, '');
 }
 
-export function resetSessionDelimiterForTests(): void {
+export function resetSessionTokenForTests(): void {
   cachedSessionDelimiter = null;
 }
+
+export const resetSessionDelimiterForTests = resetSessionTokenForTests;
 
 export function isGoogleGeminiHost(hostname?: string): boolean {
   const h = (hostname ?? (typeof location !== 'undefined' ? location.hostname : '')).toLowerCase();
@@ -231,20 +234,20 @@ function formatToolSchemas(
   for (const tool of [...kept].sort((a, b) => a.name.localeCompare(b.name))) {
     out += `- ${tool.name}\n`;
     if (tool.description) out += `**Description**: ${tool.description}\n`;
-    try {
-      const schema = JSON.parse(tool.schema);
-      if (schema.properties && Object.keys(schema.properties).length > 0) {
-        out += '**Parameters**:\n';
-        const req = Array.isArray(schema.required) ? schema.required : [];
-        for (const [k, v] of Object.entries(schema.properties) as Array<
-          [string, { description?: string; type?: string }]
-        >) {
-          out += `- \`${k}\`: ${v.description || ''} (${v.type || 'any'}) (${req.includes(k) ? 'required' : 'optional'})\n`;
-        }
-        out += '\n';
-      }
-    } catch {
+    const schema = resolveToolInputSchema(tool);
+    if (!schema) {
       out += 'Schema information not available.\n';
+      continue;
+    }
+    if (schema.properties && typeof schema.properties === 'object' && Object.keys(schema.properties).length > 0) {
+      out += '**Parameters**:\n';
+      const req = Array.isArray(schema.required) ? schema.required : [];
+      for (const [k, v] of Object.entries(schema.properties) as Array<
+        [string, { description?: string; type?: string }]
+      >) {
+        out += `- \`${k}\`: ${v.description || ''} (${v.type || 'any'}) (${req.includes(k) ? 'required' : 'optional'})\n`;
+      }
+      out += '\n';
     }
   }
   return out;
