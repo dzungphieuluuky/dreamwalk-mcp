@@ -1,5 +1,12 @@
 # Dreamwalk MCP changelog
 
+## v0.9.2 (2026-12-24)
+
+- **Local proxy security & bounds.** Removed default `http://localhost:*` / `http://127.0.0.1:*` web-origin access (extension origins only unless `--cors` is passed), added optional `--token` / `DREAMWALK_TOKEN` bearer auth checked with `timingSafeEqual`, added readable errors for malformed `--cors` regexes, and bounded `httpSessions` with LRU eviction (1,024 max, 24 h idle TTL).
+- **Built-in tool hardening.** Spawned non-Windows child processes in their own process group and killed the full group on timeout; resolved existing symlinks and preserved file permissions (`+x`) in `dreamwalk.edit`; rejected non-regular files (FIFOs/devices) in `dreamwalk.read`.
+- **Hover menu clamping & transition fix.** Clamped `.mcp-hover-overlay` inside short/zoomed viewports with scrolling, avoided redundant pre-mount/no-op position updates, and narrowed CSS transitions to `opacity, transform, visibility` so the menu never sweeps across the **MCP** button.
+- **Smaller background bundle & fewer deps.** Removed unused `dialog.tsx`, dropped `webextension-polyfill` (`dist/background.js` down **24.5 KB / −8.8%** to 252,992 B), and removed 12 unused dependencies (−973 lines in `pnpm-lock.yaml`).
+
 ## v0.9.1 (2026-12-24)
 
 - **Fix MCP hover overlay positioning.** Measured actual overlay dimensions inside `useLayoutEffect` so `.mcp-hover-overlay` no longer overlaps the **MCP** button or intercepts clicks.
