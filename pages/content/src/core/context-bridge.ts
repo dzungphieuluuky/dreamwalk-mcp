@@ -10,6 +10,7 @@
  * and automatic message validation.
  */
 
+import { McpCallError, getCallErrorCode, isCallErrorCode } from '../../../../packages/core-protocol/src/call-error';
 import { eventBus } from '../events/event-bus';
 import type { EventMap } from '../events/event-types';
 import type { BaseMessage, RequestMessage, ResponseMessage, McpMessageType } from '../types/messages';
@@ -240,8 +241,11 @@ class ContextBridge {
           logger.debug(`Resolving pending request ${message.id}`);
         }
 
-        if (message.error) {
-          pending.reject(new Error(message.error));
+        if (message.error || message.success === false) {
+          const msg = message.error || 'Unknown error';
+          pending.reject(
+            isCallErrorCode(message.errorCode) ? new McpCallError(message.errorCode, msg) : new Error(msg),
+          );
         } else {
           // Return the payload if it exists, otherwise the whole message
           pending.resolve(message.payload !== undefined ? message.payload : message);
@@ -444,8 +448,11 @@ class ContextBridge {
 
             // Handle successful response
             if (response) {
-              if (response.error) {
-                reject(new Error(response.error));
+              if (response.error || response.success === false) {
+                const msg = response.error || 'Unknown error';
+                reject(
+                  isCallErrorCode(response.errorCode) ? new McpCallError(response.errorCode, msg) : new Error(msg),
+                );
               } else {
                 resolve(response.payload !== undefined ? response.payload : response);
               }
@@ -471,8 +478,11 @@ class ContextBridge {
             }
 
             if (response) {
-              if (response.error) {
-                reject(new Error(response.error));
+              if (response.error || response.success === false) {
+                const msg = response.error || 'Unknown error';
+                reject(
+                  isCallErrorCode(response.errorCode) ? new McpCallError(response.errorCode, msg) : new Error(msg),
+                );
               } else {
                 resolve(response.payload !== undefined ? response.payload : response);
               }
@@ -507,6 +517,19 @@ class ContextBridge {
    * Check if an error should not be retried
    */
   private isNonRetryableError(error: Error): boolean {
+    const code = getCallErrorCode(error);
+    if (
+      code === 'validation_error' ||
+      code === 'tool_disabled' ||
+      code === 'approval_required' ||
+      code === 'policy_denied' ||
+      code === 'invalid_manual_approval' ||
+      code === 'duplicate_completed' ||
+      code === 'duplicate_unknown' ||
+      code === 'duplicate_repeat'
+    ) {
+      return true;
+    }
     const message = error.message.toLowerCase();
     return (
       message.includes('extension context invalidated') ||

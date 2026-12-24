@@ -1,3 +1,4 @@
+import { getCallErrorCode, type CallErrorCode } from '../../../../../../packages/core-protocol/src/call-error';
 import { ToolResultError } from '../../../types/mcp';
 import { cardTrace, record } from '../../../services/diagnostics';
 import { activeAutomationBatch, armAutomationSession, isAutomationArmed } from '../../../services/automation-batch';
@@ -31,9 +32,24 @@ export interface ExecutionStatusItem {
   mutatingUnknown: boolean;
 }
 
-export function describeCallError(error: unknown) {
+export function describeCallError(error: unknown): {
+  message: string;
+  control: string;
+  code?: CallErrorCode;
+} {
   const text = error instanceof Error ? error.message : String(error);
-  if (error instanceof ToolResultError) return { message: text, control: '' };
+  if (error instanceof ToolResultError) return { message: text, control: '', code: 'tool_result_error' };
+
+  const code = getCallErrorCode(error);
+  if (code) {
+    let message = text;
+    if (code === 'connection_error') {
+      message = 'Connection to server failed. Please try reconnecting.';
+    } else if (code === 'timeout') {
+      message = 'Tool call timed out; it may still have run on the server. Check results before retrying.';
+    }
+    return { message, control: text, code };
+  }
 
   let message = text;
   if (text.includes('CONNECTION_ERROR') || text.includes('RECONNECT_ERROR')) {
@@ -362,8 +378,8 @@ export const updateHistoryPanel = (
         // Update the history panel with the new timestamp
         updateHistoryPanel(historyPanel, updatedExecutionData, mcpClient);
       } catch (toolError: any) {
-        const { message: errorMessage, control } = describeCallError(toolError);
-        if (isDuplicateUnknownError(control)) {
+        const { message: errorMessage, control, code } = describeCallError(toolError);
+        if (code === 'duplicate_unknown' || (!code && isDuplicateUnknownError(control))) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'unknown';
             fnBlock.classList.remove('exec-running');
@@ -373,7 +389,7 @@ export const updateHistoryPanel = (
           resultsPanel.style.display = 'none';
           return;
         }
-        if (isDuplicateCompletedError(control)) {
+        if (code === 'duplicate_completed' || (!code && isDuplicateCompletedError(control))) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'succeeded';
             fnBlock.classList.remove('exec-running');

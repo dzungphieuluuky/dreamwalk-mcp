@@ -99,7 +99,7 @@ export function callGroups(
       input[i] = 1;
     } else if (kind === 'function_call_end') {
       const endId = p?.call_id !== undefined ? String(p.call_id) : null;
-      if (hasOpen && (openCallId === null || endId === null || endId === openCallId)) {
+      if (hasOpen && ((openCallId === null && endId === null) || (openCallId !== null && endId === openCallId))) {
         input[i] = 2;
         hasOpen = false;
         openCallId = null;

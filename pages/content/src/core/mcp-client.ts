@@ -1,3 +1,4 @@
+import { getCallErrorCode } from '../../../../packages/core-protocol/src/call-error';
 import { normalizeToolRecord, type CanonicalTool } from '../../../../packages/core-protocol/src/schema-sanitizer';
 import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
@@ -575,16 +576,25 @@ class McpClient {
       // Update tool execution with error
       useToolStore.getState().completeToolExecution(executionId, null, 'error', errorMessage);
 
-      const isDedupeError =
-        errorMessage.includes('requires manual approval') ||
-        errorMessage.includes('Already executed:') ||
-        errorMessage.includes('Execution outcome unknown:') ||
-        errorMessage.includes('Previous execution outcome is unknown') ||
-        errorMessage.includes('Repeated model command blocked');
-      if (isDedupeError) throw error;
+      const errorCode = getCallErrorCode(error);
+      const isControlError =
+        errorCode === 'approval_required' ||
+        errorCode === 'policy_denied' ||
+        errorCode === 'tool_disabled' ||
+        errorCode === 'invalid_manual_approval' ||
+        errorCode === 'duplicate_completed' ||
+        errorCode === 'duplicate_unknown' ||
+        errorCode === 'duplicate_repeat' ||
+        (!errorCode &&
+          (errorMessage.includes('requires manual approval') ||
+            errorMessage.includes('Already executed:') ||
+            errorMessage.includes('Execution outcome unknown:') ||
+            errorMessage.includes('Previous execution outcome is unknown') ||
+            errorMessage.includes('Repeated model command blocked')));
+      if (isControlError) throw error;
 
       // Check if this is a connection-related error
-      if (this.isConnectionError(errorMessage)) {
+      if (errorCode === 'connection_error' || (!errorCode && this.isConnectionError(errorMessage))) {
         logMessage(`[McpClient] Tool call failed due to connection issue, updating connection status`);
         connectionStore.setDisconnected(`Tool call failed: ${errorMessage}`);
       }
@@ -592,7 +602,7 @@ class McpClient {
       // Schema-on-error: if this looks like a validation error and we know the
       // tool's schema client-side, append it so the model can self-correct.
       const failedTool = useToolStore.getState().availableTools.find(x => x.name === toolName);
-      if (failedTool && SCHEMA_HINT_TRIGGER.test(errorMessage)) {
+      if (failedTool && (errorCode === 'validation_error' || SCHEMA_HINT_TRIGGER.test(errorMessage))) {
         throw new Error(
           `${errorMessage}\n\nExpected input_schema for ${toolName}:\n` +
             JSON.stringify(failedTool.input_schema, null, 2),

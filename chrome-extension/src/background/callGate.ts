@@ -1,3 +1,4 @@
+import type { CallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { approvalPolicy } from '../../../packages/core-automation/src/approval-policy';
 import {
   isLocalBrowserTool,
@@ -36,6 +37,7 @@ export interface CallGateInput extends ToolHints {
 
 export interface CallGateDecision {
   ok: boolean;
+  code?: CallErrorCode;
   reason?: string;
 }
 
@@ -186,7 +188,7 @@ function isToolAllowlisted(allowedList: unknown[], toolName: string, bridgeMode?
 export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   const { toolName } = input;
   if (!toolName || typeof toolName !== 'string') {
-    return { ok: false, reason: 'Tool name is required.' };
+    return { ok: false, code: 'validation_error', reason: 'Tool name is required.' };
   }
 
   // Fail-closed: treat a missing or non-array enablement list as empty (nothing enabled).
@@ -194,6 +196,7 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   if (!enabledList.includes(toolName)) {
     return {
       ok: false,
+      code: 'tool_disabled',
       reason: `Tool "${toolName}" is disabled. Enable it in the Dreamwalk sidebar before calling.`,
     };
   }
@@ -212,6 +215,7 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
     if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail)) {
       return {
         ok: false,
+        code: 'approval_required',
         reason:
           'This command requires manual approval. Review the full block for destructive or unsupported operations.',
       };
@@ -237,12 +241,14 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
       if (decision === 'manual') {
         return {
           ok: false,
+          code: 'policy_denied',
           reason: `Automated call to "${toolName}" blocked by approval policy (revoked or not allowlisted).`,
         };
       }
     } else if (!processTool && input.destructive === true) {
       return {
         ok: false,
+        code: 'approval_required',
         reason: `Automated call to destructive tool "${toolName}" requires manual approval or allowlisting.`,
       };
     }

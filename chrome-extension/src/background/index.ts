@@ -1,3 +1,5 @@
+import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/src/call-error';
+import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
@@ -1041,7 +1043,10 @@ async function handleMcpMessage(
         const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
         if (manualApprovalToken !== undefined && !tokenInfo.valid) {
           observe('denied');
-          throw new Error('Invalid or expired manual approval. Review the call and click Run again.');
+          throw new McpCallError(
+            'invalid_manual_approval',
+            'Invalid or expired manual approval. Review the call and click Run again.',
+          );
         }
         const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
         if (inFlight) {
@@ -1100,11 +1105,15 @@ async function handleMcpMessage(
           });
           if (derivedAutomated && exactVerdict === 'duplicate_completed') {
             observe('duplicateCompleted');
-            throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+            throw new McpCallError(
+              'duplicate_completed',
+              'Already executed: this call already completed. Use Run again to execute intentionally.',
+            );
           }
           if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
             observe('duplicateUnknown');
-            throw new Error(
+            throw new McpCallError(
+              'duplicate_unknown',
               'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
             );
           }
@@ -1120,7 +1129,10 @@ async function handleMcpMessage(
             });
             if (manualVerdict === 'duplicate_unknown') {
               observe('duplicateUnknown');
-              throw new Error('Previous execution outcome is unknown. Check side effects and confirm rerun.');
+              throw new McpCallError(
+                'duplicate_unknown',
+                'Previous execution outcome is unknown. Check side effects and confirm rerun.',
+              );
             }
           }
 
@@ -1156,15 +1168,17 @@ async function handleMcpMessage(
             allowedTools: gateStorage.mcpAllowedTools,
           });
           if (!gateDecision.ok) {
-            const reason = gateDecision.reason ?? '';
             observe(
-              reason.includes('requires manual approval')
+              gateDecision.code === 'approval_required'
                 ? 'approval'
-                : reason.includes('is disabled')
+                : gateDecision.code === 'tool_disabled'
                   ? 'disabled'
                   : 'denied',
             );
-            throw new Error(gateDecision.reason || `Tool "${toolName}" is not permitted`);
+            throw new McpCallError(
+              gateDecision.code ?? 'policy_denied',
+              gateDecision.reason || `Tool "${toolName}" is not permitted`,
+            );
           }
 
           // Step 6: Repeated model-generated mutating command protection (cross-turn semanticKey).
@@ -1177,7 +1191,8 @@ async function handleMcpMessage(
             });
             if (repeatVerdict !== 'allow') {
               observe(repeatVerdict === 'duplicate_unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
-              throw new Error(
+              throw new McpCallError(
+                repeatVerdict === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
                 `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
               );
             }
@@ -1684,6 +1699,17 @@ async function handleMcpMessage(
   } catch (error) {
     const processingTime = Date.now() - startTime;
     const errorMessage = error instanceof Error ? error.message : String(error);
+    const errObj = error instanceof Error ? error : new Error(errorMessage);
+    let errorCode = getCallErrorCode(error);
+    if (!errorCode && error instanceof ProtocolError) {
+      if (error.code === -32001) errorCode = 'timeout';
+      else if (error.code === -32602) errorCode = 'validation_error';
+    }
+    if (!errorCode && /timed? ?out/i.test(errorMessage)) {
+      errorCode = 'timeout';
+    } else if (!errorCode && categorizeToolError(errObj).isConnectionError) {
+      errorCode = 'connection_error';
+    }
 
     logger.error(`MCP message handling error (${processingTime}ms):`, error);
 
@@ -1691,6 +1717,7 @@ async function handleMcpMessage(
     sendResponse({
       type: `${messageType}:response`,
       error: errorMessage,
+      ...(errorCode ? { errorCode } : {}),
       success: false,
       timestamp: Date.now(),
       processingTime,

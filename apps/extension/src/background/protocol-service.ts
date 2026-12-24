@@ -1,6 +1,7 @@
 import { diagnostic } from '../../../../packages/core-automation/src/diagnostics';
 import { traces } from './trace-store';
 import type { RpcTrace } from '../../../../packages/core-protocol/src/client';
+import { McpCallError } from '../../../../packages/core-protocol/src/call-error';
 import { McpClient } from '../../../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
 import { NativeMessagingTransport, installationToken } from './native-transport';
@@ -130,7 +131,10 @@ export async function bridgeRequest(
         storedEnablement: gateStorage.mcp_tool_enablement,
       });
       if (!enabledDecision.ok) {
-        throw new Error(enabledDecision.reason || `Tool "${targetName}" is disabled`);
+        throw new McpCallError(
+          enabledDecision.code ?? 'tool_disabled',
+          enabledDecision.reason || `Tool "${targetName}" is disabled`,
+        );
       }
       return catalog.describe_tool({ name: targetName });
     }
@@ -144,7 +148,10 @@ export async function bridgeRequest(
           storedEnablement: gateStorage.mcp_tool_enablement,
         });
         if (!enabledDecision.ok) {
-          throw new Error(enabledDecision.reason || `Tool "${targetName}" is disabled`);
+          throw new McpCallError(
+            enabledDecision.code ?? 'tool_disabled',
+            enabledDecision.reason || `Tool "${targetName}" is disabled`,
+          );
         }
         const tool = catalog.describe_tool({ name: targetName });
         return { result: { content: [{ type: 'text', text: JSON.stringify(tool) }] }, isToolError: false };
@@ -183,10 +190,14 @@ export async function bridgeRequest(
         includeSemantic: false,
       });
       if (derivedAutomated && exactVerdict === 'duplicate_completed') {
-        throw new Error('Already executed: this call already completed. Use Run again to execute intentionally.');
+        throw new McpCallError(
+          'duplicate_completed',
+          'Already executed: this call already completed. Use Run again to execute intentionally.',
+        );
       }
       if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
-        throw new Error(
+        throw new McpCallError(
+          'duplicate_unknown',
           'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
         );
       }
@@ -203,7 +214,10 @@ export async function bridgeRequest(
         allowedTools: gateStorage.mcpAllowedTools,
       });
       if (!decision.ok) {
-        throw new Error(decision.reason || `Tool "${desc.name}" is not permitted`);
+        throw new McpCallError(
+          decision.code ?? 'policy_denied',
+          decision.reason || `Tool "${desc.name}" is not permitted`,
+        );
       }
       if (derivedAutomated && mutating) {
         const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
@@ -213,7 +227,8 @@ export async function bridgeRequest(
           includeSemantic: true,
         });
         if (repeatVerdict !== 'allow') {
-          throw new Error(
+          throw new McpCallError(
+            repeatVerdict === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
             `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
           );
         }

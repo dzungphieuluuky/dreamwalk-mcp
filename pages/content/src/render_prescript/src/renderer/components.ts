@@ -49,6 +49,8 @@ import {
   showActionStrip,
 } from './cardTransparency';
 import { useAdapterStore } from '../../../stores/adapter.store';
+import { useToolStore } from '../../../stores/tool.store';
+import { resolveToolName } from '../../../stores/toolEnablement';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('AdapterAccess');
@@ -99,7 +101,7 @@ const websiteName = window.location.hostname
   .split('.')[0];
 
 const CDATA_REGEX = /<!\[CDATA\[([\s\S]*?)\]\]>/;
-const NUMBER_REGEX = /^-?\d+(\.\d+)?$/;
+const NUMBER_REGEX = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
 const BOOLEAN_REGEX = /^(true|false)$/i;
 
 const ICONS = {
@@ -198,7 +200,17 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   const functionName = extractFunctionName(rawContent);
   if (!functionName) return;
 
-  const parameters = isJSON ? extractJSONParameters(rawContent) : extractFunctionParameters(rawContent);
+  const toolStoreState = useToolStore.getState();
+  let resolvedToolName = functionName;
+  try {
+    resolvedToolName = resolveToolName(functionName, toolStoreState.availableTools);
+  } catch {
+    // Ambiguous name: fall back to direct lookup without throwing during render
+  }
+  const matchedTool = toolStoreState.availableTools.find(t => t.name === resolvedToolName || t.name === functionName);
+  const parameters = isJSON
+    ? extractJSONParameters(rawContent)
+    : extractFunctionParameters(rawContent, matchedTool?.input_schema);
   const cardId =
     blockDiv.getAttribute('data-block-id') ||
     blockDiv.closest('.function-block')?.getAttribute('data-block-id') ||
@@ -474,9 +486,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       } catch (toolError: any) {
         stopElapsedTimer();
         resetButton();
-        const { message: errorMessage, control } = describeCallError(toolError);
+        const { message: errorMessage, control, code } = describeCallError(toolError);
         if (fnBlock && toolError instanceof ToolResultError) fnBlock.dataset.ledgerStatus = 'tool_error';
-        if (isDuplicateCompletedError(control)) {
+        if (code === 'duplicate_completed' || (!code && isDuplicateCompletedError(control))) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'succeeded';
             fnBlock.classList.remove('exec-running');
@@ -493,7 +505,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
           return;
         }
-        if (isDuplicateUnknownError(control)) {
+        if (code === 'duplicate_unknown' || (!code && isDuplicateUnknownError(control))) {
           if (fnBlock) {
             fnBlock.dataset.ledgerStatus = 'unknown';
             fnBlock.classList.remove('exec-running');
@@ -512,7 +524,8 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           }
           return;
         }
-        if (isDuplicateRepeatError(control)) {
+        const isRepeatBlocked = code === 'duplicate_repeat' || (!code && isDuplicateRepeatError(control));
+        if (isRepeatBlocked) {
           if (fnBlock) {
             renderLifecyclePill(
               fnBlock,
@@ -526,25 +539,32 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           }
         }
         setStatus('error');
-        if (fnBlock && !isDuplicateRepeatError(control)) {
-          const isBlocked = /requires manual approval|guardrail/i.test(control);
+        const isApprovalBlocked =
+          code === 'approval_required' ||
+          code === 'policy_denied' ||
+          (!code && /requires manual approval|guardrail/i.test(control));
+        if (fnBlock && !isRepeatBlocked) {
           renderLifecyclePill(
             fnBlock,
             formatLifecycleStatus({
               stage: 'executed',
-              outcome: isBlocked ? 'blocked' : 'failed',
-              reason: isBlocked ? 'guardrail_denied' : errorMessage,
+              outcome: isApprovalBlocked ? 'blocked' : 'failed',
+              reason: isApprovalBlocked ? 'guardrail_denied' : errorMessage,
             }),
           );
           showActionStrip(fnBlock, {
-            tone: isBlocked ? 'warning' : 'error',
+            tone: isApprovalBlocked ? 'warning' : 'error',
             message: errorMessage,
             actions: buildActionButtons(control),
           });
         }
         displayResult(resultsPanel, loadingIndicator, false, errorMessage, performance.now() - t0);
 
-        if (request && isAutomated && control.includes('requires manual approval')) {
+        if (
+          request &&
+          isAutomated &&
+          (code === 'approval_required' || (!code && control.includes('requires manual approval')))
+        ) {
           request.calls.set(callId, 'approval');
           if (request.correction) return;
         }
@@ -597,7 +617,10 @@ const extractFunctionName = (rawContent: string): string | null => {
   return extractInvokeInfo(rawContent).name;
 };
 
-export const extractFunctionParameters = (rawContent: string): Record<string, any> => {
+export const extractFunctionParameters = (
+  rawContent: string,
+  inputSchema?: Record<string, any>,
+): Record<string, any> => {
   const parameters: Record<string, any> = {};
   const firstInvokeMatch = /<invoke\b[^>]*>([\s\S]*?)<\/invoke>/.exec(rawContent);
   const scope = firstInvokeMatch ? firstInvokeMatch[1] : rawContent;
@@ -614,33 +637,44 @@ export const extractFunctionParameters = (rawContent: string): Record<string, an
   for (const param of extractParameters(scope)) {
     if (!param.isComplete || param.isIncompleteTag) continue;
     const name = param.name;
-    const type = (typeByName.get(name) || 'string').toLowerCase();
-    let value: any = typeof param.value === 'string' ? param.value.trim() : param.value;
+    const explicitType = typeByName.get(name)?.toLowerCase();
+    const schemaType =
+      typeof inputSchema?.properties?.[name]?.type === 'string'
+        ? inputSchema.properties[name].type.toLowerCase()
+        : undefined;
+    const forceString = explicitType === 'string' || (!explicitType && schemaType === 'string');
 
+    let value: any = param.value;
     if (typeof value === 'string') {
-      const cdataMatch = CDATA_REGEX.exec(value);
-      if (cdataMatch) value = cdataMatch[1].trim();
+      if (forceString) {
+        const cdataMatch = CDATA_REGEX.exec(value);
+        if (cdataMatch) value = cdataMatch[1];
+      } else {
+        value = value.trim();
+        const cdataMatch = CDATA_REGEX.exec(value);
+        if (cdataMatch) value = cdataMatch[1].trim();
 
-      if (type === 'json') {
-        try {
-          value = JSON.parse(value);
-        } catch (e) {
-          logger.warn(`Failed to parse JSON for parameter '${name}'.`, e);
-        }
-      } else if (type === 'number') {
-        const num = parseFloat(value);
-        if (!isNaN(num)) value = num;
-      } else if (type === 'boolean') {
-        value = value.toLowerCase() === 'true';
-      } else if (NUMBER_REGEX.test(value)) {
-        value = parseFloat(value);
-      } else if (BOOLEAN_REGEX.test(value)) {
-        value = value.toLowerCase() === 'true';
-      } else if ((value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']'))) {
-        try {
-          value = JSON.parse(value);
-        } catch {
-          if (CONFIG.debug) logger.debug(`Keeping string for ${name}`);
+        if (explicitType === 'json') {
+          try {
+            value = JSON.parse(value);
+          } catch (e) {
+            logger.warn(`Failed to parse JSON for parameter '${name}'.`, e);
+          }
+        } else if (explicitType === 'number') {
+          const num = parseFloat(value);
+          if (!isNaN(num)) value = num;
+        } else if (explicitType === 'boolean') {
+          value = value.toLowerCase() === 'true';
+        } else if (NUMBER_REGEX.test(value)) {
+          value = parseFloat(value);
+        } else if (BOOLEAN_REGEX.test(value)) {
+          value = value.toLowerCase() === 'true';
+        } else if ((value.startsWith('{') && value.endsWith('}')) || (value.startsWith('[') && value.endsWith(']'))) {
+          try {
+            value = JSON.parse(value);
+          } catch {
+            if (CONFIG.debug) logger.debug(`Keeping string for ${name}`);
+          }
         }
       }
     }

@@ -22,9 +22,12 @@ export interface RequestMessage<T = any> extends BaseMessage {
 }
 
 // Response message structure
+import type { CallErrorCode } from '../../../../packages/core-protocol/src/call-error';
+
 export interface ResponseMessage<T = any> extends BaseMessage {
   payload?: T;
   error?: string;
+  errorCode?: CallErrorCode;
   success?: boolean;
   processingTime?: number;
 }

@@ -50,7 +50,8 @@ async function call({ name, arguments: args }) {
   if (name === 'slow') await wait(1100);
   if (name === 'large') text = 'x'.repeat(32000) + text;
   if (name === 'start_process') text = args.command;
-  if (name === 'fail') text = 'Fixture rejected the request';
+  if (name === 'fail')
+    text = args.message === 'Already executed: not a dedupe' ? args.message : 'Fixture rejected the request';
   return { isError: name === 'fail', content: [{ type: 'text', text }] };
 }
 
