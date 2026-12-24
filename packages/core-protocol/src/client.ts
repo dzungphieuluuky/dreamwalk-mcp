@@ -3,7 +3,7 @@ import { ToolCatalog } from './meta-tools';
 
 export const MODERN = '2026-07-28';
 export const LEGACY = '2025-11-25';
-export type Version = typeof MODERN | typeof LEGACY;
+export type Version = '2026-07-28' | '2025-11-25' | '2025-06-18' | '2025-03-26' | '2024-11-05' | (string & {});
 export interface RpcRequest {
   jsonrpc: '2.0';
   id?: number;
@@ -25,9 +25,18 @@ export class ProtocolError extends Error {
 
 export type RpcTrace = (kind: 'request' | 'response', message: unknown) => void;
 
+export type HostOs = 'unix' | 'windows';
+
 export interface ServerInfo {
   name?: string;
   version?: string;
+  hostOs?: HostOs;
+}
+
+export interface OptionalDiscoveryResult {
+  status: 'ok' | 'unsupported' | 'failed';
+  items: unknown[];
+  warning?: string;
 }
 
 export interface McpClientOptions {
@@ -79,15 +88,24 @@ export class McpClient {
     return this.connected;
   }
 
+  getProtocolVersion(): Version {
+    return this.version;
+  }
+
   getServerInfo(): ServerInfo | undefined {
     return this.serverInfo ? { ...this.serverInfo } : undefined;
   }
 
   private captureServerInfo(result: Record<string, unknown>) {
-    if (!isRecord(result.serverInfo)) return;
+    const rawInfo = isRecord(result.serverInfo) ? result.serverInfo : undefined;
+    const rawMeta = isRecord(result._meta) ? result._meta : undefined;
+    const candidateOs = rawInfo?.hostOs ?? rawMeta?.['dreamwalk/platform'];
+    const hostOs: HostOs | undefined = candidateOs === 'unix' || candidateOs === 'windows' ? candidateOs : undefined;
+    if (!rawInfo && !hostOs) return;
     this.serverInfo = {
-      ...(typeof result.serverInfo.name === 'string' ? { name: result.serverInfo.name } : {}),
-      ...(typeof result.serverInfo.version === 'string' ? { version: result.serverInfo.version } : {}),
+      ...(typeof rawInfo?.name === 'string' ? { name: rawInfo.name } : {}),
+      ...(typeof rawInfo?.version === 'string' ? { version: rawInfo.version } : {}),
+      ...(hostOs ? { hostOs } : {}),
     };
   }
 
@@ -147,8 +165,9 @@ export class McpClient {
       ? typeof result.protocolVersion === 'string' && COMPAT_VERSIONS.includes(result.protocolVersion)
       : result.protocolVersion === LEGACY;
     if (!accepted) throw new ProtocolError('Unsupported handshake version');
+    this.version = result.protocolVersion as Version;
     this.captureServerInfo(result);
-    await this.transport.exchange({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, LEGACY);
+    await this.transport.exchange({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, this.version);
     this.connected = true;
   }
 
@@ -175,26 +194,53 @@ export class McpClient {
     return { catalog: new ToolCatalog(this.server, tools), warnings };
   }
 
-  async listResources(trace = this.trace): Promise<unknown[]> {
-    if (!this.connected) throw new ProtocolError('Connect before listing resources');
+  private async listOptionalWithStatus(
+    method: 'resources/list' | 'prompts/list',
+    key: 'resources' | 'prompts',
+    trace = this.trace,
+  ): Promise<OptionalDiscoveryResult> {
+    if (!this.connected) throw new ProtocolError(`Connect before listing ${key}`);
     try {
-      const page = await this.request('resources/list', {}, trace);
-      return Array.isArray(page.resources) ? page.resources : [];
+      const page = await this.request(method, {}, trace);
+      if (!Array.isArray(page[key])) {
+        return {
+          status: 'failed',
+          items: [],
+          warning: `${method} returned a non-array ${key} field`,
+        };
+      }
+      return { status: 'ok', items: page[key] };
     } catch (error) {
-      if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) return [];
-      throw error;
+      if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) {
+        return { status: 'unsupported', items: [] };
+      }
+      const warning = error instanceof Error ? error.message : String(error);
+      return { status: 'failed', items: [], warning };
     }
   }
 
-  async listPrompts(trace = this.trace): Promise<unknown[]> {
-    if (!this.connected) throw new ProtocolError('Connect before listing prompts');
-    try {
-      const page = await this.request('prompts/list', {}, trace);
-      return Array.isArray(page.prompts) ? page.prompts : [];
-    } catch (error) {
-      if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) return [];
-      throw error;
+  async listResourcesWithStatus(trace = this.trace): Promise<OptionalDiscoveryResult> {
+    return this.listOptionalWithStatus('resources/list', 'resources', trace);
+  }
+
+  async listPromptsWithStatus(trace = this.trace): Promise<OptionalDiscoveryResult> {
+    return this.listOptionalWithStatus('prompts/list', 'prompts', trace);
+  }
+
+  async listResources(trace = this.trace): Promise<unknown[]> {
+    const result = await this.listResourcesWithStatus(trace);
+    if (result.status === 'failed') {
+      throw new ProtocolError(result.warning || 'Failed to list resources');
     }
+    return result.items;
+  }
+
+  async listPrompts(trace = this.trace): Promise<unknown[]> {
+    const result = await this.listPromptsWithStatus(trace);
+    if (result.status === 'failed') {
+      throw new ProtocolError(result.warning || 'Failed to list prompts');
+    }
+    return result.items;
   }
 
   async callToolRaw(name: string, args: Record<string, unknown>, trace = this.trace): Promise<RawToolResult> {

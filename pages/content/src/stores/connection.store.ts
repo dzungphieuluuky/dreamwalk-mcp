@@ -6,6 +6,31 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('useConnectionStore');
 
+export interface ConnectionServerInfo {
+  name?: string;
+  version?: string;
+  hostOs?: 'unix' | 'windows';
+}
+
+export interface ConnectionDiscoveryStatus {
+  tools: 'ok' | 'unsupported' | 'failed';
+  resources: 'ok' | 'unsupported' | 'failed';
+  prompts: 'ok' | 'unsupported' | 'failed';
+  warnings?: string[];
+}
+
+export interface ConnectionSnapshot {
+  status: ConnectionStatus;
+  isConnected: boolean;
+  revision?: number;
+  uri?: string;
+  transport?: string;
+  error?: string;
+  serverInfo?: ConnectionServerInfo | null;
+  discoveryStatus?: ConnectionDiscoveryStatus | null;
+  timestamp: number;
+}
+
 export interface ConnectionState {
   status: ConnectionStatus;
   serverConfig: ServerConfig;
@@ -13,6 +38,9 @@ export interface ConnectionState {
   connectionAttempts: number;
   error: string | null;
   isReconnecting: boolean;
+  revision: number;
+  serverInfo: ConnectionServerInfo | null;
+  discoveryStatus: ConnectionDiscoveryStatus | null;
 
   // Actions
   setStatus: (status: ConnectionStatus) => void;
@@ -24,6 +52,7 @@ export interface ConnectionState {
   setDisconnected: (error?: string) => void;
   startReconnecting: () => void;
   stopReconnecting: () => void;
+  applyConnectionSnapshot: (snapshot: ConnectionSnapshot) => boolean;
 }
 
 const defaultServerConfig: ServerConfig = {
@@ -45,6 +74,7 @@ const initialState: Omit<
   | 'setDisconnected'
   | 'startReconnecting'
   | 'stopReconnecting'
+  | 'applyConnectionSnapshot'
 > = {
   status: 'disconnected',
   serverConfig: defaultServerConfig,
@@ -52,6 +82,9 @@ const initialState: Omit<
   connectionAttempts: 0,
   error: null,
   isReconnecting: false,
+  revision: 0,
+  serverInfo: null,
+  discoveryStatus: null,
 };
 
 export const useConnectionStore = create<ConnectionState>()(
@@ -129,6 +162,41 @@ export const useConnectionStore = create<ConnectionState>()(
           set({ isReconnecting: false, status: previousStatus });
           logger.debug('[ConnectionStore] Reconnecting stopped.');
         }
+      },
+
+      applyConnectionSnapshot: (snapshot: ConnectionSnapshot) => {
+        const current = get();
+        if (typeof snapshot.revision === 'number' && snapshot.revision < current.revision) {
+          logger.debug(`[ConnectionStore] Ignoring stale snapshot rev ${snapshot.revision} < ${current.revision}`);
+          return false;
+        }
+        const nextStatus: ConnectionStatus = snapshot.status;
+        const nextError = snapshot.error ?? null;
+        const nextRevision = typeof snapshot.revision === 'number' ? snapshot.revision : current.revision;
+        const nextServerInfo =
+          'serverInfo' in snapshot ? (snapshot.serverInfo ?? null) : snapshot.isConnected ? current.serverInfo : null;
+        const nextDiscoveryStatus =
+          'discoveryStatus' in snapshot
+            ? (snapshot.discoveryStatus ?? null)
+            : snapshot.isConnected
+              ? current.discoveryStatus
+              : null;
+
+        set({
+          status: nextStatus,
+          error: nextError,
+          isReconnecting: nextStatus === 'reconnecting',
+          lastConnectedAt: snapshot.isConnected ? snapshot.timestamp : current.lastConnectedAt,
+          connectionAttempts: snapshot.isConnected ? 0 : current.connectionAttempts,
+          revision: nextRevision,
+          serverInfo: nextServerInfo,
+          discoveryStatus: nextDiscoveryStatus,
+        });
+        eventBus.emit('connection:status-changed', {
+          status: nextStatus,
+          error: nextError || undefined,
+        });
+        return true;
       },
     }),
     { name: 'ConnectionStore', store: 'connection' }, // For Redux DevTools extension

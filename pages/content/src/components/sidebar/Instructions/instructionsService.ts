@@ -1,5 +1,6 @@
 import { generateInstructionsJson } from './instructionGeneratorJson';
 import { generateInstructionsCompact, resetSessionDelimiterForTests } from './instructionGeneratorCompact';
+import { useConnectionStore } from '../../../stores/connection.store';
 import { useToolStore } from '../../../stores/tool.store';
 import { useUIStore } from '../../../stores/ui.store';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -87,6 +88,7 @@ export function computeInstructionsInputSignature(): string {
     preferences.promptMode || 'compact',
     preferences.customInstructionsEnabled ? '1' : '0',
     preferences.customInstructions || '',
+    useConnectionStore.getState().serverInfo?.hostOs ?? '',
     allSig,
     enabledSig,
   ].join('\0');
@@ -97,10 +99,11 @@ export function buildCurrentInstructions(): string {
   const { preferences } = useUIStore.getState();
   const customInstructions = preferences.customInstructions || '';
   const customInstructionsEnabled = !!preferences.customInstructionsEnabled;
+  const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
 
   return preferences.promptMode === 'full'
     ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
-    : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled);
+    : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled, hostOs);
 }
 
 let syncUnsubscribers: Array<() => void> | null = null;
@@ -125,7 +128,8 @@ export function ensureInstructionsSync(): () => void {
     lastSyncedSignature = null;
     const unsubTool = useToolStore.subscribe(syncIfChanged);
     const unsubUI = useUIStore.subscribe(syncIfChanged);
-    syncUnsubscribers = [unsubTool, unsubUI];
+    const unsubConn = useConnectionStore.subscribe(syncIfChanged);
+    syncUnsubscribers = [unsubTool, unsubUI, unsubConn];
     syncIfChanged();
   }
   return () => {

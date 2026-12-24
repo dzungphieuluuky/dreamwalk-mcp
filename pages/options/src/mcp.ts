@@ -45,5 +45,21 @@ export const getServerConfig = () => send<ServerConfig>('mcp:get-server-config')
 export const updateServerConfig = (config: ServerConfig) =>
   send<{ success: boolean }>('mcp:update-server-config', { config });
 
-export const getConnectionStatus = () =>
-  send<{ status: string; isConnected: boolean; timestamp: number }>('mcp:get-connection-status');
+export interface ConnectionStatusSnapshot {
+  status: string;
+  isConnected: boolean;
+  revision?: number;
+  uri?: string;
+  transport?: string;
+  error?: string;
+  serverInfo?: { name?: string; version?: string; hostOs?: 'unix' | 'windows' } | null;
+  discoveryStatus?: {
+    tools: 'ok' | 'unsupported' | 'failed';
+    resources: 'ok' | 'unsupported' | 'failed';
+    prompts: 'ok' | 'unsupported' | 'failed';
+    warnings?: string[];
+  } | null;
+  timestamp: number;
+}
+
+export const getConnectionStatus = () => send<ConnectionStatusSnapshot>('mcp:get-connection-status');

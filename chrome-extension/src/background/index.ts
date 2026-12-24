@@ -11,6 +11,8 @@ import {
   checkMcpServerConnection,
   onMcpConnectionStatusChange,
   getMcpDiagnostics,
+  getActiveServerInfo,
+  getLastDiscoveryStatus,
   callToolWithBackwardsCompatibility,
   getPrimitivesWithBackwardsCompatibility,
   resetMcpConnectionState,
@@ -91,6 +93,7 @@ let connectionCount: number = 0;
 let configReadyPromise: Promise<void> | null = null;
 let mcpToolCount = 0;
 let connectionRevision = 0;
+let statusRevision = 0;
 const cachedToolAnnotations = new Map<string, ToolHints>();
 const manualApprovalTokens = new Map<
   string,
@@ -1335,11 +1338,7 @@ async function handleMcpMessage(
         // Double-check the connection status to ensure accuracy
         const actualStatus = await getFreshConnectionStatus(); // applies and broadcasts a change itself
 
-        result = {
-          status: actualStatus ? 'connected' : 'disconnected',
-          isConnected: actualStatus,
-          timestamp: Date.now(),
-        };
+        result = buildConnectionSnapshot(actualStatus, undefined, false);
         break;
       }
 
@@ -1685,6 +1684,28 @@ async function handleMcpMessage(
   }
 }
 
+function buildConnectionSnapshot(
+  isConnected: boolean,
+  error?: string,
+  advance = false,
+): ConnectionStatusChangedBroadcast {
+  if (advance) statusRevision += 1;
+  const status = error ? 'error' : isConnected ? 'connected' : 'disconnected';
+  const serverInfo = getActiveServerInfo();
+  const discoveryStatus = getLastDiscoveryStatus();
+  return {
+    status: status as any,
+    isConnected,
+    revision: statusRevision,
+    uri: getServerUrl(),
+    transport: connectionType,
+    error: error || undefined,
+    serverInfo: serverInfo ? { ...serverInfo } : undefined,
+    discoveryStatus: discoveryStatus ? { ...discoveryStatus } : undefined,
+    timestamp: Date.now(),
+  };
+}
+
 /**
  * Broadcast connection status to all content scripts via context bridge
  *
@@ -1692,20 +1713,17 @@ async function handleMcpMessage(
  * @param error - Optional error message if connection failed
  */
 function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?: string) {
-  const status = error ? 'error' : isConnected ? 'connected' : 'disconnected';
+  const snapshot = buildConnectionSnapshot(isConnected, error, true);
 
-  logger.debug(`Broadcasting connection status: ${status} (connected: ${isConnected})`);
+  logger.debug(
+    `Broadcasting connection status: ${snapshot.status} (connected: ${isConnected}, rev: ${snapshot.revision})`,
+  );
 
   const broadcastMessage: BaseMessage & { payload: ConnectionStatusChangedBroadcast } = {
     type: 'connection:status-changed',
-    payload: {
-      status: status as any, // Type assertion needed due to status calculation
-      error: error || undefined,
-      isConnected,
-      timestamp: Date.now(),
-    },
+    payload: snapshot,
     origin: 'background',
-    timestamp: Date.now(),
+    timestamp: snapshot.timestamp,
   };
 
   chrome.tabs.query({}, tabs => {

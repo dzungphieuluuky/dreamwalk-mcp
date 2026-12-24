@@ -47,9 +47,28 @@ export interface CallToolResponse {
 // Connection status
 export interface GetConnectionStatusRequest {}
 
+export interface ConnectionSnapshotServerInfo {
+  name?: string;
+  version?: string;
+  hostOs?: 'unix' | 'windows';
+}
+
+export interface ConnectionSnapshotDiscoveryStatus {
+  tools: 'ok' | 'unsupported' | 'failed';
+  resources: 'ok' | 'unsupported' | 'failed';
+  prompts: 'ok' | 'unsupported' | 'failed';
+  warnings?: string[];
+}
+
 export interface GetConnectionStatusResponse {
   status: ConnectionStatus;
   isConnected: boolean;
+  revision?: number;
+  uri?: string;
+  transport?: string;
+  error?: string;
+  serverInfo?: ConnectionSnapshotServerInfo | null;
+  discoveryStatus?: ConnectionSnapshotDiscoveryStatus | null;
   timestamp: number;
 }
 
@@ -103,6 +122,11 @@ export interface ConnectionStatusChangedBroadcast {
   status: ConnectionStatus;
   error?: string;
   isConnected: boolean;
+  revision?: number;
+  uri?: string;
+  transport?: string;
+  serverInfo?: ConnectionSnapshotServerInfo | null;
+  discoveryStatus?: ConnectionSnapshotDiscoveryStatus | null;
   timestamp: number;
 }
 

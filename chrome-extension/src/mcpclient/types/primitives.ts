@@ -46,9 +46,19 @@ export interface ToolCallResult {
   isError?: boolean;
 }
 
+export type DiscoveryCategoryStatus = 'ok' | 'unsupported' | 'failed';
+
+export interface DiscoveryStatus {
+  tools: DiscoveryCategoryStatus;
+  resources: DiscoveryCategoryStatus;
+  prompts: DiscoveryCategoryStatus;
+  warnings?: string[];
+}
+
 export interface PrimitivesResponse {
   tools: NormalizedTool[];
   resources: any[];
   prompts: any[];
+  discoveryStatus?: DiscoveryStatus;
   timestamp: number;
 }

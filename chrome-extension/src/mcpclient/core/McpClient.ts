@@ -13,7 +13,12 @@ import { EventEmitter } from './EventEmitter.js';
 import type { ClientConfig, ConnectionRequest } from '../types/config.js';
 import { DEFAULT_CLIENT_CONFIG } from '../types/config.js';
 import type { TransportType } from '../types/plugin.js';
-import type { NormalizedTool, PrimitivesResponse } from '../types/primitives.js';
+import type {
+  DiscoveryCategoryStatus,
+  DiscoveryStatus,
+  NormalizedTool,
+  PrimitivesResponse,
+} from '../types/primitives.js';
 import type { AllEvents } from '../types/events.js';
 
 const logger = createLogger('McpClient');
@@ -40,6 +45,7 @@ export class McpClient extends EventEmitter<AllEvents> {
   lastHealthFailure: 'timeout' | 'unreachable' | null = null;
   private primitivesCache: PrimitivesResponse | null = null;
   private primitivesCacheTime = 0;
+  private lastDiscoveryStatus: DiscoveryStatus | null = null;
 
   constructor(config: Partial<ClientConfig> = {}) {
     super();
@@ -367,17 +373,62 @@ export class McpClient extends EventEmitter<AllEvents> {
 
     try {
       logger.debug('[McpClient] Fetching primitives from server...');
-      const [{ catalog }, resources, prompts] = await Promise.all([
+      const fetchOptional = async (
+        kind: 'resources' | 'prompts',
+      ): Promise<{ status: DiscoveryCategoryStatus; items: any[]; warning?: string }> => {
+        const core = this.coreClient;
+        if (!core) return { status: 'failed', items: [], warning: 'MCP client unavailable' };
+        const withStatus = kind === 'resources' ? core.listResourcesWithStatus : core.listPromptsWithStatus;
+        if (typeof withStatus === 'function') {
+          try {
+            const res = await withStatus.call(core);
+            return {
+              status: res.status,
+              items: Array.isArray(res.items) ? res.items : [],
+              ...(res.warning ? { warning: res.warning } : {}),
+            };
+          } catch (err) {
+            if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0)) {
+              return { status: 'unsupported', items: [] };
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            logger.warn(`[McpClient] Failed to list ${kind}:`, err);
+            return { status: 'failed', items: [], warning: `${kind}: ${message}` };
+          }
+        }
+        try {
+          const items = kind === 'resources' ? await core.listResources() : await core.listPrompts();
+          return { status: 'ok', items: Array.isArray(items) ? items : [] };
+        } catch (err) {
+          if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0)) {
+            return { status: 'unsupported', items: [] };
+          }
+          const message = err instanceof Error ? err.message : String(err);
+          logger.warn(`[McpClient] Failed to list ${kind}:`, err);
+          return { status: 'failed', items: [], warning: `${kind}: ${message}` };
+        }
+      };
+
+      const [{ catalog, warnings: toolWarnings }, resourcesResult, promptsResult] = await Promise.all([
         this.coreClient.listTools(),
-        this.coreClient.listResources().catch(err => {
-          logger.warn('[McpClient] Failed to list resources:', err);
-          return [];
-        }),
-        this.coreClient.listPrompts().catch(err => {
-          logger.warn('[McpClient] Failed to list prompts:', err);
-          return [];
-        }),
+        fetchOptional('resources'),
+        fetchOptional('prompts'),
       ]);
+
+      const warnings = [
+        ...(Array.isArray(toolWarnings) ? toolWarnings : []),
+        ...(resourcesResult.warning ? [resourcesResult.warning] : []),
+        ...(promptsResult.warning ? [promptsResult.warning] : []),
+      ];
+      const discoveryStatus: DiscoveryStatus = {
+        tools: 'ok',
+        resources: resourcesResult.status,
+        prompts: promptsResult.status,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+      this.lastDiscoveryStatus = discoveryStatus;
+      const resources = resourcesResult.items;
+      const prompts = promptsResult.items;
 
       const tools: NormalizedTool[] = catalog.manifest().map(entry => {
         const def = catalog.describe_tool({ name: entry.toolName });
@@ -395,6 +446,7 @@ export class McpClient extends EventEmitter<AllEvents> {
         tools,
         resources,
         prompts,
+        discoveryStatus,
         timestamp: Date.now(),
       };
 
@@ -431,6 +483,7 @@ export class McpClient extends EventEmitter<AllEvents> {
   private clearPrimitivesCache(): void {
     this.primitivesCache = null;
     this.primitivesCacheTime = 0;
+    this.lastDiscoveryStatus = null;
   }
 
   private isCacheValid(): boolean {
@@ -474,9 +527,14 @@ export class McpClient extends EventEmitter<AllEvents> {
     return this.isConnectedFlag && this.activeTransport?.isConnected() === true;
   }
 
-  /** Name/version the server reported at initialize (the proxy reports its own version). */
+  /** Name/version/hostOs the server reported at initialize (the proxy reports its own version). */
   getServerInfo(): ServerInfo | undefined {
     return this.coreClient?.getServerInfo();
+  }
+
+  /** Per-category discovery status from the latest getPrimitives() call. */
+  getLastDiscoveryStatus(): DiscoveryStatus | null {
+    return this.lastDiscoveryStatus ? { ...this.lastDiscoveryStatus } : null;
   }
 
   get toolCallsInFlight(): number {

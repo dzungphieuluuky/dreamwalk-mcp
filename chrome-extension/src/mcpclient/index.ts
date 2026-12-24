@@ -29,6 +29,8 @@ export type {
   Primitive,
   NormalizedTool,
   PrimitivesResponse,
+  DiscoveryCategoryStatus,
+  DiscoveryStatus,
   ToolCallRequest,
   ToolCallResult,
   ToolAnnotations,
@@ -80,16 +82,32 @@ export async function createMcpClient(config?: Partial<ClientConfig>): Promise<M
   return client;
 }
 
-function detectTransportType(uri: string): TransportType {
+export function resolveTransportType(uri: string, transportType?: TransportType): TransportType {
+  let url: URL;
   try {
-    const url = new URL(uri);
-    if (url.protocol === 'ws:' || url.protocol === 'wss:') {
-      return 'websocket';
-    }
-    return 'sse';
+    url = new URL(uri);
   } catch {
-    return 'sse';
+    throw new Error(`Invalid MCP server URI: ${uri}`);
   }
+
+  const isWs = url.protocol === 'ws:' || url.protocol === 'wss:';
+  const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
+
+  if (transportType) {
+    if (transportType === 'websocket' && !isWs) {
+      throw new Error(`Transport "websocket" requires ws:// or wss:// URI, got ${url.protocol}`);
+    }
+    if ((transportType === 'sse' || transportType === 'streamable-http') && !isHttp) {
+      throw new Error(`Transport "${transportType}" requires http:// or https:// URI, got ${url.protocol}`);
+    }
+    return transportType;
+  }
+
+  if (isWs) return 'websocket';
+  if (isHttp) {
+    throw new Error(`Explicit transport ("sse" or "streamable-http") is required for ${url.protocol}// endpoints`);
+  }
+  throw new Error(`Unsupported MCP server URI protocol: ${url.protocol}`);
 }
 
 // =============================================================================
@@ -101,10 +119,19 @@ export function isMcpServerConnected(): boolean {
   return globalClient.isConnected();
 }
 
+export function getActiveServerInfo(): { name?: string; version?: string; hostOs?: 'unix' | 'windows' } | undefined {
+  return globalClient?.getServerInfo();
+}
+
+export function getLastDiscoveryStatus() {
+  return globalClient?.getLastDiscoveryStatus() ?? null;
+}
+
 /** For telemetry: server name/version, calls in flight, and why the last health check failed. */
 export function getMcpDiagnostics(): {
   serverName?: string;
   serverVersion?: string;
+  hostOs?: 'unix' | 'windows';
   inFlight: number;
   lastHealthFailure: 'timeout' | 'unreachable' | null;
 } {
@@ -112,6 +139,7 @@ export function getMcpDiagnostics(): {
   return {
     serverName: info?.name,
     serverVersion: info?.version,
+    ...(info?.hostOs ? { hostOs: info.hostOs } : {}),
     inFlight: globalClient?.toolCallsInFlight ?? 0,
     lastHealthFailure: globalClient?.lastHealthFailure ?? null,
   };
@@ -136,11 +164,9 @@ export async function callToolWithBackwardsCompatibility(
   onStreamLoss?: () => void,
 ): Promise<any> {
   const client = await getGlobalClient();
-  const type = transportType || detectTransportType(uri);
+  const type = resolveTransportType(uri, transportType);
 
-  if (!client.isConnected()) {
-    await client.connect({ uri, type });
-  }
+  await client.connect({ uri, type });
 
   return await client.callTool(toolName, args, adapterName, onStreamLoss);
 }
@@ -151,11 +177,9 @@ export async function getPrimitivesWithBackwardsCompatibility(
   transportType?: TransportType,
 ): Promise<any[]> {
   const client = await getGlobalClient();
-  const type = transportType || detectTransportType(uri);
+  const type = resolveTransportType(uri, transportType);
 
-  if (!client.isConnected()) {
-    await client.connect({ uri, type });
-  }
+  await client.connect({ uri, type });
 
   const response = await client.getPrimitives(forceRefresh);
   const primitives: any[] = [];
@@ -167,7 +191,7 @@ export async function getPrimitivesWithBackwardsCompatibility(
 
 export async function forceReconnectToMcpServer(uri: string, transportType?: TransportType): Promise<void> {
   const client = await getGlobalClient();
-  const type = transportType || detectTransportType(uri);
+  const type = resolveTransportType(uri, transportType);
 
   if (client.isConnected()) {
     await client.disconnect();
@@ -178,7 +202,7 @@ export async function forceReconnectToMcpServer(uri: string, transportType?: Tra
 
 export async function runWithBackwardsCompatibility(uri: string, transportType?: TransportType): Promise<void> {
   const client = await getGlobalClient();
-  const type = transportType || detectTransportType(uri);
+  const type = resolveTransportType(uri, transportType);
 
   await client.connect({ uri, type });
 

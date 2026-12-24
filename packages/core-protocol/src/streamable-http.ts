@@ -1,4 +1,4 @@
-import { LEGACY, MODERN, ProtocolError, type RpcRequest, type Transport, type Version } from './client';
+import { MODERN, ProtocolError, type RpcRequest, type Transport, type Version } from './client';
 import { isRecord } from './schema-sanitizer';
 
 export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -93,7 +93,7 @@ export class StreamableHttpTransport implements Transport {
         }
         throw new ProtocolError('HTTP ' + response.status);
       }
-      if (version === LEGACY && message.method === 'initialize')
+      if (version !== MODERN && message.method === 'initialize')
         this.session = response.headers.get('Mcp-Session-Id') ?? undefined;
       this.connected = true;
       if (message.id === undefined) {

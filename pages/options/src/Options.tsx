@@ -76,8 +76,10 @@ const StatusDot = ({ state }: { state: boolean | null }) => (
 );
 
 const OptionsInner = () => {
-  const [windowId,setWindowId]=useState<number>();
-  useEffect(()=>{void chrome.windows.getCurrent().then(current=>setWindowId(current.id));},[]);
+  const [windowId, setWindowId] = useState<number>();
+  useEffect(() => {
+    void chrome.windows.getCurrent().then(current => setWindowId(current.id));
+  }, []);
   const settings = useStorage(browserBridgeStorage);
   const telemetrySettings = useStorage(telemetryStorage);
   const { saved, flash } = useSavedFlash();
@@ -134,6 +136,7 @@ const OptionsInner = () => {
   const [uri, setUri] = useState('');
   const [ctype, setCtype] = useState<ConnectionType>('sse');
   const [connected, setConnected] = useState<boolean | null>(null);
+  const statusRevisionRef = useRef<number>(0);
   const [mcpErr, setMcpErr] = useState('');
   const { saved: mcpSaved, flash: mcpFlash } = useSavedFlash();
 
@@ -148,13 +151,27 @@ const OptionsInner = () => {
 
   useEffect(() => {
     let active = true;
+    const applySnapshot = (snapshot?: { isConnected?: boolean; revision?: number }) => {
+      if (!active || !snapshot || typeof snapshot.isConnected !== 'boolean') return;
+      if (typeof snapshot.revision === 'number') {
+        if (snapshot.revision < statusRevisionRef.current) return;
+        statusRevisionRef.current = snapshot.revision;
+      }
+      setConnected(snapshot.isConnected);
+    };
     const refresh = () =>
       getConnectionStatus()
-        .then(s => active && setConnected(s.isConnected))
-        .catch(() => active && setConnected(null));
+        .then(s => applySnapshot(s))
+        .catch(() => active && statusRevisionRef.current === 0 && setConnected(null));
     void refresh();
-    const onMessage = (msg: { type?: string; payload?: { isConnected?: boolean } }) => {
-      if (msg?.type === 'connection:status-changed') setConnected(Boolean(msg.payload?.isConnected));
+    const onMessage = (msg: {
+      type?: string;
+      origin?: string;
+      payload?: { isConnected?: boolean; revision?: number };
+    }) => {
+      if (msg?.type === 'connection:status-changed' && (!msg.origin || msg.origin === 'background')) {
+        applySnapshot(msg.payload);
+      }
     };
     chrome.runtime.onMessage.addListener(onMessage);
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
@@ -192,7 +209,17 @@ const OptionsInner = () => {
           <SavedTag show={saved} />
         </header>
         <LocalBridge />
-        <button className={buttonClass} onClick={()=>{if(chrome.sidePanel && windowId!==undefined)void chrome.sidePanel.open({windowId}).catch(()=>chrome.tabs.create({url:chrome.runtime.getURL("options/trace.html")}));else void chrome.tabs.create({url:chrome.runtime.getURL("options/trace.html")});}}>Open Trace</button>
+        <button
+          className={buttonClass}
+          onClick={() => {
+            if (chrome.sidePanel && windowId !== undefined)
+              void chrome.sidePanel
+                .open({ windowId })
+                .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') }));
+            else void chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+          }}>
+          Open Trace
+        </button>
 
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card
@@ -300,7 +327,11 @@ const OptionsInner = () => {
             </div>
           </Field>
           <Field label="Transport">
-            <select aria-label="Transport" className={inputClass} value={ctype} onChange={e => setCtype(e.target.value as ConnectionType)}>
+            <select
+              aria-label="Transport"
+              className={inputClass}
+              value={ctype}
+              onChange={e => setCtype(e.target.value as ConnectionType)}>
               <option value="sse">SSE</option>
               <option value="websocket">WebSocket</option>
               <option value="streamable-http">Streamable HTTP</option>

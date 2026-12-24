@@ -12,7 +12,6 @@ import { Card, CardContent } from '@src/components/ui/card';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 
-
 const logger = createLogger('ServerStatus');
 
 interface ServerStatusProps {
@@ -45,7 +44,8 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     status: connectionStatus,
     isConnected,
     isReconnecting: storeIsReconnecting,
-    error: connectionError
+    error: connectionError,
+    discoveryStatus,
   } = useConnectionStatus();
 
   const { config: serverConfig, setConfig: setServerConfig } = useServerConfig();
@@ -77,7 +77,9 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
 
   // Debug logging to track status changes
   useEffect(() => {
-    logger.debug(`Status update - connectionStatus: ${connectionStatus}, initialStatus: ${initialStatus}, final: ${status}, isConnected: ${isConnected}`);
+    logger.debug(
+      `Status update - connectionStatus: ${connectionStatus}, initialStatus: ${initialStatus}, final: ${status}, isConnected: ${isConnected}`,
+    );
   }, [connectionStatus, initialStatus, status, isConnected]);
 
   // Destructure with fallbacks in case useBackgroundCommunication fails
@@ -113,21 +115,18 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     [communicationMethods],
   );
 
-  const getServerConfig = useCallback(
-    async () => {
-      try {
-        if (!communicationMethods.getServerConfig) {
-          throw new Error('Communication method unavailable');
-        }
-        return await communicationMethods.getServerConfig();
-      } catch (error) {
-        logMessage(`[ServerStatus] Get server config error: ${error instanceof Error ? error.message : String(error)}`);
-        setHasBackgroundError(true);
-        throw error; // Don't fallback to default, let caller handle the error
+  const getServerConfig = useCallback(async () => {
+    try {
+      if (!communicationMethods.getServerConfig) {
+        throw new Error('Communication method unavailable');
       }
-    },
-    [communicationMethods],
-  );
+      return await communicationMethods.getServerConfig();
+    } catch (error) {
+      logMessage(`[ServerStatus] Get server config error: ${error instanceof Error ? error.message : String(error)}`);
+      setHasBackgroundError(true);
+      throw error; // Don't fallback to default, let caller handle the error
+    }
+  }, [communicationMethods]);
 
   const updateServerConfig = useCallback(
     async (config: { uri: string; connectionType: ConnectionType }) => {
@@ -168,7 +167,9 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
           logMessage('[ServerStatus] Forcing immediate connection status check on mount');
           await communicationMethods.forceConnectionStatusCheck();
         } catch (error) {
-          logMessage(`[ServerStatus] Immediate status check failed: ${error instanceof Error ? error.message : String(error)}`);
+          logMessage(
+            `[ServerStatus] Immediate status check failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
         }
       }
     };
@@ -209,7 +210,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     const unsubscribeCallbacks: (() => void)[] = [];
 
     // Listen for connection status changes from the event bus
-    const unsubscribeConnection = eventBus.on('connection:status-changed', (data) => {
+    const unsubscribeConnection = eventBus.on('connection:status-changed', data => {
       logMessage(`[ServerStatus] Connection status event: ${data.status}${data.error ? ` (${data.error})` : ''}`);
 
       // Update local error state if there's an error
@@ -227,7 +228,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     unsubscribeCallbacks.push(unsubscribeConnection);
 
     // Listen for context bridge events
-    const unsubscribeBridgeInvalidated = eventBus.on('context:bridge-invalidated', (data) => {
+    const unsubscribeBridgeInvalidated = eventBus.on('context:bridge-invalidated', data => {
       logMessage(`[ServerStatus] Context bridge invalidated: ${data.error}`);
       setHasBackgroundError(true);
       setStatusMessage(`Extension context invalidated: ${data.error}`);
@@ -242,7 +243,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     unsubscribeCallbacks.push(unsubscribeBridgeRestored);
 
     // Listen for heartbeat events to monitor connection health
-    const unsubscribeHeartbeat = eventBus.on('connection:heartbeat', (data) => {
+    const unsubscribeHeartbeat = eventBus.on('connection:heartbeat', data => {
       // Update connection health indicator if needed
       logMessage(`[ServerStatus] Heartbeat received: ${data.timestamp}`);
     });
@@ -636,10 +637,14 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     <div className="border-b border-slate-200 dark:border-slate-800">
       <div className="px-3 py-2.5 flex items-center justify-between">
         <div className="flex items-center gap-2 min-w-0">
-          <span className={cn('w-2 h-2 rounded-full flex-shrink-0', statusDotColor, isReconnecting && 'animate-pulse')} />
+          <span
+            className={cn('w-2 h-2 rounded-full flex-shrink-0', statusDotColor, isReconnecting && 'animate-pulse')}
+          />
           <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{statusLabel}</span>
           {status === 'connected' && (
-            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">· {availableTools.length} tools</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              · {availableTools.length} tools
+            </span>
           )}
         </div>
 
@@ -685,6 +690,19 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
         </div>
       )}
 
+      {status === 'connected' && (discoveryStatus?.resources === 'failed' || discoveryStatus?.prompts === 'failed') && (
+        <div className="mx-3 mb-2 px-3 py-1.5 rounded-md bg-amber-50 dark:bg-amber-900/10 border border-amber-200/60 dark:border-amber-800/40 text-[11px] text-amber-800 dark:text-amber-300">
+          Partial discovery warning:{' '}
+          {[
+            discoveryStatus.resources === 'failed' ? 'resources' : null,
+            discoveryStatus.prompts === 'failed' ? 'prompts' : null,
+          ]
+            .filter(Boolean)
+            .join(', ')}{' '}
+          failed to load.
+        </div>
+      )}
+
       {status === 'disconnected' && !hasBackgroundError && (
         <SetupHelp connectionType={connectionType} serverUri={serverUri} />
       )}
@@ -716,15 +734,14 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                   onChange={handleConnectionTypeChange}
                   onFocus={handleConnectionTypeFocus}
                   onBlur={handleConnectionTypeBlur}
-                  className="w-full h-8 px-2 text-sm border border-slate-300 rounded-md bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
-                >
+                  className="w-full h-8 px-2 text-sm border border-slate-300 rounded-md bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500">
                   <option value="sse">Server-Sent Events (SSE)</option>
                   <option value="websocket">WebSocket</option>
                   <option value="streamable-http">Streamable HTTP</option>
                 </select>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {connectionType === 'sse' 
-                    ? 'HTTP-based streaming connection (traditional)' 
+                  {connectionType === 'sse'
+                    ? 'HTTP-based streaming connection (traditional)'
                     : connectionType === 'websocket'
                       ? 'Full-duplex WebSocket connection (faster, more features)'
                       : 'Advanced HTTP streaming (modern MCP protocol)'}
@@ -742,15 +759,19 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                   onChange={handleServerUriChange}
                   onFocus={handleServerUriFocus}
                   onBlur={handleServerUriBlur}
-                  placeholder={connectionType === 'sse'
-                    ? "http://localhost:3006/sse"
-                    : connectionType === 'websocket'
-                      ? "ws://localhost:3006/message"
-                      : "http://localhost:3006/mcp"}
+                  placeholder={
+                    connectionType === 'sse'
+                      ? 'http://localhost:3006/sse'
+                      : connectionType === 'websocket'
+                        ? 'ws://localhost:3006/message'
+                        : 'http://localhost:3006/mcp'
+                  }
                   className="w-full h-8 px-2 text-sm border border-slate-300 rounded-md bg-white dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500"
                 />
                 <details className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                  <summary className="text-xs font-medium text-slate-500 dark:text-slate-400 cursor-pointer">Setup help</summary>
+                  <summary className="text-xs font-medium text-slate-500 dark:text-slate-400 cursor-pointer">
+                    Setup help
+                  </summary>
                   <div className="mt-2 mb-2">
                     <strong>To start Dreamwalk MCP Proxy:</strong>
                   </div>
@@ -762,14 +783,23 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                       Available transports: <code>streamableHttp</code>, <code>sse</code>, <code>ws</code>
                     </div>
                     <div className="mt-3 p-2 bg-slate-50 dark:bg-slate-800/50 rounded-md border border-slate-200 dark:border-slate-700">
-                      <div className="font-medium text-slate-700 dark:text-slate-200 mb-1">Public Endpoints Supported:</div>
+                      <div className="font-medium text-slate-700 dark:text-slate-200 mb-1">
+                        Public Endpoints Supported:
+                      </div>
                       <div className="text-slate-600 dark:text-slate-300 space-y-1">
-                        <div>• <strong>Zapier:</strong> Public MCP endpoints with CORS enabled</div>
-                        <div>• <strong>Composio:</strong> SSE and Streamable HTTP endpoints</div>
-                        <div>• <strong>Custom servers:</strong> Any MCP server with CORS headers</div>
+                        <div>
+                          • <strong>Zapier:</strong> Public MCP endpoints with CORS enabled
+                        </div>
+                        <div>
+                          • <strong>Composio:</strong> SSE and Streamable HTTP endpoints
+                        </div>
+                        <div>
+                          • <strong>Custom servers:</strong> Any MCP server with CORS headers
+                        </div>
                       </div>
                       <div className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                        <strong>Note:</strong> WebSocket connections require local servers or proxy due to browser security restrictions.
+                        <strong>Note:</strong> WebSocket connections require local servers or proxy due to browser
+                        security restrictions.
                       </div>
                     </div>
                   </div>
@@ -855,7 +885,11 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                 <div className="flex justify-between items-center py-1">
                   <span className="font-medium text-slate-700 dark:text-slate-200">Connection Type:</span>
                   <span className="text-[11px] px-1.5 py-0.5 rounded font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                    {connectionType === 'websocket' ? 'WebSocket' : connectionType === 'streamable-http' ? 'Streamable HTTP' : 'SSE'}
+                    {connectionType === 'websocket'
+                      ? 'WebSocket'
+                      : connectionType === 'streamable-http'
+                        ? 'Streamable HTTP'
+                        : 'SSE'}
                   </span>
                 </div>
 

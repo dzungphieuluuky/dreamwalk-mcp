@@ -1,7 +1,7 @@
 import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
 import { contextBridge } from './context-bridge';
-import { useConnectionStore } from '../stores/connection.store';
+import { useConnectionStore, type ConnectionSnapshot } from '../stores/connection.store';
 import { resolveToolName } from '../stores/toolEnablement';
 import { useToolStore } from '../stores/tool.store';
 import { eventBus } from '../events/event-bus';
@@ -116,14 +116,12 @@ class McpClient {
 
         // First, get current connection status with timeout (avoid overwriting newer live broadcasts)
         try {
-          const statusBefore = useConnectionStore.getState().status;
           const statusResponse = await this.getCurrentConnectionStatus();
-          if (statusResponse && useConnectionStore.getState().status === statusBefore) {
+          if (statusResponse) {
             logMessage(
               `[McpClient] Initial connection status: ${statusResponse.status} (isConnected: ${statusResponse.isConnected})`,
             );
-            const connectionStatus = statusResponse.status as ConnectionStatus;
-            this.handleConnectionStatusChange(connectionStatus, undefined);
+            this.applyStatusSnapshot(statusResponse);
           }
         } catch (statusError) {
           hadFailure = true;
@@ -207,16 +205,14 @@ class McpClient {
     // Listen for connection status broadcasts coming from background script
     contextBridge.onMessage('connection:status-changed', message => {
       try {
-        // Extract status from the payload (should now be properly structured)
-        const { status, error, isConnected } = message.payload ?? {};
+        const payload = message.payload ?? {};
+        const { status, error, isConnected } = payload;
 
-        // Log the raw message for debugging
         logMessage(`[McpClient] Received connection status message: ${JSON.stringify(message)}`);
 
-        // Ensure we handle the status properly
         if (status) {
           logMessage(`[McpClient] Processing status: ${status}, error: ${error}, isConnected: ${isConnected}`);
-          this.handleConnectionStatusChange(status, error);
+          this.applyStatusSnapshot(payload);
         } else {
           logMessage(
             `[McpClient] Warning: No status in connection message payload. Received: ${JSON.stringify(message)}`,
@@ -290,6 +286,34 @@ class McpClient {
     });
 
     logMessage('[McpClient] Message listeners configured successfully');
+  }
+
+  private applyStatusSnapshot(snapshot: Partial<ConnectionSnapshot> & { status: string; isConnected?: boolean }): void {
+    const normalizedStatus = snapshot.status as ConnectionStatus;
+    const applied = useConnectionStore.getState().applyConnectionSnapshot({
+      status: normalizedStatus,
+      isConnected: typeof snapshot.isConnected === 'boolean' ? snapshot.isConnected : normalizedStatus === 'connected',
+      ...(typeof snapshot.revision === 'number' ? { revision: snapshot.revision } : {}),
+      ...(snapshot.uri ? { uri: snapshot.uri } : {}),
+      ...(snapshot.transport ? { transport: snapshot.transport } : {}),
+      ...(snapshot.error !== undefined ? { error: snapshot.error } : {}),
+      ...('serverInfo' in snapshot ? { serverInfo: snapshot.serverInfo } : {}),
+      ...('discoveryStatus' in snapshot ? { discoveryStatus: snapshot.discoveryStatus } : {}),
+      timestamp: typeof snapshot.timestamp === 'number' ? snapshot.timestamp : Date.now(),
+    });
+    if (!applied) return;
+
+    if (normalizedStatus === 'connected') {
+      this.getAvailableTools(true)
+        .then(tools => {
+          logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
+        })
+        .catch(error => {
+          logMessage(
+            `[McpClient] Failed to auto-fetch tools after connection: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+    }
   }
 
   /**
@@ -754,8 +778,7 @@ class McpClient {
         logMessage(
           `[McpClient] Immediate connection status: ${statusResponse.status} (isConnected: ${statusResponse.isConnected})`,
         );
-        const connectionStatus = statusResponse.status as ConnectionStatus;
-        this.handleConnectionStatusChange(connectionStatus, undefined);
+        this.applyStatusSnapshot(statusResponse);
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -789,7 +812,7 @@ class McpClient {
   /**
    * Get current connection status from background script
    */
-  async getCurrentConnectionStatus(): Promise<{ status: string; isConnected: boolean; timestamp: number }> {
+  async getCurrentConnectionStatus(): Promise<ConnectionSnapshot> {
     if (!this.isInitialized) {
       throw new Error('McpClient not initialized');
     }

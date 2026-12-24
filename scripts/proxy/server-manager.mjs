@@ -10,6 +10,7 @@ export class DreamwalkServerManager {
   constructor({
     logger,
     version = '0.8.0',
+    hostOs = process.platform === 'win32' ? 'windows' : 'unix',
     requestTimeoutMs = 300_000,
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
@@ -17,6 +18,7 @@ export class DreamwalkServerManager {
   } = {}) {
     this.logger = logger;
     this.version = version;
+    this.hostOs = hostOs === 'windows' ? 'windows' : 'unix';
     this.requestTimeoutMs = requestTimeoutMs;
     this.reconnectDelayMs = reconnectDelayMs;
     this.maxReconnectAttempts = maxReconnectAttempts;
@@ -206,8 +208,19 @@ export class DreamwalkServerManager {
       entry.tools = Array.isArray(toolsRes?.tools) ? toolsRes.tools : [];
 
       const caps = initRes?.capabilities;
-      entry.resources = caps?.resources ? await this._listOptional(entry, 'resources/list', 'resources') : [];
-      entry.prompts = caps?.prompts ? await this._listOptional(entry, 'prompts/list', 'prompts') : [];
+      entry.capabilities = caps && typeof caps === 'object' ? caps : {};
+      const resourcesRes = caps?.resources
+        ? await this._listOptional(entry, 'resources/list', 'resources')
+        : { status: 'unsupported', items: [] };
+      const promptsRes = caps?.prompts
+        ? await this._listOptional(entry, 'prompts/list', 'prompts')
+        : { status: 'unsupported', items: [] };
+      entry.resources = resourcesRes.items;
+      entry.prompts = promptsRes.items;
+      entry.discoveryStatus = {
+        resources: resourcesRes.status,
+        prompts: promptsRes.status,
+      };
 
       if (this._closed || entry.child !== child) return;
       entry.connected = true;
@@ -237,12 +250,18 @@ export class DreamwalkServerManager {
   async _listOptional(entry, method, key) {
     try {
       const res = await this._send(entry, method, {});
-      return Array.isArray(res?.[key]) ? res[key] : [];
+      if (!Array.isArray(res?.[key])) {
+        this.logger?.warn?.(`Server ${entry.name} returned non-array ${key} for ${method}`);
+        return { status: 'failed', items: [], error: `Invalid ${key} response` };
+      }
+      return { status: 'ok', items: res[key] };
     } catch (err) {
       if (err?.code === -32601 || /not found|not supported|unsupported/i.test(String(err?.message ?? ''))) {
-        return [];
+        return { status: 'unsupported', items: [] };
       }
-      return [];
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger?.warn?.(`Server ${entry.name} failed ${method}: ${message}`);
+      return { status: 'failed', items: [], error: message };
     }
   }
 
@@ -348,6 +367,30 @@ export class DreamwalkServerManager {
 
   async _dispatch(id, method, params) {
     if (method === 'initialize') {
+      let hasResources = false;
+      let hasPrompts = false;
+      for (const entry of this.servers.values()) {
+        if (!entry.connected) continue;
+        if (
+          entry.capabilities?.resources ||
+          entry.discoveryStatus?.resources === 'ok' ||
+          (Array.isArray(entry.resources) && entry.resources.length > 0)
+        ) {
+          hasResources = true;
+        }
+        if (
+          entry.capabilities?.prompts ||
+          entry.discoveryStatus?.prompts === 'ok' ||
+          (Array.isArray(entry.prompts) && entry.prompts.length > 0)
+        ) {
+          hasPrompts = true;
+        }
+      }
+      const capabilities = {
+        tools: {},
+        ...(hasResources ? { resources: {} } : {}),
+        ...(hasPrompts ? { prompts: {} } : {}),
+      };
       return {
         jsonrpc: '2.0',
         id,
@@ -356,8 +399,9 @@ export class DreamwalkServerManager {
             typeof params?.protocolVersion === 'string' && params.protocolVersion
               ? params.protocolVersion
               : DEFAULT_PROTOCOL_VERSION,
-          capabilities: { tools: {}, resources: {}, prompts: {} },
-          serverInfo: { name: 'dreamwalk-proxy', version: this.version },
+          capabilities,
+          serverInfo: { name: 'dreamwalk-proxy', version: this.version, hostOs: this.hostOs },
+          _meta: { 'dreamwalk/platform': this.hostOs },
         },
       };
     }
