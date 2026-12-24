@@ -4,7 +4,7 @@ import {
   isDarkTheme,
   removeThemeChangeListener,
 } from '../../render_prescript/src/utils/themeDetector';
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useCurrentAdapter, useUserPreferences, useMCPState, useConnectionStatus } from '../../hooks';
 import { useAdapterStore } from '../../stores/adapter.store';
@@ -345,8 +345,8 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   const updateHoverOverlayPosition = useCallback(() => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
-    const overlayWidth = 150;
-    const overlayHeight = 180;
+    const overlayWidth = hoverOverlayRef.current?.offsetWidth || 160;
+    const overlayHeight = hoverOverlayRef.current?.offsetHeight || 236;
     let x = rect.right - overlayWidth + 10;
     let y = rect.top - overlayHeight - 10;
     if (x < 10) x = 10;
@@ -484,7 +484,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isPopoverOpen]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isHoverOverlayVisible) return undefined;
     updateHoverOverlayPosition();
     window.addEventListener('scroll', updateHoverOverlayPosition, true);

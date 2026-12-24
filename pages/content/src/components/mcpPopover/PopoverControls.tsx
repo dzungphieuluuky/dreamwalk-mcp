@@ -110,7 +110,7 @@ export const CommandGuardrail: React.FC<{ disabled: boolean }> = ({ disabled }) 
         {enabled ? (
           'Ask before running risky commands.'
         ) : (
-          <strong>⚠ Destructive commands may run without approval in this tab.</strong>
+          <strong style={{ display: 'block' }}>⚠ Destructive commands may run without approval in this tab.</strong>
         )}
       </div>
     </div>

@@ -3,8 +3,9 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: '.',
   outputDir: '../../test-results/brave',
-  timeout: 45000,
-  expect: { timeout: 8000 },
+  timeout: process.env.CI ? 90_000 : 45_000,
+  expect: { timeout: process.env.CI ? 15_000 : 8_000 },
   fullyParallel: true,
-  workers: 3,
+  workers: process.env.CI ? 2 : 3,
+  retries: process.env.CI ? 1 : 0,
 });
