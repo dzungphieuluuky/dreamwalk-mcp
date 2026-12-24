@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { homedir, endianness } from 'node:os';
 import { createInterface } from 'node:readline';
 import { authenticatedProxy } from './proxy';
+import { buildNativeErrorReply, extractRequestId, formatNativeReply } from './framing';
 import { isRecord } from '../../../packages/core-protocol/src/schema-sanitizer';
 import { resolveSpawnSpec, terminateChildProcess } from '../../../scripts/proxy/spawn-spec.mjs';
 
@@ -30,17 +31,20 @@ const pending = new Map<
   { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
 >();
 let sequence = 0;
-function exchange(message: unknown) {
+async function exchange(message: unknown) {
   if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string')
-    throw new Error('Invalid JSON-RPC message');
+    throw Object.assign(new Error('Invalid JSON-RPC message'), { code: -32600 });
   if (message.id === undefined) {
     child.stdin.write(JSON.stringify(message) + '\n');
-    return Promise.resolve(undefined);
+    return undefined;
   }
   const id = ++sequence;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (pending.delete(id)) reject(new Error(`Native child request timed out after ${REQUEST_TIMEOUT_MS}ms`));
+      if (pending.delete(id))
+        reject(
+          Object.assign(new Error(`Native child request timed out after ${REQUEST_TIMEOUT_MS}ms`), { code: -32001 }),
+        );
     }, REQUEST_TIMEOUT_MS);
     pending.set(id, {
       resolve: reply => resolve(isRecord(reply) ? { ...reply, id: message.id } : reply),
@@ -79,17 +83,8 @@ if (process.argv.includes('--http')) {
 } else {
   const MAX_NATIVE_MESSAGE_BYTES = 4 * 1024 * 1024;
   const writeNativeReply = (reply: unknown, messageId?: unknown) => {
-    let body = Buffer.from(JSON.stringify(reply));
-    if (body.length > 1024 * 1024) {
-      // Never throw here: the host must survive and the caller gets an error reply.
-      body = Buffer.from(
-        JSON.stringify({
-          jsonrpc: '2.0',
-          id: messageId,
-          error: { code: -32603, message: 'Reply exceeds Chrome native message size limit' },
-        }),
-      );
-    }
+    // Never throw here: the host must survive and the caller gets an error reply.
+    const body = formatNativeReply(reply, messageId, 1024 * 1024);
     const header = Buffer.alloc(4);
     if (endianness() === 'LE') header.writeUInt32LE(body.length);
     else header.writeUInt32BE(body.length);
@@ -138,14 +133,10 @@ if (process.argv.includes('--http')) {
         continue;
       }
       void exchange(message)
-        .catch(error => ({
-          jsonrpc: '2.0',
-          id: isRecord(message) ? message.id : undefined,
-          error: { code: -32603, message: error instanceof Error ? error.message : String(error) },
-        }))
+        .catch(error => buildNativeErrorReply(message, error))
         .then(reply => {
           if (reply === undefined) return;
-          writeNativeReply(reply, isRecord(message) ? message.id : undefined);
+          writeNativeReply(reply, extractRequestId(message));
         });
     }
   });

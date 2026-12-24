@@ -41,6 +41,7 @@ export interface TurnSession {
   readonly turnId: string;
   conversationKey: string;
   readonly generation: number;
+  readonly origin: 'explicit' | 'implicit';
   readonly controller: AbortController;
   readonly signal: AbortSignal;
   deliveryStage: DeliveryStage;
@@ -88,7 +89,8 @@ export interface AutomationMachineOptions {
 }
 
 export type StageResult<T> =
-  { status: 'ok'; value: T } | { status: 'timed_out' | 'aborted' | 'failed'; reason: string };
+  | { status: 'ok'; value: T; effectSettled?: boolean }
+  | { status: 'timed_out' | 'aborted' | 'failed'; reason: string; effectSettled?: boolean };
 
 export const DEFAULT_STAGE_BUDGETS: Readonly<StageBudgets> = {
   parseMs: 10_000,
@@ -288,7 +290,10 @@ export class AutomationStateMachine {
     return this.slotHeldByTimeout;
   }
 
-  beginTurn(conversationKey: string, opts?: { turnId?: string; userPrompt?: boolean }): TurnSession {
+  beginTurn(
+    conversationKey: string,
+    opts?: { turnId?: string; userPrompt?: boolean; origin?: 'explicit' | 'implicit' },
+  ): TurnSession {
     if (this.currentTurn && !this.currentTurn.outcome) {
       this.cancelTurn('superseded');
     }
@@ -300,6 +305,7 @@ export class AutomationStateMachine {
       turnId: opts?.turnId ?? makeTurnId(),
       conversationKey,
       generation: ++this.nextGeneration,
+      origin: opts?.origin ?? 'explicit',
       controller,
       signal: controller.signal,
       deliveryStage: 'idle',
@@ -318,7 +324,7 @@ export class AutomationStateMachine {
         typeof location !== 'undefined' && typeof location.href === 'string'
           ? normalizeConversationKey(location.href)
           : 'about:blank';
-      this.beginTurn(key);
+      this.beginTurn(key, { origin: 'implicit' });
     }
     const turn = this.currentTurn!;
     const existing = turn.calls.get(callKey);
@@ -489,16 +495,21 @@ export class AutomationStateMachine {
     callKey: string,
     work: (signal: AbortSignal) => Promise<T>,
     timeoutMs: number = this.budgets.attachMs,
+    expectedTurnId?: string,
   ): Promise<StageResult<T>> {
     if (this.slotHeldByTimeout) {
       return Promise.resolve({ status: 'failed', reason: 'attachment_slot_held' });
     }
-    if (!this.currentTurn || this.currentTurn.outcome) {
+    if (expectedTurnId !== undefined) {
+      if (!this.currentTurn || this.currentTurn.outcome || this.currentTurn.turnId !== expectedTurnId) {
+        return Promise.resolve({ status: 'aborted', reason: 'turn_mismatch' });
+      }
+    } else if (!this.currentTurn || this.currentTurn.outcome) {
       const key =
         typeof location !== 'undefined' && typeof location.href === 'string'
           ? normalizeConversationKey(location.href)
           : 'about:blank';
-      this.beginTurn(key);
+      this.beginTurn(key, { origin: 'implicit' });
     }
     const turn = this.currentTurn!;
     if (turn.signal.aborted || turn.outcome) {
@@ -580,7 +591,7 @@ export class AutomationStateMachine {
       if (!turn.outcome && this.currentTurn === turn) {
         this.settleTurn('review_needed', 'attachment_timeout');
       }
-      finish({ status: 'timed_out', reason: 'attachment_timeout' });
+      finish({ status: 'timed_out', reason: 'attachment_timeout', effectSettled: false });
     }, timeoutMs);
 
     try {
@@ -589,7 +600,7 @@ export class AutomationStateMachine {
         if (turn.signal.aborted || turn.outcome) {
           finish({ status: 'aborted', reason: String(turn.reason ?? 'aborted') });
         } else {
-          finish({ status: 'ok', value });
+          finish({ status: 'ok', value, effectSettled: true });
         }
       }
     } catch (err) {

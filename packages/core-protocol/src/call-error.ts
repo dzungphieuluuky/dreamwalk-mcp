@@ -9,6 +9,7 @@ export type CallErrorCode =
   | 'duplicate_repeat'
   | 'connection_error'
   | 'timeout'
+  | 'unknown_outcome'
   | 'tool_result_error';
 
 const CALL_ERROR_CODES: ReadonlySet<string> = new Set<CallErrorCode>([
@@ -22,6 +23,7 @@ const CALL_ERROR_CODES: ReadonlySet<string> = new Set<CallErrorCode>([
   'duplicate_repeat',
   'connection_error',
   'timeout',
+  'unknown_outcome',
   'tool_result_error',
 ]);
 

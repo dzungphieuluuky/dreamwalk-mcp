@@ -1,3 +1,4 @@
+import { McpCallError } from '../../../../packages/core-protocol/src/call-error';
 import type { RpcRequest, Transport } from '../../../../packages/core-protocol/src/client';
 
 const REQUEST_TIMEOUT_MS = 300_000;
@@ -24,10 +25,10 @@ export class NativeMessagingTransport implements Transport {
         entry.resolve(msg);
         return;
       }
-      // Only correlate an id: null protocol error when a single request is in flight.
+      // Only correlate an uncorrelated (id: null or missing id) protocol error when a single request is in flight.
       // When multiple requests are pending, we cannot know which one failed: fail all
       // in-flight calls explicitly as ambiguous and tear down the port so nothing hangs.
-      if (msg.id === null && msg.error) {
+      if ((msg.id === null || msg.id === undefined) && msg.error) {
         if (this.pending.size === 1) {
           const [[matchId, entry]] = Array.from(this.pending.entries());
           clearTimeout(entry.timer);
@@ -39,7 +40,8 @@ export class NativeMessagingTransport implements Transport {
               ? msg.error.message
               : 'Uncorrelated native protocol error';
           this.teardown(
-            new Error(
+            new McpCallError(
+              'unknown_outcome',
               `Ambiguous native protocol error while multiple requests were in flight (outcome unknown; do not retry automatically): ${detail}`,
             ),
             true,
@@ -94,7 +96,7 @@ export class NativeMessagingTransport implements Transport {
         timer: setTimeout(() => {
           if (this.pending.get(id) === entry) {
             this.pending.delete(id);
-            reject(new Error(`Native host request timed out after ${REQUEST_TIMEOUT_MS}ms`));
+            reject(new McpCallError('timeout', `Native host request timed out after ${REQUEST_TIMEOUT_MS}ms`));
           }
         }, REQUEST_TIMEOUT_MS),
       };

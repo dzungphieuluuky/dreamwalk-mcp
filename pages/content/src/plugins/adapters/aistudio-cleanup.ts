@@ -1,3 +1,5 @@
+import { normalizeConversationKey } from '../../../../../packages/core-automation/src/conversation-scope';
+
 export type Limits = { trigger: number; target: number; recent: number };
 
 export function parseTokenCount(text: string, locale: string) {
@@ -98,16 +100,18 @@ export function inventory() {
   });
   if (!unique(groups.map(g => g.id)) || !unique(groups.flatMap(g => g.turnIds)) || groups.some(g => !g.turnIds.length))
     throw Error('Conversation identifiers are missing or duplicated.');
-  return { root, groups, url: location.href };
+  return { root, groups, url: location.href, conversationKey: normalizeConversationKey(location.href) };
 }
 
 export type Snapshot = ReturnType<typeof inventory>;
 
 export function sameHistory(snapshot: Snapshot) {
+  if (!snapshot.root.isConnected) return false;
   const next = inventory();
   return (
     next.root === snapshot.root &&
     next.url === snapshot.url &&
+    next.conversationKey === snapshot.conversationKey &&
     JSON.stringify(next.groups) === JSON.stringify(snapshot.groups)
   );
 }

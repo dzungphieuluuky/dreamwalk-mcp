@@ -109,8 +109,14 @@ function titleCaseHeading(raw: string): string {
 function testSummary(main: string): string | null {
   const result = /^test result:\s*(.+)$/m.exec(main)?.[1]?.trim();
   if (!result) {
-    const pytest = /^=+ (.+?) =+\s*$/m.exec(main)?.[1]?.trim();
-    if (pytest) return `Tests: ${pytest}`;
+    const pytestMatch = PYTEST_SUMMARY.exec(main)?.[0];
+    if (pytestMatch) {
+      const pytest = pytestMatch
+        .replace(/^=+\s*/, '')
+        .replace(/\s*=+\s*$/, '')
+        .trim();
+      if (pytest) return `Tests: ${pytest}`;
+    }
     const jest = /^Tests:\s*(.+)$/m.exec(main)?.[1]?.trim();
     return jest ? `Tests: ${jest}` : null;
   }
@@ -165,9 +171,10 @@ function capSectionBody(body: string, errorTier: boolean, scale: number): string
 
 export function toResultMarkdown(
   raw: string,
-  options?: { applyCaps?: boolean; capScale?: number; isError?: boolean },
+  options?: { applyCaps?: boolean; capScale?: number; isError?: boolean; structured?: boolean },
 ): string {
   const applyCaps = options?.applyCaps !== false;
+  const structured = options?.structured !== false;
   const capScale = Math.min(1, Math.max(0.05, options?.capScale ?? 1));
   let text = cleanLines(raw);
   if (text.startsWith('---\n')) text = text.slice(4).trimStart();
@@ -181,6 +188,20 @@ export function toResultMarkdown(
 
   const meta: Array<[string, string]> = [];
   if (callId) meta.push(['Call ID', callId]);
+
+  const isErrorDoc = options?.isError === true;
+  if (!structured) {
+    const blocks: string[] = ['# Tool result'];
+    if (meta.length) {
+      blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
+    }
+    if (text) {
+      const capped = applyCaps ? capSectionBody(text, isErrorDoc, capScale) : text;
+      const fence = fenceFor(capped);
+      blocks.push(`${fence}text\n${capped}\n${fence}`);
+    }
+    return `${blocks.join('\n\n')}\n`;
+  }
 
   const started = /^Process started with PID (\d+) \((.*)\)$/m.exec(text);
   if (started) {
@@ -217,7 +238,6 @@ export function toResultMarkdown(
     blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
   for (const section of sections) section.body = compactTests(floodGate(section.body));
-  const isErrorDoc = options?.isError === true;
   const summary = testSummary(sections[0].body);
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {

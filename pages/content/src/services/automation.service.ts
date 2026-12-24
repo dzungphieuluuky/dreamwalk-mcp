@@ -578,7 +578,7 @@ export class AutomationService {
           retireAutomationBatch();
           return false;
         }
-        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace);
+        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace, turn.turnId);
         if (stale()) return false;
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
         if (outcome === 'unknown') return this.reviewAttachment(detail, trace);
@@ -614,7 +614,7 @@ export class AutomationService {
           body += fetchHintMarkdown(callId, fileName, cappedArtifactText(full), capped, full.length);
         }
         const file = new File([body], fileName, { type: 'text/plain' });
-        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, file, callKey, trace);
+        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, file, callKey, trace, turn.turnId);
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
         if (stale() || (batch?.validTurn && (!batch.current || batch.interrupted))) {
           record(
@@ -899,6 +899,7 @@ export class AutomationService {
     file: File,
     callKey: string,
     trace?: Context,
+    expectedTurnId?: string,
   ): Promise<AttachmentOutcome> {
     // Gemini waits up to 30s for a visible, completed preview. An unconfirmed drop must never trigger a text resend.
     const gemini = location.hostname === 'gemini.google.com';
@@ -917,6 +918,7 @@ export class AutomationService {
         return ok ? 'attached' : gemini ? 'unknown' : 'failed';
       },
       timeoutMs,
+      expectedTurnId,
     );
     let outcome: AttachmentOutcome;
     if (stageResult.status === 'ok') {

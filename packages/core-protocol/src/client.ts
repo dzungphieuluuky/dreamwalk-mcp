@@ -127,7 +127,31 @@ export class McpClient {
       };
     }
     trace?.('request', message);
-    const reply = await exchangeWithTimeout(this.transport.exchange(message, this.version), timeoutMs);
+    const exchangePromise = this.transport.exchange(message, this.version);
+    // Suppress unhandled late rejection if exchangeWithTimeout rejects first.
+    exchangePromise.catch(() => {});
+    let reply: unknown;
+    try {
+      reply = await exchangeWithTimeout(exchangePromise, timeoutMs);
+    } catch (error) {
+      if (error instanceof ProtocolError && error.code === -32001 && method !== 'notifications/cancelled') {
+        try {
+          Promise.resolve(
+            this.transport.exchange(
+              {
+                jsonrpc: '2.0',
+                method: 'notifications/cancelled',
+                params: { requestId: id, reason: 'Client request timed out' },
+              },
+              this.version,
+            ),
+          ).catch(() => {});
+        } catch {
+          // Best-effort cancellation notification must not mask the timeout error.
+        }
+      }
+      throw error;
+    }
     trace?.('response', reply);
     if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id)
       throw new ProtocolError('Mismatched JSON-RPC response');

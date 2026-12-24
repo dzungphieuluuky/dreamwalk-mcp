@@ -392,7 +392,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     expect(machine.getSnapshot()?.attachmentQueueLength).toBeGreaterThanOrEqual(2);
 
     resolvers[0]();
-    expect(await p1).toEqual({ status: 'ok', value: '1' });
+    expect(await p1).toEqual({ status: 'ok', value: '1', effectSettled: true });
     await flushMicrotasks();
     expect(order).toEqual(['start:1', 'end:1', 'start:2']);
 
@@ -402,7 +402,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     expect(order).toEqual(['start:1', 'end:1', 'start:2', 'end:2', 'start:3']);
 
     resolvers[2]();
-    expect(await p3).toEqual({ status: 'ok', value: '3' });
+    expect(await p3).toEqual({ status: 'ok', value: '3', effectSettled: true });
     expect(machine.getSnapshot()?.attachmentQueueLength).toBe(0);
   });
 
@@ -435,7 +435,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     const r1 = await p1;
     const r2 = await p2;
 
-    expect(r1).toEqual({ status: 'timed_out', reason: 'attachment_timeout' });
+    expect(r1).toEqual({ status: 'timed_out', reason: 'attachment_timeout', effectSettled: false });
     expect(r2.status).not.toBe('ok');
     expect(work2).not.toHaveBeenCalled();
     expect(firstTurn.outcome).toBe('review_needed');
@@ -458,7 +458,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     // A fresh turn after the slot is released completes normally
     machine.beginTurn('https://chatgpt.com/c/slot-hold');
     const r4 = await machine.enqueueAttachment('c4', work4);
-    expect(r4).toEqual({ status: 'ok', value: 'fourth' });
+    expect(r4).toEqual({ status: 'ok', value: 'fourth', effectSettled: true });
     expect(work4).toHaveBeenCalledTimes(1);
   });
 });
