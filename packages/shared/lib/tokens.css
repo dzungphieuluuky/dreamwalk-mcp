@@ -1,8 +1,8 @@
 /*
- * MCP SuperAssistant visual tokens — Vercel Geist palette, ink accent.
- * Single source of truth. Spec: DESIGN-TOKENS.md (repo root).
+ * Dreamwalk MCP visual tokens — Vercel Geist palette, ink accent.
+ * Single source of truth. Visual contract: LIQUID-GLASS-PLAN.md (§2.1).
  * Keep the inlined copies in pages/content/src/render_prescript/src/renderer/styles.ts
- * and pages/content/src/components/mcpPopover/mcpPopover.tsx in sync with the
+ * and pages/content/src/components/mcpPopover/mcpPopoverStyles.ts in sync with the
  * --ma-* values below (those contexts cannot load this file).
  *
  * Values are Geist --ds-* steps (vercel.com/geist/colors) mapped by role:
@@ -11,6 +11,8 @@
  * solid = 700 step, subtle = 100 step of each Geist color scale.
  * Fork selectors: light = :root / :host / .function-block,
  * dark = .dark / :host(.dark) / [data-ma-theme="dark"] / .theme-dark.
+ * Injected surfaces follow host luminance (never OS prefers-color-scheme), and
+ * status tokens always pair -subtle bg + -foreground text + icon + word label.
  */
 :root,
 :host,

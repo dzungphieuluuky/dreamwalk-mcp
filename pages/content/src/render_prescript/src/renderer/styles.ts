@@ -1,4 +1,4 @@
-// Per-host overrides: radius + font only (DESIGN-TOKENS.md §2/§7). Colours come
+// Per-host overrides: radius + font only (packages/shared/lib/tokens.css). Colours come
 // from the shared --ma-* token set on every host — no per-host palettes.
 const HOST_OVERRIDES: Record<string, string> = {
   'gemini.google.com': `.function-block{--ma-radius-card:16px;--ma-font-sans:'Google Sans',Roboto,sans-serif;}`,
@@ -10,7 +10,7 @@ const HOST_OVERRIDES: Record<string, string> = {
 };
 
 const baseStyles = `
-  /* --ma-* tokens (light). SYNC with packages/ui/lib/tokens.css — DESIGN-TOKENS.md */
+  /* --ma-* tokens (light). SYNC with packages/shared/lib/tokens.css */
   .function-block {
     --ma-bg: #ffffff;
     --ma-bg-subtle: #fafafa;
@@ -60,7 +60,7 @@ const baseStyles = `
     --mcp-fill-strong: color-mix(in srgb, currentColor 8%, transparent);
   }
 
-  /* --ma-* tokens (dark). SYNC with packages/ui/lib/tokens.css — DESIGN-TOKENS.md */
+  /* --ma-* tokens (dark). SYNC with packages/shared/lib/tokens.css */
   .function-block.theme-dark {
     --ma-bg: #0a0a0a;
     --ma-bg-subtle: #000000;

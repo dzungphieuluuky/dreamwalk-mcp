@@ -5,12 +5,6 @@ export const inputClass =
   'focus:border-neutral-500 focus:ring-2 focus:ring-neutral-200 ' +
   'dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:focus:border-neutral-500 dark:focus:ring-neutral-700';
 
-export const buttonClass =
-  'inline-flex items-center justify-center rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm font-medium ' +
-  'text-neutral-800 transition hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-neutral-300 ' +
-  'disabled:cursor-not-allowed disabled:opacity-50 ' +
-  'dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100 dark:hover:bg-neutral-700 dark:focus:ring-neutral-600';
-
 export const Card = ({
   title,
   description,
@@ -115,8 +109,7 @@ export const SavedTag = ({ show }: { show: boolean }) => (
   </span>
 );
 
-export const primaryButtonClass =
-  'inline-flex items-center justify-center rounded-md border border-neutral-900 bg-neutral-900 px-3 py-1.5 text-sm font-medium ' +
-  'text-white transition hover:bg-neutral-700 focus:outline-none focus:ring-2 focus:ring-neutral-300 ' +
-  'disabled:cursor-not-allowed disabled:opacity-50 ' +
-  'dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300 dark:focus:ring-neutral-600';
+export const primaryGlassClass = 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900';
+
+export const secondaryGlassClass =
+  'border border-neutral-300 bg-white text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100';

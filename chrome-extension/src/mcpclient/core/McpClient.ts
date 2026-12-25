@@ -492,7 +492,7 @@ export class McpClient extends EventEmitter<AllEvents> {
   }
 
   async isHealthy(): Promise<boolean> {
-    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport) {
+    if (this.connectionPromise || !this.isConnectedFlag || !this.coreClient || !this.activeTransport) {
       return false;
     }
 
@@ -502,11 +502,16 @@ export class McpClient extends EventEmitter<AllEvents> {
       return false;
     }
 
+    const transport = this.activeTransport;
+    const client = this.coreClient;
     try {
-      await this.coreClient.ping(HEALTH_PING_TIMEOUT_MS);
+      await client.ping(HEALTH_PING_TIMEOUT_MS);
       this.lastHealthFailure = null;
       return true;
     } catch (error) {
+      if (this.connectionPromise || this.activeTransport !== transport || this.coreClient !== client) {
+        return false;
+      }
       const isTimeout = error instanceof ProtocolError && error.code === -32001;
       // Server answered with a non-timeout JSON-RPC error (e.g. -32601 Method not found): it is alive.
       if (error instanceof ProtocolError && error.code !== undefined && !isTimeout) {

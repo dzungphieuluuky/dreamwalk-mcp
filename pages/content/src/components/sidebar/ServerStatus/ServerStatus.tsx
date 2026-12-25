@@ -6,7 +6,9 @@ import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
 import { useConnectionStatus, useServerConfig, useAvailableTools } from '../../../hooks';
 import { logMessage } from '@src/utils/helpers';
 import { eventBus } from '@src/events/event-bus';
-import { Icon, Button } from '../ui';
+import { Icon } from '../ui';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { cn } from '@src/lib/utils';
 import { Card, CardContent } from '@src/components/ui/card';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -480,7 +482,7 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
   const handleSaveServerConfig = async () => {
     if (!communicationMethods.updateServerConfig || hasBackgroundError) {
       logMessage('[ServerStatus] Background communication not available');
-      return;
+      throw new Error('Background communication not available');
     }
 
     // Set stable loading state and prevent rapid UI changes
@@ -538,12 +540,14 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
             `[ServerStatus] Error refreshing tools: ${refreshError instanceof Error ? refreshError.message : String(refreshError)}`,
           );
         }
+        // Close settings on success
+        setShowSettings(false);
       } else {
-        setStatusMessage('Failed to connect to new MCP server');
+        const failMessage = 'Failed to connect to new MCP server';
+        setLastErrorMessage(failMessage);
+        setStatusMessage(failMessage);
+        throw new Error(failMessage);
       }
-
-      // Close settings on success
-      setShowSettings(false);
     } catch (error) {
       // Still ensure minimum display time even for errors
       const elapsed = Date.now() - startTime;
@@ -555,9 +559,12 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
 
       const errorMessage = error instanceof Error ? error.message : String(error);
       setLastErrorMessage(errorMessage);
-      setStatusMessage(`Configuration failed: ${errorMessage}`);
+      setStatusMessage(
+        errorMessage === 'Failed to connect to new MCP server' ? errorMessage : `Configuration failed: ${errorMessage}`,
+      );
       logMessage(`[ServerStatus] Save config error: ${errorMessage}`);
       // Keep settings open on error
+      throw error;
     } finally {
       // Always reset reconnecting state
       setIsReconnecting(false);
@@ -818,8 +825,11 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                   </div>
                 </details>
               </div>
-              <div className="flex justify-end gap-2">
-                <Button
+              <div className="flex justify-end items-center gap-2 overflow-visible pt-1">
+                <GlassButton
+                  material="tinted"
+                  size="sm"
+                  className="border border-neutral-300 bg-white text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
                   onClick={() => {
                     setShowSettings(false);
                     setIsEditingUri(false);
@@ -831,27 +841,23 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
                     if (serverConfig.connectionType) {
                       setConnectionType(serverConfig.connectionType);
                     }
-                  }}
-                  variant="outline"
-                  size="sm"
-                  className="h-7 px-2.5 text-xs font-medium border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+                  }}>
                   Cancel
-                </Button>
-                <Button
-                  onClick={handleSaveServerConfig}
-                  variant="default"
+                </GlassButton>
+                <GlassActionButton
+                  material="tinted"
                   size="sm"
-                  className="h-7 px-2.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-md save-button-stable"
-                  disabled={hasBackgroundError || isReconnecting}>
-                  {isReconnecting ? (
-                    <div className="flex items-center gap-2">
-                      <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      Connecting...
-                    </div>
-                  ) : (
-                    'Save & Reconnect'
-                  )}
-                </Button>
+                  className="bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
+                  pendingLabel="Connecting…"
+                  successLabel="Connected"
+                  errorLabel="Failed — retry"
+                  resetAfter={2400}
+                  resetKey={`${serverUri}|${connectionType}`}
+                  disabled={hasBackgroundError}
+                  onAction={handleSaveServerConfig}
+                  onActionError={() => {}}>
+                  Save & Reconnect
+                </GlassActionButton>
               </div>
 
               {hasBackgroundError && (

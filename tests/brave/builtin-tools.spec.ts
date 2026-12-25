@@ -14,7 +14,10 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
     await lab.connect();
 
     // Verify Instructions tab advertises dreamwalk.read, dreamwalk.edit, dreamwalk.sh with ~~~text + @@DW_CALL + @@DW_PART.
-    await page.getByRole('tab', { name: 'Instructions' }).click();
+    await page
+      .getByRole('radio', { name: 'Instructions' })
+      .or(page.getByRole('tab', { name: 'Instructions' }))
+      .click();
     const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
     await expect(pre).toBeVisible();
     await expect(pre).toContainText('dreamwalk.read');

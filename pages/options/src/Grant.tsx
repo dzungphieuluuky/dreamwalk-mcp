@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { requestFullAccess, useFullAccess } from '@src/access';
-import { primaryButtonClass, buttonClass } from '@src/ui';
+import { primaryGlassClass, secondaryGlassClass } from '@src/ui';
 
 /**
  * Compact permission prompt, opened by the background as a small popup window over the
@@ -20,7 +22,11 @@ const Grant = () => {
 
   const allow = async () => {
     setDeclined(false);
-    if (!(await requestFullAccess())) setDeclined(true);
+    const ok = await requestFullAccess();
+    if (!ok) {
+      setDeclined(true);
+      throw new Error('Access was not allowed.');
+    }
   };
 
   return (
@@ -36,19 +42,28 @@ const Grant = () => {
         ) : (
           <>
             <p className="text-sm leading-relaxed text-neutral-600 dark:text-neutral-300">
-              Dreamwalk MCP needs permission to read pages so it can attach your open tabs to a chat. Your browser
-              will ask you to confirm. You can remove access any time in Settings.
+              Dreamwalk MCP needs permission to read pages so it can attach your open tabs to a chat. Your browser will
+              ask you to confirm. You can remove access any time in Settings.
             </p>
             {declined ? (
               <p className="text-xs text-amber-600 dark:text-amber-500">Access was not allowed. Try again or close.</p>
             ) : null}
-            <div className="flex justify-end gap-2">
-              <button type="button" className={buttonClass} onClick={() => window.close()}>
+            <div className="flex justify-end gap-3">
+              <GlassButton material="tinted" size="md" className={secondaryGlassClass} onClick={() => window.close()}>
                 Not now
-              </button>
-              <button type="button" className={primaryButtonClass} disabled={granted === null} onClick={allow}>
+              </GlassButton>
+              <GlassActionButton
+                material="tinted"
+                size="md"
+                className={primaryGlassClass}
+                pendingLabel="Requesting…"
+                successLabel="Allowed"
+                errorLabel="Try again"
+                disabled={granted === null}
+                onAction={allow}
+                onActionError={() => {}}>
                 Allow
-              </button>
+              </GlassActionButton>
             </div>
           </>
         )}

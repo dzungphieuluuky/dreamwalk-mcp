@@ -4,6 +4,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
+      '@/components/liquid-glass': resolve(__dirname, 'packages/ui-glass/src/components/liquid-glass'),
+      '@': resolve(__dirname, 'pages/content/src'),
       '@src': resolve(__dirname, 'pages/content/src'),
     },
   },

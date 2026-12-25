@@ -3,7 +3,11 @@
   "compilerOptions": {
     "strict": true,
     "types": ["node", "chrome", "vite/client"],
-    "paths": { "@src/*": ["./pages/content/src/*"] }
+    "paths": {
+      "@/components/liquid-glass/*": ["./packages/ui-glass/src/components/liquid-glass/*"],
+      "@/*": ["./pages/content/src/*"],
+      "@src/*": ["./pages/content/src/*"]
+    }
   },
   "include": [
     "packages/core-*/src",

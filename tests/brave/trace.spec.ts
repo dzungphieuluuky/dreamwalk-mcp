@@ -112,9 +112,9 @@ test.describe('execution guidance', () => {
     await turnAndRun(lab.page, call('slow', 1, 'slow'));
     await expect.poll(lab.calls).toHaveLength(1);
     await expect(panel.getByText(/Proxy dispatch/)).toBeVisible();
-    await panel.screenshot({ path: info.outputPath('running.png') });
     await expect(panel.locator('summary')).toHaveText('Call 1 · Execution in progress');
     await expect(panel.locator('aside')).toContainText('in progress');
+    await panel.screenshot({ path: info.outputPath('running.png') });
     await expect(panel.locator('summary')).toHaveText('Call 1 · Execution succeeded');
     expect(lab.calls()).toHaveLength(1);
   });

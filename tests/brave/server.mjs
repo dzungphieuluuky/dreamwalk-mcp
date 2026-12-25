@@ -47,7 +47,7 @@ async function call({ name, arguments: args }) {
     if (run.error) throw run.error;
     return { isError: run.status !== 0, content: [{ type: 'text', text: run.stdout + run.stderr }] };
   }
-  if (name === 'slow') await wait(1100);
+  if (name === 'slow') await wait(3500);
   if (name === 'large') text = 'x'.repeat(32000) + text;
   if (name === 'start_process') text = args.command;
   if (name === 'fail')

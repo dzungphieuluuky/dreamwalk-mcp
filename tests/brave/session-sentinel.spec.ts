@@ -36,7 +36,10 @@ async function readSessionSentinel(page: import('@playwright/test').Page): Promi
   token: string;
   text: string;
 }> {
-  await page.getByRole('tab', { name: 'Instructions' }).click();
+  await page
+    .getByRole('radio', { name: 'Instructions' })
+    .or(page.getByRole('tab', { name: 'Instructions' }))
+    .click();
   const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
   await expect(pre).toBeVisible();
   await expect(pre).toContainText(/@@DW_CALL [A-HJ-NP-Z2-9]{6} /);
@@ -66,7 +69,10 @@ test.describe('per-session sentinel delimiter', () => {
     expect(exampleLines[exampleLines.length - 2]).toBe(`@@DW_END ${token} 1`);
 
     // Switching tabs away and back keeps the exact same session token.
-    await page.getByRole('tab', { name: /^Tools/ }).click();
+    await page
+      .getByRole('radio', { name: /^Tools/ })
+      .or(page.getByRole('tab', { name: /^Tools/ }))
+      .click();
     await expect(page.getByRole('tabpanel', { name: /^Tools/ })).toBeVisible();
     const second = await readSessionSentinel(page);
     expect(second.token).toBe(token);

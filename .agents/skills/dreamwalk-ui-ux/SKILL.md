@@ -3,7 +3,7 @@ name: dreamwalk-ui-ux
 description: Audit or change Dreamwalk MCP extension interfaces, including chat popovers, execution cards, sidebar, setup and options. Use for interaction design, accessibility, visual regression and Brave verification.
 ---
 
-Read AGENTS.md and DESIGN-TOKENS.md at the repository root. Identify the rendering context before styling. The sidebar uses Shadow DOM, the popover portals into document.body, and execution cards have injected styles. Verify computed --ma-* colors in each affected context after a live host theme change. Keep the neutral palette, status text, focus rings, system fonts and existing spacing scale.
+Read AGENTS.md, packages/shared/lib/tokens.css, and LIQUID-GLASS-PLAN.md (visual & token contract). Identify the rendering context before styling. The sidebar uses Shadow DOM, the popover portals into document.body, and execution cards have injected styles. Verify computed --ma-* colors in each affected context after a live host theme change. Keep the neutral palette, status text, focus rings, system fonts and existing spacing scale.
 
 Capture the current behavior in a temporary Brave profile before editing. Use tests/brave/fixture.ts for simulated chat and the real loopback proxy. Save evidence with a unique Playwright --output directory under artifacts/ui-ux for each run. Screenshot the visible state before and after suspicious transitions and retain the failure trace. Keep personal data out of fixtures and screenshots.
 

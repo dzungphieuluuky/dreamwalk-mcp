@@ -10,7 +10,36 @@ import {
   type StoredTrace,
   type Turn,
 } from '../../../../packages/core-automation/src/diagnostics';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import '../../../../packages/shared/lib/tokens.css';
+
+const primaryGlassClass = 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900';
+const secondaryGlassClass =
+  'border border-neutral-300 bg-white text-neutral-900 dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100';
+
+type TraceFilter = 'all' | 'issues';
+
+const ISSUE_REASONS = new Set<StoredTrace['reason']>([
+  'duplicateUnknown',
+  'stageTimeout',
+  'unconfirmed',
+  'unchecked',
+  'offline',
+  'invalid',
+  'toolError',
+  'insertError',
+  'navigation',
+  'hostRestricted',
+  'selectorBroken',
+  'selectorFallback',
+  'timeout',
+  'lost',
+  'bridgeError',
+]);
+
+const isIssueEvent = (e: StoredTrace) =>
+  e.outcome === 'Failed' || e.outcome === 'Blocked' || ISSUE_REASONS.has(e.reason);
 
 function executionResult(call: StoredTrace[]) {
   return call.find(e => ['response', 'toolError', 'localOk', 'localError'].includes(e.reason));
@@ -101,8 +130,28 @@ function Timeline({ events, turn }: { events: StoredTrace[]; turn: Turn }) {
     </ol>
   );
 }
-function Details({ turn }: { turn: Turn }) {
+function Details({ turn, filter }: { turn: Turn; filter: TraceFilter }) {
   const ids = [...new Set(turn.rows.map(e => e.batchId))];
+  const visibleCalls = filter === 'issues' ? turn.calls.filter(c => c.some(isIssueEvent)) : turn.calls;
+  const sections = ids
+    .map((id, i) => {
+      const rawRows = turn.rows.filter(e => e.batchId === id && (delivery(e) || !e.attemptId));
+      const rows = filter === 'issues' ? rawRows.filter(isIssueEvent) : rawRows;
+      if (!rows.length) return null;
+      const calls = turn.calls.filter(c => c[0].batchId === id);
+      return (
+        <section key={id ?? 'rpc'}>
+          <h2>{id ? 'Batch delivery ' + (i + 1) : 'RPC activity'}</h2>
+          {id && (
+            <small>
+              Known execution outcomes · {calls.filter(executionResult).length} of {calls.length}
+            </small>
+          )}
+          <Timeline events={rows} turn={turn} />
+        </section>
+      );
+    })
+    .filter(Boolean);
   return (
     <>
       <p>{settings(turn.first)}</p>
@@ -112,30 +161,18 @@ function Details({ turn }: { turn: Turn }) {
       </small>
       {turn.gap && <strong>⚠ Incomplete history</strong>}
       <aside role="status">{guidance(turn)}</aside>
-      {turn.calls.map((call, i) => (
+      {visibleCalls.map((call, i) => (
         <details key={call[0].attemptId} open={i === 0}>
           <summary>
             {callLabel(turn, call[0])} · {status(call)}
           </summary>
-          <Timeline events={call.filter(e => !delivery(e))} turn={turn} />
+          <Timeline events={call.filter(e => !delivery(e) && (filter === 'all' || isIssueEvent(e)))} turn={turn} />
         </details>
       ))}
-      {ids.map((id, i) => {
-        const rows = turn.rows.filter(e => e.batchId === id && (delivery(e) || !e.attemptId));
-        if (!rows.length) return null;
-        const calls = turn.calls.filter(c => c[0].batchId === id);
-        return (
-          <section key={id ?? 'rpc'}>
-            <h2>{id ? 'Batch delivery ' + (i + 1) : 'RPC activity'}</h2>
-            {id && (
-              <small>
-                Known execution outcomes · {calls.filter(executionResult).length} of {calls.length}
-              </small>
-            )}
-            <Timeline events={rows} turn={turn} />
-          </section>
-        );
-      })}
+      {sections}
+      {filter === 'issues' && !visibleCalls.length && !sections.length && !turn.gap && (
+        <p style={{ marginTop: 12, color: 'var(--ma-muted-foreground)' }}>No issues recorded for this turn.</p>
+      )}
     </>
   );
 }
@@ -143,12 +180,16 @@ export function TraceInspector() {
   const port = useRef<chrome.runtime.Port | undefined>(undefined);
   const [rows, setRows] = useState<StoredTrace[]>([]);
   const [selected, select] = useState('');
+  const [filter, setFilter] = useState<TraceFilter>('all');
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
   const [feedback, setFeedback] = useState('');
   useEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
-    const theme = () => document.documentElement.classList.toggle('dark', media.matches);
+    const theme = () => {
+      document.documentElement.classList.toggle('dark', media.matches);
+      document.body.dataset.theme = media.matches ? 'dark' : 'light';
+    };
     theme();
     media.addEventListener('change', theme);
     let timer: number;
@@ -197,7 +238,13 @@ export function TraceInspector() {
     <main>
       <header>
         <h1>Automation trace</h1>
-        <button onClick={() => void chrome.runtime.openOptionsPage()}>Settings</button>
+        <GlassButton
+          material="tinted"
+          size="sm"
+          className={secondaryGlassClass}
+          onClick={() => void chrome.runtime.openOptionsPage()}>
+          Settings
+        </GlassButton>
       </header>
       <div role="status">{!connected ? 'Disconnected. Reconnecting…' : notice}</div>
       {current ? (
@@ -218,16 +265,34 @@ export function TraceInspector() {
               ))}
             </select>
           </label>
-          <Details key={key(current.first)} turn={current} />
+          <div style={{ margin: '12px 0' }}>
+            <GlassTabs
+              aria-label="Filter trace events"
+              surface="liquid"
+              size="sm"
+              className="bg-neutral-200/80 dark:bg-neutral-800"
+              highlightClassName="bg-white shadow-sm dark:bg-neutral-600"
+              value={filter}
+              onValueChange={setFilter}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'issues', label: 'Issues' },
+              ]}
+            />
+          </div>
+          <Details key={key(current.first)} turn={current} filter={filter} />
         </>
       ) : (
         <p>No recent activity. Tool calls will appear here.</p>
       )}
       <footer>
-        <button disabled={!current} onClick={copy}>
+        <GlassButton material="tinted" size="sm" className={primaryGlassClass} disabled={!current} onClick={copy}>
           Copy diagnostics
-        </button>
-        <button
+        </GlassButton>
+        <GlassButton
+          material="tinted"
+          size="sm"
+          className={secondaryGlassClass}
           disabled={!connected || !current}
           onClick={() => {
             try {
@@ -238,7 +303,7 @@ export function TraceInspector() {
             }
           }}>
           Clear history
-        </button>
+        </GlassButton>
       </footer>
       <div role="status">{feedback}</div>
       <small>

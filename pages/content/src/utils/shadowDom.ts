@@ -86,17 +86,41 @@ export const debugShadowDomStyling = (shadowRoot: ShadowRoot): void => {
   }
 };
 
+const buildShadowPropertyFallback = (cssText: string): string => {
+  const decls: string[] = [];
+  const propRe = /@property\s+(--tw-[\w-]+)\s*\{([^}]*)\}/g;
+  let match: RegExpExecArray | null;
+  while ((match = propRe.exec(cssText)) !== null) {
+    const init = /initial-value\s*:\s*([^;}]+)/.exec(match[2]);
+    decls.push(`${match[1]}:${init ? init[1].trim() : 'initial'}`);
+  }
+  return decls.length ? `@layer properties{*,::before,::after,::backdrop{${decls.join(';')};}}` : '';
+};
+
 export const injectTailwindToShadowDom = async (shadowRoot: ShadowRoot): Promise<void> => {
   if (!shadowRoot) throw new Error('Shadow root is not available for style injection');
   try {
     const response = await fetch(chrome.runtime.getURL('content/index.css'));
     if (!response.ok) throw new Error(`Failed to fetch CSS: ${response.statusText}`);
     const cssText = await response.text();
+    const propsFallback = buildShadowPropertyFallback(cssText);
     try {
+      const sheets: CSSStyleSheet[] = [];
+      if (propsFallback) {
+        const propsSheet = new CSSStyleSheet();
+        await propsSheet.replace(propsFallback);
+        sheets.push(propsSheet);
+      }
       const sheet = new CSSStyleSheet();
       await sheet.replace(cssText);
-      shadowRoot.adoptedStyleSheets = [sheet];
+      sheets.push(sheet);
+      shadowRoot.adoptedStyleSheets = sheets;
     } catch {
+      if (propsFallback) {
+        const propsEl = document.createElement('style');
+        propsEl.textContent = propsFallback;
+        shadowRoot.appendChild(propsEl);
+      }
       const styleEl = document.createElement('style');
       styleEl.textContent = cssText;
       shadowRoot.appendChild(styleEl);

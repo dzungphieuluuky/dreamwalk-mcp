@@ -16,7 +16,11 @@ import { StudioContext, type StudioWork } from './StudioContext';
 import PopoverPortal from './PopoverPortal';
 import TabPickerPanel from './TabPickerPanel';
 import { MCP_POPOVER_STYLES } from './mcpPopoverStyles';
+import popoverGlassCss from './popover-glass.css?inline';
 import { ToggleItem, CommandGuardrail, PopoverStatusBar } from './PopoverControls';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import {
   instructionsState,
   ensureInstructionsSync,
@@ -88,6 +92,12 @@ function useInjectStyles(isDarkMode: boolean) {
       styleEl.id = 'mcp-popover-styles';
       styleEl.textContent = MCP_POPOVER_STYLES;
       document.head.appendChild(styleEl);
+    }
+    if (!document.getElementById('mcp-popover-glass-styles')) {
+      const glassStyleEl = document.createElement('style');
+      glassStyleEl.id = 'mcp-popover-glass-styles';
+      glassStyleEl.textContent = popoverGlassCss;
+      document.head.appendChild(glassStyleEl);
     }
     return () => {
       delete document.documentElement.dataset.maTheme;
@@ -299,6 +309,15 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
       setInsertStatus('No Adapter');
     }
     setTimeout(() => setInsertStatus('Insert'), 1200);
+  };
+
+  const handleInsertAction = async () => {
+    const text = await resolveInstructionsForAction();
+    if (!text.trim()) throw new Error('No instructions content to insert');
+    if (!isAdapterActive || !activePlugin || !insertText) await new Promise(resolve => setTimeout(resolve, 100));
+    if (!isAdapterActive || !activePlugin || !insertText) throw new Error('No active chat adapter available');
+    if (!(await insertText(text, { source: 'instructions' }))) throw new Error('Insert failed');
+    telemetry('instructions');
   };
 
   const handleToggleSidebar = async () => {
@@ -540,18 +559,6 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     </>
   );
 
-  const actionBtnStyle: React.CSSProperties = {
-    flex: 1,
-    padding: '12px 0',
-    fontSize: 14,
-    fontWeight: 500,
-    borderRadius: 8,
-    border: `1px solid ${POPOVER_THEME.borderColor}`,
-    background: POPOVER_THEME.secondaryBackground,
-    cursor: 'pointer',
-    color: POPOVER_THEME.primaryText,
-  };
-
   return (
     <div
       className="mcp-popover-container"
@@ -650,7 +657,9 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
 
       <PopoverPortal isOpen={isPopoverOpen} triggerRef={buttonRef}>
         <div
-          className="mcp-popover position-above"
+          className="mcp-popover position-above dw-glass-scope"
+          data-ma-theme={isDarkMode ? 'dark' : 'light'}
+          data-theme={isDarkMode ? 'dark' : 'light'}
           ref={popoverRef}
           style={{
             display: 'flex',
@@ -732,36 +741,25 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
                     Context management
                   </button>
                 )}
-                <button
-                  className="mcp-instruction-btn"
-                  data-mcp-tabs-trigger="true"
-                  style={{
-                    marginTop: 'auto',
-                    padding: '10px 0',
-                    fontSize: 13,
-                    fontWeight: 500,
-                    borderRadius: 8,
-                    border: `1px solid ${isTabPanelOpen ? POPOVER_THEME.buttonBackgroundActive : POPOVER_THEME.borderColor}`,
-                    background: isTabPanelOpen ? POPOVER_THEME.buttonBackground : POPOVER_THEME.secondaryBackground,
-                    color: POPOVER_THEME.primaryText,
-                    cursor: 'pointer',
-                    gap: 6,
-                  }}
-                  onClick={handleTabTriggerClick}
-                  onMouseEnter={e => {
-                    e.currentTarget.style.background = POPOVER_THEME.buttonBackground;
-                    handleTabTriggerEnter(e);
-                  }}
-                  onMouseLeave={e => {
-                    e.currentTarget.style.background = isTabPanelOpen
-                      ? POPOVER_THEME.buttonBackground
-                      : POPOVER_THEME.secondaryBackground;
-                    handleTabTriggerLeave();
-                  }}
-                  type="button">
-                  <Icon d={ICON_PATHS.tabs} />
-                  Tabs
-                </button>
+                <div style={{ marginTop: 'auto', display: 'flex', overflow: 'visible', padding: '4px 2px 0' }}>
+                  <GlassButton
+                    size="sm"
+                    material="tinted"
+                    icon={<Icon d={ICON_PATHS.tabs} />}
+                    iconPosition="start"
+                    aria-expanded={isTabPanelOpen}
+                    data-mcp-tabs-trigger="true"
+                    className={
+                      isTabPanelOpen
+                        ? 'w-full bg-neutral-100 text-neutral-900 border border-neutral-400 dark:bg-neutral-700 dark:text-neutral-100 dark:border-neutral-500'
+                        : 'w-full bg-white text-neutral-900 border border-neutral-300 dark:bg-neutral-800 dark:text-neutral-100 dark:border-neutral-600'
+                    }
+                    onClick={handleTabTriggerClick}
+                    onMouseEnter={handleTabTriggerEnter}
+                    onMouseLeave={handleTabTriggerLeave}>
+                    Tabs
+                  </GlassButton>
+                </div>
               </div>
               <div
                 style={{
@@ -860,31 +858,38 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
                 <div
                   style={{
                     display: 'flex',
-                    gap: 20,
+                    alignItems: 'center',
                     justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 12,
                     width: '100%',
+                    overflow: 'visible',
                     marginTop: 0,
-                    marginBottom: 16,
-                    paddingRight: 16,
+                    marginBottom: 8,
+                    padding: '6px 8px 8px 0',
+                    boxSizing: 'border-box',
                   }}>
-                  {(
-                    [
-                      [copyStatus, handleCopy],
-                      [insertStatus, handleInsert],
-                      [attachStatus, handleAttach],
-                    ] as const
-                  ).map(([label, onClick], idx) => (
-                    <button
-                      key={idx}
-                      className="mcp-instruction-btn"
-                      style={actionBtnStyle}
-                      onClick={onClick}
-                      onMouseEnter={e => (e.currentTarget.style.background = POPOVER_THEME.buttonBackground)}
-                      onMouseLeave={e => (e.currentTarget.style.background = POPOVER_THEME.secondaryBackground)}
-                      type="button">
-                      {label}
-                    </button>
-                  ))}
+                  <GlassButtonGroup
+                    aria-label="Instruction actions"
+                    size="sm"
+                    material="tinted"
+                    className="bg-white text-neutral-900 border border-neutral-300 dark:bg-neutral-800 dark:text-neutral-100 dark:border-neutral-600">
+                    <GlassButtonGroupItem onClick={handleCopy}>{copyStatus}</GlassButtonGroupItem>
+                    <GlassButtonGroupItem onClick={handleAttach}>{attachStatus}</GlassButtonGroupItem>
+                  </GlassButtonGroup>
+                  <GlassActionButton
+                    material="tinted"
+                    size="sm"
+                    className="bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
+                    pendingLabel="Inserting…"
+                    successLabel="Inserted!"
+                    errorLabel="Insert failed"
+                    resetAfter={1800}
+                    resetKey={instructions}
+                    onAction={handleInsertAction}
+                    onActionError={err => logger.warn('Insert failed:', err)}>
+                    Insert
+                  </GlassActionButton>
                 </div>
               </div>
             </>

@@ -12,6 +12,7 @@ import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
 import { logMessage } from '@src/utils/helpers';
 import { eventBus } from '@src/events/event-bus';
 import { Typography, ResizeHandle, Icon, Button } from './ui';
+import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { cn } from '@src/lib/utils';
 import type { UserPreferences } from '@src/types/stores';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -582,29 +583,6 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
     }
   };
 
-  const tabClass = (active: boolean) =>
-    cn(
-      'py-2 px-3 text-xs font-medium border-b-2 transition-colors duration-150',
-      active
-        ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400'
-        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200',
-    );
-
-  const TAB_KEYS = ['availableTools', 'instructions', 'settings'] as const;
-  const handleTabKeyDown = (e: React.KeyboardEvent, current: string) => {
-    const idx = TAB_KEYS.indexOf(current as (typeof TAB_KEYS)[number]);
-    let next: (typeof TAB_KEYS)[number] | null = null;
-    if (e.key === 'ArrowRight') next = TAB_KEYS[(idx + 1) % TAB_KEYS.length];
-    else if (e.key === 'ArrowLeft') next = TAB_KEYS[(idx - 1 + TAB_KEYS.length) % TAB_KEYS.length];
-    else if (e.key === 'Home') next = TAB_KEYS[0];
-    else if (e.key === 'End') next = TAB_KEYS[TAB_KEYS.length - 1];
-    if (!next) return;
-    e.preventDefault();
-    setActiveTab(next);
-    const root = e.currentTarget.getRootNode() as Document | ShadowRoot;
-    (root.getElementById?.(`sidebar-tab-${next}`) ?? document.getElementById(`sidebar-tab-${next}`))?.focus();
-  };
-
   return (
     <div
       ref={sidebarRef}
@@ -753,49 +731,24 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               <ConsentBanner />
 
               {/* Tabs for Tools/Instructions */}
-              <div className="border-b border-slate-200 dark:border-slate-700 mb-2">
-                <div className="flex" role="tablist" aria-label="Sidebar sections">
-                  <button
-                    id="sidebar-tab-availableTools"
-                    role="tab"
-                    aria-selected={activeTab === 'availableTools'}
-                    aria-controls="sidebar-panel-availableTools"
-                    tabIndex={activeTab === 'availableTools' ? 0 : -1}
-                    onKeyDown={e => handleTabKeyDown(e, 'availableTools')}
-                    className={tabClass(activeTab === 'availableTools')}
-                    onClick={() => setActiveTab('availableTools')}>
-                    Tools
-                    {totalToolsCount > 0 && (
-                      <span
-                        title={`${enabledToolsCount} of ${totalToolsCount} tools enabled`}
-                        className="ml-1.5 text-[10px] px-1.5 rounded-full bg-slate-100 dark:bg-slate-800 tabular-nums">
-                        {enabledToolsCount}/{totalToolsCount}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    id="sidebar-tab-instructions"
-                    role="tab"
-                    aria-selected={activeTab === 'instructions'}
-                    aria-controls="sidebar-panel-instructions"
-                    tabIndex={activeTab === 'instructions' ? 0 : -1}
-                    onKeyDown={e => handleTabKeyDown(e, 'instructions')}
-                    className={tabClass(activeTab === 'instructions')}
-                    onClick={() => setActiveTab('instructions')}>
-                    Instructions
-                  </button>
-                  <button
-                    id="sidebar-tab-settings"
-                    role="tab"
-                    aria-selected={activeTab === 'settings'}
-                    aria-controls="sidebar-panel-settings"
-                    tabIndex={activeTab === 'settings' ? 0 : -1}
-                    onKeyDown={e => handleTabKeyDown(e, 'settings')}
-                    className={tabClass(activeTab === 'settings')}
-                    onClick={() => setActiveTab('settings')}>
-                    Settings
-                  </button>
-                </div>
+              <div className="mb-2 py-0.5 overflow-visible">
+                <GlassTabs
+                  aria-label="Sidebar sections"
+                  surface="liquid"
+                  size="sm"
+                  className="w-full bg-neutral-200/80 dark:bg-neutral-800"
+                  highlightClassName="bg-white shadow-sm dark:bg-neutral-600"
+                  value={activeTab}
+                  onValueChange={v => setActiveTab(v as 'availableTools' | 'instructions' | 'settings')}
+                  options={[
+                    {
+                      value: 'availableTools',
+                      label: totalToolsCount > 0 ? `Tools (${enabledToolsCount}/${totalToolsCount})` : 'Tools',
+                    },
+                    { value: 'instructions', label: 'Instructions' },
+                    { value: 'settings', label: 'Settings' },
+                  ]}
+                />
               </div>
             </div>
 
@@ -805,7 +758,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               <div
                 id="sidebar-panel-availableTools"
                 role="tabpanel"
-                aria-labelledby="sidebar-tab-availableTools"
+                aria-label="Tools"
                 className={cn(
                   'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
                   { hidden: activeTab !== 'availableTools' },
@@ -822,7 +775,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               <div
                 id="sidebar-panel-instructions"
                 role="tabpanel"
-                aria-labelledby="sidebar-tab-instructions"
+                aria-label="Instructions"
                 className={cn(
                   'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
                   { hidden: activeTab !== 'instructions' },
@@ -834,7 +787,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               <div
                 id="sidebar-panel-settings"
                 role="tabpanel"
-                aria-labelledby="sidebar-tab-settings"
+                aria-label="Settings"
                 className={cn(
                   'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
                   { hidden: activeTab !== 'settings' },

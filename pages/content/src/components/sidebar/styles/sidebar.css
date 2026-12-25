@@ -607,7 +607,7 @@
   animation: fadeIn 0.2s ease-out;
 }
 
-/* Reduced motion: stop spin/shimmer/expand animation (DESIGN-TOKENS.md §4) */
+/* Reduced motion: stop spin/shimmer/expand animation (tokens.css motion contract) */
 @media (prefers-reduced-motion: reduce) {
   .sidebar *,
   .sidebar *::before,

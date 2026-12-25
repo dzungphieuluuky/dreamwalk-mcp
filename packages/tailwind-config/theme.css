@@ -1,0 +1,29 @@
+@theme {
+  --color-background: var(--ma-bg);
+  --color-foreground: var(--ma-foreground);
+  --color-card: var(--ma-card);
+  --color-card-foreground: var(--ma-foreground);
+  --color-popover: var(--ma-popover);
+  --color-popover-foreground: var(--ma-foreground);
+  --color-primary: var(--ma-primary);
+  --color-primary-foreground: var(--ma-primary-foreground);
+  --color-muted: var(--ma-muted);
+  --color-muted-foreground: var(--ma-muted-foreground);
+  --color-accent: var(--ma-surface-hover);
+  --color-accent-foreground: var(--ma-foreground);
+  --color-border: var(--ma-border);
+  --color-input: var(--ma-control-border);
+  --color-ring: var(--ma-ring);
+
+  --font-sans: var(--ma-font-sans);
+  --font-mono: var(--ma-font-mono);
+
+  --radius-sm: var(--ma-radius-sm);
+  --radius-md: var(--ma-radius-md);
+  --radius-card: var(--ma-radius-card);
+  --radius-lg: var(--ma-radius-lg);
+  --radius-pill: var(--ma-radius-pill);
+
+  --shadow-card: var(--ma-shadow-card);
+  --shadow-float: var(--ma-shadow-float);
+}

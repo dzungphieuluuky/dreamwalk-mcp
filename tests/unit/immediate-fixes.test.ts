@@ -550,7 +550,8 @@ describe('Sidebar hook safety, polling removal, and Shadow DOM focus', () => {
     expect(src).not.toMatch(/React\.useEffect\s*\(/);
     expect(src).not.toContain('checkActiveSidebarManager');
     expect(src).not.toMatch(/setInterval\s*\([^,]+,\s*2000\s*\)/);
-    expect(src).toContain('e.currentTarget.getRootNode()');
+    expect(src).toContain('<GlassTabs');
+    expect(src).not.toContain('document.getElementById');
     expect(src).toContain('resizeTimerRef');
     expect(src).toMatch(/\[isPushMode,\s*resizeSidebar\]/);
   });

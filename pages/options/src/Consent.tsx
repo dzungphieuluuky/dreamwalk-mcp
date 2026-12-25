@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { requestDataConsent, useDataConsent } from '@src/access';
-import { buttonClass, primaryButtonClass } from '@src/ui';
+import { primaryGlassClass, secondaryGlassClass } from '@src/ui';
 
 /** Small window (options/index.html#consent) asking Firefox users to allow anonymous usage statistics. */
 const Consent = () => {
@@ -15,6 +17,13 @@ const Consent = () => {
   const notNow = () => {
     void chrome.storage.local.set({ consentPromptDismissed: true });
     window.close();
+  };
+
+  const allow = async () => {
+    const ok = await requestDataConsent();
+    if (!ok) {
+      throw new Error('Consent was not allowed.');
+    }
   };
 
   return (
@@ -34,13 +43,21 @@ const Consent = () => {
               Counts like how many people use each feature and site help us fix what breaks. We never collect chats,
               page content, URLs or tool details. Firefox will ask you to confirm.
             </p>
-            <div className="flex justify-end gap-2">
-              <button type="button" className={buttonClass} onClick={notNow}>
+            <div className="flex justify-end gap-3">
+              <GlassButton material="tinted" size="md" className={secondaryGlassClass} onClick={notNow}>
                 Not now
-              </button>
-              <button type="button" className={primaryButtonClass} onClick={() => void requestDataConsent()}>
+              </GlassButton>
+              <GlassActionButton
+                material="tinted"
+                size="md"
+                className={primaryGlassClass}
+                pendingLabel="Requesting…"
+                successLabel="Allowed"
+                errorLabel="Try again"
+                onAction={allow}
+                onActionError={() => {}}>
                 Allow
-              </button>
+              </GlassActionButton>
             </div>
           </>
         )}

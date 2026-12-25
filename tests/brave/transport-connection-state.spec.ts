@@ -72,7 +72,10 @@ test('instructions tab reflects proxy-reported host OS provenance cleanly', asyn
   const { page } = lab;
   await lab.connect('sse');
 
-  await page.getByRole('tab', { name: 'Instructions', exact: true }).click();
+  await page
+    .getByRole('radio', { name: 'Instructions', exact: true })
+    .or(page.getByRole('tab', { name: 'Instructions', exact: true }))
+    .click();
   const instructionsPanel = page
     .locator('pre, textarea')
     .filter({ hasText: /HOW TO CALL|Bash|PowerShell|catalog:/i })

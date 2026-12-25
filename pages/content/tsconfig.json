@@ -3,6 +3,8 @@
   "compilerOptions": {
     "baseUrl": ".",
     "paths": {
+      "@/components/liquid-glass/*": ["../../packages/ui-glass/src/components/liquid-glass/*"],
+      "@/*": ["src/*"],
       "@src/*": ["src/*"]
     },
     "types": ["vite/client", "chrome", "node"]

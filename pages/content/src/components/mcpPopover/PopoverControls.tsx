@@ -1,5 +1,6 @@
 import type React from 'react';
 import { useEffect, useState } from 'react';
+import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 
 export interface ToggleItemProps {
   id: string;
@@ -10,7 +11,7 @@ export interface ToggleItemProps {
 }
 
 export const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, onChange }) => {
-  // Tokens fork light/dark in CSS (DESIGN-TOKENS.md) — no per-theme hex needed.
+  // Tokens fork light/dark in CSS (packages/shared/lib/tokens.css) — no per-theme hex needed.
   const toggleTheme = {
     itemBackground: 'var(--ma-card)',
     itemBorderColor: 'var(--ma-border)',
@@ -139,20 +140,18 @@ export const PopoverStatusBar: React.FC<PopoverStatusBarProps> = ({
       <span className={`dw-popover-status-dot dw-popover-status-dot--${statusTone}`} aria-hidden="true" />
       <span>{statusLabel}</span>
     </span>
-    <div className="dw-popover-status-actions">
-      <button
-        type="button"
-        className="dw-popover-status-btn"
-        disabled={statusTone === 'reconnecting'}
-        onClick={() => void onReconnect()}>
+    <GlassButtonGroup
+      aria-label="Connection actions"
+      size="sm"
+      material="tinted"
+      className="bg-white text-neutral-900 border border-neutral-300 dark:bg-neutral-800 dark:text-neutral-100 dark:border-neutral-600">
+      <GlassButtonGroupItem disabled={statusTone === 'reconnecting'} onClick={() => void onReconnect()}>
         Reconnect
-      </button>
-      <button type="button" className="dw-popover-status-btn" onClick={() => void onOpenTrace()}>
-        Trace
-      </button>
-      <button type="button" className="dw-popover-status-btn" onClick={() => void onToggleSidebar()}>
+      </GlassButtonGroupItem>
+      <GlassButtonGroupItem onClick={() => void onOpenTrace()}>Trace</GlassButtonGroupItem>
+      <GlassButtonGroupItem onClick={() => void onToggleSidebar()}>
         {isSidebarVisible ? 'Hide Sidebar' : 'Show Sidebar'}
-      </button>
-    </div>
+      </GlassButtonGroupItem>
+    </GlassButtonGroup>
   </div>
 );

@@ -1,8 +1,28 @@
 // CSS for the component using the provided color scheme.
 // This sheet is injected into document.head (light DOM), so it must define the
 // --ma-* tokens itself. Dark fork: :root[data-ma-theme="dark"], synced from the
-// host-luminance detector in useInjectStyles below. DESIGN-TOKENS.md.
+// host-luminance detector in useInjectStyles below. Sync with packages/shared/lib/tokens.css.
 export const MCP_POPOVER_STYLES = `
+/* Scoped button reset for Liquid Glass controls inside the Light-DOM popover
+   (popover-glass.css omits Tailwind preflight to avoid affecting host pages).
+   Specificity (0,1,0) beats host element resets (e.g. button { ... }) while
+   letting utilities in #mcp-popover-glass-styles (appended after this sheet) win. */
+.dw-glass-scope :where([data-glass-host], [data-glass-host] *) {
+  box-sizing: border-box;
+}
+.dw-glass-scope :where(button[data-glass-host], [data-glass-host] button) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: transparent;
+  background-image: none;
+  border: 0 solid transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  margin: 0;
+}
 .dw-studio {
   display: flex; flex-direction: column; gap: 8px; padding: 16px; overflow: auto;
   color: var(--ma-foreground); background: var(--ma-popover); font: 13px/1.45 var(--ma-font-sans); width: 100%;
@@ -38,7 +58,7 @@ button.dw-context { font: 13px/1.45 var(--ma-font-sans); }
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 10px;
-  padding: 0 32px 10px 0;
+  padding: 0 36px 10px 0;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--ma-border);
   font-family: var(--ma-font-sans);
@@ -410,104 +430,102 @@ input:checked + .mcp-toggle-slider:before {
   transition: background-color 0.2s ease;
 }
 
-@media (prefers-color-scheme: dark) {
-  .mcp-main-button {
-    background-color: var(--ma-info-subtle, #e8f0fe);
-    border-color: var(--ma-info-foreground);
-    color: var(--ma-foreground, #ececea);
-  }
+:root[data-ma-theme="dark"] .mcp-main-button {
+  background-color: var(--ma-info-subtle, #e8f0fe);
+  border-color: var(--ma-info-foreground);
+  color: var(--ma-foreground, #ececea);
+}
 
-  .mcp-main-button:hover {
-    background-color: var(--ma-info-foreground);
-    color: var(--ma-primary-foreground);
-  }
+:root[data-ma-theme="dark"] .mcp-main-button:hover {
+  background-color: var(--ma-info-foreground);
+  color: var(--ma-primary-foreground);
+}
 
-  .mcp-main-button.inactive {
-    background-color: var(--ma-card, #ffffff);
-    border-color: var(--ma-border-strong, #c9c8c0);
-    color: var(--ma-muted-foreground, #9aa0a6);
-  }
+:root[data-ma-theme="dark"] .mcp-main-button.inactive {
+  background-color: var(--ma-card, #ffffff);
+  border-color: var(--ma-border-strong, #c9c8c0);
+  color: var(--ma-muted-foreground, #9aa0a6);
+}
 
-  .mcp-popover {
-    background-color: var(--ma-card, #ffffff);
-    box-shadow: 0 4px 20px rgba(20,20,20,0.25), 0 2px 8px rgba(20,20,20,0.15);
-    border: 1px solid var(--ma-border-strong, #c9c8c0);
-    overflow: visible;
-  }
+:root[data-ma-theme="dark"] .mcp-popover {
+  background-color: var(--ma-card, #ffffff);
+  box-shadow: 0 4px 20px rgba(20,20,20,0.25), 0 2px 8px rgba(20,20,20,0.15);
+  border: 1px solid var(--ma-border-strong, #c9c8c0);
+  overflow: visible;
+}
 
-  .mcp-popover.position-above::after,
-  .mcp-popover.position-below::after {
-    background-color: var(--ma-card, #ffffff);
-    border-right: 1px solid var(--ma-border-strong, #c9c8c0);
-    border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
-  }
+:root[data-ma-theme="dark"] .mcp-popover.position-above::after,
+:root[data-ma-theme="dark"] .mcp-popover.position-below::after {
+  background-color: var(--ma-card, #ffffff);
+  border-right: 1px solid var(--ma-border-strong, #c9c8c0);
+  border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
+}
 
-  .mcp-toggle-item {
-    display: flex;
-    justify-content: flex-start;
-    align-items: center;
-    border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
-    background: var(--ma-card, #ffffff);
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-item {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  border-bottom: 1px solid var(--ma-border-strong, #c9c8c0);
+  background: var(--ma-card, #ffffff);
+}
 
-  .mcp-toggle-item:hover {
-    background-color: var(--ma-info-subtle, #e8f0fe);
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-item:hover {
+  background-color: var(--ma-info-subtle, #e8f0fe);
+}
 
-  .mcp-toggle-slider {
-    background-color: var(--ma-border-strong, #c9c8c0);
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-slider {
+  background-color: var(--ma-border-strong, #c9c8c0);
+}
 
-  input:checked + .mcp-toggle-slider {
-    background-color: var(--ma-info-foreground);
-  }
+:root[data-ma-theme="dark"] input:checked + .mcp-toggle-slider {
+  background-color: var(--ma-info-foreground);
+}
 
-  .mcp-toggle-label {
-    color: var(--ma-foreground, #ececea);
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-label {
+  color: var(--ma-foreground, #ececea);
+}
 
-  .mcp-toggle-item.disabled {
-    background-color: var(--ma-bg-subtle, #f5f5f3);
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-item.disabled {
+  background-color: var(--ma-bg-subtle, #f5f5f3);
+}
 
-  .mcp-toggle-item.disabled .mcp-toggle-slider {
-    background-color: var(--ma-border-strong, #c9c8c0);
-    border-radius: 34px;
-    overflow: hidden;
-  }
+:root[data-ma-theme="dark"] .mcp-toggle-item.disabled .mcp-toggle-slider {
+  background-color: var(--ma-border-strong, #c9c8c0);
+  border-radius: 34px;
+  overflow: hidden;
+}
 
-  .mcp-instructions-container {
-    background-color: var(--ma-card, #ffffff);
-    border: 1px solid var(--ma-border-strong, #c9c8c0);
-    color: var(--ma-foreground, #ececea);
-    box-shadow: inset 0 1px 2px rgba(20,20,20,0.10);
-  }
+:root[data-ma-theme="dark"] .mcp-instructions-container {
+  background-color: var(--ma-card, #ffffff);
+  border: 1px solid var(--ma-border-strong, #c9c8c0);
+  color: var(--ma-foreground, #ececea);
+  box-shadow: inset 0 1px 2px rgba(20,20,20,0.10);
+}
 
-  .mcp-close-button {
-    color: var(--ma-muted-foreground, #9aa0a6);
-  }
+:root[data-ma-theme="dark"] .mcp-close-button {
+  color: var(--ma-muted-foreground, #9aa0a6);
+}
 
-  .mcp-close-button:hover {
-    background-color: var(--ma-info-subtle, #e8f0fe);
-    color: var(--ma-info-foreground);
-  }
-  
-  .mcp-drag-handle {
-    background-color: var(--ma-border-strong, #c9c8c0);
-    border: none;
-  }
+:root[data-ma-theme="dark"] .mcp-close-button:hover {
+  background-color: var(--ma-info-subtle, #e8f0fe);
+  color: var(--ma-info-foreground);
+}
 
-  .mcp-drag-handle-bar {
-    background-color: var(--ma-muted-foreground, #9aa0a6);
-  }
-  
-  .mcp-drag-handle:hover {
-    background-color: var(--ma-info-subtle, #e8f0fe);
-  }
+:root[data-ma-theme="dark"] .mcp-drag-handle {
+  background-color: var(--ma-border-strong, #c9c8c0);
+  border: none;
+}
 
-  .mcp-drag-handle:hover .mcp-drag-handle-bar {
-    background-color: var(--ma-info-foreground);
-  }
+:root[data-ma-theme="dark"] .mcp-drag-handle-bar {
+  background-color: var(--ma-muted-foreground, #9aa0a6);
+}
+
+:root[data-ma-theme="dark"] .mcp-drag-handle:hover {
+  background-color: var(--ma-info-subtle, #e8f0fe);
+}
+
+:root[data-ma-theme="dark"] .mcp-drag-handle:hover .mcp-drag-handle-bar {
+  background-color: var(--ma-info-foreground);
 }
 
 /* Hover overlay styles */
@@ -586,23 +604,21 @@ input:checked + .mcp-toggle-slider:before {
   box-shadow: 0 1px 3px rgba(9, 105, 218, 0.2) !important;
 }
 
-@media (prefers-color-scheme: dark) {
-  .mcp-hover-overlay {
-    background: var(--ma-popover) !important;
-    border-color: var(--ma-border) !important;
-    box-shadow: 0 8px 25px rgba(0,0,0,0.3), 0 3px 10px rgba(0,0,0,0.2) !important;
-  }
+:root[data-ma-theme="dark"] .mcp-hover-overlay {
+  background: var(--ma-popover) !important;
+  border-color: var(--ma-border) !important;
+  box-shadow: 0 8px 25px rgba(0,0,0,0.3), 0 3px 10px rgba(0,0,0,0.2) !important;
+}
 
-  .mcp-hover-button {
-    background: var(--ma-surface-hover) !important;
-    color: var(--ma-foreground) !important;
-  }
+:root[data-ma-theme="dark"] .mcp-hover-button {
+  background: var(--ma-surface-hover) !important;
+  color: var(--ma-foreground) !important;
+}
 
-  .mcp-hover-button:hover {
-    background: var(--ma-info-subtle) !important;
-    color: var(--ma-info-foreground) !important;
-    box-shadow: 0 2px 8px rgb(9 105 218 / 0.2) !important;
-  }
+:root[data-ma-theme="dark"] .mcp-hover-button:hover {
+  background: var(--ma-info-subtle) !important;
+  color: var(--ma-info-foreground) !important;
+  box-shadow: 0 2px 8px rgb(9 105 218 / 0.2) !important;
 }
 
 .mcp-tab-list {
@@ -615,10 +631,8 @@ input:checked + .mcp-toggle-slider:before {
   background-color: var(--ma-info-subtle, #e8f0fe);
 }
 
-@media (prefers-color-scheme: dark) {
-  .mcp-tab-row:hover {
-    background-color: var(--ma-info-subtle, #e8f0fe);
-  }
+:root[data-ma-theme="dark"] .mcp-tab-row:hover {
+  background-color: var(--ma-info-subtle, #e8f0fe);
 }
 
 /* Standalone hover-opened tab picker flyout (page DOM, elevated above site UI). */
@@ -642,13 +656,11 @@ input:checked + .mcp-toggle-slider:before {
 @keyframes mcp-flyout-in-up   { from { opacity: 0; transform: translateY(4px);  } to { opacity: 1; transform: translateY(0); } }
 .mcp-tab-flyout input[type="checkbox"] { accent-color: var(--ma-info-foreground) !important; }
 .mcp-tab-flyout .mcp-tab-list { scrollbar-width: thin; }
-@media (prefers-color-scheme: dark) {
-  .mcp-tab-flyout {
-    background: var(--ma-card, #ffffff) !important;
-    border-color: var(--ma-border-strong, #c9c8c0) !important;
-    box-shadow: 0 12px 32px rgba(0,0,0,0.45), 0 4px 12px rgba(0,0,0,0.30), 0 1px 3px rgba(0,0,0,0.25) !important;
-  }
-  .mcp-tab-flyout input[type="checkbox"] { accent-color: var(--ma-info-foreground) !important; }
+:root[data-ma-theme="dark"] .mcp-tab-flyout {
+  background: var(--ma-card, #ffffff) !important;
+  border-color: var(--ma-border-strong, #c9c8c0) !important;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.45), 0 4px 12px rgba(0,0,0,0.30), 0 1px 3px rgba(0,0,0,0.25) !important;
 }
+:root[data-ma-theme="dark"] .mcp-tab-flyout input[type="checkbox"] { accent-color: var(--ma-info-foreground) !important; }
 @media (prefers-reduced-motion: reduce) { .mcp-tab-flyout { animation: none !important; } }
 `;

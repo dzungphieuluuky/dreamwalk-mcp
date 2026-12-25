@@ -294,7 +294,8 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
     const popoverInsert = popover.getByRole('button', { name: 'Insert', exact: true });
     await expect(popoverInsert).toBeVisible({ timeout: 5_000 });
     await popoverInsert.click({ timeout: 5_000 });
-    await expect(popover.getByRole('button', { name: 'Inserted!', exact: true })).toBeVisible({ timeout: 5_000 });
+    await expect(popoverInsert).toHaveAttribute('data-state', 'success', { timeout: 5_000 });
+    await expect(popoverInsert).toContainText('Inserted!', { timeout: 5_000 });
 
     const popoverAttach = popover.getByRole('button', { name: 'Attach', exact: true });
     await expect(popoverAttach).toBeVisible({ timeout: 5_000 });

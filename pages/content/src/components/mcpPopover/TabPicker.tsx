@@ -40,7 +40,7 @@ const GLOBE_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#a3a29b" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>',
   );
 
-// Flyout primary button uses ink tokens directly (DESIGN-TOKENS.md): --ma-primary
+// Flyout primary button uses ink tokens directly (packages/shared/lib/tokens.css): --ma-primary
 // background with --ma-primary-foreground text, forked by the popover dataset.
 
 const domainOf = (url: string): string => {
@@ -158,7 +158,10 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
     // Resolve adapter at insert time — the popover may have closed / switched mid-fetch.
     const plugin = useAdapterStore.getState().getActiveAdapter()?.plugin;
     try {
-      await plugin?.insertText?.(header + blocks.join('\n\n'), { source: 'tab-content', label: `${blocks.length} browser tab${blocks.length > 1 ? 's' : ''}` });
+      await plugin?.insertText?.(header + blocks.join('\n\n'), {
+        source: 'tab-content',
+        label: `${blocks.length} browser tab${blocks.length > 1 ? 's' : ''}`,
+      });
     } catch (err) {
       logger.error('[TabPicker] insertText failed:', err);
       if (mountedRef.current) {
@@ -231,7 +234,7 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
             style={{
               fontSize: 12,
               fontWeight: 500,
-              color: selected.size > 0 ? theme.buttonBackgroundActive ?? theme.secondaryText : theme.secondaryText,
+              color: selected.size > 0 ? (theme.buttonBackgroundActive ?? theme.secondaryText) : theme.secondaryText,
             }}>
             {selected.size} selected
           </span>

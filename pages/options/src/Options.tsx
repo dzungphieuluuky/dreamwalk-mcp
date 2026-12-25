@@ -10,7 +10,9 @@ import {
   telemetryStorage,
   type BrowserBridgeSettings,
 } from '@extension/storage';
-import { buttonClass, Card, Field, inputClass, primaryButtonClass, RadioGroup, SavedTag, Toggle } from '@src/ui';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassButton } from '@/components/liquid-glass/glass-button';
+import { Card, Field, inputClass, primaryGlassClass, RadioGroup, SavedTag, secondaryGlassClass, Toggle } from '@src/ui';
 import { removeFullAccess, requestDataConsent, requestFullAccess, useDataConsent, useFullAccess } from '@src/access';
 import { getConnectionStatus, getServerConfig, updateServerConfig, type ConnectionType } from '@src/mcp';
 
@@ -138,7 +140,6 @@ const OptionsInner = () => {
   const [connected, setConnected] = useState<boolean | null>(null);
   const statusRevisionRef = useRef<number>(0);
   const [mcpErr, setMcpErr] = useState('');
-  const { saved: mcpSaved, flash: mcpFlash } = useSavedFlash();
 
   useEffect(() => {
     getServerConfig()
@@ -189,9 +190,9 @@ const OptionsInner = () => {
     setMcpErr('');
     try {
       await updateServerConfig({ uri: uri.trim(), connectionType: ctype });
-      mcpFlash();
     } catch (e) {
       setMcpErr(e instanceof Error ? e.message : String(e));
+      throw e;
     }
   };
 
@@ -209,8 +210,10 @@ const OptionsInner = () => {
           <SavedTag show={saved} />
         </header>
         <LocalBridge />
-        <button
-          className={buttonClass}
+        <GlassButton
+          material="tinted"
+          size="sm"
+          className={`${secondaryGlassClass} self-start`}
           onClick={() => {
             if (chrome.sidePanel && windowId !== undefined)
               void chrome.sidePanel
@@ -219,7 +222,7 @@ const OptionsInner = () => {
             else void chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
           }}>
           Open Trace
-        </button>
+        </GlassButton>
 
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card
@@ -246,13 +249,18 @@ const OptionsInner = () => {
               </div>
             </div>
             {hasAccess ? (
-              <button type="button" className={buttonClass} onClick={revokeAccess}>
+              <GlassButton material="tinted" size="sm" className={secondaryGlassClass} onClick={revokeAccess}>
                 Remove access
-              </button>
+              </GlassButton>
             ) : (
-              <button type="button" className={primaryButtonClass} onClick={allowAccess} disabled={hasAccess === null}>
+              <GlassButton
+                material="tinted"
+                size="sm"
+                className={primaryGlassClass}
+                onClick={allowAccess}
+                disabled={hasAccess === null}>
                 Allow access
-              </button>
+              </GlassButton>
             )}
           </div>
           {accessNote ? <span className={caution}>{accessNote}</span> : null}
@@ -272,9 +280,9 @@ const OptionsInner = () => {
           />
 
           <Field label="Blocked sites" hint="The AI can never read or touch these, e.g. mail.google.com.">
-            <div className="flex gap-2">
+            <div className="flex items-center gap-2">
               <input
-                className={inputClass}
+                className={`${inputClass} min-w-0 flex-1`}
                 placeholder="example.com"
                 value={denyInput}
                 onChange={e => setDenyInput(e.target.value)}
@@ -285,9 +293,9 @@ const OptionsInner = () => {
                   }
                 }}
               />
-              <button type="button" className={buttonClass} onClick={addDeny}>
+              <GlassButton material="tinted" size="sm" className={secondaryGlassClass} onClick={addDeny}>
                 Add
-              </button>
+              </GlassButton>
             </div>
             {settings.domainDenylist.length > 0 ? (
               <ul className="flex flex-wrap gap-2">
@@ -338,10 +346,19 @@ const OptionsInner = () => {
             </select>
           </Field>
           <div className="flex items-center gap-3">
-            <button type="button" className={primaryButtonClass} onClick={saveServer}>
+            <GlassActionButton
+              material="tinted"
+              size="md"
+              className={primaryGlassClass}
+              pendingLabel="Saving…"
+              successLabel="Saved"
+              errorLabel="Save failed — retry"
+              resetAfter={2400}
+              resetKey={`${uri}|${ctype}`}
+              onAction={saveServer}
+              onActionError={() => {}}>
               Save
-            </button>
-            <SavedTag show={mcpSaved} />
+            </GlassActionButton>
           </div>
           {mcpErr ? <McpDiagnosisCard error={mcpErr} uri={uri} transport={ctype} /> : null}
         </Card>
@@ -353,12 +370,13 @@ const OptionsInner = () => {
               <kbd className="rounded-md border border-neutral-300 bg-neutral-100 px-2.5 py-1 font-mono text-xs text-neutral-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
                 {shortcut === null ? '…' : shortcut || 'Not set'}
               </kbd>
-              <button
-                type="button"
-                className={buttonClass}
+              <GlassButton
+                material="tinted"
+                size="sm"
+                className={secondaryGlassClass}
                 onClick={() => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' })}>
                 Change
-              </button>
+              </GlassButton>
             </div>
           </Field>
 
@@ -421,12 +439,13 @@ const OptionsInner = () => {
                 spellCheck={false}
               />
               <div>
-                <button
-                  type="button"
-                  className={buttonClass}
+                <GlassButton
+                  material="tinted"
+                  size="sm"
+                  className={secondaryGlassClass}
                   onClick={() => update({ captureTemplate: BROWSER_BRIDGE_DEFAULTS.captureTemplate })}>
                   Reset to default
-                </button>
+                </GlassButton>
               </div>
             </div>
           </details>
@@ -448,9 +467,13 @@ const OptionsInner = () => {
               <span className="text-neutral-600 dark:text-neutral-300">
                 Firefox has not been given permission to share these statistics, so nothing is sent.
               </span>
-              <button type="button" className={primaryButtonClass} onClick={() => void requestDataConsent()}>
+              <GlassButton
+                material="tinted"
+                size="sm"
+                className={primaryGlassClass}
+                onClick={() => void requestDataConsent()}>
                 Allow
-              </button>
+              </GlassButton>
             </div>
           ) : null}
         </Card>
