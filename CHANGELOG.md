@@ -1,5 +1,11 @@
 # Dreamwalk MCP changelog
 
+## v0.9.3 (2026-12-25)
+
+- **Liquid Glass UI integration.** Added `@extension/ui-glass` (verbatim `shadcn@4.24.1` registry components) and migrated interactive controls across Options (`Save`, `LocalBridge` mode tabs, `Grant`, `Consent`), Trace (`All` / `Issues` filter tabs and action buttons), the MCP Popover (`Insert` `GlassActionButton`, `Copy`/`Attach` and status-bar `GlassButtonGroup`s, `Tabs` `GlassButton`), and the Shadow-DOM Sidebar (`GlassTabs`, `ServerStatus` `Save & Reconnect` / `Cancel`, and `InstructionManager` actions), while keeping panels, `.function-block` execution cards, `<pre>` payloads, and safety warnings on opaque Geist surfaces.
+- **Tailwind CSS v4 & cross-host isolation.** Upgraded the workspace to Tailwind CSS v4 with `@tailwindcss/postcss`, added a Shadow DOM `@property` fallback in `shadowDom.ts`, scoped Light-DOM popover glass styles under `.dw-glass-scope` with a UA button reset, and converted legacy `@media (prefers-color-scheme: dark)` popover rules to host-luminance `[data-ma-theme="dark"]`.
+- **Reliability fixes.** Propagated `ServerStatus` save/reconnect failures to `GlassActionButton` (`Failed — retry` with settings kept open), and guarded `McpClient.isHealthy()` against tearing down a newly connected transport when an older ping fails during reconnect.
+
 ## v0.9.2 (2026-12-24)
 
 - **Local proxy security & bounds.** Removed default `http://localhost:*` / `http://127.0.0.1:*` web-origin access (extension origins only unless `--cors` is passed), added optional `--token` / `DREAMWALK_TOKEN` bearer auth checked with `timingSafeEqual`, added readable errors for malformed `--cors` regexes, and bounded `httpSessions` with LRU eviction (1,024 max, 24 h idle TTL).
