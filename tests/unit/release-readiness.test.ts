@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -480,5 +480,77 @@ describe('runReleaseChecks', () => {
     expect(failExecuted.some(cmd => cmd.includes('typecheck'))).toBe(true);
     expect(failExecuted.some(cmd => cmd.includes('build:chrome'))).toBe(false);
     expect(failResult.steps.some(step => !step.ok)).toBe(true);
+  });
+});
+
+interface ReleaseNotesModule {
+  extractChangelogSection(changelogText: string, tag: string): string | null;
+  formatQuickStart(tag: string): string;
+  formatReleaseNotes(tag: string, changelogText: string): string | null;
+}
+
+async function loadReleaseNotes(): Promise<ReleaseNotesModule> {
+  return (await import(pathToFileURL(resolve('scripts/release-notes.mjs')).href)) as ReleaseNotesModule;
+}
+
+describe('release-notes', () => {
+  it('extracts v0.9.3 and v0.9.4 from CHANGELOG.md with matching archive names', async () => {
+    const { formatReleaseNotes } = await loadReleaseNotes();
+    const changelog = readFileSync(resolve('CHANGELOG.md'), 'utf8');
+
+    for (const tag of ['v0.9.3', 'v0.9.4']) {
+      const notes = formatReleaseNotes(tag, changelog);
+      expect(notes).not.toBeNull();
+      expect(notes).toContain('## Highlights\n\n');
+      expect(notes).toContain('## Quick start\n\n');
+      expect(notes).toContain(`dreamwalk-mcp-${tag}-chrome.zip`);
+      expect(notes).toContain(`dreamwalk-mcp-${tag}-firefox.xpi`);
+      expect(notes!.endsWith('\n')).toBe(true);
+    }
+
+    expect(formatReleaseNotes('v0.9.3', changelog)).toContain('Liquid Glass UI integration');
+    expect(formatReleaseNotes('v0.9.4', changelog)).toContain('Google AI Mode auto-submit');
+  });
+
+  it('handles CRLF, enforces version boundaries, and returns null for unknown tags', async () => {
+    const { extractChangelogSection, formatReleaseNotes } = await loadReleaseNotes();
+    const changelog = [
+      '# Changelog',
+      '',
+      '## v0.9.40 (2026-12-30)',
+      '',
+      '- Later minor patch.',
+      '',
+      '## v0.9.4-rc.1 (2026-12-24)',
+      '',
+      '- Pre-release note.',
+      '',
+      '## v0.9.4 (2026-12-25)',
+      '',
+      '- Exact release note.',
+      '',
+      '## v0.9.3 (2026-12-25)',
+      '',
+      '- Previous note.',
+    ].join('\r\n');
+
+    expect(extractChangelogSection(changelog, 'v0.9.4')).toBe('- Exact release note.');
+    expect(extractChangelogSection(changelog, '0.9.4-rc.1')).toBe('- Pre-release note.');
+    expect(extractChangelogSection(changelog, 'v0.9.9')).toBeNull();
+    expect(formatReleaseNotes('v0.9.9', changelog)).toBeNull();
+  });
+});
+
+describe('release workflow', () => {
+  it('triggers on version tags and publishes both archives with release notes', () => {
+    const workflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+
+    expect(workflow).toMatch(/\bpush\s*:/);
+    expect(workflow).toMatch(/\btags\s*:/);
+    expect(workflow).toContain('contents: write');
+    expect(workflow).toContain('pnpm zip:firefox');
+    expect(workflow).toContain('pnpm zip');
+    expect(workflow).toContain('scripts/release-notes.mjs');
+    expect(workflow).toContain('gh release create');
   });
 });

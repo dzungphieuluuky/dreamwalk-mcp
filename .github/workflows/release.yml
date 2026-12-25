@@ -1,0 +1,131 @@
+name: Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate tag matches package version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG || "";
+            if (!/^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/.test(tag)) {
+              console.error(`Invalid release tag: ${tag}`);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const expected = `v${pkg.version}`;
+            if (tag !== expected) {
+              console.error(`Tag ${tag} does not match package.json version ${expected}`);
+              process.exit(1);
+            }
+          '
+
+      - run: pnpm install --frozen-lockfile --prefer-offline
+
+      - run: pnpm test:rust
+
+      - name: Build and package Firefox extension
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          rm -rf dist-zip
+          pnpm zip:firefox
+          shopt -s nullglob
+          xpis=(dist-zip/extension-*.xpi)
+          if [ "${#xpis[@]}" -ne 1 ]; then
+            echo "Expected 1 Firefox XPI in dist-zip/, found ${#xpis[@]}" >&2
+            exit 1
+          fi
+          mv "${xpis[0]}" "dist-zip/dreamwalk-mcp-${TAG}-firefox.xpi"
+
+      - name: Build and package Chrome extension
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          pnpm zip
+          shopt -s nullglob
+          zips=(dist-zip/extension-*.zip)
+          if [ "${#zips[@]}" -ne 1 ]; then
+            echo "Expected 1 Chrome ZIP in dist-zip/, found ${#zips[@]}" >&2
+            exit 1
+          fi
+          mv "${zips[0]}" "dist-zip/dreamwalk-mcp-${TAG}-chrome.zip"
+
+      - run: pnpm typecheck
+
+      - run: pnpm exec vitest run
+
+      - run: pnpm check:bundle
+
+      - run: node scripts/verify-release.mjs --checks-only
+
+      - name: Verify packaged manifests
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          EXPECTED="${TAG#v}"
+          for archive in "dist-zip/dreamwalk-mcp-${TAG}-chrome.zip" "dist-zip/dreamwalk-mcp-${TAG}-firefox.xpi"; do
+            ACTUAL="$(unzip -p "$archive" manifest.json | node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync(0, "utf8")).version);')"
+            if [ "$ACTUAL" != "$EXPECTED" ]; then
+              echo "Manifest version mismatch in ${archive}: got ${ACTUAL}, expected ${EXPECTED}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          CHROME_ZIP="dist-zip/dreamwalk-mcp-${TAG}-chrome.zip"
+          FIREFOX_XPI="dist-zip/dreamwalk-mcp-${TAG}-firefox.xpi"
+          test -s "$CHROME_ZIP"
+          test -s "$FIREFOX_XPI"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$CHROME_ZIP" "$FIREFOX_XPI" --clobber
+            exit 0
+          fi
+
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+
+          RELEASE_FLAGS=(--verify-tag --title "Dreamwalk MCP ${TAG}")
+          if [[ "$TAG" == *-* ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          else
+            RELEASE_FLAGS+=(--latest)
+          fi
+
+          if node scripts/release-notes.mjs "$TAG" > "$NOTES_FILE"; then
+            RELEASE_FLAGS+=(--notes-file "$NOTES_FILE")
+          else
+            RELEASE_FLAGS+=(--notes "$(node scripts/release-notes.mjs "$TAG" --quick-start-only)" --generate-notes)
+          fi
+
+          gh release create "$TAG" "$CHROME_ZIP" "$FIREFOX_XPI" "${RELEASE_FLAGS[@]}"
