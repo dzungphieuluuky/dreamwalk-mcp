@@ -126,7 +126,7 @@ test.describe('Phase 3 automation state machine', () => {
     expect(await uploads(page)).toHaveLength(3);
     const sent = await submissions(page);
     expect(sent).toHaveLength(2);
-    expect(sent.map(text => text.match(/File attached successfully:/g)?.length)).toEqual([1, 2]);
+    expect(sent.map(text => text.match(/dw-result-[\w-]+\.txt/g)?.length)).toEqual([1, 2]);
     await page.screenshot({ path: info.outputPath('completed.png') });
   });
 
@@ -161,7 +161,7 @@ test.describe('Phase 3 automation state machine', () => {
     expect(uploadedTexts).toEqual([expect.stringContaining('slow-item'), expect.stringContaining('fast-item')]);
     const sent = await submissions(page);
     expect(sent).toHaveLength(1);
-    expect(sent[0].match(/File attached successfully:/g)?.length).toBe(2);
+    expect(sent[0].match(/dw-result-[\w-]+\.txt/g)).toHaveLength(2);
     expect((await readSnapshot())?.attachmentQueueLength).toBe(0);
   });
 

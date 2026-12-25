@@ -151,9 +151,11 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       await vi.advanceTimersByTimeAsync(500);
       expect(attachFile).toHaveBeenCalledTimes(1);
       expect(insertText).toHaveBeenCalledTimes(1);
-      expect(insertText.mock.calls[0][0]).toContain(
-        outcome === 'success' ? 'File attached successfully' : 'fixture body',
-      );
+      const text = insertText.mock.calls[0][0];
+      if (outcome === 'success') {
+        expect(text).toContain(attachFile.mock.calls[0][0].name);
+        expect(text).toMatch(/search/i);
+      } else expect(text).toContain('fixture body');
     } finally {
       service.cleanup();
     }

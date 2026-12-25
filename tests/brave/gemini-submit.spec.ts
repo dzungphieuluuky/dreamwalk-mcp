@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { openTrace, call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, openTrace, call, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
   await page.route('https://gemini.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -136,7 +136,7 @@ for (const scenario of [
     }
     const editor = page.locator('[contenteditable=true]');
     if (scenario === 'late Send' || scenario === 'navigation') {
-      await expect(editor).toContainText('File attached successfully');
+      await expect(editor).toContainText('dw-result-042-sample-echo.txt');
       await page.waitForTimeout(600);
       if (scenario === 'navigation') await page.evaluate(() => history.pushState({}, '', '/app/other'));
       await enable(page);
@@ -149,6 +149,7 @@ for (const scenario of [
       await expect.poll(() => sent(page)).toEqual([expect.stringContaining('dw-result-042-sample-echo.txt')]);
       await page.waitForTimeout(700);
       expect(await sent(page)).toHaveLength(1);
+      attachmentPrompt((await sent(page))[0]);
     }
     expect(await page.evaluate(() => window.uploads.length)).toBe(1);
     expect(lab.calls().map(c => c.args.message)).toEqual(['safe test']);

@@ -150,7 +150,7 @@ function observeAnswers(
     const send =
       event.type === 'click' &&
       event.target instanceof Element &&
-      event.target.closest('button[data-xid="input-plate-send-button"]');
+      event.target.closest('button')?.isSameNode(adapter.findSendButton(input));
     if (enter || send) {
       if (!input.value.trim()) return;
       automationBatch().interrupted = true;
@@ -168,12 +168,12 @@ function observeAnswers(
     }
   };
   const composer = input.closest('.esoFne')!;
-  composer.addEventListener('click', onPrompt, true);
+  document.addEventListener('click', onPrompt, true);
   composer.addEventListener('keydown', onPrompt, true);
   input.addEventListener('input', interrupt);
   scan();
   return () => {
-    composer.removeEventListener('click', onPrompt, true);
+    document.removeEventListener('click', onPrompt, true);
     composer.removeEventListener('keydown', onPrompt, true);
     input.removeEventListener('input', interrupt);
     clearTimeout(confirmation);

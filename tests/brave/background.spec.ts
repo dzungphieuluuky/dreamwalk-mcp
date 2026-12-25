@@ -71,7 +71,7 @@ test('AI Studio delivers a streamed call once without animation frames', async (
       .map(c => c.args.message),
   ).toEqual(['background']);
   expect(await page.evaluate(() => window.submissions)).toEqual([
-    expect.stringContaining('File attached successfully:'),
+    expect.stringContaining('dw-result-001-sample-echo.txt'),
   ]);
   await page.screenshot({ path: info.outputPath('after.png') });
   expect(await page.evaluate(() => Promise.all(window.uploads.map(file => file.text())))).toEqual([

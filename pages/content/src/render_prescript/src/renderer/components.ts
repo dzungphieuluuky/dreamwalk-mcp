@@ -8,6 +8,7 @@ import {
   isAutomationArmed,
   opaqueCallKey,
 } from '../../../services/automation-batch';
+import { attachmentReceipt } from '../../../services/result-trailer';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
@@ -728,7 +729,7 @@ const attachResultAsFile = async (
   fileName: string,
   rawResultText: string,
   button: HTMLButtonElement,
-  skipAutoInsertCheck = false,
+  isError: boolean,
 ): Promise<{ success: boolean; message: string | null }> => {
   const restoreLabel = button.classList.contains('insert-result-button') ? 'Insert' : 'Attach File';
   if (!adapter) {
@@ -750,9 +751,9 @@ const attachResultAsFile = async (
       flashButton(button, ICONS.ATTACH, 'Failed', 'attach-error', restoreLabel, true);
       return { success: false, message: null };
     }
-    const confirmationText = `File attached successfully: ${fileName}`;
     flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', restoreLabel, true);
     if (adapter.name === 'google-ai-mode-adapter') return { success: true, message: null };
+    const confirmationText = attachmentReceipt(fileName, isError);
     await insertConfirmationText(adapter, confirmationText);
     dispatchCompletion({
       file,
@@ -760,7 +761,7 @@ const attachResultAsFile = async (
       isFileAttachment: true,
       fileName,
       confirmationText,
-      skipAutoInsertCheck,
+      skipAutoInsertCheck: true,
     });
     return { success: true, message: confirmationText };
   } catch (e) {
@@ -916,7 +917,7 @@ export const displayResult = (
 
     const wrapperText = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
     if (rawResultText.length > MAX_INSERT_LENGTH && WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK.includes(websiteName)) {
-      await attachResultAsFile(adapter, fileName, wrapperText, insertButton, true);
+      await attachResultAsFile(adapter, fileName, wrapperText, insertButton, result?.isError === true);
       return;
     }
     const markInserted = () => {
@@ -950,7 +951,7 @@ export const displayResult = (
       attributes: { 'data-result-id': `attach-${callId}-${Date.now()}` },
     });
     onDelegatedClick(attachButton, async () => {
-      await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, true);
+      await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, result?.isError === true);
     });
     buttonContainer.appendChild(attachButton);
   }

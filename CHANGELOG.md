@@ -1,5 +1,11 @@
 # Dreamwalk MCP changelog
 
+## v0.9.4 (2026-12-25)
+
+- **Google AI Mode auto-submit.** Dreamwalk now recognizes Send when Google places it outside the composer. It waits when multiple external buttons match and recognizes manual sends after a reload.
+- **Tool result prompts.** Across supported platforms, Dreamwalk picks one of five prompts asking the assistant to search the attached results for information relevant to the original request. Each automatic batch gets one prompt, lists its files, and flags tool errors. Consecutive prompts differ within a session.
+- **Attachment recovery.** Dreamwalk checks upload previews before sending. If an upload fails, it can fall back to inline text. If the upload status is unclear, it pauses for review and offers recovery actions without rerunning the tool.
+
 ## v0.9.3 (2026-12-25)
 
 - **Liquid Glass UI integration.** Added `@extension/ui-glass` (verbatim `shadcn@4.24.1` registry components) and migrated interactive controls across Options (`Save`, `LocalBridge` mode tabs, `Grant`, `Consent`), Trace (`All` / `Issues` filter tabs and action buttons), the MCP Popover (`Insert` `GlassActionButton`, `Copy`/`Attach` and status-bar `GlassButtonGroup`s, `Tabs` `GlassButton`), and the Shadow-DOM Sidebar (`GlassTabs`, `ServerStatus` `Save & Reconnect` / `Cancel`, and `InstructionManager` actions), while keeping panels, `.function-block` execution cards, `<pre>` payloads, and safety warnings on opaque Geist surfaces.

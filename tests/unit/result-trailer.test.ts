@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { diagnoseDrift, DriftDetector } from '../../packages/core-parser/src/drift-detector';
-import { RESULT_TRAILER, withResultTrailer } from '../../pages/content/src/services/result-trailer';
+import { ATTACHMENT_PROMPTS, RESULT_TRAILER, withResultTrailer } from '../../pages/content/src/services/result-trailer';
 
 describe('diagnoseDrift', () => {
   it('steers legacy <mcp_call> output to jsonl (not read by prescript)', () => {
-    expect(
-      diagnoseDrift('<mcp_call id="1" tool="read"><args>{"path":"x"}</args></mcp_call>'),
-    ).toContain('not read here');
+    expect(diagnoseDrift('<mcp_call id="1" tool="read"><args>{"path":"x"}</args></mcp_call>')).toContain(
+      'not read here',
+    );
     expect(diagnoseDrift('<mcp_call tool="read"><args>{}</args></mcp_call>')).toContain('jsonl');
   });
 
@@ -49,10 +49,16 @@ describe('DriftDetector suffix semantics', () => {
   });
 });
 
+it('offers five distinct search instructions for attached results', () => {
+  expect(ATTACHMENT_PROMPTS).toHaveLength(5);
+  expect(new Set(ATTACHMENT_PROMPTS).size).toBe(5);
+  for (const prompt of ATTACHMENT_PROMPTS) expect(prompt).toMatch(/search/i);
+});
+
 describe('withResultTrailer', () => {
   it('orders confirmation, diagnosis, trailer', () => {
-    expect(withResultTrailer('File attached successfully: mcp-1.md', 'Format fix: fenced')).toBe(
-      `File attached successfully: mcp-1.md\nFormat fix: fenced\n${RESULT_TRAILER}`,
+    expect(withResultTrailer('result body', 'Format fix: fenced')).toBe(
+      `result body\nFormat fix: fenced\n${RESULT_TRAILER}`,
     );
   });
 

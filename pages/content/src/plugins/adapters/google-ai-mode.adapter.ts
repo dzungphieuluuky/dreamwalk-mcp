@@ -22,8 +22,7 @@ import { resolveFirstHealthyElement, type AdapterHealthSpec } from '../../../../
 const menuSelector = '[data-is-aim-input-menu="true"]';
 const plusSelector =
   'button[aria-label="Add files, tools, and select a model"], .o8Wipc button.uMMzHc[aria-haspopup="menu"]';
-const aimSendSelector =
-  'button[data-xid="input-plate-send-button"], .esoFne button[aria-label*="Send"], .esoFne button[aria-label*="Submit"], .esoFne button[type="submit"]';
+const aimSendSelector = 'button[data-xid="input-plate-send-button"]';
 const visible = (node: Element) => node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
 
 export function googleInput() {
@@ -67,10 +66,17 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   private root?: ReturnType<typeof createRoot>;
   private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
 
-  private findSendButton(composer: HTMLElement): HTMLButtonElement | null {
-    const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
-      composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
-    return send && visible(send) ? send : null;
+  findSendButton(input: HTMLTextAreaElement): HTMLButtonElement | null {
+    const composer = input.closest('.esoFne');
+    if (!composer || googleInput() !== input) return null;
+    const local = resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element;
+    if (local instanceof HTMLButtonElement && visible(local)) return local;
+
+    // Google can mount the Send toolbar outside the composer.
+    const external = Array.from(document.querySelectorAll<HTMLButtonElement>(aimSendSelector)).filter(
+      button => visible(button) && !button.closest('.esoFne') && (!button.form || button.form === input.form),
+    );
+    return external.length === 1 ? external[0]! : null;
   }
 
   private confirmedFilesReady(names: string[], composer: HTMLElement | null): boolean {
@@ -115,7 +121,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
           { selector: '.esoFne input[type="file"]', tier: 'fallback', allowHidden: true },
         ],
         submit: [
-          { selector: 'button[data-xid="input-plate-send-button"]', tier: 'primary' },
+          { selector: aimSendSelector, tier: 'primary' },
           {
             selector:
               '.esoFne button[aria-label*="Send"], .esoFne button[aria-label*="Submit"], .esoFne button[type="submit"]',
@@ -230,7 +236,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       container: composer,
       fileInput: target,
       baselineCount,
-      findSubmitButton: () => this.findSendButton(composer),
+      findSubmitButton: () => this.findSendButton(input),
       inputSettleMs: 600,
       noChipTimeoutMs: 6_000,
       busyTimeoutMs: 13_500,
@@ -278,11 +284,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       'The previous tool call was not run. Resend it once with the same call ID in one fenced jsonl block. Put the closing backticks alone on a line and stop.';
     if (input.value || !ready() || !(await this.insertText(reminder))) return false;
     const sent = await clickWhenReady(
-      () => {
-        const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
-          composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
-        return send && visible(send) ? send : null;
-      },
+      () => this.findSendButton(input),
       input,
       5000,
       () => ready() && input.value === reminder,
@@ -298,7 +300,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     const batch = activeAutomationBatch();
     if (options?.automatic === false) {
       const sent = await clickWhenReady(
-        () => this.findSendButton(composer),
+        () => this.findSendButton(input),
         input,
         5000,
         () => true,
@@ -309,7 +311,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     if (!batch?.validTurn || !batch.receipt) return false;
     const sent = await clickWhenReady(
       () => {
-        const send = this.findSendButton(composer);
+        const send = this.findSendButton(input);
         const previewCount = countVisiblePreviews(composer);
         if (
           batch.pending ||

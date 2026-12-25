@@ -18,7 +18,7 @@ import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
-import { withResultTrailer } from './result-trailer';
+import { attachmentReceipt, withResultTrailer } from './result-trailer';
 import {
   activeAutomationBatch,
   automationMachine,
@@ -130,6 +130,7 @@ export class AutomationService {
   private submitInFlight = false;
   private pendingCompletions = 0;
   private completionQueue: Promise<void> = Promise.resolve();
+  private promptedTurn?: string;
   private trailerDiagnosesSent = new Set<string>();
   private fallbackLogged = new Set<string>();
   private conversationKey = normalizeConversationKey(globalThis.location?.href ?? '');
@@ -593,6 +594,21 @@ export class AutomationService {
         record(trace, 'selectorBroken');
       }
 
+      const insertReceipt = async (name: string) => {
+        if (!insertText) return false;
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (stale() || (batch?.validTurn && !batch.current)) return false;
+        const first = this.promptedTurn !== turn.turnId;
+        const receipt = attachmentReceipt(name, detail.isError, this.trailerDiagnosis(detail), first);
+        const inserted = await insertText(receipt, { source: 'tool-result' }).catch(err =>
+          logger.error('[AutomationService] Error inserting confirmation text:', err),
+        );
+        if (inserted) this.promptedTurn = turn.turnId;
+        record(trace, inserted ? 'inserted' : 'insertError');
+        if (!inserted) this.probeAdapterHealth();
+        return inserted;
+      };
+
       if (detail.isFileAttachment && detail.file && attachmentSupported && attachFile) {
         if (!effectiveAttachFile) {
           this.machine.settleTurn('review_needed', 'selector_broken');
@@ -619,13 +635,7 @@ export class AutomationService {
           return this.reviewAttachment(detail, trace, { fallbackText, fileName: detail.file.name });
         }
         const ok = outcome === 'attached';
-        if (ok && detail.confirmationText && insertText) {
-          await new Promise(resolve => setTimeout(resolve, 100));
-          if (stale()) return false;
-          await insertText(withResultTrailer(detail.confirmationText!, this.trailerDiagnosis(detail)), {
-            source: 'tool-result',
-          }).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
-        }
+        if (ok && detail.confirmationText && insertText && !(await insertReceipt(detail.file.name))) return false;
         if (ok && !stale()) this.machine.advanceDelivery('verified');
         return ok;
       }
@@ -671,23 +681,9 @@ export class AutomationService {
           // Local range retrieval works for manual sends too. References require a confirmed host receipt.
           if (delta || capped) resultArtifacts.register(callId, fileName, full);
           tokenLedger.addChars(body.length);
-          if (insertText) {
-            await new Promise(resolve => setTimeout(resolve, 100));
-            if (stale() || (batch?.validTurn && !batch.current)) {
-              return false;
-            }
-            const inserted = await insertText(
-              withResultTrailer(`File attached successfully: ${file.name}`, this.trailerDiagnosis(detail)),
-              {
-                source: 'tool-result',
-              },
-            ).catch(err => logger.error('[AutomationService] Error inserting confirmation text:', err));
-            record(trace, inserted ? 'inserted' : 'insertError');
-            if (!inserted) this.probeAdapterHealth();
-            if (batch?.validTurn && !inserted) {
-              batch.failed = true;
-              return false;
-            }
+          if (insertText && !(await insertReceipt(file.name)) && batch?.validTurn) {
+            batch.failed = true;
+            return false;
           }
           if (stale()) return false;
           if (autoSubmit && !stub && !detail.isError) this.pendingResults.push({ callId, fileName, markdown, capped });
@@ -968,6 +964,7 @@ export class AutomationService {
       const isStaleConversation = () =>
         normalizeConversationKey(location.href) !== startConversationKey || this.checkConversation();
       let actionBusy = false;
+      let receipt: string | undefined;
       let receiptInserted = false;
       const actions: Array<{ label: string; kind: 'primary' | 'secondary'; onClick: () => void }> = [];
 
@@ -1023,13 +1020,8 @@ export class AutomationService {
                     return;
                   }
                   if (recovery?.fileName && insertText && !receiptInserted && this.isComposerEmpty()) {
-                    const inserted = await insertText(
-                      withResultTrailer(
-                        `File attached successfully: ${recovery.fileName}`,
-                        this.trailerDiagnosis(detail),
-                      ),
-                    ).catch(() => false);
-                    if (inserted) receiptInserted = true;
+                    receipt ??= attachmentReceipt(recovery.fileName, detail.isError, this.trailerDiagnosis(detail));
+                    receiptInserted = await insertText(receipt).catch(() => false);
                   }
                   const ok = await submitForm({ automatic: false });
                   if (ok) {

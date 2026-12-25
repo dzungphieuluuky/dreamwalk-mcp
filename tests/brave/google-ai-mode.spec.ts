@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { openTrace, call, test } from './fixture';
+import { attachmentPrompt, openTrace, call, test } from './fixture';
 
 import { incident, literal } from '../google-literal';
 
@@ -215,7 +215,7 @@ test('manual mode explains a repeated call without submitting', async ({ lab }) 
   expect(lab.calls()).toEqual([]);
 });
 
-test('saved automation runs and submits after a delayed prompt clear on reload', async ({ lab }) => {
+test('external Send starts a fresh turn after a delayed prompt clear on reload', async ({ lab }) => {
   const { page } = lab;
   await lab.connect();
   await openGoogle(page);
@@ -243,6 +243,7 @@ test('saved automation runs and submits after a delayed prompt clear on reload',
   await expect(settings(page)).toBeVisible();
   await expect(page.locator('[data-is-aim-input-menu]')).toHaveCount(0);
   await armGoogle(page, true);
+  await page.locator('.lUxx6').evaluate(toolbar => document.body.append(toolbar));
   await page.getByPlaceholder('Ask anything').fill('new question');
   await page.locator('[aria-label=Send]').evaluate((button: HTMLButtonElement) => {
     const send = button.onclick!;
@@ -267,6 +268,49 @@ test('saved automation runs and submits after a delayed prompt clear on reload',
 
 test.describe('automatic AI Mode delivery', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+
+  test('external Send waits for one visible match and submits once per turn', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+    await page.locator('.lUxx6').evaluate(toolbar => {
+      document.body.append(toolbar);
+      for (const xid of ['unrelated', 'input-plate-send-button']) {
+        const decoy = document.createElement('button');
+        decoy.textContent = 'Send';
+        decoy.setAttribute('aria-label', 'Send');
+        decoy.dataset.xid = xid;
+        decoy.onclick = () => window.submissions.push('wrong button');
+        document.body.prepend(decoy);
+      }
+    });
+    await response(page, call('echo', 54, 'first'));
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await progress.evaluate(node => node.remove());
+    await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/054-sample-echo/);
+    await page.waitForTimeout(2500);
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+    await page
+      .locator('body > button[data-xid="input-plate-send-button"]')
+      .evaluate(node => node.setAttribute('hidden', ''));
+    const submissions = () => page.evaluate(() => window.submissions);
+    await expect.poll(submissions).toEqual([expect.stringContaining('054-sample-echo.txt')]);
+    await page.evaluate(() => {
+      document.querySelectorAll('body > button[data-xid], .lUxx6').forEach(node => node.remove());
+      (window as any).remount();
+      document.body.append(document.querySelector('.lUxx6')!);
+    });
+    await expect(settings(page)).toBeVisible();
+    await response(page, call('echo', 55, 'second'));
+    await progress.evaluate(node => node.remove());
+    await page.screenshot({ path: info.outputPath('external-send.png') });
+    await expect
+      .poll(submissions)
+      .toEqual([expect.stringContaining('054-sample-echo.txt'), expect.stringContaining('055-sample-echo.txt')]);
+    expect(lab.calls().map(c => c.args.message)).toEqual(['arm-session', 'first', 'second']);
+  });
 
   test('a mixed turn stays manual and a new prompt permits one fresh correction', async ({ lab }) => {
     await lab.connect();
@@ -565,6 +609,7 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(strip2).toContainText('Attachment unconfirmed. Review before sending.', { timeout: 22000 });
     await strip2.getByRole('button', { name: 'Send anyway' }).click();
     await expect.poll(() => page.evaluate(() => window.submissions)).toHaveLength(1);
+    attachmentPrompt(await page.evaluate(() => window.submissions[0]));
     await expect(strip2).toHaveCount(0);
   });
 
@@ -679,6 +724,9 @@ test.describe('automatic AI Mode delivery', () => {
     const send = page.locator('[data-xid="input-plate-send-button"]');
     const draft = page.getByPlaceholder('Ask anything');
     await expect(draft).toHaveValue(/004-FAILED-sample-fail/);
+    const staged = await draft.inputValue();
+    attachmentPrompt(staged);
+    expect(staged.replace('004-FAILED-', '')).toMatch(/error|failed/i);
     await send.evaluate(node => node.setAttribute('disabled', ''));
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
@@ -688,9 +736,8 @@ test.describe('automatic AI Mode delivery', () => {
     await page.waitForTimeout(800);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.setAttribute('hidden', ''));
-    await expect
-      .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringMatching(/003-sample-echo[\s\S]*004-FAILED-sample-fail/)]);
+    await expect.poll(() => page.evaluate(() => window.submissions)).toEqual([staged]);
+    expect(staged).toMatch(/003-sample-echo[\s\S]*004-FAILED-sample-fail/);
     expect(
       lab
         .calls()

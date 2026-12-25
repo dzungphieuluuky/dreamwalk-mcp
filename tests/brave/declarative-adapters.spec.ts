@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { call, test, turnAndRun } from './fixture';
+import { attachmentPrompt, call, test, turnAndRun } from './fixture';
 
 type AdapterHealthReport = {
   overall: 'healthy' | 'degraded' | 'broken' | 'restricted';
@@ -198,6 +198,7 @@ test.describe('DeclarativeHostAdapter Brave smoke tests', () => {
 
       const uploadedTexts = await page.evaluate(() => Promise.all(window.uploads.map(f => f.text())));
       const submissions = await page.evaluate(() => window.submissions);
+      if (submissions[0].includes('dw-result-')) attachmentPrompt(submissions[0]);
       const delivered = uploadedTexts.some(t => t.includes(marker)) || submissions.some(s => s.includes(marker));
       expect(delivered).toBe(true);
 

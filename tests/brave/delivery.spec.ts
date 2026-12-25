@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
 
 declare global {
   interface Window {
@@ -65,7 +65,7 @@ for (const autoExecute of [false, true]) {
           if (sends)
             await expect
               .poll(() => submissions(page))
-              .toEqual([expect.stringContaining('File attached successfully:')]);
+              .toEqual([expect.stringContaining('dw-result-001-sample-echo.txt')]);
           // Include the submit timer and edit grace period even when no submit is expected.
           await page.waitForTimeout(2600);
           expect(calls()).toHaveLength(1);
@@ -94,7 +94,12 @@ test.describe('automatic conversation', () => {
     );
     const sent = await submissions(page);
     expect(sent).toHaveLength(2);
-    expect(sent.map(text => text.match(/File attached successfully:/g)?.length)).toEqual([1, 2]);
+    expect(sent[0].match(/dw-result-[\w-]+\.txt/g)).toEqual(['dw-result-001-sample-echo.txt']);
+    expect(sent[1].match(/dw-result-[\w-]+\.txt/g)).toEqual([
+      'dw-result-002-sample-slow.txt',
+      'dw-result-003-sample-echo.txt',
+    ]);
+    expect(attachmentPrompt(sent[1])).not.toBe(attachmentPrompt(sent[0]));
   });
 
   test('typing during the submit delay keeps the draft and cancels submission', async ({ lab }) => {
@@ -153,6 +158,7 @@ test.describe('coding conversation', () => {
       ['read_calculator', 'verify', 'a+b'],
       ['run_tests', 'final', '# pass 1'],
     ];
+    let previousPrompt: string | undefined;
     for (const [i, [name, message, expected]] of steps.entries()) {
       const card = await turn(lab.page, call(name, i + 1, message));
       await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -162,7 +168,10 @@ test.describe('coding conversation', () => {
       const filename = `dw-result-00${i + 1}-${i === 2 ? 'FAILED-' : ''}sample-${name.replaceAll('_', '-')}.txt`;
       expect(await lab.page.evaluate(index => window.uploads[index].name, i)).toBe(filename);
       expect(receipt).toContain(filename);
-      expect(receipt).toContain('Answer from the result or make the next tool call.');
+      const prompt = attachmentPrompt(receipt);
+      expect(prompt).not.toBe(previousPrompt);
+      previousPrompt = prompt;
+      if (i === 2) expect(receipt.replace(filename, '')).toMatch(/error|fail/i);
       expect(receipt).not.toMatch(/function_call_start|parameter_start|END_COMMAND|timeout_ms/);
       const results = await uploads(lab.page);
       expect(results).toHaveLength(i + 1);

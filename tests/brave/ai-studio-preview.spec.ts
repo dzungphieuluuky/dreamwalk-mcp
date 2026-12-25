@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
 
 const url = 'https://aistudio.google.com/prompts/disposable-preview';
 
@@ -120,6 +120,8 @@ test.describe('release tool delivery', () => {
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
     await turn(page, call('echo', 72, 'recovered'));
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(2);
+    const [failed, recovered] = await page.evaluate(() => window.submissions);
+    expect(attachmentPrompt(recovered)).not.toBe(attachmentPrompt(failed));
     const uploads = await page.evaluate(() => Promise.all(window.uploads.map(file => file.text())));
     expect(uploads).toEqual([expect.stringContaining('Fixture rejected'), expect.stringContaining('recovered')]);
     expect(lab.calls().map(c => c.name)).toEqual(['fail', 'echo']);
