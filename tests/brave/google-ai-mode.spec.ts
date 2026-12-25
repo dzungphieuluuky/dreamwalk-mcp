@@ -440,7 +440,7 @@ test.describe('automatic AI Mode delivery', () => {
     expect(await page.evaluate(() => [window.submissions, window.uploads])).toEqual([[], []]);
   });
 
-  for (const change of ['navigation', 'edit', 'remount', 'rejection', 'missing preview'] as const) {
+  for (const change of ['navigation', 'edit', 'remount'] as const) {
     test(change + ' during upload prevents delivery and permits a fresh turn', async ({ lab }) => {
       await lab.connect();
       const { page } = lab;
@@ -454,24 +454,8 @@ test.describe('automatic AI Mode delivery', () => {
       if (change === 'navigation') await page.evaluate(() => history.pushState({}, '', '/search?q=next'));
       if (change === 'edit') await input.fill('my replacement draft');
       if (change === 'remount') await page.evaluate(() => (window as any).remount());
-      if (change === 'rejection')
-        await page.locator('.iLxK4c').evaluate(node => node.setAttribute('data-state', 'failed'));
-      if (change === 'missing preview')
-        await page.locator('.zrI2ad').evaluate(node => {
-          node.textContent = 'wrong-file.txt';
-          node.nextElementSibling!.removeAttribute('aria-label');
-        });
       if (change !== 'remount') await progress.evaluate(node => node.remove());
-      if (change === 'missing preview')
-        await expect(
-          page
-            .locator('.function-block:visible')
-            .getByText(/Attachment unconfirmed/)
-            .first(),
-        ).toBeVisible({
-          timeout: 18000,
-        });
-      else await page.waitForTimeout(2600);
+      await page.waitForTimeout(2600);
       await expect(input).toHaveValue(change === 'edit' ? 'my replacement draft' : '');
       expect(await page.evaluate(() => window.submissions)).toEqual([]);
       expect(await page.evaluate(() => window.uploads.length)).toBe(1);
@@ -496,6 +480,93 @@ test.describe('automatic AI Mode delivery', () => {
       expect(await page.evaluate(() => window.uploads.length)).toBe(2);
     });
   }
+
+  test('explicit upload rejection falls back to inline text and submits once', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+    await response(page, call('echo', 21, 'rejected-fallback'));
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await page.locator('.iLxK4c').evaluate(node => node.setAttribute('data-state', 'failed'));
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions), { timeout: 10000 })
+      .toEqual([expect.stringContaining('rejected-fallback')]);
+    await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toHaveCount(0);
+    await page.locator('.iLxK4c').evaluate(node => node.remove());
+    await response(page, call('echo', 22, 'after-reject'));
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions), { timeout: 10000 })
+      .toEqual([expect.stringContaining('rejected-fallback'), expect.stringContaining('022-sample-echo.txt')]);
+    expect(
+      lab
+        .calls()
+        .filter(c => c.args.message !== 'arm-session')
+        .map(c => c.args.message),
+    ).toEqual(['rejected-fallback', 'after-reject']);
+  });
+
+  test('truncated and localized preview chip confirms without stalling', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+    await response(page, call('echo', 11, 'localized-chip'));
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await page.locator('.iLxK4c').evaluate(node => {
+      node.querySelector('.zrI2ad')!.textContent = 'dw-result-011-sample…';
+      node.querySelector('[role=button]')!.setAttribute('aria-label', 'Xóa dw-result-011-sample-echo.txt');
+    });
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions), { timeout: 10000 })
+      .toEqual([expect.stringContaining('dw-result-011-sample-echo.txt')]);
+    await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toHaveCount(0);
+  });
+
+  test('stuck upload progressbar pauses with actionable Paste as text and Send anyway recovery', async ({ lab }) => {
+    test.setTimeout(60000);
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+    const input = page.getByPlaceholder('Ask anything');
+
+    // First turn: keep progressbar visible past busyTimeoutMs, then recover via Paste as text
+    await response(page, call('echo', 23, 'stuck-paste-recovery'));
+    const card1 = page.locator('main .function-block:visible').last();
+    await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
+    const strip1 = card1.locator('.dw-action-strip');
+    await expect(strip1).toContainText('Attachment unconfirmed. Review before sending.', { timeout: 22000 });
+    await expect(strip1.getByRole('button', { name: 'Paste as text' })).toBeVisible();
+    await expect(strip1.getByRole('button', { name: 'Send anyway' })).toBeVisible();
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+
+    await strip1.getByRole('button', { name: 'Paste as text' }).click();
+    await expect(input).toHaveValue(/stuck-paste-recovery/);
+    await expect(strip1).toHaveCount(0);
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+
+    // Second turn: keep progressbar visible past busyTimeoutMs, then recover via Send anyway
+    await input.fill('');
+    await page.locator('.iLxK4c').evaluate(node => node.remove());
+    await response(page, call('echo', 24, 'stuck-send-recovery'));
+    const card2 = page.locator('main .function-block:visible').last();
+    await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
+    const strip2 = card2.locator('.dw-action-strip');
+    await expect(strip2).toContainText('Attachment unconfirmed. Review before sending.', { timeout: 22000 });
+    await strip2.getByRole('button', { name: 'Send anyway' }).click();
+    await expect.poll(() => page.evaluate(() => window.submissions)).toHaveLength(1);
+    await expect(strip2).toHaveCount(0);
+  });
 
   test('a restored complete answer and its quoted copies stay manual on reload', async ({ lab }) => {
     await lab.connect();

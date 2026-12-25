@@ -156,6 +156,26 @@ for (const scenario of [
   });
 }
 
+test('Gemini dead drop listener falls back to inline text and auto-submits', async ({ lab }) => {
+  test.setTimeout(45000);
+  const { page } = lab;
+  await lab.connect();
+  await composer(page);
+  await page.evaluate(() => {
+    const form = document.querySelector('form')!;
+    form.ondrop = e => {
+      e.preventDefault();
+    };
+    const picker = form.querySelector<HTMLInputElement>('input[type="file"]')!;
+    picker.onchange = () => {};
+  });
+  await enable(page);
+  await turnAndRun(page, call('echo', 88, 'dead-drop-fallback'));
+  await expect.poll(() => sent(page), { timeout: 15000 }).toEqual([expect.stringContaining('dead-drop-fallback')]);
+  await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toHaveCount(0);
+  expect(lab.calls().map(c => c.args.message)).toEqual(['dead-drop-fallback']);
+});
+
 test('an unrecognized Gemini tile leaves one execution for review', async ({ lab }, info) => {
   test.setTimeout(60000);
   const { page } = lab;
@@ -171,8 +191,15 @@ test('an unrecognized Gemini tile leaves one execution for review', async ({ lab
   await expect(panel.getByText(/Review needed/)).toBeVisible({ timeout: 35000 });
   await expect(panel.locator('summary')).toContainText('Execution succeeded');
   await expect(panel.getByText('Call 1 · Submission · Skipped')).toBeVisible();
+  const strip = page.locator('.function-block:visible .dw-action-strip');
+  await expect(strip.getByRole('button', { name: 'Paste as text' })).toBeVisible();
+  await expect(strip.getByRole('button', { name: 'Send anyway' })).toBeVisible();
   await panel.screenshot({ path: info.outputPath('review.png') });
   expect(lab.calls()).toHaveLength(1);
   expect(await page.evaluate(() => window.uploads.length)).toBe(1);
+  expect(await sent(page)).toEqual([]);
+  await strip.getByRole('button', { name: 'Paste as text' }).click();
+  await expect(page.locator('[contenteditable=true]')).toContainText('secret');
+  await expect(strip).toHaveCount(0);
   expect(await sent(page)).toEqual([]);
 });

@@ -3,8 +3,14 @@ import { clickWhenReady } from '../../services/automation-batch';
 import { useUIStore } from '../../stores/ui.store';
 import {
   attachmentsReady,
+  countVisiblePreviews,
+  hasVisibleUploadBusy,
+  hasVisibleUploadError,
+  inputHasFile,
+  recordAttachmentOutcome,
   uploadToInput,
-  waitForAttachment,
+  waitForAttachmentResult,
+  type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
 import { BaseAdapterPlugin } from './base.adapter';
 import type { AdapterCapability, PluginContext, ChipAnchors } from '../plugin-types';
@@ -73,6 +79,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   };
   private mutationObserver: MutationObserver | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
+  private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
 
   async initialize(context: PluginContext): Promise<void> {
     if (this.currentStatus === 'initializing' || this.currentStatus === 'active') return;
@@ -182,6 +189,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       targetElement?: HTMLElement;
       source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
       label?: string;
+      raw?: boolean;
     },
   ): Promise<boolean> {
     if (inputChips.tryCapture(this, text, options)) {
@@ -241,44 +249,61 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     return container ? { input, container, submitButtonSelector: this.getSelector('submitButton') } : null;
   }
 
+  private findSendButton(input: HTMLElement): HTMLButtonElement | null {
+    const submitButtonSelector = this.getSelector('submitButton');
+    const root = input.closest('form, .input-area-container, .input-area') ?? document;
+    for (const el of root.querySelectorAll(submitButtonSelector)) {
+      const button = el instanceof HTMLButtonElement ? el : el.querySelector('button');
+      if (!button?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      if (
+        button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
+        button.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
+      )
+        continue;
+      return button;
+    }
+    return null;
+  }
+
+  private confirmedFilesReady(names: string[], container: HTMLElement | null, input: HTMLElement): boolean {
+    if (!names.length) return true;
+    if (hasVisibleUploadError(container) || hasVisibleUploadBusy(container)) return false;
+    const picker = input.closest('form')?.querySelector<HTMLInputElement>('input[type="file"]');
+    return names.every(name => {
+      const mode = this.confirmedAttachments.get(name);
+      if (mode === 'count') return countVisiblePreviews(container) >= names.length;
+      if (mode === 'input') return inputHasFile(picker, name) || attachmentsReady([name]);
+      return attachmentsReady([name]);
+    });
+  }
+
   async submitForm(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean> {
     const anchors = this.getChipAnchors();
     if (!anchors) return false;
-    const { input, submitButtonSelector } = anchors;
+    const { input, container } = anchors;
     const path = location.pathname;
     const auto = options?.automatic;
     if (!(await inputChips.flushBeforeSubmit(this)) || location.pathname !== path) return false;
 
     const files = auto ? (input.innerText.match(/dw-result-[\w-]+\.txt/g) ?? []) : [];
-    if (auto && !files.length) return false;
+    if (auto && !files.length && !input.innerText.trim()) return false;
 
     // Gemini may replace the microphone or a disabled Send button after the upload finishes.
-    const findSend = () => {
-      const root = input.closest('form, .input-area-container, .input-area') ?? document;
-      for (const el of root.querySelectorAll(submitButtonSelector)) {
-        const button = el instanceof HTMLButtonElement ? el : el.querySelector('button');
-        if (!button?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
-        if (
-          button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
-          button.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
-        )
-          continue;
-        return button;
-      }
-      return null;
-    };
+    const findSend = () => this.findSendButton(input);
     try {
       const sent = await clickWhenReady(findSend, input, 10_000, () => {
         const state = useUIStore.getState();
         return (
           this.currentStatus === 'active' &&
-          (!auto || (state.mcpEnabled && state.preferences.autoSubmit && attachmentsReady(files)))
+          (!auto ||
+            (state.mcpEnabled && state.preferences.autoSubmit && this.confirmedFilesReady(files, container, input)))
         );
       });
       if (!sent) {
         this.emitExecutionFailed('submitForm', 'Send unavailable or composer changed');
         return false;
       }
+      for (const name of files) this.confirmedAttachments.delete(name);
       this.emitExecutionCompleted(
         'submitForm',
         { formElement: options?.formElement?.tagName || 'unknown' },
@@ -294,23 +319,32 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   async attachFile(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean> {
     try {
       if (!file || file.size === 0) {
+        if (file) recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
         this.emitExecutionFailed('attachFile', 'Invalid file');
         return false;
       }
       if (!this.supportsFileUpload()) {
+        recordAttachmentOutcome(file, { status: 'failed', reason: 'missing_picker' });
         this.emitExecutionFailed('attachFile', 'File upload not supported on current page');
         return false;
       }
       const path = location.pathname;
-      const editor = this.getChipAnchors()?.input;
+      const anchors = this.getChipAnchors();
+      const editor = anchors?.input;
       const form = editor?.closest('form');
+      const container = (anchors?.container ?? form ?? document.body) as HTMLElement;
       const picker = form?.querySelector<HTMLInputElement>(
         'input[type="file"][multiple]:not([accept]):not([webkitdirectory])',
       );
+      const baselineCount = countVisiblePreviews(container);
+      this.confirmedAttachments.delete(file.name);
+      let usedInput = false;
       if (editor?.matches('[data-test-id="prompt-input"]') && picker) {
+        usedInput = true;
         uploadToInput(picker, file);
       } else {
         if (!(await this.injectFileDropListener())) {
+          recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
           this.emitExecutionFailed('attachFile', 'Failed to inject file drop listener');
           return false;
         }
@@ -320,7 +354,10 @@ export class GeminiAdapter extends BaseAdapterPlugin {
           reader.onerror = () => reject(new Error('Failed to read file as data URL'));
           reader.readAsDataURL(file);
         });
-        if (location.pathname !== path) return false;
+        if (location.pathname !== path) {
+          recordAttachmentOutcome(file, { status: 'unknown', reason: 'aborted' });
+          return false;
+        }
         window.postMessage(
           {
             type: 'MCP_DROP_FILE',
@@ -333,19 +370,30 @@ export class GeminiAdapter extends BaseAdapterPlugin {
           '*',
         );
       }
-      const previewFound = await waitForAttachment(file.name, () => location.pathname === path);
-      if (previewFound) {
+      const res = await waitForAttachmentResult(file.name, () => location.pathname === path, {
+        container,
+        fileInput: usedInput ? picker : null,
+        baselineCount,
+        findSubmitButton: () => (editor ? this.findSendButton(editor) : null),
+        inputSettleMs: 600,
+        noChipTimeoutMs: 6_000,
+        busyTimeoutMs: 30_000,
+      });
+      recordAttachmentOutcome(file, res);
+      if (res.status === 'attached') {
         previews.add(file);
+        if (res.confirmedBy) this.confirmedAttachments.set(file.name, res.confirmedBy);
         this.emitExecutionCompleted(
           'attachFile',
           { fileName: file.name, fileSize: file.size, inputElement: options?.inputElement?.tagName || 'unknown' },
-          { success: true, previewFound: true },
+          { success: true, previewFound: true, confirmedBy: res.confirmedBy },
         );
         return true;
       }
-      this.emitExecutionFailed('attachFile', 'Gemini did not confirm the upload');
+      this.emitExecutionFailed('attachFile', `Gemini did not confirm the upload (${res.reason})`);
       return false;
     } catch (error) {
+      if (file) recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
       this.emitExecutionFailed('attachFile', error instanceof Error ? error.message : String(error));
       return false;
     }

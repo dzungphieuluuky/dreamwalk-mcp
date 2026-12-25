@@ -13,6 +13,7 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { useUIStore } from '../stores/ui.store';
 import { useAdapterStore } from '../stores/adapter.store';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
+import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
 import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
@@ -31,6 +32,7 @@ import {
   syncAutomationArmingForUrl,
 } from './automation-batch';
 import {
+  clearActionStrip,
   clearCardCountdown,
   formatLifecycleStatus,
   openTraceViewer,
@@ -600,7 +602,22 @@ export class AutomationService {
         const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace, turn.turnId);
         if (stale()) return false;
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
-        if (outcome === 'unknown') return this.reviewAttachment(detail, trace);
+        if (outcome === 'unknown') return this.reviewAttachment(detail, trace, { fileName: detail.file.name });
+        if (outcome === 'failed') {
+          const fallbackText = await this.extractFileFallbackText(detail);
+          if (fallbackText && insertText) {
+            const inserted = await insertText(withResultTrailer(fallbackText, this.trailerDiagnosis(detail)), {
+              source: 'tool-result',
+            });
+            record(trace, inserted ? 'inserted' : 'insertError');
+            if (!inserted) this.probeAdapterHealth();
+            if (inserted && !stale()) {
+              this.machine.advanceDelivery('verified');
+              return true;
+            }
+          }
+          return this.reviewAttachment(detail, trace, { fallbackText, fileName: detail.file.name });
+        }
         const ok = outcome === 'attached';
         if (ok && detail.confirmationText && insertText) {
           await new Promise(resolve => setTimeout(resolve, 100));
@@ -613,6 +630,7 @@ export class AutomationService {
         return ok;
       }
 
+      let failedFileName: string | undefined;
       if (detail.result && effectiveAttachFile) {
         const callId = detail.callId ?? 'result';
         const fileName =
@@ -642,9 +660,12 @@ export class AutomationService {
           );
           return false;
         }
-        if (outcome === 'unknown' || (batch?.validTurn && outcome !== 'attached')) {
+        if (outcome === 'unknown') {
           if (batch?.validTurn) batch.failed = true;
-          return this.reviewAttachment(detail, trace);
+          return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: file.name });
+        }
+        if (outcome === 'failed') {
+          failedFileName = file.name;
         }
         if (outcome === 'attached') {
           // Local range retrieval works for manual sends too. References require a confirmed host receipt.
@@ -682,8 +703,17 @@ export class AutomationService {
         });
         record(trace, inserted ? 'inserted' : 'insertError');
         if (!inserted) this.probeAdapterHealth();
-        if (inserted && !stale()) this.machine.advanceDelivery('verified');
-        return inserted;
+        if (inserted && !stale()) {
+          this.machine.advanceDelivery('verified');
+          return true;
+        }
+        if (failedFileName) {
+          return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: failedFileName });
+        }
+        return false;
+      }
+      if (failedFileName) {
+        return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: failedFileName });
       }
       record(trace, 'insertError');
       this.probeAdapterHealth();
@@ -862,7 +892,48 @@ export class AutomationService {
     }
   }
 
-  private reviewAttachment(detail: ToolExecutionCompleteDetail, trace?: Context): false {
+  private async extractFileFallbackText(detail: ToolExecutionCompleteDetail): Promise<string | undefined> {
+    if (detail.result && detail.result.trim() && detail.result !== detail.confirmationText) {
+      return detail.result;
+    }
+    const file = detail.file;
+    if (!file) return undefined;
+    const isText = file.type.startsWith('text/') || /\.(txt|md|json|log|csv)$/i.test(file.name);
+    if (!isText) return undefined;
+    try {
+      if (typeof file.text === 'function') {
+        const txt = await file.text();
+        return txt.trim() ? txt : undefined;
+      }
+    } catch {
+      // fall through to FileReader
+    }
+    return await new Promise<string | undefined>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const txt = typeof reader.result === 'string' ? reader.result : '';
+        resolve(txt.trim() ? txt : undefined);
+      };
+      reader.onerror = () => resolve(undefined);
+      reader.readAsText(file);
+    });
+  }
+
+  private isComposerEmpty(): boolean {
+    if (document.querySelector('#mcp-input-chips-host .mcp-input-chip, [data-mcp-input-chip]')) return false;
+    const input = document.querySelector<HTMLElement>(
+      '.esoFne textarea, textarea#prompt-textarea, [data-test-id="prompt-input"][contenteditable="true"], .ql-editor[contenteditable="true"], div[contenteditable="true"][role="textbox"], form [contenteditable="true"], form textarea',
+    );
+    if (!input) return true;
+    const text = input instanceof HTMLTextAreaElement ? input.value : (input.innerText ?? input.textContent ?? '');
+    return !text.trim();
+  }
+
+  private reviewAttachment(
+    detail: ToolExecutionCompleteDetail,
+    trace?: Context,
+    recovery?: { fallbackText?: string; fileName?: string },
+  ): false {
     // A previous coalesced send could otherwise include a late attachment.
     if (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null) {
       this.clearPendingSubmit();
@@ -889,25 +960,126 @@ export class AutomationService {
           reason: 'attachment_unconfirmed',
         }),
       );
+      const recoveryText =
+        recovery?.fallbackText ??
+        (detail.result && detail.result !== detail.confirmationText ? detail.result : undefined);
+      const hasRecovery = Boolean(recoveryText?.trim());
+      const startConversationKey = normalizeConversationKey(location.href);
+      const isStaleConversation = () =>
+        normalizeConversationKey(location.href) !== startConversationKey || this.checkConversation();
+      let actionBusy = false;
+      let receiptInserted = false;
+      const actions: Array<{ label: string; kind: 'primary' | 'secondary'; onClick: () => void }> = [];
+
+      if (hasRecovery) {
+        actions.push(
+          {
+            label: 'Paste as text',
+            kind: 'primary',
+            onClick: () => {
+              if (actionBusy || isStaleConversation()) return;
+              actionBusy = true;
+              void (async () => {
+                try {
+                  const { insertText } = this.getActiveAdapter();
+                  if (!insertText) {
+                    actionBusy = false;
+                    return;
+                  }
+                  const ok = await insertText(withResultTrailer(recoveryText!, this.trailerDiagnosis(detail)), {
+                    label: recovery?.fileName ? `Result: ${recovery.fileName}` : 'Result',
+                    raw: true,
+                  });
+                  if (ok) {
+                    clearActionStrip(card);
+                    if (label) label.textContent = 'Result pasted';
+                    renderLifecyclePill(card, { tone: 'info', label: 'Pasted · Ready to send' });
+                    record(trace, 'inserted');
+                  } else {
+                    actionBusy = false;
+                    useUIStore.getState().addNotification({
+                      type: 'warning',
+                      title: 'Paste failed',
+                      message: 'Could not paste result text into the composer.',
+                    });
+                  }
+                } catch {
+                  actionBusy = false;
+                }
+              })();
+            },
+          },
+          {
+            label: 'Send anyway',
+            kind: 'secondary',
+            onClick: () => {
+              if (actionBusy || isStaleConversation()) return;
+              actionBusy = true;
+              void (async () => {
+                try {
+                  const { insertText, submitForm } = this.getActiveAdapter();
+                  if (!submitForm) {
+                    actionBusy = false;
+                    return;
+                  }
+                  if (recovery?.fileName && insertText && !receiptInserted && this.isComposerEmpty()) {
+                    const inserted = await insertText(
+                      withResultTrailer(
+                        `File attached successfully: ${recovery.fileName}`,
+                        this.trailerDiagnosis(detail),
+                      ),
+                    ).catch(() => false);
+                    if (inserted) receiptInserted = true;
+                  }
+                  const ok = await submitForm({ automatic: false });
+                  if (ok) {
+                    clearActionStrip(card);
+                    if (label) label.textContent = 'Result';
+                    renderLifecyclePill(card, { tone: 'success', label: 'Sent manually' });
+                    record(trace, 'submit');
+                  } else {
+                    actionBusy = false;
+                    useUIStore.getState().addNotification({
+                      type: 'warning',
+                      title: 'Send failed',
+                      message: 'Could not send message. Review the page and try again.',
+                    });
+                  }
+                } catch {
+                  actionBusy = false;
+                  useUIStore.getState().addNotification({
+                    type: 'warning',
+                    title: 'Send failed',
+                    message: 'Could not send message. Review the page and try again.',
+                  });
+                }
+              })();
+            },
+          },
+        );
+      }
+
+      actions.push(
+        {
+          label: 'Re-check page controls',
+          kind: hasRecovery ? 'secondary' : 'primary',
+          onClick: () => {
+            this.probeAdapterHealth();
+          },
+        },
+        {
+          label: 'Open Trace',
+          kind: 'secondary',
+          onClick: () => {
+            void openTraceViewer();
+          },
+        },
+      );
+
       showActionStrip(card, {
         tone: 'warning',
         message,
-        actions: [
-          {
-            label: 'Re-check page controls',
-            kind: 'primary',
-            onClick: () => {
-              this.probeAdapterHealth();
-            },
-          },
-          {
-            label: 'Open Trace',
-            kind: 'secondary',
-            onClick: () => {
-              void openTraceViewer();
-            },
-          },
-        ],
+        actions,
       });
     }
     return false;
@@ -934,7 +1106,8 @@ export class AutomationService {
       callKey,
       async () => {
         const ok = await attachFile(file);
-        return ok ? 'attached' : gemini ? 'unknown' : 'failed';
+        if (ok) return 'attached';
+        return attachmentOutcomes.get(file)?.status ?? (gemini ? 'unknown' : 'failed');
       },
       timeoutMs,
       expectedTurnId,
@@ -951,7 +1124,13 @@ export class AutomationService {
       logger.error('[AutomationService] Error calling attachFile:', stageResult.reason);
       outcome = 'failed';
     }
-    record(trace, previews.has(file) ? 'preview' : 'unconfirmed', start);
+    const reason =
+      outcome === 'attached' && previews.has(file)
+        ? 'preview'
+        : outcome === 'failed'
+          ? 'attachmentFailed'
+          : 'unconfirmed';
+    record(trace, reason, start);
     return outcome;
   }
 

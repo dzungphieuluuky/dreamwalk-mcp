@@ -3,6 +3,14 @@ import { clickWhenReady } from '../../services/automation-batch';
 import { inputChips } from '../../services/input-chips';
 import { useUIStore } from '../../stores/ui.store';
 import type { AdapterCapability, ChipAnchors, PluginContext } from '../plugin-types';
+import { previews } from '../../services/diagnostics';
+import {
+  countVisiblePreviews,
+  hasVisibleUploadBusy,
+  hasVisibleUploadError,
+  recordAttachmentOutcome,
+  waitForAttachmentResult,
+} from '../../../../../packages/host-adapters/src/result-attachments';
 import {
   isControlDisabled,
   isElementVisible,
@@ -358,6 +366,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
       targetElement?: HTMLElement;
       source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
       label?: string;
+      raw?: boolean;
     },
   ): Promise<boolean> {
     if (this.profile.enableInputChips !== false && inputChips.tryCapture(this, text, options)) {
@@ -477,22 +486,71 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
 
   async attachFile(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean> {
     if (!file || file.size === 0) {
+      if (file) recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
       this.emitExecutionFailed('attachFile', 'Invalid file: file is empty or null');
       return false;
     }
 
+    const input = this.resolveChatInput();
+    const composer = (input?.closest('form') ?? input?.parentElement ?? document.body) as HTMLElement;
+    const baselineCount = countVisiblePreviews(composer);
     const mode = this.profile.attachMode ?? 'file-input-then-drop';
-    const ok =
-      mode === 'drop-then-file-input'
-        ? this.tryDropAttachment(file) || this.tryFileInputAttachment(file, options?.inputElement)
-        : this.tryFileInputAttachment(file, options?.inputElement) || this.tryDropAttachment(file);
-
-    if (ok) {
-      this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
+    let usedInput = false;
+    let dispatched = false;
+    if (mode === 'drop-then-file-input') {
+      dispatched = this.tryDropAttachment(file);
+      if (!dispatched) {
+        dispatched = this.tryFileInputAttachment(file, options?.inputElement);
+        usedInput = dispatched;
+      }
     } else {
-      this.emitExecutionFailed('attachFile', 'All attachment methods failed');
+      dispatched = this.tryFileInputAttachment(file, options?.inputElement);
+      usedInput = dispatched;
+      if (!dispatched) dispatched = this.tryDropAttachment(file);
     }
-    return ok;
+
+    if (!dispatched) {
+      recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
+      this.emitExecutionFailed('attachFile', 'All attachment methods failed');
+      return false;
+    }
+
+    if (hasVisibleUploadError(composer)) {
+      recordAttachmentOutcome(file, { status: 'failed', reason: 'upload_error' });
+      this.emitExecutionFailed('attachFile', 'Upload error detected after attachment dispatch');
+      return false;
+    }
+
+    if (hasVisibleUploadBusy(composer)) {
+      const fileInput = usedInput
+        ? (options?.inputElement ??
+          safeQueryFirst<HTMLInputElement>(document, this.profile.selectors.fileInput ?? 'input[type="file"]'))
+        : null;
+      const res = await waitForAttachmentResult(file.name, () => true, {
+        container: composer,
+        fileInput,
+        baselineCount,
+        findSubmitButton: () => this.findSubmitControl() as HTMLButtonElement | null,
+        noChipTimeoutMs: 6_000,
+        busyTimeoutMs: 13_500,
+      });
+      recordAttachmentOutcome(file, res);
+      if (res.status === 'attached') {
+        previews.add(file);
+        this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
+        return true;
+      }
+      this.emitExecutionFailed('attachFile', `Attachment did not confirm (${res.reason})`);
+      return false;
+    }
+
+    recordAttachmentOutcome(file, {
+      status: 'attached',
+      confirmedBy: usedInput ? 'input' : 'count',
+      reason: usedInput ? 'input_files_ready' : 'chip_count_increased',
+    });
+    this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
+    return true;
   }
 
   public injectMCPPopoverManually(): void {

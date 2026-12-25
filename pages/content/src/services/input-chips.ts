@@ -81,6 +81,7 @@ interface CaptureOptions {
   targetElement?: HTMLElement;
   source?: ChipSource;
   label?: string;
+  raw?: boolean;
 }
 
 /** Derive a human label for a chip from its source hint, falling back to text heuristics. */
@@ -258,7 +259,7 @@ class InputChipManager {
 
   /** Called from pilot insertText. Returns true if the payload was captured as a chip (→ caller returns early). */
   tryCapture(adapter: AdapterPlugin, text: string, options?: CaptureOptions): boolean {
-    if (this.flushing) return false;
+    if (this.flushing || options?.raw) return false;
     const anchors = adapter.getChipAnchors?.();
     if (!anchors) return false;
     // Defensive: an explicit non-input target means a caller wants a specific element — leave it raw.

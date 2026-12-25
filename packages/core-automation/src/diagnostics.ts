@@ -37,6 +37,7 @@ const stages = {
   processed: ['Result processing', 'Completed'],
   processingError: ['Result processing', 'Failed'],
   attachment: ['File attachment', 'Attempted'],
+  attachmentFailed: ['File attachment', 'Failed', 'Inline text fallback'],
   preview: ['Preview verification', 'Confirmed'],
   unconfirmed: ['Preview verification', 'Unknown', 'Attachment unconfirmed'],
   inserted: ['Insertion', 'Adapter accepted'],

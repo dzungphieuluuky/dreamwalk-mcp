@@ -3,8 +3,14 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   attachmentsReady,
+  countVisiblePreviews,
+  hasVisibleUploadBusy,
+  hasVisibleUploadError,
+  inputHasFile,
+  recordAttachmentOutcome,
   uploadToInput,
-  waitForAttachment,
+  waitForAttachmentResult,
+  type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
 import { activeAutomationBatch, clickWhenReady } from '../../services/automation-batch';
 import { useUIStore } from '../../stores/ui.store';
@@ -59,6 +65,25 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   readonly capabilities: AdapterCapability[] = ['text-insertion', 'form-submission', 'file-attachment'];
   private readonly host = document.createElement('span');
   private root?: ReturnType<typeof createRoot>;
+  private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
+
+  private findSendButton(composer: HTMLElement): HTMLButtonElement | null {
+    const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
+      composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
+    return send && visible(send) ? send : null;
+  }
+
+  private confirmedFilesReady(names: string[], composer: HTMLElement | null): boolean {
+    if (!names.length) return true;
+    if (!composer || hasVisibleUploadError(composer) || hasVisibleUploadBusy(composer)) return false;
+    const inputs = Array.from(composer.querySelectorAll<HTMLInputElement>('input[type="file"]'));
+    return names.every(name => {
+      const mode = this.confirmedAttachments.get(name);
+      if (mode === 'count') return countVisiblePreviews(composer) >= names.length;
+      if (mode === 'input') return inputs.some(i => inputHasFile(i, name)) || attachmentsReady([name], composer);
+      return attachmentsReady([name], composer);
+    });
+  }
 
   getHealthSpec(): AdapterHealthSpec {
     return {
@@ -140,7 +165,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
         batch.failed ||
         batch.interrupted ||
         input.value !== batch.receipt ||
-        !attachmentsReady(batch.files, input.closest<HTMLElement>('.esoFne')))
+        (batch.files.length > 0 && !this.confirmedFilesReady(batch.files, input.closest<HTMLElement>('.esoFne'))))
     )
       return false;
     const value = input.value ? input.value + '\n' + text : text;
@@ -163,17 +188,18 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   async attachFile(file: File) {
     const input = googleInput();
     const composer = input?.closest<HTMLElement>('.esoFne');
-    if (!input || !composer) return false;
+    if (!input || !composer) {
+      recordAttachmentOutcome(file, { status: 'failed', reason: 'missing_picker' });
+      return false;
+    }
     const batch = activeAutomationBatch();
     const draft = input.value;
-    if (!batch?.validTurn || batch.files.includes(file.name)) return false;
+    if (!batch?.validTurn || batch.files.includes(file.name)) {
+      recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
+      return false;
+    }
     if (!file.name.startsWith('dw-result-')) batch.interrupted = true;
-    const current = () =>
-      batch.current &&
-      input.value === draft &&
-      !composer.querySelector(
-        '[data-state="failed"], [data-state="error"], [data-upload-status="failed"], .upload-error',
-      );
+    const current = () => batch.current && input.value === draft;
     const picker = () =>
       composer
         .querySelector(menuSelector)
@@ -185,15 +211,45 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     if (!menu || !visible(menu)) composer.querySelector<HTMLButtonElement>(plusSelector)?.click();
     for (let i = 0; i < 20 && current() && !picker(); i++) await new Promise(resolve => setTimeout(resolve, 100));
     const target = picker();
-    if (!target || !current() || batch.files.includes(file.name) || composer.innerText.includes(file.name))
+    if (!target || !current() || batch.files.includes(file.name) || composer.innerText.includes(file.name)) {
+      if (input.value !== draft) {
+        batch.interrupted = true;
+        recordAttachmentOutcome(file, { status: 'unknown', reason: 'aborted' });
+      } else {
+        recordAttachmentOutcome(file, { status: 'failed', reason: target ? 'dispatch_failed' : 'missing_picker' });
+      }
       return false;
+    }
+    const baselineCount = countVisiblePreviews(composer);
+    this.confirmedAttachments.delete(file.name);
     // Reserve the filename before dispatch. A missing preview is not proof the picker rejected the file.
     batch.files.push(file.name);
     target.value = '';
     uploadToInput(target, file);
-    const verified = (await waitForAttachment(file.name, current, composer)) && current();
-    if (verified) previews.add(file);
-    return verified;
+    const res = await waitForAttachmentResult(file.name, current, {
+      container: composer,
+      fileInput: target,
+      baselineCount,
+      findSubmitButton: () => this.findSendButton(composer),
+      inputSettleMs: 600,
+      noChipTimeoutMs: 6_000,
+      busyTimeoutMs: 13_500,
+    });
+    recordAttachmentOutcome(file, res);
+    if (input.value !== draft) {
+      batch.interrupted = true;
+      return false;
+    }
+    if (res.status === 'attached' && current()) {
+      previews.add(file);
+      if (res.confirmedBy) this.confirmedAttachments.set(file.name, res.confirmedBy);
+      return true;
+    }
+    if (res.status === 'failed') {
+      batch.files = batch.files.filter(name => name !== file.name);
+      this.confirmedAttachments.delete(file.name);
+    }
+    return false;
   }
 
   async requestCorrection() {
@@ -234,24 +290,34 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     return sent && !input.value && batch.current && !batch.interrupted;
   }
 
-  async submitForm() {
+  async submitForm(options?: { formElement?: HTMLFormElement; automatic?: boolean }) {
     const input = googleInput();
+    if (!input) return false;
+    const composer = input.closest<HTMLElement>('.esoFne');
+    if (!composer) return false;
     const batch = activeAutomationBatch();
-    if (!input || !batch?.validTurn || !batch.receipt) return false;
-    const composer = input.closest<HTMLElement>('.esoFne')!;
+    if (options?.automatic === false) {
+      const sent = await clickWhenReady(
+        () => this.findSendButton(composer),
+        input,
+        5000,
+        () => true,
+      );
+      if (sent && batch) batch.receipt = '';
+      return sent;
+    }
+    if (!batch?.validTurn || !batch.receipt) return false;
     const sent = await clickWhenReady(
       () => {
-        const send = (resolveFirstHealthyElement(this.getHealthSpec().selectors.submit ?? [], composer)?.element ??
-          composer.querySelector(aimSendSelector)) as HTMLButtonElement | null;
-        const previews = Array.from(composer.querySelectorAll('.iLxK4c')).filter(visible);
+        const send = this.findSendButton(composer);
+        const previewCount = countVisiblePreviews(composer);
         if (
           batch.pending ||
-          previews.length !== batch.files.length ||
+          previewCount !== batch.files.length ||
           !batch.receipt ||
           input.value !== batch.receipt ||
-          !attachmentsReady(batch.files, composer) ||
+          (batch.files.length > 0 && !this.confirmedFilesReady(batch.files, composer)) ||
           !send ||
-          !visible(send) ||
           !useUIStore.getState().preferences.autoSubmit
         )
           return null;
@@ -261,7 +327,10 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       5000,
       () => batch.current && !batch.interrupted && !batch.failed,
     );
-    if (sent) batch.receipt = '';
+    if (sent) {
+      for (const name of batch.files) this.confirmedAttachments.delete(name);
+      batch.receipt = '';
+    }
     return sent;
   }
 }
