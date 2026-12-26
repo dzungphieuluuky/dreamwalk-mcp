@@ -1,29 +1,55 @@
 (function () {
+  const scriptEl = document.currentScript;
+  const expectedToken = scriptEl?.dataset?.mcpDropToken || '';
+  if (scriptEl?.dataset) {
+    delete scriptEl.dataset.mcpDropToken;
+  }
+
   // Avoid multiple listener registration
-  if (window.__mcpDragListener) return;
+  if (window.__mcpDragListener || !expectedToken) return;
   window.__mcpDragListener = true;
 
-  window.addEventListener('message', async event => {
-    if (event.source !== window || !event.data || event.data.type !== 'MCP_DROP_FILE') return;
-    let file, fileName, fileType, lastModified, randomText;
-    if (event.data.fileData) {
-      // Use posted file
-      fileName = event.data.fileName;
-      fileType = event.data.fileType;
-      lastModified = event.data.lastModified;
-      const blob = await fetch(event.data.fileData).then(res => res.blob());
-      file = new File([blob], fileName, { type: fileType, lastModified });
-      randomText = null;
+  const DATA_URL_RE = /^data:([^;,]*)(;base64)?,([\s\S]*)$/i;
+
+  window.addEventListener('message', event => {
+    if (event.source !== window || event.origin !== window.location.origin) return;
+    if (
+      !event.data ||
+      event.data.type !== 'MCP_DROP_FILE' ||
+      typeof event.data.token !== 'string' ||
+      !expectedToken ||
+      event.data.token !== expectedToken
+    ) {
+      return;
     }
-    // else {
-    //   // Fallback: generate random file as in reference
-    //   const timestamp = new Date().toISOString();
-    //   const randomId = Math.random().toString(36).substring(2, 15);
-    //   randomText = `Random Text File\n------------------\nCreated: ${timestamp}\nID: ${randomId}\nContent: This is sample text content for testing purposes.\nThe random seed value is: ${Math.random().toFixed(6)}\n\nAdditional lines of random text:\n${Array(5).fill(0).map(() => Math.random().toString(36).substring(2)).join('\\n')}`;
-    //   const blob = new Blob([randomText], { type: 'text/plain' });
-    //   fileName = `random_text_${Date.now()}.txt`;
-    //   file = new File([blob], fileName, { type: 'text/plain', lastModified: Date.now() });
-    // }
+    if (typeof event.data.fileData !== 'string' || typeof event.data.fileName !== 'string') return;
+
+    const match = DATA_URL_RE.exec(event.data.fileData);
+    if (!match) return;
+
+    let file;
+    try {
+      const mime = match[1] || '';
+      const isBase64 = Boolean(match[2]);
+      const payload = match[3];
+      let bytes;
+      if (isBase64) {
+        const binary = atob(payload);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+      } else {
+        bytes = new TextEncoder().encode(decodeURIComponent(payload));
+      }
+      const fileType = typeof event.data.fileType === 'string' ? event.data.fileType : '';
+      const lastModified = typeof event.data.lastModified === 'number' ? event.data.lastModified : undefined;
+      const blob = new Blob([bytes], { type: mime });
+      file = new File([blob], event.data.fileName, { type: fileType || mime, lastModified });
+    } catch {
+      return;
+    }
+    const randomText = null;
     // Target the drop zone with multiple fallback selectors
     const dropZone =
       document.querySelector('div[xapfileselectordropzone]') ||

@@ -1,3 +1,4 @@
+import { assertTransportUrl, isLoopback } from '../../../packages/core-protocol/src/streamable-http';
 import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
@@ -56,6 +57,7 @@ import {
   DEFAULT_CONNECTION_TYPE,
   DEFAULT_SSE_URL,
   defaultServerUrlFor,
+  isAllowedSidebarHostUrl,
   resolveServerConfig,
 } from './connectionLifecycle';
 
@@ -801,10 +803,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === 'mcp:tool-enablement') {
     if (sender.id !== chrome.runtime.id) return false;
-    void updateToolEnablement(message.change, activeRemoteScopeKey()).then(
-      enabled => sendResponse({ enabled }),
-      error => sendResponse({ error: String(error) }),
-    );
+    void waitForInitialization()
+      .then(() => updateToolEnablement(message.change, activeRemoteScopeKey()))
+      .then(
+        enabled => sendResponse({ enabled }),
+        error => sendResponse({ error: String(error) }),
+      );
     return true;
   }
   if (message.type === 'mcp:trace') {
@@ -1519,27 +1523,11 @@ async function handleMcpMessage(
         }
         const senderUrl = sender.url ?? sender.tab?.url ?? '';
         const isOptionsPage = senderUrl.startsWith(chrome.runtime.getURL('options/'));
-        const isAllowedSidebarHost = (() => {
-          if (!senderUrl) return false;
-          let host: string;
-          try {
-            host = new URL(senderUrl).hostname.toLowerCase();
-          } catch {
-            return false;
-          }
-          // Derive allowed sidebar hosts directly from the manifest content_scripts declarations.
-          const manifestPatterns = (chrome.runtime.getManifest?.()?.content_scripts ?? [])
-            .flatMap(cs => cs.matches ?? [])
-            .map(pattern => {
-              const m = /^\*:\/\/(?:\*\.)?([^/*]+)\//.exec(pattern);
-              return m?.[1]?.toLowerCase() ?? '';
-            })
-            .filter(Boolean);
-          if (manifestPatterns.length > 0) {
-            return manifestPatterns.some(p => host === p || host.endsWith(`.${p}`));
-          }
-          return Boolean(platformForUrl(senderUrl));
-        })();
+        const isAllowedSidebarHost = isAllowedSidebarHostUrl(
+          senderUrl,
+          chrome.runtime.getManifest?.()?.content_scripts,
+          url => Boolean(platformForUrl(url)),
+        );
         if (!isOptionsPage && !isAllowedSidebarHost) {
           throw new Error('Server config can only be updated from extension settings or a supported sidebar');
         }
@@ -1554,10 +1542,6 @@ async function handleMcpMessage(
           parsedUrl = new URL(config.uri.trim());
         } catch {
           throw new Error('Invalid server config: uri must be a valid URL');
-        }
-        const allowedProtocols = new Set(['http:', 'https:', 'ws:', 'wss:']);
-        if (!allowedProtocols.has(parsedUrl.protocol)) {
-          throw new Error(`Invalid server config protocol: ${parsedUrl.protocol}`);
         }
         const normalizedUri = parsedUrl.toString();
 
@@ -1574,6 +1558,20 @@ async function handleMcpMessage(
           newType = config.connectionType as ConnectionType;
         } else {
           newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
+        }
+        assertTransportUrl(parsedUrl, newType === 'websocket');
+        if (config.proxyToken !== undefined) {
+          if (!isOptionsPage || typeof config.proxyToken !== 'string') {
+            throw new Error('Only extension options can change the proxy token');
+          }
+          if (config.proxyToken) {
+            if (!isLoopback(parsedUrl) || !/^[!-~]+$/.test(config.proxyToken)) {
+              throw new Error('Use a loopback URL and a proxy token without spaces or control characters');
+            }
+            await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken } });
+          } else {
+            await chrome.storage.session.remove('mcpProxyAuth');
+          }
         }
         logger.debug(`Updating server config to: ${normalizedUri} (${newType})`);
 

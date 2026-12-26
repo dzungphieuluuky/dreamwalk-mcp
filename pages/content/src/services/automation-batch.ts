@@ -1,3 +1,4 @@
+import { ASSISTANT_TURN_SELECTOR } from '../render_prescript/src/parser/literalCommand';
 import {
   AutomationStateMachine,
   EPHEMERAL_SCOPE_PATHS,
@@ -141,6 +142,18 @@ export async function clickWhenReady(
   return outcome === 'met' && clicked && !stopped;
 }
 
+export function currentTurnFilter() {
+  const turns = document.querySelectorAll(ASSISTANT_TURN_SELECTOR);
+  const latest = turns[turns.length - 1];
+  if (latest) return (node: Element) => latest.contains(node);
+
+  // On flat hosts the last completed card is the only available boundary.
+  const completed = document.querySelectorAll('.function-block.exec-success, .function-block.exec-error');
+  const last = completed[completed.length - 1];
+  return (node: Element) =>
+    !last || last.contains(node) || Boolean(last.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 export class AutomationBatch {
   trace?: Context;
   path = location.pathname;
@@ -194,17 +207,8 @@ export class AutomationBatch {
 
   get busy() {
     if (this.pending || hostBusy()) return true;
-    // A half-rendered card in an older response must not block a new response.
-    const last = Array.from(
-      document.querySelectorAll('.function-block.exec-success, .function-block.exec-error'),
-    ).pop();
-    const response = last?.closest(
-      '[data-message-author-role="assistant"], [data-turn-role="Model"], model-response, [data-role="assistant"]',
-    );
-    return Array.from(document.querySelectorAll('.function-block.function-loading, .function-block.exec-running')).some(
-      card =>
-        !last || response?.contains(card) || !!(last.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING),
-    );
+    if (document.querySelector('.function-block.exec-running')) return true;
+    return Array.from(document.querySelectorAll('.function-block.function-loading')).some(currentTurnFilter());
   }
 }
 

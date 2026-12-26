@@ -414,7 +414,8 @@ export function literalRows(content: string): LiteralRowsResult {
   return reject('Missing function_call_end.');
 }
 
-const ASSISTANT_TURN_SELECTOR = [
+export const ASSISTANT_TURN_SELECTOR = [
+  '[data-testid="assistant-message"]',
   '[data-message-author-role="assistant"]',
   '[data-content-search-unit-key$=":assistant"]',
   '[data-turn-role="Model"]',

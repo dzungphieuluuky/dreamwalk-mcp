@@ -75,7 +75,16 @@ const HOST_FIXTURES: HostFixture[] = [
   const runBtn = document.querySelector('ms-run-button button');
   textarea.ondrop = event => {
     event.preventDefault();
-    if (event.dataTransfer && event.dataTransfer.files) window.uploads.push(...event.dataTransfer.files);
+    if (event.dataTransfer && event.dataTransfer.files) {
+      const form = textarea.closest('form');
+      for (const file of event.dataTransfer.files) {
+        window.uploads.push(file);
+        const chip = document.createElement('ms-file-chunk');
+        chip.style.display = 'inline-block';
+        chip.textContent = file.name;
+        form?.append(chip);
+      }
+    }
   };
   upload.onchange = () => {
     if (upload.files) window.uploads.push(...upload.files);
@@ -83,6 +92,7 @@ const HOST_FIXTURES: HostFixture[] = [
   runBtn.onclick = () => {
     window.submissions.push(textarea.value);
     textarea.value = '';
+    textarea.closest('form')?.querySelectorAll('ms-file-chunk').forEach(el => el.remove());
   };
 </script>`,
   },
@@ -182,7 +192,21 @@ test.describe('DeclarativeHostAdapter Brave smoke tests', () => {
 
       // Run sample.echo and confirm single execution + attachment or text insertion + submission
       const marker = `declarative-${host.slug}`;
-      await turnAndRun(page, call('echo', 1, marker));
+      if (host.slug === 'deepseek') {
+        await page.locator('main').evaluate(
+          (main, text) => {
+            const stale = document.createElement('div');
+            stale.className = 'function-block function-loading';
+            const pre = document.createElement('pre');
+            pre.textContent = text;
+            main.append(stale, pre);
+          },
+          call('echo', 1, marker),
+        );
+        await page.locator('main .function-block').last().getByRole('button', { name: 'Run', exact: true }).click();
+      } else {
+        await turnAndRun(page, call('echo', 1, marker));
+      }
       await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
       expect(lab.calls()[0].args.message).toBe(marker);
 

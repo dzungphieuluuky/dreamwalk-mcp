@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as schemaSanitizer from '../../packages/core-protocol/src/schema-sanitizer';
 import * as callGate from '../../chrome-extension/src/background/callGate';
@@ -238,6 +240,74 @@ describe('Phase 6 · #9 Provider/endpoint-scoped enablement & rug-pull pinning',
     // Flat-mode caller (no scopeKey) still works.
     const flatResult = await updateToolEnablement({ names: ['flat_tool'], enabled: true });
     expect(flatResult).toContain('flat_tool');
+  });
+
+  it('preserves known: null on legacy migration without mcp_tool_known so disabled remote tools stay disabled', async () => {
+    data = {
+      mcp_tool_enablement: ['toolA'],
+    };
+
+    const enabled = await updateToolEnablement({
+      scopeKey: SERVER_A,
+      hashes: { toolA: HASH_A, toolB: HASH_B },
+    });
+    expect(enabled).toEqual(['toolA']);
+
+    const byScope = data.mcp_tool_preferences_by_scope as Record<
+      string,
+      { enabled: string[]; known: string[] | null; hashes: Record<string, string> }
+    >;
+    expect(byScope[SERVER_A].known).toEqual(expect.arrayContaining(['toolA', 'toolB']));
+    expect(byScope[SERVER_A].known).toHaveLength(2);
+    expect(byScope['local:browser'].known).toBeNull();
+  });
+
+  it('preserves known: null for local:browser migration without mcp_tool_known so disabled browser tools stay disabled', async () => {
+    data = {
+      mcp_tool_enablement: ['browser_list_tabs'],
+    };
+
+    // First scoped refresh only lists remote tools: local:browser must retain known: null.
+    await updateToolEnablement({
+      scopeKey: SERVER_A,
+      hashes: { 'sample.echo': HASH_A },
+    });
+    const byScopeBefore = data.mcp_tool_preferences_by_scope as Record<
+      string,
+      { enabled: string[]; known: string[] | null; hashes: Record<string, string> }
+    >;
+    expect(byScopeBefore['local:browser'].known).toBeNull();
+
+    // Later browser tool refresh treats overlapping stored browser_list_tabs as explicit subset.
+    const afterBrowserRefresh = await updateToolEnablement({
+      scopeKey: SERVER_A,
+      hashes: { browser_list_tabs: HASH_BROWSER, browser_read_tab: HASH_B },
+    });
+    expect(afterBrowserRefresh).toContain('browser_list_tabs');
+    expect(afterBrowserRefresh).not.toContain('browser_read_tab');
+
+    const byScopeAfter = data.mcp_tool_preferences_by_scope as Record<
+      string,
+      { enabled: string[]; known: string[] | null; hashes: Record<string, string> }
+    >;
+    expect(byScopeAfter['local:browser'].known).toEqual(
+      expect.arrayContaining(['browser_list_tabs', 'browser_read_tab']),
+    );
+    expect(byScopeAfter['local:browser'].known).toHaveLength(2);
+  });
+
+  it('awaits waitForInitialization() before reading activeRemoteScopeKey() in mcp:tool-enablement handler', () => {
+    const src = readFileSync(resolve(process.cwd(), 'chrome-extension/src/background/index.ts'), 'utf8');
+    const match = src.match(/if \(message\.type === 'mcp:tool-enablement'\) \{[\s\S]*?return true;\s*\}/);
+    expect(match).not.toBeNull();
+    const handler = match![0];
+    const initIdx = handler.indexOf('waitForInitialization()');
+    const scopeIdx = handler.indexOf('activeRemoteScopeKey()');
+    expect(initIdx).toBeGreaterThan(-1);
+    expect(scopeIdx).toBeGreaterThan(initIdx);
+    expect(handler).toMatch(
+      /waitForInitialization\(\)\s*\.then\(\(\) => updateToolEnablement\(message\.change,\s*activeRemoteScopeKey\(\)\)\)/,
+    );
   });
 });
 

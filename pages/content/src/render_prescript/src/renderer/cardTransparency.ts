@@ -218,19 +218,40 @@ export function renderLifecyclePill(card: HTMLElement, display: CardLifecycleDis
   if (pill.title !== nextTitle) pill.title = nextTitle;
 }
 
-const activeCountdowns = new WeakMap<HTMLElement, () => void>();
+interface ActiveCountdownEntry {
+  cleanup: () => void;
+  onCancel: () => void;
+}
+
+const activeCountdowns = new WeakMap<HTMLElement, ActiveCountdownEntry>();
 
 export function clearCardCountdown(card: HTMLElement): void {
-  const cleanup = activeCountdowns.get(card);
-  if (cleanup) {
+  const active = activeCountdowns.get(card);
+  if (active) {
     activeCountdowns.delete(card);
-    cleanup();
+    active.cleanup();
   } else {
     card.querySelector(':scope > .dw-countdown-bar')?.remove();
   }
 }
 
 export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): () => void {
+  const targetLabel = opts.label ?? 'Waiting for reply…';
+  if (opts.phase === 'waiting') {
+    const existingBar = card.querySelector<HTMLElement>(':scope > .dw-countdown-bar[data-phase="waiting"]');
+    const existingLabel = existingBar?.querySelector<HTMLElement>('.dw-countdown-label');
+    if (existingBar && existingLabel?.textContent === targetLabel) {
+      const existing = activeCountdowns.get(card);
+      if (existing) {
+        existing.onCancel = opts.onCancel;
+        return existing.cleanup;
+      }
+      return () => {
+        existingBar.remove();
+      };
+    }
+  }
+
   clearCardCountdown(card);
 
   const bar = document.createElement('div');
@@ -282,17 +303,19 @@ export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): ()
       timer = undefined;
     }
     bar.remove();
-    if (activeCountdowns.get(card) === cleanup) {
+    if (activeCountdowns.get(card) === entry) {
       activeCountdowns.delete(card);
     }
   };
 
-  activeCountdowns.set(card, cleanup);
+  const entry: ActiveCountdownEntry = { cleanup, onCancel: opts.onCancel };
+  activeCountdowns.set(card, entry);
 
   onDelegatedClick(cancelBtn, ev => {
     ev.stopPropagation();
+    const cancel = entry.onCancel;
     cleanup();
-    opts.onCancel();
+    cancel();
   });
 
   const isIndeterminate =

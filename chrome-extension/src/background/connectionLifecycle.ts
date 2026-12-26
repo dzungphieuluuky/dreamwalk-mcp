@@ -22,6 +22,61 @@ export function resolveServerConfig(
   };
 }
 
+const MANIFEST_MATCH_PATTERN_RE = /^(\*|https?):\/\/(\*\.)?([^/*]+)(\/.*)$/;
+
+export function isAllowedSidebarHostUrl(
+  senderUrl: string,
+  contentScripts?: Array<{ matches?: string[] }>,
+  fallbackMatch?: (url: string) => boolean,
+): boolean {
+  if (!senderUrl) return false;
+  let url: URL;
+  try {
+    url = new URL(senderUrl);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return false;
+  }
+
+  const parsedPatterns = (contentScripts ?? [])
+    .flatMap(cs => cs.matches ?? [])
+    .map(pattern => MANIFEST_MATCH_PATTERN_RE.exec(pattern))
+    .filter((match): match is RegExpExecArray => match !== null);
+
+  if (parsedPatterns.length === 0) {
+    return Boolean(fallbackMatch?.(senderUrl));
+  }
+
+  const host = url.hostname.toLowerCase();
+  const target = url.pathname + url.search;
+
+  return parsedPatterns.some(match => {
+    const scheme = match[1].toLowerCase();
+    const hasWildcardSubdomain = Boolean(match[2]);
+    const patternHost = match[3].toLowerCase();
+    const pathPart = match[4];
+
+    if (scheme === '*') {
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    } else if (url.protocol !== `${scheme}:`) {
+      return false;
+    }
+
+    const hostMatches = hasWildcardSubdomain
+      ? host === patternHost || host.endsWith(`.${patternHost}`)
+      : host === patternHost;
+    if (!hostMatches) return false;
+
+    if (!pathPart.includes('*')) {
+      return url.pathname === pathPart;
+    }
+    const escaped = pathPart.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    return new RegExp(`^${escaped}$`).test(target);
+  });
+}
+
 /**
  * Owns the single connection-attempt and backoff-retry lock in the background worker.
  * Every attempt gets a monotonic token so a superseded attempt (including a manual

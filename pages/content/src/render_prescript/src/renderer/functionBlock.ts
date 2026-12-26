@@ -439,7 +439,12 @@ const scheduleAutoExecution = (
           readyExecute = execute;
           return true;
         }
-        if (card && batch.validTurn && hostBusy()) {
+        if (
+          card &&
+          batch.validTurn &&
+          hostBusy() &&
+          !card.querySelector(':scope > .dw-countdown-bar[data-phase="waiting"]')
+        ) {
           showCardCountdown(card, {
             phase: 'waiting',
             label: 'Waiting for reply…',

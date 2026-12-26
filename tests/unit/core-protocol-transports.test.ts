@@ -139,6 +139,7 @@ const activeFixtures: StartedProxyFixture[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   while (activeFixtures.length > 0) {
     const fixture = activeFixtures.pop()!;
     await fixture.close();
@@ -293,6 +294,21 @@ function withFakeWebSocket<T>(run: () => Promise<T>): Promise<T> {
   });
 }
 
+it('only permits plaintext MCP connections on loopback across transports', async () => {
+  const { SseTransport } = await loadSseTransport();
+  const { WebSocketTransport } = await loadWsTransport();
+  for (const host of ['localhost', '127.0.0.1', '[::1]', 'example.org', '192.168.1.2']) {
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+    for (const Transport of [SseTransport, StreamableHttpTransport, WebSocketTransport]) {
+      const scheme = Transport === WebSocketTransport ? 'ws' : 'http';
+      const create = () => new Transport(`${scheme}://${host}/`);
+      if (local) expect(create).not.toThrow();
+      else expect(create).toThrow(/loopback/);
+      expect(() => new Transport(`${scheme}s://${host}/`)).not.toThrow();
+    }
+  }
+});
+
 describe('SseTransport', () => {
   it('connects via GET /sse, resolves relative event: endpoint URL, exchanges over SSE, and handles notifications', async () => {
     const { SseTransport } = await loadSseTransport();
@@ -354,7 +370,6 @@ describe('SseTransport', () => {
 
     await transport.close();
     expect(transport.isConnected()).toBe(false);
-    vi.unstubAllGlobals();
   });
 
   it('supports inline HTTP 200 application/json responses', async () => {
@@ -381,7 +396,6 @@ describe('SseTransport', () => {
     expect(reply).toEqual({ jsonrpc: '2.0', id: 7, result: { inline: true } });
 
     await transport.close();
-    vi.unstubAllGlobals();
   });
 
   it('rejects exchange() before connect() and after close()', async () => {
@@ -407,7 +421,6 @@ describe('SseTransport', () => {
     await expect(transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
       /not connected/i,
     );
-    vi.unstubAllGlobals();
   });
 
   it('fires onStreamLoss immediately when SSE stream closes unexpectedly mid-call', async () => {
@@ -444,7 +457,6 @@ describe('SseTransport', () => {
 
     unsub();
     await transport.close();
-    vi.unstubAllGlobals();
   });
 
   it('rejects pending calls with ProtocolError on explicit close() without firing onStreamLoss', async () => {
@@ -477,7 +489,125 @@ describe('SseTransport', () => {
     await expect(pending).rejects.toBeInstanceOf(ProtocolError);
     expect(transport.isConnected()).toBe(false);
     expect(onLoss).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
+  });
+
+  it('rejects cross-origin event: endpoint URLs with ProtocolError', async () => {
+    const { SseTransport } = await loadSseTransport();
+    for (const badEndpoint of ['http://169.254.169.254/latest/meta-data/', 'https://evil.example/steal']) {
+      const sse = createControllableSseStream();
+      let signalAborted = false;
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: string | URL, init?: RequestInit) => {
+          init?.signal?.addEventListener('abort', () => {
+            signalAborted = true;
+          });
+          queueMicrotask(() => sse.pushEvent('endpoint', badEndpoint));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }),
+      );
+
+      const transport = new SseTransport('http://127.0.0.1:4100/sse', { connectTimeoutMs: 5000 });
+      await expect(transport.connect(), badEndpoint).rejects.toBeInstanceOf(ProtocolError);
+      expect(transport.isConnected()).toBe(false);
+      expect(signalAborted).toBe(true);
+      await transport.close();
+    }
+  });
+
+  it('rejects non-HTTP protocol event: endpoint URLs with ProtocolError', async () => {
+    const { SseTransport } = await loadSseTransport();
+    for (const badEndpoint of ['file:///etc/passwd', 'javascript:alert(1)']) {
+      const sse = createControllableSseStream();
+      let signalAborted = false;
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: string | URL, init?: RequestInit) => {
+          init?.signal?.addEventListener('abort', () => {
+            signalAborted = true;
+          });
+          queueMicrotask(() => sse.pushEvent('endpoint', badEndpoint));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }),
+      );
+
+      const transport = new SseTransport('http://127.0.0.1:4100/sse', { connectTimeoutMs: 5000 });
+      await expect(transport.connect(), badEndpoint).rejects.toBeInstanceOf(ProtocolError);
+      expect(transport.isConnected()).toBe(false);
+      expect(signalAborted).toBe(true);
+      await transport.close();
+    }
+  });
+
+  it('ignores mid-session event: endpoint frames without overwriting postEndpoint', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+    const postUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=initial'));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        postUrls.push(url);
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    await transport.connect();
+
+    sse.pushEvent('endpoint', '/hijacked');
+    sse.pushEvent('endpoint', 'https://evil.example/steal');
+    await new Promise(r => setTimeout(r, 15));
+
+    await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY);
+    expect(postUrls).toEqual(['http://127.0.0.1:4100/message?sessionId=initial']);
+    expect(transport.isConnected()).toBe(true);
+
+    await transport.close();
+  });
+
+  it('passes redirect: "error" and credentials: "omit" on both GET and POST fetch calls', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const sse = createControllableSseStream();
+    const calls: Array<{ method: string; redirect?: RequestRedirect; credentials?: RequestCredentials }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        const method = init?.method ?? 'GET';
+        calls.push({ method, redirect: init?.redirect, credentials: init?.credentials });
+        if (method === 'GET') {
+          queueMicrotask(() => sse.pushEvent('endpoint', '/message?sessionId=opts'));
+          return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse');
+    await transport.connect();
+    await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY);
+
+    expect(calls).toEqual([
+      { method: 'GET', redirect: 'error', credentials: 'omit' },
+      { method: 'POST', redirect: 'error', credentials: 'omit' },
+    ]);
+
+    await transport.close();
   });
 
   it('completes a real end-to-end round-trip against createProxyServer({ outputTransport: "sse" })', async () => {
@@ -635,6 +765,19 @@ describe('WebSocketTransport', () => {
 });
 
 describe('StreamableHttpTransport', () => {
+  it('skips malformed events and unrelated replies until the requested id arrives', async () => {
+    const reply = { jsonrpc: '2.0', id: 2, result: {} };
+    const frames = ['ping', '{', '{"id":1}', JSON.stringify(reply)].map(data => 'data: ' + data + '\n\n');
+    vi.stubGlobal(
+      'fetch',
+      async () => new Response(frames.join(''), { headers: { 'Content-Type': 'text/event-stream' } }),
+    );
+    const transport = new StreamableHttpTransport('https://example.org/mcp');
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY)).resolves.toEqual(
+      reply,
+    );
+  });
+
   it('connects to an unauthenticated local proxy when getToken is omitted and clears session on close()', async () => {
     const fixture = await startProxyFixture('streamableHttp');
     const transport = new StreamableHttpTransportStageB(fixture.endpoint);
@@ -686,7 +829,6 @@ describe('StreamableHttpTransport', () => {
 
     await transport.exchange({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }, LEGACY);
     expect(seenSessions[2]).toBeNull();
-    vi.unstubAllGlobals();
   });
 
   it('still rejects authenticated loopback mode when getToken returns an empty string', async () => {

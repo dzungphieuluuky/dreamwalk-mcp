@@ -8,7 +8,7 @@ import {
   isAutomationArmed,
   opaqueCallKey,
 } from '../../../services/automation-batch';
-import { attachmentReceipt } from '../../../services/result-trailer';
+import { attachmentReceipt, codingNudge, markNudged, turnNudge, type Nudge } from '../../../services/result-trailer';
 import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-detector';
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
@@ -574,7 +574,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         completion(
           {
             callId,
+            functionName,
             isError: true,
+            nudge: toolError instanceof ToolResultError ? codingNudge(functionName, parameters, true) : undefined,
             fileName: resultFilename(functionName, callId, parameters, true),
             result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
           },
@@ -730,6 +732,7 @@ const attachResultAsFile = async (
   rawResultText: string,
   button: HTMLButtonElement,
   isError: boolean,
+  kind?: Nudge,
 ): Promise<{ success: boolean; message: string | null }> => {
   const restoreLabel = button.classList.contains('insert-result-button') ? 'Insert' : 'Attach File';
   if (!adapter) {
@@ -753,8 +756,10 @@ const attachResultAsFile = async (
     }
     flashButton(button, ICONS.ATTACH, 'Attached!', 'attach-success', restoreLabel, true);
     if (adapter.name === 'google-ai-mode-adapter') return { success: true, message: null };
-    const confirmationText = attachmentReceipt(fileName, isError);
-    await insertConfirmationText(adapter, confirmationText);
+    const turn = automationMachine.activeTurn;
+    const nudge = turnNudge(turn, kind);
+    const confirmationText = attachmentReceipt(fileName, isError, undefined, true, nudge);
+    if ((await insertConfirmationText(adapter, confirmationText)) && nudge) markNudged(turn);
     dispatchCompletion({
       file,
       result: confirmationText,
@@ -856,7 +861,9 @@ export const displayResult = (
     return;
   }
 
-  const fileName = resultFilename(functionName, callId, parameters, result?.isError === true);
+  const isError = result?.isError === true;
+  const kind = codingNudge(functionName, parameters, isError);
+  const fileName = resultFilename(functionName, callId, parameters, isError);
   let rawResultText = '';
   if (typeof result === 'object' && result !== null) {
     const textParts = Array.isArray(result.content)
@@ -917,23 +924,27 @@ export const displayResult = (
 
     const wrapperText = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
     if (rawResultText.length > MAX_INSERT_LENGTH && WEBSITE_NAME_FOR_MAX_INSERT_LENGTH_CHECK.includes(websiteName)) {
-      await attachResultAsFile(adapter, fileName, wrapperText, insertButton, result?.isError === true);
+      await attachResultAsFile(adapter, fileName, wrapperText, insertButton, isError, kind);
       return;
     }
+    const turn = automationMachine.activeTurn;
+    const nudge = turnNudge(turn, kind);
+    const text = nudge ? wrapperText + '\n' + nudge : wrapperText;
     const markInserted = () => {
+      if (nudge) markNudged(turn);
       flashButton(insertButton, ICONS.INSERT, 'Inserted!', 'insert-success', 'Insert', true);
-      dispatchCompletion({ result: wrapperText, isFileAttachment: false, fileName: '', skipAutoInsertCheck: true });
+      dispatchCompletion({ result: text, isFileAttachment: false, fileName: '', skipAutoInsertCheck: true });
     };
     if (typeof adapter.insertText === 'function') {
       try {
-        if (await adapter.insertText(wrapperText)) return markInserted();
+        if (await adapter.insertText(text)) return markInserted();
       } catch (err) {
         logger.error('Adapter insertText failed:', err);
       }
     }
     if (typeof adapter.insertTextIntoInput === 'function') {
       try {
-        if ((await adapter.insertTextIntoInput(wrapperText)) !== false) return markInserted();
+        if ((await adapter.insertTextIntoInput(text)) !== false) return markInserted();
       } catch (err) {
         logger.error('Adapter insertTextIntoInput failed:', err);
       }
@@ -951,7 +962,7 @@ export const displayResult = (
       attributes: { 'data-result-id': `attach-${callId}-${Date.now()}` },
     });
     onDelegatedClick(attachButton, async () => {
-      await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, result?.isError === true);
+      await attachResultAsFile(getCurrentAdapter(), fileName, rawResultText, attachButton, isError, kind);
     });
     buttonContainer.appendChild(attachButton);
   }
@@ -968,5 +979,5 @@ export const displayResult = (
     clone.querySelectorAll('.function-block').forEach(b => b.remove());
     diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
   }
-  completion({ callId, fileName, result: wrappedResult, diagnosis }, trace);
+  completion({ callId, functionName, fileName, result: wrappedResult, isError, nudge: kind, diagnosis }, trace);
 };

@@ -1,6 +1,7 @@
+import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
@@ -209,25 +210,7 @@ function buildCompactDiff(appliedHunks) {
   return lines.join('\n');
 }
 
-async function runRead(args = {}) {
-  const pathCheck = validatePathArg(args.path);
-  if (pathCheck.error) return textResult(pathCheck.error, true);
-  const { resolved } = pathCheck;
-
-  const start = args.start === undefined ? 1 : args.start;
-  if (!isPositiveInt(start)) {
-    return textResult('start must be a positive integer.', true);
-  }
-  const end = args.end;
-  if (end !== undefined && (!isPositiveInt(end) || end < start)) {
-    return textResult('end must be a positive integer >= start.', true);
-  }
-  let maxBytes = args.max_bytes === undefined ? DEFAULT_READ_MAX_BYTES : args.max_bytes;
-  if (!isPositiveInt(maxBytes)) {
-    return textResult('max_bytes must be a positive integer.', true);
-  }
-  if (maxBytes > MAX_READ_MAX_BYTES) maxBytes = MAX_READ_MAX_BYTES;
-
+async function loadTextFile(resolved, mode) {
   let info;
   try {
     info = await stat(resolved);
@@ -247,26 +230,56 @@ async function runRead(args = {}) {
   let handle;
   try {
     handle = await open(resolved, 'r');
-    const probeLen = Math.min(info.size, BINARY_PROBE_BYTES);
-    if (probeLen > 0) {
-      const probe = Buffer.alloc(probeLen);
-      await handle.read(probe, 0, probeLen, 0);
-      if (probe.includes(0)) {
-        return textResult(`Cannot read binary file: ${resolved}`, true);
-      }
+    if (mode === 'read') {
+      const probe = Buffer.alloc(Math.min(info.size, BINARY_PROBE_BYTES));
+      if (probe.length) await handle.read(probe, 0, probe.length, 0);
+      if (probe.includes(0)) return textResult(`Cannot read binary file: ${resolved}`, true);
+      return await handle.readFile('utf8');
     }
+
+    // Bound the read even if the file grows after stat.
+    const bytes = Buffer.alloc(info.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, length, bytes.length - length);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (length !== info.size) return textResult(`File changed while reading: ${resolved}`, true);
+    const data = bytes.subarray(0, length);
+    if (data.includes(0)) {
+      return textResult(`Cannot read binary file: ${resolved}`, true);
+    }
+    if (!isUtf8(data)) return textResult(`Cannot ${mode} invalid UTF-8: ${resolved}`, true);
+    return data.toString('utf8');
   } catch (err) {
     return textResult(`Cannot read ${resolved}: ${err?.message ?? String(err)}`, true);
   } finally {
     await handle?.close().catch(() => {});
   }
+}
 
-  let raw;
-  try {
-    raw = await readFile(resolved, 'utf8');
-  } catch (err) {
-    return textResult(`Cannot read ${resolved}: ${err?.message ?? String(err)}`, true);
+async function runRead(args = {}) {
+  const pathCheck = validatePathArg(args.path);
+  if (pathCheck.error) return textResult(pathCheck.error, true);
+  const { resolved } = pathCheck;
+
+  const start = args.start === undefined ? 1 : args.start;
+  if (!isPositiveInt(start)) {
+    return textResult('start must be a positive integer.', true);
   }
+  const end = args.end;
+  if (end !== undefined && (!isPositiveInt(end) || end < start)) {
+    return textResult('end must be a positive integer >= start.', true);
+  }
+  let maxBytes = args.max_bytes === undefined ? DEFAULT_READ_MAX_BYTES : args.max_bytes;
+  if (!isPositiveInt(maxBytes)) {
+    return textResult('max_bytes must be a positive integer.', true);
+  }
+  if (maxBytes > MAX_READ_MAX_BYTES) maxBytes = MAX_READ_MAX_BYTES;
+
+  const raw = await loadTextFile(resolved, 'read');
+  if (typeof raw !== 'string') return raw;
 
   const allLines = splitLinesPreserveCount(raw);
   const totalLines = allLines.length;
@@ -340,12 +353,8 @@ async function runEdit(args = {}) {
     return textResult(`Appended ${byteLen} bytes (${lineCount} lines) to ${resolved}.`);
   }
 
-  let original;
-  try {
-    original = await readFile(resolved, 'utf8');
-  } catch (err) {
-    return textResult(`Cannot read ${resolved}: ${err?.message ?? String(err)}`, true);
-  }
+  const original = await loadTextFile(resolved, 'edit');
+  if (typeof original !== 'string') return original;
 
   const dominantCrlf = isDominantCrlf(original);
 

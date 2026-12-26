@@ -87,4 +87,18 @@ test('instructions tab reflects proxy-reported host OS provenance cleanly', asyn
   // Running on Linux host: proxy reports unix, so Bash shell syntax should appear cleanly.
   expect(text).toMatch(/Bash|&&/);
   await page.screenshot({ path: info.outputPath('instructions-host-os.png') });
+  const panel = page.getByRole('tabpanel', { name: 'Instructions' });
+  const edit = panel.getByRole('button', { name: 'Edit', exact: true }).last();
+  await edit.click();
+  const draft = panel.locator('textarea');
+  await draft.fill('Unsaved draft');
+  await lab.stopProxy();
+  await expect(page.getByText(/Disconnected|Error|Reconnecting/i).first()).toBeVisible({ timeout: 15000 });
+  await expect(draft).toHaveValue('Unsaved draft');
+  await panel.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(panel.locator('pre')).toHaveText('Unsaved draft');
+  await edit.click();
+  await draft.fill('Discard this edit');
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(panel.locator('pre')).toHaveText('Unsaved draft');
 });

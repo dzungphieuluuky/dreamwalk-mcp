@@ -5,6 +5,14 @@ export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].incl
 
 const REQUEST_TIMEOUT_MS = 300_000;
 
+export function assertTransportUrl(url: URL, websocket = false) {
+  const secure = websocket ? 'wss:' : 'https:';
+  const local = websocket ? 'ws:' : 'http:';
+  if (url.protocol !== secure && !(url.protocol === local && isLoopback(url))) {
+    throw new Error(websocket ? 'MCP requires WSS or loopback WS' : 'MCP requires HTTPS or loopback HTTP');
+  }
+}
+
 async function readEventStream(response: Response, id: number) {
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
   if (!reader) throw new ProtocolError('Missing SSE response stream');
@@ -24,7 +32,12 @@ async function readEventStream(response: Response, id: number) {
           .map(line => line.slice(5).trimStart())
           .join('\n');
         if (!data) continue;
-        const message: unknown = JSON.parse(data);
+        let message: unknown;
+        try {
+          message = JSON.parse(data);
+        } catch {
+          continue;
+        }
         if (isRecord(message) && message.id === id) return message;
       }
     }
@@ -42,9 +55,7 @@ export class StreamableHttpTransport implements Transport {
     private readonly getToken?: () => Promise<string>,
   ) {
     this.url = new URL(endpoint);
-    if (this.url.protocol !== 'https:' && !(this.url.protocol === 'http:' && isLoopback(this.url))) {
-      throw new Error('MCP requires HTTPS or loopback HTTP');
-    }
+    assertTransportUrl(this.url);
   }
 
   isConnected(): boolean {
@@ -102,7 +113,7 @@ export class StreamableHttpTransport implements Transport {
         return;
       }
       if (response.headers.get('Content-Type')?.includes('text/event-stream'))
-        return readEventStream(response, message.id);
+        return await readEventStream(response, message.id);
       return response.json();
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {

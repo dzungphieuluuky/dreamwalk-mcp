@@ -1,7 +1,9 @@
 import { ProtocolError, type RpcRequest, type Transport, type Version } from './client';
 import { isRecord } from './schema-sanitizer';
+import { assertTransportUrl, isLoopback } from './streamable-http';
 
 export interface SseTransportOptions {
+  token?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
@@ -22,6 +24,7 @@ interface PendingCall {
  */
 export class SseTransport implements Transport {
   private readonly url: URL;
+  private readonly auth: Record<string, string> = {};
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
   private postEndpoint: string | null = null;
@@ -35,9 +38,8 @@ export class SseTransport implements Transport {
 
   constructor(endpoint: string, opts: SseTransportOptions = {}) {
     this.url = new URL(endpoint);
-    if (this.url.protocol !== 'http:' && this.url.protocol !== 'https:') {
-      throw new Error(`SSE transport requires HTTP or HTTPS URL: ${endpoint}`);
-    }
+    assertTransportUrl(this.url);
+    if (opts.token && isLoopback(this.url)) this.auth.Authorization = 'Bearer ' + opts.token;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
@@ -64,6 +66,7 @@ export class SseTransport implements Transport {
         if (connectSettled) return;
         connectSettled = true;
         clearTimeout(connectTimer);
+        controller.abort();
         reject(err instanceof Error ? err : new ProtocolError(String(err)));
       };
 
@@ -76,7 +79,9 @@ export class SseTransport implements Transport {
 
       fetch(this.url.toString(), {
         method: 'GET',
-        headers: { Accept: 'text/event-stream' },
+        headers: { ...this.auth, Accept: 'text/event-stream' },
+        redirect: 'error',
+        credentials: 'omit',
         cache: 'no-store',
         signal: controller.signal,
       })
@@ -125,7 +130,10 @@ export class SseTransport implements Transport {
           if (!separator) break;
           const frame = buffer.slice(0, separator.index);
           buffer = buffer.slice(separator.index + separator[0].length);
-          this.handleFrame(frame, onEndpoint);
+          if (!this.handleFrame(frame, onEndpoint, onConnectFail)) {
+            await reader.cancel().catch(() => {});
+            return;
+          }
         }
       }
       // Stream ended cleanly from server side.
@@ -151,7 +159,11 @@ export class SseTransport implements Transport {
     }
   }
 
-  private handleFrame(frame: string, onEndpoint: (resolved: string) => void): void {
+  private handleFrame(
+    frame: string,
+    onEndpoint: (resolved: string) => void,
+    onConnectFail: (err: unknown) => void,
+  ): boolean {
     let eventName = 'message';
     const dataLines: string[] = [];
 
@@ -164,18 +176,39 @@ export class SseTransport implements Transport {
       }
     }
 
-    if (dataLines.length === 0) return;
+    if (dataLines.length === 0) return true;
     const data = dataLines.join('\n');
 
     if (eventName === 'endpoint') {
+      // Ignore subsequent endpoint frames so a mid-session event cannot hijack postEndpoint.
+      if (this.postEndpoint !== null) return true;
+
+      let resolvedUrl: URL;
       try {
-        const resolved = new URL(data.trim(), this.url).toString();
-        this.postEndpoint = resolved;
-        onEndpoint(resolved);
+        resolvedUrl = new URL(data.trim(), this.url);
       } catch {
-        // Ignore malformed endpoint frames.
+        if (!this.connected) {
+          onConnectFail(new ProtocolError('Invalid SSE endpoint URL'));
+          return false;
+        }
+        return true;
       }
-      return;
+
+      if (
+        (resolvedUrl.protocol !== 'http:' && resolvedUrl.protocol !== 'https:') ||
+        resolvedUrl.origin !== this.url.origin
+      ) {
+        if (!this.connected) {
+          onConnectFail(new ProtocolError(`Disallowed SSE endpoint URL: ${resolvedUrl.toString()}`));
+          return false;
+        }
+        return true;
+      }
+
+      const resolved = resolvedUrl.toString();
+      this.postEndpoint = resolved;
+      onEndpoint(resolved);
+      return true;
     }
 
     if (eventName === 'message') {
@@ -193,6 +226,8 @@ export class SseTransport implements Transport {
         // Ignore malformed JSON frames.
       }
     }
+
+    return true;
   }
 
   private handleUnexpectedStreamLoss(error: ProtocolError): void {
@@ -238,10 +273,13 @@ export class SseTransport implements Transport {
       response = await fetch(endpoint, {
         method: 'POST',
         headers: {
+          ...this.auth,
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
         },
         body: JSON.stringify(request),
+        redirect: 'error',
+        credentials: 'omit',
         cache: 'no-store',
       });
     } catch (error) {

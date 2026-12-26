@@ -27,7 +27,7 @@ export const useMcpCommunication = () => {
   const { tools } = useAvailableTools();
   const { config, setConfig } = useServerConfig();
   const { isToolEnabled, isLoadingEnablement } = useToolEnablement();
-  const toolActions = useToolStore();
+  const { enabledTools, ...toolActions } = useToolStore();
 
   // Local state for operation tracking
   const [isInitialized, setIsInitialized] = useState(false);
@@ -299,7 +299,7 @@ export const useMcpCommunication = () => {
     }
 
     return enabledTools;
-  }, [tools, isToolEnabled]);
+  }, [tools, enabledTools, isToolEnabled]);
 
   // Throttled debug logging to prevent spam - only log significant changes
   useEffect(() => {

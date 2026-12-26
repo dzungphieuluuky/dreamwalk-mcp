@@ -257,6 +257,12 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
 };
 
 /**
+ * Allows only inline base64 raster image data URLs to prevent auto-loading untrusted resources.
+ */
+const isSafeImageDataUrl = (url: unknown): url is string =>
+  typeof url === 'string' && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(url.trim());
+
+/**
  * Renders different content types in the function result
  */
 const renderFunctionResultContent = (resultContent: string, contentArea: HTMLDivElement): void => {
@@ -276,18 +282,25 @@ const renderFunctionResultContent = (resultContent: string, contentArea: HTMLDiv
           textDiv.textContent = item.text;
           contentArea.appendChild(textDiv);
         } else if (item.type === 'image' && item.url) {
-          const imgContainer = document.createElement('div');
-          imgContainer.className = 'function-result-image';
-          imgContainer.style.margin = '10px 0';
+          if (isSafeImageDataUrl(item.url)) {
+            const imgContainer = document.createElement('div');
+            imgContainer.className = 'function-result-image';
+            imgContainer.style.margin = '10px 0';
 
-          const img = document.createElement('img');
-          img.src = item.url;
-          img.alt = item.alt || 'Image';
-          img.style.maxWidth = '100%';
-          img.style.borderRadius = '4px';
+            const img = document.createElement('img');
+            img.src = item.url.trim();
+            img.alt = item.alt || 'Image';
+            img.style.maxWidth = '100%';
+            img.style.borderRadius = '4px';
 
-          imgContainer.appendChild(img);
-          contentArea.appendChild(imgContainer);
+            imgContainer.appendChild(img);
+            contentArea.appendChild(imgContainer);
+          } else {
+            const blockedDiv = document.createElement('div');
+            blockedDiv.className = 'function-result-blocked-image';
+            blockedDiv.textContent = `[Blocked external image: ${String(item.url)}]`;
+            contentArea.appendChild(blockedDiv);
+          }
         } else if (item.type === 'code' && item.code) {
           const codeContainer = document.createElement('div');
           codeContainer.className = 'function-result-code';
@@ -400,10 +413,16 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
     // Parse the function result content
     let resultContent = '';
     try {
-      // Extract content between function_result tags
-      const resultMatch = content.match(/<function_result[^>]*>([\s\S]*?)<\/function_result>/);
-      if (resultMatch && resultMatch[1]) {
-        resultContent = resultMatch[1].trim();
+      // Extract content between the outer opening tag and the final closing tag
+      // so literal </function_result> inside the payload does not truncate it.
+      const openMatch = content.match(/<function_result[^>]*>/);
+      const closeTag = '</function_result>';
+      const closeIndex = content.lastIndexOf(closeTag);
+      if (openMatch && openMatch.index !== undefined) {
+        const contentStart = openMatch.index + openMatch[0].length;
+        if (closeIndex >= contentStart) {
+          resultContent = content.slice(contentStart, closeIndex).trim();
+        }
       }
 
       // Extract call_id if available

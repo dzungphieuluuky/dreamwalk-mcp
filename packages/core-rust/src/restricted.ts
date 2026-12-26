@@ -63,3 +63,11 @@ export function groups(rows: Uint16Array) {
   if (start >= 0) spans.push(start, rows.length, 0);
   return spans;
 }
+
+export function autoRun(execute: boolean, discovery: boolean, meta: boolean): boolean {
+  return execute || (discovery && meta);
+}
+
+export function approve(trusted: boolean, allowlisted: boolean, readOnly: boolean, destructive: boolean): boolean {
+  return allowlisted || (trusted && readOnly && !destructive);
+}

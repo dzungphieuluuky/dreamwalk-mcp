@@ -25,7 +25,61 @@ const LEGACY_KEY_ALIASES: Record<string, string> = {
 const memory = new Map<string, string>();
 const writeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
 const pendingWrites = new Set<string>();
+const keyListeners = new Map<string, Set<(newValue: string | null) => void>>();
+const attachedOnChanged = new WeakSet<object>();
 const WRITE_DEBOUNCE_MS = 150;
+
+function serializeStorageValue(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  return typeof raw === 'string' ? raw : JSON.stringify(raw);
+}
+
+function handleStorageChange(changes: Record<string, chrome.storage.StorageChange>, area: string): void {
+  if (area !== 'local') return;
+  for (const [key, change] of Object.entries(changes)) {
+    if (pendingWrites.has(key)) continue;
+    const serialized = serializeStorageValue(change.newValue);
+    if (serialized === (memory.get(key) ?? null)) continue;
+    if (serialized === null) {
+      memory.delete(key);
+    } else {
+      memory.set(key, serialized);
+    }
+    const listeners = keyListeners.get(key);
+    if (listeners) {
+      for (const listener of listeners) listener(serialized);
+    }
+  }
+}
+
+function ensureOnChangedListener(): void {
+  try {
+    const onChanged = typeof chrome !== 'undefined' ? chrome.storage?.onChanged : undefined;
+    if (!onChanged || typeof onChanged.addListener !== 'function') return;
+    if (attachedOnChanged.has(onChanged)) return;
+    attachedOnChanged.add(onChanged);
+    onChanged.addListener(handleStorageChange);
+  } catch {
+    // Ignore environments where chrome.storage.onChanged is unavailable or throws.
+  }
+}
+
+/** Subscribe to external chrome.storage.local changes for a specific key. */
+export function subscribeChromeStorageKey(key: string, listener: (newValue: string | null) => void): () => void {
+  ensureOnChangedListener();
+  let listeners = keyListeners.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    keyListeners.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = keyListeners.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) keyListeners.delete(key);
+  };
+}
 
 export function chromeStorageAvailable(): boolean {
   try {
@@ -36,6 +90,7 @@ export function chromeStorageAvailable(): boolean {
 }
 
 function scheduleChromeWrite(key: string, value: string): void {
+  if (keyListeners.size > 0) ensureOnChangedListener();
   pendingWrites.add(key);
   if (!chromeStorageAvailable()) {
     pendingWrites.delete(key);
@@ -69,6 +124,7 @@ if (typeof window !== 'undefined') {
 }
 
 async function readRawValue(key: string): Promise<string | null> {
+  if (keyListeners.size > 0) ensureOnChangedListener();
   // A debounced write that hasn't landed yet is newer than chrome's copy.
   if (pendingWrites.has(key)) return memory.get(key) ?? null;
   if (!chromeStorageAvailable()) return memory.get(key) ?? null;

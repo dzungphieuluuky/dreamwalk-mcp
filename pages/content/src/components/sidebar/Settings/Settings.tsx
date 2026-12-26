@@ -5,18 +5,8 @@ import { AutomationService } from '@src/services/automation.service';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
-import { loadChromeJson, saveChromeJson } from '@src/stores/chromeStateStorage';
-
-// Default delay values in seconds
 
 const logger = createLogger('Settings');
-
-const DEFAULT_DELAYS = {
-  autoInsertDelay: 2,
-  autoSubmitDelay: 2,
-  autoExecuteDelay: 2
-} as const;
-
 const sectionLabelClass = 'text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500';
 const delayInputClass =
   'h-8 w-20 text-sm text-right rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 px-2 focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500';
@@ -39,40 +29,9 @@ const Settings: React.FC = () => {
     // Update user preferences store with the new delay
     updatePreferences({ [`${type}Delay`]: delay });
 
-    // Persist via chrome.storage (never host localStorage — page scripts could poison delays)
-    loadChromeJson<Record<string, number>>('mcpDelaySettings')
-      .then(storedDelays => saveChromeJson('mcpDelaySettings', { ...(storedDelays ?? {}), [`${type}Delay`]: delay }))
-      .catch(error => logger.error('[Settings] Error storing delay settings:', error));
-
     // Update automation state on window
     AutomationService.getInstance().updateAutomationStateOnWindow().catch(console.error);
   };
-
-  // Load stored delays on component mount, set default to 2 seconds if not set
-  React.useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const storedDelays = await loadChromeJson<Record<string, number>>('mcpDelaySettings');
-        if (!active) return;
-        if (!storedDelays || Object.keys(storedDelays).length === 0) {
-          updatePreferences(DEFAULT_DELAYS);
-          saveChromeJson('mcpDelaySettings', DEFAULT_DELAYS);
-        } else {
-          updatePreferences(storedDelays);
-        }
-      } catch (error) {
-        logger.error('[Settings] Error loading stored delay settings:', error);
-        if (active) {
-          updatePreferences(DEFAULT_DELAYS);
-          saveChromeJson('mcpDelaySettings', DEFAULT_DELAYS);
-        }
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [updatePreferences]);
 
   return (
     <div className="py-3 space-y-5">

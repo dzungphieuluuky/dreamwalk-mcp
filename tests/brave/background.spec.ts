@@ -14,8 +14,17 @@ test('AI Studio delivers a streamed call once without animation frames', async (
     input.className = 'textarea';
     input.ondrop = event => {
       event.preventDefault();
-      window.uploads.push(...event.dataTransfer!.files);
+      for (const file of event.dataTransfer!.files) {
+        window.uploads.push(file);
+        const chip = document.createElement('ms-file-chunk');
+        chip.style.display = 'inline-block';
+        chip.textContent = file.name;
+        input.form?.append(chip);
+      }
     };
+    input.form?.addEventListener('submit', () => {
+      input.form?.querySelectorAll('ms-file-chunk').forEach(el => el.remove());
+    });
     document.querySelector('[data-testid="send-button"]')!.outerHTML =
       '<ms-run-button><button>Run</button></ms-run-button>';
   });
@@ -27,6 +36,7 @@ test('AI Studio delivers a streamed call once without animation frames', async (
   await page.evaluate(() => {
     window.uploads.length = 0;
     window.submissions.length = 0;
+    document.querySelectorAll('form ms-file-chunk').forEach(el => el.remove());
     document.querySelector('main > div')?.remove();
   });
   await page.screenshot({ path: info.outputPath('before.png') });

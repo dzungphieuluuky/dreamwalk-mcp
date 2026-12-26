@@ -18,11 +18,12 @@ import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
-import { attachmentReceipt, withResultTrailer } from './result-trailer';
+import { attachmentReceipt, markNudged, turnNudge, withResultTrailer, type Nudge } from './result-trailer';
 import {
   activeAutomationBatch,
   automationMachine,
   cancelAutomation,
+  currentTurnFilter,
   disarmAutomationSession,
   hostBusy,
   isAutomationArmed,
@@ -54,6 +55,7 @@ export interface ToolExecutionCompleteDetail {
   confirmationText?: string;
   skipAutoInsertCheck?: boolean;
   diagnosis?: string;
+  nudge?: Nudge;
   callId?: string;
   functionName?: string;
 }
@@ -594,16 +596,33 @@ export class AutomationService {
         record(trace, 'selectorBroken');
       }
 
+      const guidance = () =>
+        turnNudge(turn, detail.nudge, this.pendingCompletions > 1 || this.machine.hasPendingCalls());
+      const insertInline = async (text: string) => {
+        const nudge = guidance();
+        if (!insertText) return false;
+        const inserted = await insertText(withResultTrailer(text, this.trailerDiagnosis(detail), nudge), {
+          source: 'tool-result',
+        });
+        if (inserted && nudge) markNudged(turn);
+        record(trace, inserted ? 'inserted' : 'insertError');
+        if (!inserted) this.probeAdapterHealth();
+        return inserted;
+      };
       const insertReceipt = async (name: string) => {
         if (!insertText) return false;
         await new Promise(resolve => setTimeout(resolve, 100));
         if (stale() || (batch?.validTurn && !batch.current)) return false;
         const first = this.promptedTurn !== turn.turnId;
-        const receipt = attachmentReceipt(name, detail.isError, this.trailerDiagnosis(detail), first);
+        const nudge = guidance();
+        const receipt = attachmentReceipt(name, detail.isError, this.trailerDiagnosis(detail), first, nudge);
         const inserted = await insertText(receipt, { source: 'tool-result' }).catch(err =>
           logger.error('[AutomationService] Error inserting confirmation text:', err),
         );
-        if (inserted) this.promptedTurn = turn.turnId;
+        if (inserted) {
+          this.promptedTurn = turn.turnId;
+          if (nudge) markNudged(turn);
+        }
         record(trace, inserted ? 'inserted' : 'insertError');
         if (!inserted) this.probeAdapterHealth();
         return inserted;
@@ -622,11 +641,7 @@ export class AutomationService {
         if (outcome === 'failed') {
           const fallbackText = await this.extractFileFallbackText(detail);
           if (fallbackText && insertText) {
-            const inserted = await insertText(withResultTrailer(fallbackText, this.trailerDiagnosis(detail)), {
-              source: 'tool-result',
-            });
-            record(trace, inserted ? 'inserted' : 'insertError');
-            if (!inserted) this.probeAdapterHealth();
+            const inserted = await insertInline(fallbackText);
             if (inserted && !stale()) {
               this.machine.advanceDelivery('verified');
               return true;
@@ -694,11 +709,7 @@ export class AutomationService {
 
       if (detail.result && insertText) {
         if (stale()) return false;
-        const inserted = await insertText(withResultTrailer(detail.result, this.trailerDiagnosis(detail)), {
-          source: 'tool-result',
-        });
-        record(trace, inserted ? 'inserted' : 'insertError');
-        if (!inserted) this.probeAdapterHealth();
+        const inserted = await insertInline(detail.result);
         if (inserted && !stale()) {
           this.machine.advanceDelivery('verified');
           return true;
@@ -746,12 +757,17 @@ export class AutomationService {
         ((window as any).__mcpExecPending || 0) > 0 ||
         this.attachInFlight ||
         this.pendingCompletions > 0;
-      const streaming = !!document.querySelector('.function-block.function-loading');
+      const inTurn = currentTurnFilter();
+      const streaming = Array.from(document.querySelectorAll('.function-block.function-loading')).some(inTurn);
       let expected = 0;
       let done = 0;
       document.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
+        if (!inTurn(p)) return;
         const hasBody = !!p.querySelector('.function-result-success, .function-result-error');
-        const block = p.closest('.function-block');
+        const block = p.closest<HTMLElement>('.function-block');
+        if (!hasBody && block && !block.classList.contains('exec-running') && Boolean(block.dataset.ledgerStatus)) {
+          return;
+        }
         const active =
           !!block &&
           (block.classList.contains('exec-running') ||
@@ -960,6 +976,7 @@ export class AutomationService {
         recovery?.fallbackText ??
         (detail.result && detail.result !== detail.confirmationText ? detail.result : undefined);
       const hasRecovery = Boolean(recoveryText?.trim());
+      const turn = this.machine.activeTurn;
       const startConversationKey = normalizeConversationKey(location.href);
       const isStaleConversation = () =>
         normalizeConversationKey(location.href) !== startConversationKey || this.checkConversation();
@@ -983,12 +1000,14 @@ export class AutomationService {
                     actionBusy = false;
                     return;
                   }
-                  const ok = await insertText(withResultTrailer(recoveryText!, this.trailerDiagnosis(detail)), {
+                  const nudge = turnNudge(turn, detail.nudge);
+                  const ok = await insertText(withResultTrailer(recoveryText!, this.trailerDiagnosis(detail), nudge), {
                     label: recovery?.fileName ? `Result: ${recovery.fileName}` : 'Result',
                     raw: true,
                   });
                   if (ok) {
                     clearActionStrip(card);
+                    if (nudge) markNudged(turn);
                     if (label) label.textContent = 'Result pasted';
                     renderLifecyclePill(card, { tone: 'info', label: 'Pasted · Ready to send' });
                     record(trace, 'inserted');
@@ -1020,8 +1039,16 @@ export class AutomationService {
                     return;
                   }
                   if (recovery?.fileName && insertText && !receiptInserted && this.isComposerEmpty()) {
-                    receipt ??= attachmentReceipt(recovery.fileName, detail.isError, this.trailerDiagnosis(detail));
+                    const nudge = turnNudge(turn, detail.nudge);
+                    receipt ??= attachmentReceipt(
+                      recovery.fileName,
+                      detail.isError,
+                      this.trailerDiagnosis(detail),
+                      true,
+                      nudge,
+                    );
                     receiptInserted = await insertText(receipt).catch(() => false);
+                    if (receiptInserted && nudge) markNudged(turn);
                   }
                   const ok = await submitForm({ automatic: false });
                   if (ok) {

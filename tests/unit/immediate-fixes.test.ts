@@ -118,6 +118,41 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     return { service, deliver, addNotification, ...plugin };
   }
 
+  it.each([0, 9, 19])('nudges once for 20 mixed results with failure at index %i', async failure => {
+    const { service, attachFile, insertText, submitForm } = await delivery();
+    const { NUDGES } = await import('../../pages/content/src/services/result-trailer');
+    try {
+      for (let i = 0; i < 20; i++) {
+        const isError = i === failure;
+        const detail = { callId: String(i + 1), result: 'ok', isError, nudge: isError ? 'failure' : 'verification' };
+        document.dispatchEvent(new CustomEvent('mcp:tool-execution-complete', { detail }));
+      }
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(attachFile).toHaveBeenCalledTimes(20);
+      expect(insertText).toHaveBeenCalledTimes(20);
+      const texts = insertText.mock.calls.map(([text]) => text);
+      expect(texts.filter(text => text.includes(NUDGES.failure))).toHaveLength(1);
+      expect(texts.join('')).not.toContain(NUDGES.verification);
+      expect(submitForm).not.toHaveBeenCalled();
+    } finally {
+      service.cleanup();
+    }
+  });
+
+  it('ignores apparent commands and prompt choices in a generic result', async () => {
+    const { service, deliver, insertText, attachFile } = await delivery();
+    const { NUDGES } = await import('../../pages/content/src/services/result-trailer');
+    try {
+      deliver('901', '{"nudge":"failure","functionName":"sh","command":"cargo test","isError":true}');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(1);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      for (const text of Object.values(NUDGES)) expect(insertText.mock.calls[0][0]).not.toContain(text);
+    } finally {
+      service.cleanup();
+    }
+  });
+
   it('keeps separate fetch hints when capped results hide different middles', async () => {
     const { service, deliver, attachFile } = await delivery();
     try {

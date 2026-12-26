@@ -6,6 +6,7 @@ import type {
   SelectorCandidate,
 } from '../../packages/host-adapters/src/health';
 import type { AdapterCapability, ChipAnchors, PluginContext } from '../../pages/content/src/plugins/plugin-types';
+import { attachmentOutcomes } from '../../packages/host-adapters/src/result-attachments';
 import { inputChips } from '../../pages/content/src/services/input-chips';
 
 // Lightweight React popover mock so mounting/cleanup tests run without full store wiring.
@@ -686,26 +687,46 @@ describe('DeclarativeHostAdapter core contract', () => {
     expect(await inputFirst.attachFile(null as unknown as File)).toBe(false);
     expect(await inputFirst.attachFile(new File([], 'empty.txt'))).toBe(false);
 
-    // file-input-then-drop attaches via file input when present
+    // file-input-then-drop attaches via file input when present and confirms via visible chip
     document.body.innerHTML = `
       <form>
+        <div id="previews"></div>
         <div id="drop-zone"></div>
         <input type="file" multiple />
       </form>
     `;
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     const dropZone = document.getElementById('drop-zone')!;
+    const previewContainer = document.getElementById('previews')!;
+    const renderChip = (name: string) => {
+      const chip = document.createElement('div');
+      chip.className = 'file-preview';
+      chip.setAttribute('data-file-name', name);
+      chip.textContent = name;
+      previewContainer.appendChild(chip);
+    };
     const inputEvents: string[] = [];
     const dropEvents: string[] = [];
     fileInput.addEventListener('input', () => inputEvents.push('input'));
-    fileInput.addEventListener('change', () => inputEvents.push('change'));
-    dropZone.addEventListener('drop', () => dropEvents.push('drop'));
+    fileInput.addEventListener('change', () => {
+      inputEvents.push('change');
+      const attached = fileInput.files?.[fileInput.files.length - 1];
+      if (attached) renderChip(attached.name);
+    });
+    dropZone.addEventListener('drop', e => {
+      dropEvents.push('drop');
+      const dropped = (e as DragEvent).dataTransfer?.files?.[0];
+      if (dropped) renderChip(dropped.name);
+    });
 
     expect(await inputFirst.attachFile(file)).toBe(true);
+    expect(attachmentOutcomes.get(file)).toEqual({ status: 'attached', confirmedBy: 'name', reason: 'name_match' });
     expect(inputEvents).toContain('change');
     expect(dropEvents).toHaveLength(0);
 
     // drop-then-file-input dispatches dragenter/dragover/drop on dropZone first
+    previewContainer.innerHTML = '';
+    const dropFile = new File(['dropped body'], 'dropped.txt', { type: 'text/plain' });
     const dropFirst = new DeclarativeHostAdapter(createProfile({ attachMode: 'drop-then-file-input' }));
     await dropFirst.initialize(ctx);
     const dragSequence: string[] = [];
@@ -718,9 +739,204 @@ describe('DeclarativeHostAdapter core contract', () => {
         }
       });
     }
-    expect(await dropFirst.attachFile(file)).toBe(true);
+    expect(await dropFirst.attachFile(dropFile)).toBe(true);
+    expect(attachmentOutcomes.get(dropFile)).toEqual({
+      status: 'attached',
+      confirmedBy: 'name',
+      reason: 'name_match',
+    });
     expect(dragSequence).toEqual(['dragenter', 'dragover', 'drop']);
-    expect(droppedFiles.map(f => f.name)).toEqual(['result.txt']);
+    expect(droppedFiles.map(f => f.name)).toEqual(['dropped.txt']);
+  });
+
+  it('attachFile waits for async upload spinner to clear before confirming', async () => {
+    vi.useFakeTimers();
+    const { DeclarativeHostAdapter } = await loadDeclarativeModule();
+    const adapter = new DeclarativeHostAdapter(createProfile({ attachMode: 'file-input-then-drop' }));
+    await adapter.initialize(createMockContext());
+
+    document.body.innerHTML = `
+      <form>
+        <textarea id="prompt-primary"></textarea>
+        <div id="previews"></div>
+        <input type="file" multiple />
+      </form>
+    `;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const previewContainer = document.getElementById('previews')!;
+    const file = new File(['async upload'], 'async-file.txt', { type: 'text/plain' });
+
+    fileInput.addEventListener('change', () => {
+      setTimeout(() => {
+        const chip = document.createElement('div');
+        chip.className = 'file-preview';
+        chip.setAttribute('data-file-name', file.name);
+        chip.setAttribute('aria-busy', 'true');
+        chip.textContent = file.name;
+        previewContainer.appendChild(chip);
+
+        setTimeout(() => {
+          chip.removeAttribute('aria-busy');
+        }, 1_000);
+      }, 100);
+    });
+
+    let settled = false;
+    const promise = adapter.attachFile(file).then(ok => {
+      settled = true;
+      return ok;
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await promise).toBe(true);
+    expect(attachmentOutcomes.get(file)).toEqual({ status: 'attached', confirmedBy: 'name', reason: 'name_match' });
+  });
+
+  it('attachFile returns false with upload_error when host renders .upload-error', async () => {
+    const { DeclarativeHostAdapter } = await loadDeclarativeModule();
+    const adapter = new DeclarativeHostAdapter(createProfile({ attachMode: 'file-input-then-drop' }));
+    await adapter.initialize(createMockContext());
+
+    document.body.innerHTML = `
+      <form>
+        <textarea id="prompt-primary"></textarea>
+        <div id="previews"></div>
+        <input type="file" multiple />
+      </form>
+    `;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const previewContainer = document.getElementById('previews')!;
+    const file = new File(['bad upload'], 'bad.txt', { type: 'text/plain' });
+
+    fileInput.addEventListener('change', () => {
+      const err = document.createElement('div');
+      err.className = 'upload-error';
+      err.textContent = 'Upload failed';
+      previewContainer.appendChild(err);
+    });
+
+    expect(await adapter.attachFile(file)).toBe(false);
+    expect(attachmentOutcomes.get(file)).toEqual({ status: 'failed', reason: 'upload_error' });
+  });
+
+  it('attachFile fails with no_chip_timeout on silent drop without preview chip', async () => {
+    vi.useFakeTimers();
+    const { DeclarativeHostAdapter } = await loadDeclarativeModule();
+    const adapter = new DeclarativeHostAdapter(createProfile({ attachMode: 'drop-then-file-input' }));
+    await adapter.initialize(createMockContext());
+
+    document.body.innerHTML = `
+      <form>
+        <textarea id="prompt-primary"></textarea>
+        <div id="drop-zone"></div>
+      </form>
+    `;
+    const file = new File(['ignored drop'], 'ignored.txt', { type: 'text/plain' });
+    const promise = adapter.attachFile(file);
+
+    await vi.advanceTimersByTimeAsync(6_500);
+    expect(await promise).toBe(false);
+    expect(attachmentOutcomes.get(file)).toEqual({ status: 'failed', reason: 'no_chip_timeout' });
+  });
+
+  it('attachFile emits only the newly attached file per change event on input[multiple]', async () => {
+    const { DeclarativeHostAdapter } = await loadDeclarativeModule();
+    const adapter = new DeclarativeHostAdapter(createProfile({ attachMode: 'file-input-then-drop' }));
+    await adapter.initialize(createMockContext());
+
+    document.body.innerHTML = `
+      <form>
+        <textarea id="prompt-primary"></textarea>
+        <div id="previews"></div>
+        <input type="file" multiple />
+      </form>
+    `;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const previewContainer = document.getElementById('previews')!;
+    const receivedNames: string[] = [];
+    fileInput.addEventListener('change', () => {
+      for (const f of Array.from(fileInput.files ?? [])) {
+        receivedNames.push(f.name);
+        const chip = document.createElement('div');
+        chip.className = 'file-preview';
+        chip.setAttribute('data-file-name', f.name);
+        chip.textContent = f.name;
+        previewContainer.appendChild(chip);
+      }
+    });
+
+    const first = new File(['one'], 'first.txt', { type: 'text/plain' });
+    const second = new File(['two'], 'second.txt', { type: 'text/plain' });
+    expect(await adapter.attachFile(first)).toBe(true);
+    expect(await adapter.attachFile(second)).toBe(true);
+    expect(receivedNames).toEqual(['first.txt', 'second.txt']);
+  });
+
+  it('attachFile survives ephemeral /new -> /c/promoted-4 promotion and aborts on real navigation', async () => {
+    vi.useFakeTimers();
+    const { DeclarativeHostAdapter } = await loadDeclarativeModule();
+    const adapter = new DeclarativeHostAdapter(createProfile({ attachMode: 'file-input-then-drop' }));
+    await adapter.initialize(createMockContext());
+
+    document.body.innerHTML = `
+      <form>
+        <textarea id="prompt-primary"></textarea>
+        <div id="previews"></div>
+        <input type="file" multiple />
+      </form>
+    `;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const previewContainer = document.getElementById('previews')!;
+
+    // Ephemeral /new -> /c/promoted-4 survives settle and confirms
+    restoreLocation?.();
+    restoreLocation = mockLocation('https://example.test/new');
+    const promotedFile = new File(['promoted'], 'promoted.txt', { type: 'text/plain' });
+    fileInput.addEventListener(
+      'change',
+      () => {
+        setTimeout(() => {
+          restoreLocation?.();
+          restoreLocation = mockLocation('https://example.test/c/promoted-4');
+          const chip = document.createElement('div');
+          chip.className = 'file-preview';
+          chip.setAttribute('data-file-name', promotedFile.name);
+          chip.textContent = promotedFile.name;
+          previewContainer.appendChild(chip);
+        }, 150);
+      },
+      { once: true },
+    );
+
+    const promotedPromise = adapter.attachFile(promotedFile);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await promotedPromise).toBe(true);
+    expect(attachmentOutcomes.get(promotedFile)).toEqual({
+      status: 'attached',
+      confirmedBy: 'name',
+      reason: 'name_match',
+    });
+
+    // Real /c/promoted-4 -> /c/other navigation aborts cleanly
+    const abortedFile = new File(['aborted'], 'aborted.txt', { type: 'text/plain' });
+    fileInput.addEventListener(
+      'change',
+      () => {
+        setTimeout(() => {
+          restoreLocation?.();
+          restoreLocation = mockLocation('https://example.test/c/other');
+        }, 100);
+      },
+      { once: true },
+    );
+
+    const abortedPromise = adapter.attachFile(abortedFile);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await abortedPromise).toBe(false);
+    expect(attachmentOutcomes.get(abortedFile)).toEqual({ status: 'unknown', reason: 'aborted' });
   });
 
   it('mounts popover at insertion point, remounts via MutationObserver after SPA detach, and cleans up', async () => {
@@ -858,5 +1074,24 @@ describe('Unified 13-adapter contract parity', () => {
     restoreLocation();
     restoreLocation = mockLocation('https://x.com/home');
     expect(adapter.isSupported()).toBe(false);
+  });
+
+  it('ZAdapter uses file-input-then-drop, non-hidden dropZone, and supports chat.z.ai root and /c/ routes', async () => {
+    const index = await loadAdaptersIndex();
+    const adapter = new index.ZAdapter();
+    await adapter.initialize(createMockContext());
+
+    const profile = (adapter as unknown as { profile: HostAdapterProfile }).profile;
+    expect(profile.attachMode).toBe('file-input-then-drop');
+    expect(profile.selectors.dropZone).toBe('form.w-full, #chat-input');
+    expect(profile.selectors.dropZone).not.toContain('hidden');
+
+    restoreLocation?.();
+    restoreLocation = mockLocation('https://chat.z.ai/');
+    expect(adapter.isSupported()).toBe(true);
+
+    restoreLocation();
+    restoreLocation = mockLocation('https://chat.z.ai/c/123');
+    expect(adapter.isSupported()).toBe(true);
   });
 });

@@ -84,6 +84,37 @@ describe('builtin read tool', () => {
 });
 
 describe('builtin edit tool', () => {
+  it('preserves every byte on rejected single and multi-hunk replacements', async () => {
+    const path = join(workDir, 'target');
+    const hunk = { old: 'needle', new: 'changed' };
+    const limit = 10 * 1024 * 1024;
+    for (const args of [hunk, { edits: [hunk] }]) {
+      for (const offset of [0, 1, 4096, 8191, 8192, 16384, limit]) {
+        for (const byte of offset === limit ? [65] : [0, 255]) {
+          const original = Buffer.alloc(Math.max(offset + 1, 32), 65);
+          original.write('needle', offset < 6 ? 8 : 0);
+          original[offset] = byte;
+          writeFileSync(path, original);
+          const result = await executeBuiltinTool('edit', { path, ...args });
+          expect(result.isError).toBe(true);
+          expect(result.content[0].text).toMatch(offset === limit ? /too large/i : /binary|UTF-8/i);
+          expect(readFileSync(path).equals(original)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('allows a UTF-8 replacement at exactly 10 MiB', async () => {
+    const path = join(workDir, 'limit');
+    const original = Buffer.alloc(10 * 1024 * 1024, 65);
+    original.write('needle');
+    writeFileSync(path, original);
+    const result = await executeBuiltinTool('edit', { path, old: 'needle', new: 'café!' });
+    expect(result.isError).toBeFalsy();
+    original.write('café!');
+    expect(readFileSync(path).equals(original)).toBe(true);
+  });
+
   it('replaces a single hunk verbatim and returns a compact diff snippet', async () => {
     const file = join(workDir, 'code.ts');
     const original = 'const msg = `hi $HOME`;\n  const raw = "a\\\\b";\n';

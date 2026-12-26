@@ -32,12 +32,19 @@
   window.submissions = [];
   input.ondrop = event => {
     event.preventDefault();
-    uploads.push(...event.dataTransfer.files);
+    for (const file of event.dataTransfer.files) {
+      uploads.push(file);
+      const chip = document.createElement('ms-file-chunk');
+      chip.style.display = 'inline-block';
+      chip.textContent = file.name;
+      input.form.append(chip);
+    }
   };
   input.form.onsubmit = event => {
     event.preventDefault();
     submissions.push(input.value);
     input.value = '';
+    input.form.querySelectorAll('ms-file-chunk').forEach(el => el.remove());
   };
   const historyKey = location.pathname;
   const pair = n => ({ n, parts: n === 2 ? ['file1','file2','text','thought','reply'] : ['text','reply'] });

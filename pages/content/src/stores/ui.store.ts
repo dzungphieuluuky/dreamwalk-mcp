@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { chromeStateStorage } from './chromeStateStorage';
+import { chromeStateStorage, subscribeChromeStorageKey } from './chromeStateStorage';
 import { withDevtools } from './withDevtools';
 import { eventBus } from '../events';
 import type { UserPreferences, SidebarState, Notification, GlobalSettings } from '../types/stores';
@@ -352,6 +352,11 @@ useAppStore.subscribe((state: AppState, prevState: AppState) => {
       useUIStore.getState().resizeSidebar(state.globalSettings.sidebarWidth);
     }
   }
+});
+
+// Sync external chrome.storage.local updates (e.g. from another tab) without echoing back.
+subscribeChromeStorageKey('dreamwalk-ui-store', () => {
+  void useUIStore.persist.rehydrate();
 });
 
 // Consider calling unSubAppStore on cleanup if the content script can be unloaded/reloaded.

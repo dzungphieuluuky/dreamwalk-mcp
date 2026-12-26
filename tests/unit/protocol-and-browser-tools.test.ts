@@ -161,6 +161,7 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
             if (keys === 'mcpBridgeMode') return { mcpBridgeMode: 'loopback' };
             return {
               mcp_tool_enablement: ['tool_a', 'tool_b'],
+              mcpBridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
               mcpTrustedBridges: ['loopback'],
               mcpAllowedTools: [],
             };

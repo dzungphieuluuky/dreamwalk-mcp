@@ -4,9 +4,9 @@ import { inputChips } from '../../services/input-chips';
 import { useUIStore } from '../../stores/ui.store';
 import type { AdapterCapability, ChipAnchors, PluginContext } from '../plugin-types';
 import { previews } from '../../services/diagnostics';
+import { canPromoteConversation } from '../../../../../packages/core-automation/src/conversation-scope';
 import {
   countVisiblePreviews,
-  hasVisibleUploadBusy,
   hasVisibleUploadError,
   recordAttachmentOutcome,
   waitForAttachmentResult,
@@ -521,36 +521,43 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
       return false;
     }
 
-    if (hasVisibleUploadBusy(composer)) {
-      const fileInput = usedInput
-        ? (options?.inputElement ??
-          safeQueryFirst<HTMLInputElement>(document, this.profile.selectors.fileInput ?? 'input[type="file"]'))
-        : null;
-      const res = await waitForAttachmentResult(file.name, () => true, {
+    let startHref = location.href;
+    let startPath = location.pathname;
+    const startStatus = this.currentStatus;
+    const fileInput = usedInput
+      ? (options?.inputElement ??
+        safeQueryFirst<HTMLInputElement>(document, this.profile.selectors.fileInput ?? 'input[type="file"]'))
+      : null;
+    const res = await waitForAttachmentResult(
+      file.name,
+      () => {
+        const statusOk = startStatus === 'active' ? this.currentStatus === 'active' : this.currentStatus !== 'disabled';
+        if (!statusOk) return false;
+        if (location.pathname !== startPath) {
+          if (!canPromoteConversation(startHref, location.href)) return false;
+          startHref = location.href;
+          startPath = location.pathname;
+        }
+        return true;
+      },
+      {
         container: composer,
         fileInput,
         baselineCount,
         findSubmitButton: () => this.findSubmitControl() as HTMLButtonElement | null,
+        inputSettleMs: 600,
         noChipTimeoutMs: 6_000,
         busyTimeoutMs: 13_500,
-      });
-      recordAttachmentOutcome(file, res);
-      if (res.status === 'attached') {
-        previews.add(file);
-        this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
-        return true;
-      }
-      this.emitExecutionFailed('attachFile', `Attachment did not confirm (${res.reason})`);
-      return false;
+      },
+    );
+    recordAttachmentOutcome(file, res);
+    if (res.status === 'attached') {
+      if (res.confirmedBy === 'name' || res.confirmedBy === 'count') previews.add(file);
+      this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
+      return true;
     }
-
-    recordAttachmentOutcome(file, {
-      status: 'attached',
-      confirmedBy: usedInput ? 'input' : 'count',
-      reason: usedInput ? 'input_files_ready' : 'chip_count_increased',
-    });
-    this.emitExecutionCompleted('attachFile', { name: file.name, size: file.size }, { success: true });
-    return true;
+    this.emitExecutionFailed('attachFile', `Attachment did not confirm (${res.reason})`);
+    return false;
   }
 
   public injectMCPPopoverManually(): void {

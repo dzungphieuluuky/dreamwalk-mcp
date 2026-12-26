@@ -91,9 +91,9 @@ function inspectProcess(args: ProcessArgs, guardrail = true): boolean | 'project
 
   // Sticky matching stops at unsupported syntax (substitution, redirection,
   // unbalanced quotes, etc.) instead of silently skipping it.
-  // Reject \" inside double quotes because PowerShell treats it as closing the quote.
+  // Reject \", \$, and \` inside double quotes because PowerShell treats \ as literal and ` as escape.
   const token =
-    /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
+    /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"$`]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
   let words: string[] = [];
   let seen = false;
   let project = false;

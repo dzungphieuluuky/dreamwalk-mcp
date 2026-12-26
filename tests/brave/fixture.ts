@@ -34,7 +34,7 @@ type Lab = {
   origin: string;
   calls(): Call[];
   note(): string | undefined;
-  startProxy(transport?: ProxyTransport): Promise<string>;
+  startProxy(transport?: ProxyTransport, token?: string): Promise<string>;
   stopProxy(): Promise<void>;
   connect(transport?: ProxyTransport): Promise<void>;
 };
@@ -95,7 +95,6 @@ export const test = base.extend<{ lab: Lab; automation: Automation; provider: st
           async ({ origin, automation, sidebarVisible }) => {
             const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
             await chrome.storage.local.set({
-              mcpDelaySettings: JSON.stringify(delays),
               mcpServerUrl: origin + '/sse',
               'dreamwalk-ui-store': JSON.stringify({
                 version: 0,
@@ -147,7 +146,7 @@ export const test = base.extend<{ lab: Lab; automation: Automation; provider: st
           }
           proxy = undefined;
         };
-        const startProxy = async (transport: ProxyTransport = 'sse') => {
+        const startProxy = async (transport: ProxyTransport = 'sse', token?: string) => {
           await stopProxy();
           if (socket.listening) await new Promise<void>(done => socket.close(() => done()));
           logOffset = existsSync(log) ? readFileSync(log, 'utf8').length : 0;
@@ -164,7 +163,7 @@ export const test = base.extend<{ lab: Lab; automation: Automation; provider: st
               '--outputTransport',
               outputTransport,
             ],
-            { env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH } },
+            { env: { HOME: root, USERPROFILE: root, PATH: process.env.PATH, DREAMWALK_TOKEN: token } },
           );
           for (const stream of [proxy.stdout!, proxy.stderr!]) stream.on('data', data => appendFileSync(log, data));
           await expect

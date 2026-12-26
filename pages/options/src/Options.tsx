@@ -52,7 +52,9 @@ const ToggleRow = ({
 const McpDiagnosisCard = ({ error, uri, transport }: { error: string; uri: string; transport: string }) => {
   const d = classifyConnectionError(error, { uri: uri.trim(), transport });
   return (
-    <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800/60 dark:bg-amber-900/20">
+    <div
+      role="alert"
+      className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 dark:border-amber-800/60 dark:bg-amber-900/20">
       <p className="text-xs font-medium text-amber-700 dark:text-amber-300">{d.title}</p>
       <p className="mt-0.5 text-xs text-amber-600 dark:text-amber-400">{d.cause}</p>
       <ol className="ml-4 mt-1 list-decimal space-y-0.5 text-xs text-amber-600 dark:text-amber-400">
@@ -136,6 +138,7 @@ const OptionsInner = () => {
 
   /* --- MCP server --- */
   const [uri, setUri] = useState('');
+  const [proxyToken, setProxyToken] = useState('');
   const [ctype, setCtype] = useState<ConnectionType>('sse');
   const [connected, setConnected] = useState<boolean | null>(null);
   const statusRevisionRef = useRef<number>(0);
@@ -143,7 +146,11 @@ const OptionsInner = () => {
 
   useEffect(() => {
     getServerConfig()
-      .then(cfg => {
+      .then(async cfg => {
+        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
+          'mcpProxyAuth',
+        );
+        if (mcpProxyAuth?.uri === cfg.uri) setProxyToken(mcpProxyAuth.token);
         setUri(cfg.uri);
         setCtype(cfg.connectionType);
       })
@@ -189,7 +196,7 @@ const OptionsInner = () => {
   const saveServer = async () => {
     setMcpErr('');
     try {
-      await updateServerConfig({ uri: uri.trim(), connectionType: ctype });
+      await updateServerConfig({ uri: uri.trim(), connectionType: ctype, proxyToken: proxyToken.trim() });
     } catch (e) {
       setMcpErr(e instanceof Error ? e.message : String(e));
       throw e;
@@ -326,13 +333,28 @@ const OptionsInner = () => {
                 className={inputClass}
                 placeholder="http://localhost:3006/sse"
                 value={uri}
-                onChange={e => setUri(e.target.value)}
+                onChange={e => {
+                  setUri(e.target.value);
+                  setProxyToken('');
+                }}
               />
               <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-neutral-500 dark:text-neutral-400">
                 <StatusDot state={connected} />
                 {connected === null ? 'Unknown' : connected ? 'Connected' : 'Disconnected'}
               </span>
             </div>
+          </Field>
+          <Field
+            label="Proxy token"
+            hint="Optional for loopback servers. Clear to remove. Expires when the browser closes.">
+            <input
+              type="password"
+              autoComplete="off"
+              aria-label="Proxy token"
+              className={inputClass}
+              value={proxyToken}
+              onChange={e => setProxyToken(e.target.value)}
+            />
           </Field>
           <Field label="Transport">
             <select

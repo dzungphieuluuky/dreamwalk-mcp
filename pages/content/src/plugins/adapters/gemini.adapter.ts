@@ -54,6 +54,8 @@ const GEMINI_BUTTON_CSS = `
   @media (prefers-reduced-motion: reduce) { .mcp-gemini-button-base { transition: none; } }
 `;
 
+let dropBridgeToken: string | null = null;
+
 export class GeminiAdapter extends BaseAdapterPlugin {
   readonly name = 'GeminiAdapter';
   readonly version = '2.0.0';
@@ -78,6 +80,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     }
   };
   private mutationObserver: MutationObserver | null = null;
+  private uiSetupTimer: ReturnType<typeof setTimeout> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
 
@@ -361,13 +364,14 @@ export class GeminiAdapter extends BaseAdapterPlugin {
         window.postMessage(
           {
             type: 'MCP_DROP_FILE',
+            token: dropBridgeToken,
             fileName: file.name,
             fileType: file.type,
             fileSize: file.size,
             lastModified: file.lastModified,
             fileData: dataUrl,
           },
-          '*',
+          window.location.origin,
         );
       }
       const res = await waitForAttachmentResult(file.name, () => location.pathname === path, {
@@ -476,6 +480,10 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   private cleanupUI(): void {
+    if (this.uiSetupTimer !== null) {
+      clearTimeout(this.uiSetupTimer);
+      this.uiSetupTimer = null;
+    }
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
     document.getElementById('mcp-popover-container')?.remove();
@@ -483,15 +491,21 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   private setupUIIntegration(): void {
+    if (this.uiSetupTimer !== null) {
+      clearTimeout(this.uiSetupTimer);
+      this.uiSetupTimer = null;
+    }
     let attempts = 0;
     const check = () => {
+      this.uiSetupTimer = null;
+      if (typeof document === 'undefined' || this.currentStatus === 'disabled') return;
       if (this.findButtonInsertionPoint()) {
         this.injectMCPPopoverWithRetry();
       } else if (++attempts < 15) {
-        setTimeout(check, 500);
+        this.uiSetupTimer = setTimeout(check, 500);
       }
     };
-    setTimeout(check, 100);
+    this.uiSetupTimer = setTimeout(check, 100);
   }
 
   private findButtonInsertionPoint(): { container: Element; insertAfter: Element | null } | null {
@@ -505,10 +519,14 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   private injectMCPPopoverWithRetry(maxRetries = 5, attempt = 1): void {
+    this.uiSetupTimer = null;
+    if (typeof document === 'undefined' || this.currentStatus === 'disabled') return;
     if (this.isMCPPopoverInjected()) return;
     const point = this.findButtonInsertionPoint();
     if (!point) {
-      if (attempt < maxRetries) setTimeout(() => this.injectMCPPopoverWithRetry(maxRetries, attempt + 1), 1000);
+      if (attempt < maxRetries) {
+        this.uiSetupTimer = setTimeout(() => this.injectMCPPopoverWithRetry(maxRetries, attempt + 1), 1000);
+      }
       return;
     }
     const container = document.createElement('div');
@@ -561,11 +579,19 @@ export class GeminiAdapter extends BaseAdapterPlugin {
 
   private async injectFileDropListener(): Promise<boolean> {
     try {
+      dropBridgeToken ??= crypto.randomUUID();
       const scriptEl = document.createElement('script');
       scriptEl.src = this.context.chrome.runtime.getURL('dragDropListener.js');
+      scriptEl.dataset.mcpDropToken = dropBridgeToken;
       await new Promise<void>((resolve, reject) => {
-        scriptEl.onload = () => resolve();
-        scriptEl.onerror = () => reject(new Error('Failed to load drop listener script'));
+        scriptEl.onload = () => {
+          delete scriptEl.dataset.mcpDropToken;
+          resolve();
+        };
+        scriptEl.onerror = () => {
+          delete scriptEl.dataset.mcpDropToken;
+          reject(new Error('Failed to load drop listener script'));
+        };
         (document.head || document.documentElement).appendChild(scriptEl);
       });
       scriptEl.remove();

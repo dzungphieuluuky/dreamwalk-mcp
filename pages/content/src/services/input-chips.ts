@@ -27,11 +27,48 @@ const CHIP_HOST_OVERRIDES: Record<string, { font?: string; radius?: string }> = 
 
 // --- host color sampling (native theming) -------------------------------
 let colorProbe: HTMLElement | null = null;
-/** rgb() fast path; any other CSS color format is normalized by the platform via a hidden probe element. */
-function parseColor(c: string): [number, number, number, number] | null {
-  const m = c.match(/rgba?\(([^)]+)\)/);
+let colorCanvasCtx: CanvasRenderingContext2D | null | undefined;
+
+function parseColorChannel(raw: string, scalePercent = false): number {
+  const s = raw.trim();
+  if (!s) return NaN;
+  if (s.endsWith('%')) {
+    const n = Number(s.slice(0, -1));
+    return Number.isFinite(n) ? (scalePercent ? n / 100 : (n / 100) * 255) : NaN;
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function parseColorViaCanvas(c: string): [number, number, number, number] | null {
+  try {
+    if (colorCanvasCtx === undefined) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      colorCanvasCtx = canvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = colorCanvasCtx;
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = '#000';
+    ctx.fillStyle = c;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    return [r, g, b, a / 255];
+  } catch {
+    return null;
+  }
+}
+
+/** rgb() fast path; any other CSS color format is normalized by the platform via a hidden probe element (at most once), then a 1x1 canvas fallback. */
+export function parseColor(c: string, fromProbe = false): [number, number, number, number] | null {
+  const m = c.match(/^\s*rgba?\(([^)]+)\)\s*$/i);
   if (!m) {
-    if (!CSS.supports('color', c)) return null;
+    if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || !CSS.supports('color', c)) {
+      return null;
+    }
+    if (fromProbe) return parseColorViaCanvas(c);
     colorProbe ??= document.createElement('span');
     if (!colorProbe.isConnected) {
       colorProbe.style.display = 'none';
@@ -39,11 +76,31 @@ function parseColor(c: string): [number, number, number, number] | null {
     }
     colorProbe.style.color = '';
     colorProbe.style.color = c;
-    return parseColor(getComputedStyle(colorProbe).color);
+    return parseColor(getComputedStyle(colorProbe).color, true);
   }
-  const parts = m[1].split(',').map(s => parseFloat(s.trim()));
-  if (parts.length < 3 || parts.some(n => Number.isNaN(n))) return null;
-  return [parts[0], parts[1], parts[2], parts[3] ?? 1];
+  const body = m[1].trim();
+  let channelStrs: string[];
+  let alphaStr: string | undefined;
+  if (body.includes(',')) {
+    const raw = body.split(',').map(s => s.trim());
+    if (raw.length < 3 || raw.length > 4) return null;
+    channelStrs = raw.slice(0, 3);
+    alphaStr = raw[3];
+  } else {
+    const slashParts = body.split('/');
+    if (slashParts.length > 2) return null;
+    channelStrs = slashParts[0].trim().split(/\s+/);
+    if (channelStrs.length !== 3) return null;
+    alphaStr = slashParts[1]?.trim();
+  }
+  const r = parseColorChannel(channelStrs[0]);
+  const g = parseColorChannel(channelStrs[1]);
+  const b = parseColorChannel(channelStrs[2]);
+  const a = alphaStr !== undefined ? parseColorChannel(alphaStr, true) : 1;
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) {
+    return null;
+  }
+  return [r, g, b, a];
 }
 
 /** Walk up from el until a non-transparent background is found; returns an rgb() string. */

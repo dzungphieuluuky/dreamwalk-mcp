@@ -83,6 +83,7 @@ interface TransportsModule {
     host?: string;
     port?: number;
     outputTransport?: 'sse' | 'streamableHttp' | 'ws';
+    maxSseStreams?: number;
     cors?: string | string[] | RegExp;
     logger?: ProxyLogger;
   }): ProxyServerHandle;
@@ -657,6 +658,30 @@ describe('transports.mjs (createProxyServer)', () => {
       expect(combined).not.toContain(secret);
     }
   }
+
+  it.each(['sse', 'streamableHttp'] as const)(
+    'limits %s streams and releases capacity on close',
+    async outputTransport => {
+      const { createProxyServer } = await loadTransports();
+      const { manager } = await startTestManager();
+      const proxy = createProxyServer({ manager, port: 0, outputTransport, maxSseStreams: 1 });
+      servers.push(proxy);
+      const { endpoint } = await proxy.start();
+      const first = await fetch(endpoint);
+      expect(first.status).toBe(200);
+      const overflow = await fetch(endpoint);
+      expect(overflow.status).toBe(503);
+      await overflow.body?.cancel();
+      await first.body?.cancel();
+      await expect
+        .poll(async () => {
+          const retry = await fetch(endpoint);
+          await retry.body?.cancel();
+          return retry.status;
+        })
+        .toBe(200);
+    },
+  );
 
   it('serves SSE endpoint, accepts POST messages, returns 404 for unknown sessions, and hides secrets from logs', async () => {
     const { createProxyServer } = await loadTransports();

@@ -26,7 +26,13 @@ it.each([
     expect(evaluateCallGate({ ...input, bridgeMode: 'native', trustedBridges: ['native'] }).ok).toBe(false);
     const bridgePolicies = { loopback: { trusted: true, allowedTools: [] } };
     expect(evaluateCallGate({ ...input, bridgeMode: 'loopback', bridgePolicies }).ok).toBe(false);
-    expect(evaluateCallGate({ ...input, bridgeMode: 'native', allowedTools: [toolName] }).ok).toBe(true);
+    expect(
+      evaluateCallGate({
+        ...input,
+        bridgeMode: 'native',
+        bridgePolicies: { native: { trusted: false, allowedTools: [toolName] } },
+      }).ok,
+    ).toBe(true);
   }
 });
 
@@ -78,6 +84,7 @@ it('requires positive non-conflicting discovery hints on trusted bridges', () =>
     automated: true,
     args: { command: 'pwd' },
     trustedBridges: ['native'],
+    bridgePolicies: { native: { trusted: true, allowedTools: [] } },
     storedEnablement: [toolName],
   };
   expect(evaluateCallGate(input).ok).toBe(false);

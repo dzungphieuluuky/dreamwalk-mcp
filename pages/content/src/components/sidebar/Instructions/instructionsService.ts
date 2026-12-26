@@ -103,7 +103,7 @@ export function buildCurrentInstructions(): string {
   const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
 
   return preferences.promptMode === 'full'
-    ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
+    ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled, hostOs)
     : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled, hostOs);
 }
 

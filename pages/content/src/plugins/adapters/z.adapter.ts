@@ -34,7 +34,7 @@ export class ZAdapter extends DeclarativeHostAdapter {
       capabilities: ['text-insertion', 'form-submission', 'file-attachment', 'dom-manipulation'],
       textInsertMode: 'textarea-native',
       submitMode: 'button-then-enter',
-      attachMode: 'drop-then-file-input',
+      attachMode: 'file-input-then-drop',
       selectors: {
         chatInput: '#chat-input',
         submitButton: '#send-message-button, #send-message-button[type="submit"]',
@@ -42,13 +42,12 @@ export class ZAdapter extends DeclarativeHostAdapter {
         fileInput:
           'input[type="file"][multiple][accept*=".pdf,.docx,.doc,.xls,.xlsx,.ppt,.pptx,.png,.jpg,.jpeg,.csv,.py,.txt,.md,.bmp,.gif"], input[type="file"][multiple]',
         mainPanel: 'form.w-full.flex.gap-1\\.5',
-        dropZone: 'input[type="file"][multiple][hidden]',
+        dropZone: 'form.w-full, #chat-input',
         filePreview:
           'div.flex.relative.w-full.h-full > div > div.px-3.pb-3 > div.w-full.font-primary > div.transparent > div > div > form > div > div:nth-of-type(1)',
         buttonInsertionContainer: 'button[aria-label="More"], button[type="submit"]',
         fallbackInsertion: '#chat-input',
       },
-      isUrlSupported: url => url.pathname.startsWith('/search/'),
       resolveChipContainer: input =>
         (input.closest('form > div') ??
           input.closest('.rounded-xl') ??

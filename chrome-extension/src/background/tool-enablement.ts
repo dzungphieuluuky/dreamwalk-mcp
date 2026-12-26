@@ -10,7 +10,7 @@ const HASH_RE = /^[a-f0-9]{16}$/;
 
 interface ScopedToolPreferences {
   enabled: string[];
-  known: string[];
+  known: string[] | null;
   hashes: Record<string, string>;
 }
 
@@ -42,7 +42,7 @@ function readBucket(raw: unknown): BucketState {
 function serializeBucket(bucket: BucketState): ScopedToolPreferences {
   return {
     enabled: [...bucket.enabled],
-    known: [...(bucket.known ?? bucket.enabled)],
+    known: bucket.known ? [...bucket.known] : null,
     hashes: bucket.hashes,
   };
 }
@@ -129,7 +129,7 @@ export function updateToolEnablement(change: unknown, scopeKey?: string) {
 
         const partitionLegacy = (predicate: (name: string) => boolean): ScopedToolPreferences => ({
           enabled: legacyEnabled.filter((n): n is string => typeof n === 'string' && predicate(n)),
-          known: legacyKnown ? legacyKnown.filter((n): n is string => typeof n === 'string' && predicate(n)) : [],
+          known: legacyKnown ? legacyKnown.filter((n): n is string => typeof n === 'string' && predicate(n)) : null,
           hashes: Object.fromEntries(
             Object.entries(legacyHashes).filter(
               (e): e is [string, string] => typeof e[1] === 'string' && predicate(e[0]),
@@ -138,20 +138,10 @@ export function updateToolEnablement(change: unknown, scopeKey?: string) {
         });
 
         if (!byScope[resolvedScope]) {
-          const remoteLegacy = partitionLegacy(n => !isLocalBrowserTool(n));
-          byScope[resolvedScope] = {
-            enabled: remoteLegacy.enabled,
-            known: legacyKnown ? remoteLegacy.known : remoteLegacy.enabled,
-            hashes: remoteLegacy.hashes,
-          };
+          byScope[resolvedScope] = partitionLegacy(n => !isLocalBrowserTool(n));
         }
         if (!byScope[LOCAL_SCOPE]) {
-          const localLegacy = partitionLegacy(isLocalBrowserTool);
-          byScope[LOCAL_SCOPE] = {
-            enabled: localLegacy.enabled,
-            known: legacyKnown ? localLegacy.known : localLegacy.enabled,
-            hashes: localLegacy.hashes,
-          };
+          byScope[LOCAL_SCOPE] = partitionLegacy(isLocalBrowserTool);
         }
       }
       migratedScope = resolvedScope;

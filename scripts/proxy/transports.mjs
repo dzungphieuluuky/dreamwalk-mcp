@@ -169,6 +169,7 @@ export function createProxyServer({
   cors,
   authToken,
   maxHttpSessions = 1024,
+  maxSseStreams = 64,
   httpSessionTtlMs = 24 * 60 * 60 * 1000,
   logger,
 }) {
@@ -206,6 +207,10 @@ export function createProxyServer({
   };
 
   const openSse = (req, res, onCleanup) => {
+    if (openSseStreams.size >= maxSseStreams) {
+      sendJson(res, 503, { error: 'Too many active event streams' });
+      return null;
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -275,6 +280,7 @@ export function createProxyServer({
             logger?.info?.('SSE connection closed');
           }
         });
+        if (!stream) return;
         sseSessions.set(sessionId, stream);
         logger?.info?.('New SSE connection');
         res.write(`event: endpoint\ndata: /message?sessionId=${sessionId}\n\n`);

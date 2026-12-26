@@ -96,7 +96,7 @@ describe('Step 1 regressions: batch_call & callGate', () => {
       }).ok,
     ).toBe(false);
 
-    // Options-page mode-prefixed allowlist entries (loopback:tool) match cleanly
+    // Unmigrated local bridges fail closed under local_default_deny even with legacy mode-prefixed entries
     expect(
       evaluateCallGate({
         toolName: 'write_file',
@@ -107,6 +107,33 @@ describe('Step 1 regressions: batch_call & callGate', () => {
         storedEnablement: ['write_file'],
         trustedBridges: [],
         allowedTools: ['loopback:write_file'],
+      }).ok,
+    ).toBe(false);
+
+    // Explicit scoped per-bridge policy allows the tool on loopback
+    expect(
+      evaluateCallGate({
+        toolName: 'write_file',
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['write_file'],
+        bridgePolicies: { loopback: { trusted: false, allowedTools: ['write_file'] } },
+      }).ok,
+    ).toBe(true);
+
+    // Legacy mode-prefixed allowlist entries still match standard proxy bridges
+    expect(
+      evaluateCallGate({
+        toolName: 'write_file',
+        automated: true,
+        bridgeMode: 'websocket',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['write_file'],
+        trustedBridges: [],
+        allowedTools: ['websocket:write_file'],
       }).ok,
     ).toBe(true);
   });

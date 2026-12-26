@@ -1,3 +1,50 @@
+import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
+import { shellSubject, sourceName } from './result-filename';
+import type { TurnSession } from '../../../../packages/core-automation/src/automation-machine';
+
+export const NUDGES = {
+  failure:
+    'Trace the failure to its root cause before changing code. When practical, add a regression check that catches it.',
+  edit: 'Verify the changed behavior against the original request and check for regressions before concluding.',
+  verification:
+    'What does this check prove about the requested behavior? Verify any important gaps. Finish if the evidence is sufficient.',
+} as const;
+export type Nudge = keyof typeof NUDGES;
+
+export function codingNudge(tool: string, args: Record<string, unknown> = {}, failed = false): Nudge | undefined {
+  const capability = toolCapability(tool);
+  if (capability === 'edit' || /(?:^|\.)edit_file$/.test(tool)) {
+    const file = sourceName(args.path ?? args.file_path);
+    if (file && !/\.md$/i.test(file)) return failed ? 'failure' : 'edit';
+  }
+  const shell =
+    capability === 'sh' || capability === 'start_process' || /(?:^|\.)(bash|shell|execute_command)$/.test(tool);
+  const command = shell && typeof args.command === 'string' ? shellSubject(args.command) : '';
+  if (
+    /(?:^|\.)run_tests$/.test(tool) ||
+    /^(?:pytest|vitest|(?:npm|pnpm|yarn|cargo) (?:test|build|lint|typecheck|check|clippy))\b/.test(command)
+  ) {
+    return failed ? 'failure' : 'verification';
+  }
+  return undefined;
+}
+
+// A turn can deliver several files, inline results, or a mix of both.
+const byTurn = new WeakMap<TurnSession, Nudge | 'sent'>();
+
+export function turnNudge(turn: TurnSession | undefined, kind?: Nudge, more = false): string | undefined {
+  const previous = turn && byTurn.get(turn);
+  if (previous === 'sent') return;
+  const best = previous === 'failure' || kind === 'failure' ? 'failure' : (kind ?? previous);
+  if (!best || !Object.hasOwn(NUDGES, best)) return;
+  if (turn) byTurn.set(turn, best);
+  return more ? undefined : NUDGES[best];
+}
+
+export function markNudged(turn: TurnSession | undefined) {
+  if (turn) byTurn.set(turn, 'sent');
+}
+
 export const RESULT_TRAILER = 'Answer from the result or make the next tool call.';
 
 export const ATTACHMENT_PROMPTS = [
@@ -16,12 +63,18 @@ function nextPrompt() {
   return previousPrompt;
 }
 
-export function attachmentReceipt(fileName: string, isError = false, diagnosis?: string, includePrompt = true) {
+export function attachmentReceipt(
+  fileName: string,
+  isError = false,
+  diagnosis?: string,
+  includePrompt = true,
+  nudge?: string,
+) {
   const line = isError ? `Review the tool error in ${fileName}.` : fileName;
-  return [includePrompt && nextPrompt(), line, diagnosis?.trim()].filter(Boolean).join('\n');
+  return [includePrompt && nextPrompt(), line, diagnosis?.trim(), nudge].filter(Boolean).join('\n');
 }
 
-export function withResultTrailer(confirmation: string, diagnosis?: string): string {
+export function withResultTrailer(confirmation: string, diagnosis?: string, nudge?: string): string {
   const diagnosed = diagnosis?.trim();
-  return [confirmation, diagnosed || null, RESULT_TRAILER].filter(Boolean).join('\n');
+  return [confirmation, diagnosed || null, nudge || RESULT_TRAILER].filter(Boolean).join('\n');
 }

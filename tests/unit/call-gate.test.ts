@@ -293,6 +293,64 @@ describe('scoped bridgePolicies and legacy migration', () => {
     ).toBe(false);
   });
 
+  it('keeps local bridges in default-deny without falling back to legacy allowlists or trustedBridges', () => {
+    for (const bridgeMode of ['native', 'loopback'] as const) {
+      expect(
+        evaluateCallGate({
+          toolName: 'custom_write',
+          automated: true,
+          bridgeMode,
+          readOnly: false,
+          destructive: false,
+          storedEnablement: ['custom_write'],
+          bridgePolicies: {},
+          allowedTools: ['custom_write', `${bridgeMode}:custom_write`],
+          trustedBridges: ['native', 'loopback'],
+        }),
+      ).toMatchObject({ ok: false, code: 'policy_denied' });
+
+      expect(
+        evaluateCallGate({
+          toolName: 'read_file',
+          automated: true,
+          bridgeMode,
+          readOnly: true,
+          destructive: false,
+          storedEnablement: ['read_file'],
+          bridgePolicies: {},
+          trustedBridges: ['native', 'loopback'],
+        }),
+      ).toMatchObject({ ok: false, code: 'policy_denied' });
+    }
+
+    // Standard proxy modes continue honoring retained legacy keys.
+    expect(
+      evaluateCallGate({
+        toolName: 'read_file',
+        automated: true,
+        bridgeMode: 'sse',
+        readOnly: true,
+        destructive: false,
+        storedEnablement: ['read_file'],
+        bridgePolicies: {},
+        trustedBridges: ['sse'],
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      evaluateCallGate({
+        toolName: 'custom_write',
+        automated: true,
+        bridgeMode: 'websocket',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['custom_write'],
+        bridgePolicies: {},
+        allowedTools: ['custom_write'],
+      }).ok,
+    ).toBe(true);
+  });
+
   it('migrates unambiguous non-empty local-only legacy entries and drops legacy keys', () => {
     const res = migrateLegacyBridgePolicies({
       mcpTrustedBridges: ['loopback'],

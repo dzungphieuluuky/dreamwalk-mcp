@@ -79,7 +79,6 @@ test.describe('auto-execute countdown bar & cancel', () => {
         },
       };
       await chrome.storage.local.set({
-        mcpDelaySettings: JSON.stringify(delays),
         'dreamwalk-ui-store': JSON.stringify(parsed),
       });
     });

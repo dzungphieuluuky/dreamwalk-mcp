@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { generateInstructionsCompact, generateInstructionsJson, insertionTextFor } from './instructionGeneratorCompact';
 import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
+import { useConnectionStore } from '../../../stores/connection.store';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { instructionsState, ensureInstructionsSync } from './instructionsService';
@@ -51,9 +52,10 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Use Zustand hooks for user preferences and tool enablement
   const { preferences, updatePreferences } = useUserPreferences();
   const { enabledTools: enabledToolsSet, isToolEnabled } = useToolEnablement();
+  const hostOs = useConnectionStore(state => state.serverInfo?.hostOs);
 
   const [instructions, setInstructions] = useState('');
-  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
   const [isInserting, setIsInserting] = useState(false);
   const [isAttaching, setIsAttaching] = useState(false);
   const [isCopying, setIsCopying] = useState(false);
@@ -106,9 +108,9 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Generate instructions with custom instructions - memoized to prevent excessive calls
   const generateCurrentInstructions = useCallback(() => {
     return preferences.promptMode === 'full'
-      ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
-      : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled);
-  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode]);
+      ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled, hostOs)
+      : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled, hostOs);
+  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, hostOs]);
 
   // Memoize the actual current instructions to prevent unnecessary re-calculations
   const currentInstructions = useMemo(() => {
@@ -142,66 +144,7 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     tools.length,
   ]);
 
-  // Force instruction regeneration and global sync when enablement changes
-  const forceInstructionUpdate = useCallback(() => {
-    if (tools.length > 0) {
-      const newInstructions = generateCurrentInstructions();
-      logMessage(
-        `[InstructionManager] Force updating instructions based on ${enabledTools.length}/${tools.length} enabled tools`,
-      );
-      setInstructions(newInstructions);
-      // Force global state update
-      instructionsState.setInstructions(newInstructions);
-    }
-  }, [tools.length, generateCurrentInstructions, enabledTools.length]);
-
-  // Watch for changes in enabled tools count and force update when it changes
-  const [previousEnabledCount, setPreviousEnabledCount] = useState(enabledTools.length);
-  useEffect(() => {
-    if (previousEnabledCount !== enabledTools.length) {
-      setPreviousEnabledCount(enabledTools.length);
-      // Small delay to ensure store updates have propagated
-      setTimeout(() => {
-        forceInstructionUpdate();
-      }, 50);
-    }
-  }, [enabledTools.length, previousEnabledCount, forceInstructionUpdate]);
-
-  // Debug effect to monitor instruction changes
-  useEffect(() => {
-    logMessage(`[InstructionManager] Instructions updated (${instructions.length} chars)`);
-  }, [instructions]);
-
-  // Tool-enablement changes are covered reactively by the
-  // currentInstructions memo + signature effects above; the former 500ms
-  // poll here was redundant (regenerated/comparing instructions 2x/second).
-
-  // Update global state when local state changes - separate effect for reliability
-  useEffect(() => {
-    // Don't update if we're in the middle of a global state update
-    if (instructionsState.updating) {
-      return;
-    }
-
-    // Always update global state when local instructions change (unless it's from global state update)
-    if (instructionsState.instructions !== instructions && instructions) {
-      logMessage('[InstructionManager] Updating global state with new instructions');
-      instructionsState.setInstructions(instructions);
-    }
-  }, [instructions]);
-
-  // Update local state when global state changes (sync with MCPPopover)
-  useEffect(() => {
-    const unsubscribe = instructionsState.subscribe(newInstructions => {
-      // Only update local state if it's different from current instructions
-      if (newInstructions !== instructions) {
-        logMessage('[InstructionManager] Syncing instructions from global state');
-        setInstructions(newInstructions);
-      }
-    });
-
-    return unsubscribe;
-  }, []); // Empty dependency array to avoid recreating subscription
+  useEffect(() => instructionsState.subscribe(setInstructions), []);
 
   const handleInsertInChat = useCallback(async () => {
     if (!instructions) return;
@@ -260,18 +203,11 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   }, [adapter, instructions]);
 
   const handleSave = useCallback(() => {
-    setIsEditing(false);
-    // Update global state
-    instructionsState.setInstructions(instructions);
-  }, [instructions]);
-
-  const handleCancel = useCallback(() => {
-    const originalInstructions = generateCurrentInstructions();
-    setInstructions(originalInstructions);
-    // Update global state
-    instructionsState.setInstructions(originalInstructions);
-    setIsEditing(false);
-  }, [generateCurrentInstructions]);
+    if (draft === null) return;
+    setInstructions(draft);
+    instructionsState.setInstructions(draft);
+    setDraft(null);
+  }, [draft]);
 
   // Custom instructions handlers
   const handleCustomInstructionsToggle = useCallback(
@@ -365,14 +301,14 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
         <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center">
           <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Instructions</span>
           <div className="flex items-center gap-2 overflow-visible">
-            {isEditing ? (
+            {draft !== null ? (
               <>
                 <ActionButton onClick={handleSave} color="green" label="Save" />
-                <ActionButton onClick={handleCancel} color="red" label="Cancel" />
+                <ActionButton onClick={() => setDraft(null)} color="red" label="Cancel" />
               </>
             ) : (
               <>
-                <ActionButton onClick={() => setIsEditing(true)} color="blue" label="Edit" />
+                <ActionButton onClick={() => setDraft(instructions)} color="blue" label="Edit" />
                 {/* <ActionButton 
                   onClick={handleCopyToClipboard} 
                   loading={isCopying}
@@ -401,10 +337,10 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
         </div>
 
         <div className="p-3 bg-white dark:bg-slate-900">
-          {isEditing ? (
+          {draft !== null ? (
             <textarea
-              value={instructions}
-              onChange={e => setInstructions(e.target.value)}
+              value={draft}
+              onChange={e => setDraft(e.target.value)}
               className="w-full h-64 p-2 text-sm font-mono border border-slate-300 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-200"
             />
           ) : (

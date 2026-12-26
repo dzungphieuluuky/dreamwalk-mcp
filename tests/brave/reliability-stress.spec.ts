@@ -147,7 +147,6 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await firstLaunch.worker.evaluate(async serverOrigin => {
       const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
       await chrome.storage.local.set({
-        mcpDelaySettings: JSON.stringify(delays),
         mcpServerUrl: serverOrigin + '/sse',
         'dreamwalk-ui-store': JSON.stringify({
           version: 0,

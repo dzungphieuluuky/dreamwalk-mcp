@@ -204,15 +204,18 @@ export function stableHash(text: string) {
 }
 
 export function autoRun(name: string | null | undefined, execute?: boolean, discovery?: boolean) {
-  return !!optionalCore()?.auto_run(
-    execute === true,
-    discovery === true,
-    name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range',
-  );
+  const meta = name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range';
+  const wasm = optionalCore();
+  return wasm
+    ? !!wasm.auto_run(execute === true, discovery === true, meta)
+    : restricted.autoRun(execute === true, discovery === true, meta);
 }
 
 export function approve(trusted: boolean, allowed?: boolean, readOnly?: boolean, destructive?: boolean) {
-  return !!optionalCore()?.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
+  const wasm = optionalCore();
+  return wasm
+    ? !!wasm.approve(trusted === true, allowed === true, readOnly === true, destructive === true)
+    : restricted.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
 }
 
 export const RESET = -1;

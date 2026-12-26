@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NUDGES } from '../../pages/content/src/services/result-trailer';
 import {
   attachmentOutcomes,
   attachmentsReady,
@@ -425,11 +426,12 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
 
     try {
       const payload = 'alpha-line '.repeat(20) + 'unique-gemini-body';
-      deliver({ callId: 'g-fail-1', result: payload });
+      deliver({ callId: 'g-fail-1', result: payload, nudge: 'verification' });
       await vi.advanceTimersByTimeAsync(4_000);
 
       expect(insertText).toHaveBeenCalledTimes(1);
       expect(insertText.mock.calls[0][0]).toContain('unique-gemini-body');
+      expect(insertText.mock.calls[0][0]).toContain(NUDGES.verification);
       expect(submitForm).toHaveBeenCalledTimes(1);
       expect(card.querySelector('.dw-action-strip')).toBeNull();
       expect(card.textContent).not.toContain('Attachment unconfirmed');
@@ -535,7 +537,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     });
 
     try {
-      deliver({ callId: 'unk-paste-1', result: 'recovered-result-body' });
+      deliver({ callId: 'unk-paste-1', result: 'recovered-result-body', nudge: 'edit' });
       await vi.advanceTimersByTimeAsync(4_000);
 
       expect(submitForm).not.toHaveBeenCalled();
@@ -561,6 +563,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
 
       expect(insertText).toHaveBeenCalledTimes(1);
       expect(insertText.mock.calls[0][0]).toContain('recovered-result-body');
+      expect(insertText.mock.calls[0][0]).toContain(NUDGES.edit);
       expect(submitForm).not.toHaveBeenCalled();
       expect(textarea.value).toBe('Keep my draft');
       expect(card.querySelector('.dw-action-strip')).toBeNull();

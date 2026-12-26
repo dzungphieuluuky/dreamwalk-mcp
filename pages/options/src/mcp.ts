@@ -42,7 +42,7 @@ const send = async <T>(type: string, payload: Record<string, unknown> = {}): Pro
 
 export const getServerConfig = () => send<ServerConfig>('mcp:get-server-config');
 
-export const updateServerConfig = (config: ServerConfig) =>
+export const updateServerConfig = (config: ServerConfig & { proxyToken: string }) =>
   send<{ success: boolean }>('mcp:update-server-config', { config });
 
 export interface ConnectionStatusSnapshot {

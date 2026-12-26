@@ -4,7 +4,7 @@ import {
   type ServerInfo,
 } from '../../../../packages/core-protocol/src/client';
 import { SseTransport } from '../../../../packages/core-protocol/src/sse-transport';
-import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
+import { isLoopback, StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
 import { WebSocketTransport } from '../../../../packages/core-protocol/src/ws-transport';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
@@ -114,7 +114,7 @@ export class McpClient extends EventEmitter<AllEvents> {
     }
   }
 
-  private createTransport(request: ConnectionRequest): ManagedTransport {
+  private createTransport(request: ConnectionRequest, token?: string): ManagedTransport {
     const { uri, type, config: pluginConfig } = request;
     const merged = { ...this.config.plugins[type], ...pluginConfig };
 
@@ -125,7 +125,9 @@ export class McpClient extends EventEmitter<AllEvents> {
         readTimeout?: number;
         binaryType?: BinaryType;
       };
-      return new WebSocketTransport(uri, {
+      const endpoint = new URL(uri);
+      if (token) endpoint.searchParams.set('token', token);
+      return new WebSocketTransport(endpoint.href, {
         protocols: wsOpts.protocols,
         connectTimeoutMs: wsOpts.connectionTimeout,
         binaryType: wsOpts.binaryType,
@@ -133,11 +135,12 @@ export class McpClient extends EventEmitter<AllEvents> {
     }
 
     if (type === 'streamable-http') {
-      return new StreamableHttpTransport(uri);
+      return new StreamableHttpTransport(uri, token ? async () => token : undefined);
     }
 
     const sseOpts = merged as { connectionTimeout?: number };
     return new SseTransport(uri, {
+      token,
       connectTimeoutMs: sseOpts.connectionTimeout,
     });
   }
@@ -155,7 +158,15 @@ export class McpClient extends EventEmitter<AllEvents> {
       }
 
       this.disconnecting = false;
-      transport = this.createTransport(request);
+      const endpoint = new URL(uri);
+      let token: string | undefined;
+      if (isLoopback(endpoint)) {
+        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
+          'mcpProxyAuth',
+        );
+        if (mcpProxyAuth?.uri === endpoint.href) token = mcpProxyAuth.token;
+      }
+      transport = this.createTransport(request, token);
       const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, {
         acceptCompatVersions: true,
         skipDiscover: true,

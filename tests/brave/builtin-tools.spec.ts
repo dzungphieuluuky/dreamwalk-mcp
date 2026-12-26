@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
+import { NUDGES } from '../../pages/content/src/services/result-trailer';
 import { test, turn } from './fixture';
 
 test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
@@ -71,20 +72,33 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await readCard.getByRole('button', { name: 'Show details', exact: true }).click();
       await expect(readCard.locator('.result-pre')).toContainText('BEFORE_EDIT');
 
-      // 3. Edit file via dreamwalk.edit (default replace mode) using @@DW_PART old / new.
-      const editCard = await turn(
-        page,
-        [
-          '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id: 3, tool: 'dreamwalk.edit', path: targetFile })}`,
-          `@@DW_PART ${token} old`,
-          'BEFORE_EDIT',
-          `@@DW_PART ${token} new`,
-          'AFTER_EDIT',
-          `@@DW_END ${token} 3`,
-          '~~~',
-        ].join('\n'),
-      );
+      const binaryPath = join(dir, 'binary.dat');
+      const binary = Buffer.from('BEFORE_EDIT\0');
+      writeFileSync(binaryPath, binary);
+      const draft = page.getByPlaceholder('Message');
+      await draft.fill('Keep this draft');
+      const replace = (id: number, path: string) =>
+        turn(
+          page,
+          [
+            '~~~text',
+            `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path })}`,
+            `@@DW_PART ${token} old`,
+            'BEFORE_EDIT',
+            `@@DW_PART ${token} new`,
+            'AFTER_EDIT',
+            `@@DW_END ${token} ${id}`,
+            '~~~',
+          ].join('\n'),
+        );
+      const rejected = await replace(3, binaryPath);
+      await rejected.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(rejected.getByRole('status')).toHaveText('dreamwalk.edit failed');
+      await expect(rejected).toContainText('binary file');
+      expect(readFileSync(binaryPath).equals(binary)).toBe(true);
+      await expect(draft).toHaveValue('Keep this draft');
+
+      const editCard = await replace(4, targetFile);
       await expect(editCard).toBeVisible();
       await expect(editCard).toContainText('Modifies state');
       await editCard.getByRole('button', { name: 'Run', exact: true }).click();
@@ -96,9 +110,9 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
         page,
         [
           '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id: 4, tool: 'dreamwalk.sh', timeout_ms: 15000 })}`,
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 5, tool: 'dreamwalk.sh', timeout_ms: 15000 })}`,
           `cat '${targetFile}'`,
-          `@@DW_END ${token} 4`,
+          `@@DW_END ${token} 5`,
           '~~~',
         ].join('\n'),
       );
@@ -109,7 +123,25 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await expect(shCard.locator('.result-pre')).toContainText('AFTER_EDIT');
       await expect(shCard.locator('.result-pre')).toContainText('echo "$HOME"');
 
+      await expect(draft).toHaveValue('Keep this draft');
+      expect(await page.evaluate(() => window.submissions)).toEqual([]);
       await page.screenshot({ path: info.outputPath('builtin-3tools-workflow.png') });
+
+      const source = join(dir, 'app.ts');
+      writeFileSync(source, 'export const label = "BEFORE_EDIT";');
+      const codeEdit = await replace(6, source);
+      await codeEdit.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(codeEdit.getByRole('status')).toHaveText('dreamwalk.edit finished');
+      expect(readFileSync(source, 'utf8')).toContain('AFTER_EDIT');
+      await expect(draft).toHaveValue('Keep this draft');
+      await codeEdit.getByRole('button', { name: 'Insert', exact: true }).click();
+      await page.locator('.chip').filter({ hasText: 'Tool result #6' }).click();
+      const preview = await page.locator('.preview-body').innerText();
+      expect(preview.split(NUDGES.edit)).toHaveLength(2);
+      expect(preview).toContain('AFTER_EDIT');
+      await expect(draft).toHaveValue('Keep this draft');
+      expect(await page.evaluate(() => window.submissions)).toEqual([]);
+      await page.screenshot({ path: info.outputPath('edit-guidance.png') });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

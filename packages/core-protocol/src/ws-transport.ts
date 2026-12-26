@@ -1,5 +1,6 @@
 import { ProtocolError, type RpcRequest, type Transport, type Version } from './client';
 import { isRecord } from './schema-sanitizer';
+import { assertTransportUrl } from './streamable-http';
 
 export interface WebSocketTransportOptions {
   protocols?: string[];
@@ -39,6 +40,7 @@ export class WebSocketTransport implements Transport {
   private readonly errorListeners = new Set<(err: Error) => void>();
 
   constructor(url: string, options: WebSocketTransportOptions = {}) {
+    assertTransportUrl(new URL(url), true);
     this.url = url;
     this.options = {
       protocols: options.protocols ?? DEFAULT_PROTOCOLS,

@@ -8,6 +8,7 @@ import {
   resetInstructionsSyncForTests,
   resolveInstructionsForAction,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionsService';
+import { useConnectionStore } from '../../pages/content/src/stores/connection.store';
 import { useToolStore } from '../../pages/content/src/stores/tool.store';
 import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
 
@@ -22,6 +23,9 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     });
     useUIStore.setState({
       preferences: { ...initialUserPreferences },
+    });
+    useConnectionStore.setState({
+      serverInfo: null,
     });
   });
 
@@ -209,5 +213,40 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     const afterReset = getCurrentInstructions();
     expect(extractSentinel(afterReset)).not.toBe(sentinel);
     expect(extractHash(afterReset)).toBe(hash);
+  });
+
+  it('produces PowerShell instructions for hostOs: windows in both compact and full prompt modes', () => {
+    useToolStore.setState({
+      availableTools: [
+        {
+          name: 'start_process',
+          description: 'Run a shell command',
+          input_schema: { type: 'object', properties: { command: { type: 'string' } } },
+        },
+      ],
+      enabledTools: new Set(['start_process']),
+    });
+    useConnectionStore.setState({
+      serverInfo: { name: 'win-server', version: '1.0.0', hostOs: 'windows' },
+    });
+
+    // compact mode
+    useUIStore.setState({
+      preferences: { ...useUIStore.getState().preferences, promptMode: 'compact' },
+    });
+    const compactText = buildCurrentInstructions();
+    expect(compactText).toContain('PowerShell');
+    expect(compactText).toContain('Windows PowerShell');
+    expect(compactText).not.toContain('Write raw Bash');
+
+    // full mode
+    useUIStore.setState({
+      preferences: { ...useUIStore.getState().preferences, promptMode: 'full' },
+    });
+    const fullText = buildCurrentInstructions();
+    expect(fullText).toContain('[Dreamwalk Operational Instructions]');
+    expect(fullText).toContain('PowerShell');
+    expect(fullText).toContain('Windows PowerShell');
+    expect(fullText).not.toContain('Write raw Bash');
   });
 });

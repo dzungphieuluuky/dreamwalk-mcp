@@ -292,7 +292,7 @@ ${commandFormat(primaryName, undefined, hostOs, hostname)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
-  return `${header}\n\n${mechanics}\n${custom}\n${catalogFooter}\n`;
+  return `${header}\n\n${mechanics}\nFor code changes, prefer the smallest complete fix that preserves behavior, validation and tests.\n${custom}\n${catalogFooter}\n`;
 };
 
 export const generateInstructionsJson = (

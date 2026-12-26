@@ -39,6 +39,8 @@ npx -y dzungphieuluuky/dreamwalk-mcp
 
 The launcher runs Dreamwalk's built-in, zero-dependency Node.js proxy (supporting SSE, Streamable HTTP, and WebSocket). Leave the terminal open. The default endpoint is `http://localhost:3006/sse`. Press **Ctrl+C** in that terminal to stop the proxy.
 
+For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Options → MCP server, enter the matching URL and transport, fill in **Proxy token**, and save. The token is tied to that exact loopback URL for the browser session. Clear the field and save to remove it. SSE and Streamable HTTP use a Bearer header. WebSocket uses the proxy’s token query parameter during connection, which can appear in network diagnostics. Remote servers require `https://` or `wss://`.
+
 > **Before your first run**
 >
 > The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box (no Desktop Commander download required). It can read and change files and run commands with your user permissions. Pass `--no-builtin` to disable them, or [supply a configuration file](#configure-the-proxy) to add your own MCP servers.

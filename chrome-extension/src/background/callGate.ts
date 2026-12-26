@@ -225,6 +225,14 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
         ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
         : undefined;
 
+    if (policyState === 'local_default_deny') {
+      return {
+        ok: false,
+        code: 'policy_denied',
+        reason: `Automated call to "${toolName}" blocked by approval policy (revoked or not allowlisted).`,
+      };
+    }
+
     if (policyState !== 'no_policy') {
       const allowed = scopedPolicy?.allowedTools ?? (Array.isArray(input.allowedTools) ? input.allowedTools : []);
       const trusted =

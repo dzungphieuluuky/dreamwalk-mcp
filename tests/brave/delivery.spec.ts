@@ -1,3 +1,4 @@
+import { NUDGES } from '../../pages/content/src/services/result-trailer';
 import { expect, type Page } from '@playwright/test';
 import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
 
@@ -168,6 +169,8 @@ test.describe('coding conversation', () => {
       const filename = `dw-result-00${i + 1}-${i === 2 ? 'FAILED-' : ''}sample-${name.replaceAll('_', '-')}.txt`;
       expect(await lab.page.evaluate(index => window.uploads[index].name, i)).toBe(filename);
       expect(receipt).toContain(filename);
+      const nudges = Object.values(NUDGES).filter(text => receipt.includes(text));
+      expect(nudges).toEqual(i === 2 ? [NUDGES.failure] : i === 6 ? [NUDGES.verification] : []);
       const prompt = attachmentPrompt(receipt);
       expect(prompt).not.toBe(previousPrompt);
       previousPrompt = prompt;

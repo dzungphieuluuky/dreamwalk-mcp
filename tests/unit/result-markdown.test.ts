@@ -168,6 +168,28 @@ describe('toResultMarkdown', () => {
     expect(md).toContain('````text\nbefore');
     expect(md).toContain('````\n');
   });
+
+  it('preserves payload after a literal </function_result> inside a wrapped result', () => {
+    const payload = [
+      "const closeTag = '</function_result>';",
+      'const re = /<function_result[^>]*>([\\s\\S]*?)<\\/function_result>/;',
+      "const tail = 'preserved-after-inner-close';",
+    ].join('\n');
+    const raw = `---\n<function_result call_id="42">\n${payload}\n</function_result>\n`;
+
+    for (const md of [toResultMarkdown(raw), toResultMarkdown(raw, { applyCaps: false })]) {
+      expect(md).toContain('| Call ID | 42 |');
+      expect(md).toContain("const closeTag = '</function_result>';");
+      expect(md).toContain("const tail = 'preserved-after-inner-close';");
+      expect(md).not.toContain('<function_result call_id="42">');
+    }
+  });
+
+  it('preserves trailing content when a literal </function_result> appears inside an unclosed wrapper', () => {
+    const raw = '<function_result call_id="99">\nbefore </function_result> after-literal-close';
+    const md = toResultMarkdown(raw);
+    expect(md).toContain('after-literal-close');
+  });
 });
 
 describe('ResultDedup', () => {

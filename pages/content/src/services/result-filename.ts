@@ -5,14 +5,14 @@ const slug = (text: string) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 
-function sourceName(path: unknown): string {
+export function sourceName(path: unknown): string {
   if (typeof path !== 'string') return '';
   const name = path.split(/[\\/]/).pop() ?? '';
   return /^[\w.-]+\.(?:[cm]?[jt]sx?|py|rs|go|java|cpp|h|md|json|toml|yaml|yml|css|html|sh)$/i.test(name) ? name : '';
 }
 
 // Only use recognized command words. Never copy arbitrary shell arguments into filenames.
-function shellSubject(command: string): string {
+export function shellSubject(command: string): string {
   const cmd = command.trim().replace(/^cd\s+\S+\s*&&\s*/, '');
   if (/[;&\n]/.test(cmd.replace(/\d*>&\d/g, ''))) return 'batch';
   const operation =

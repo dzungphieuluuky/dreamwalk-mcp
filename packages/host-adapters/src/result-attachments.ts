@@ -3,6 +3,7 @@
 const previews = [
   'gem-attachment',
   'uploader-file-preview',
+  'ms-file-chunk',
   '.file-preview-container',
   '.uploader-preview-container',
   '[data-test-id*="file-preview"]',
@@ -35,7 +36,7 @@ const uploadErrorSelector = [
   '.upload-failed',
 ].join(',');
 const blocked = `${uploadBusySelector}, ${uploadErrorSelector}`;
-const ignoredAncestors = '.function-block, user-query, model-response';
+const ignoredAncestors = '.function-block, user-query, model-response, ms-chat-turn';
 
 export type AttachmentWaitStatus = 'attached' | 'failed' | 'unknown';
 export type AttachmentConfirmMode = 'name' | 'count' | 'input';

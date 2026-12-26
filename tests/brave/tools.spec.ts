@@ -2,6 +2,25 @@ import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { call, test, turn, turnAndRun } from './fixture';
 
+test('delay preferences sync between tabs and survive stale legacy settings and reload', async ({ lab }, info) => {
+  const { page, worker } = lab;
+  await worker.evaluate(() => chrome.storage.local.set({ mcpDelaySettings: JSON.stringify({ autoSubmitDelay: 99 }) }));
+  const second = await page.context().newPage();
+  await second.goto(page.url());
+  for (const tab of [page, second]) {
+    await tab.getByRole('radio', { name: 'Settings', exact: true }).click();
+    await expect(tab.locator('#auto-submit-delay')).toHaveValue('0');
+  }
+  await page.locator('#auto-submit-delay').fill('7');
+  await expect(second.locator('#auto-submit-delay')).toHaveValue('7');
+  await second.reload();
+  await second.getByRole('radio', { name: 'Settings', exact: true }).click();
+  await expect(second.locator('#auto-submit-delay')).toHaveValue('7');
+  await expect(second.getByRole('radio', { name: 'Settings', exact: true })).toBeChecked();
+  await second.waitForTimeout(450); // Let the tab indicator settle before capturing the layout.
+  await second.screenshot({ path: info.outputPath('delays.png') });
+});
+
 test('setup, copy, connect, manual execution, attachment and persisted disablement', async ({ lab }, info) => {
   const { page, calls } = lab;
   const draft = page.getByPlaceholder('Message');

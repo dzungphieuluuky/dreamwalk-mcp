@@ -34,6 +34,7 @@ vi.mock('@src/components/sidebar/styles/sidebar.css', () => ({}));
 
 vi.mock('@src/stores/chromeStateStorage', () => ({
   peekPersistedState: mockPeekPersistedState,
+  subscribeChromeStorageKey: vi.fn(() => () => {}),
   chromeStateStorage: {
     getItem: vi.fn(async () => null),
     setItem: vi.fn(async () => {}),

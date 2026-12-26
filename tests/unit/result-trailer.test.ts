@@ -1,7 +1,46 @@
 import { describe, expect, it } from 'vitest';
 
 import { diagnoseDrift, DriftDetector } from '../../packages/core-parser/src/drift-detector';
-import { ATTACHMENT_PROMPTS, RESULT_TRAILER, withResultTrailer } from '../../pages/content/src/services/result-trailer';
+import {
+  ATTACHMENT_PROMPTS,
+  RESULT_TRAILER,
+  withResultTrailer,
+  codingNudge,
+  NUDGES,
+  attachmentReceipt,
+} from '../../pages/content/src/services/result-trailer';
+
+describe('coding guidance', () => {
+  it.each([
+    ['dreamwalk.edit', { path: 'src/main.ts' }, 'edit'],
+    ['desktop.edit_file', { file_path: 'main.rs' }, 'edit'],
+    ['dreamwalk.sh', { command: 'cargo test --workspace' }, 'verification'],
+    ['desktop.start_process', { command: 'pnpm run build' }, 'verification'],
+    ['ci.run_tests', {}, 'verification'],
+  ] as const)('uses the outcome for %s', (tool, args, kind) => {
+    expect(codingNudge(tool, args)).toBe(kind);
+    expect(codingNudge(tool, args, true)).toBe('failure');
+  });
+
+  it('leaves unrelated tools and ambiguous commands generic, even on error', () => {
+    for (const failed of [true, false]) {
+      for (const tool of ['browser_read_tab', 'search', 'read', 'echo']) {
+        expect(codingNudge(tool, { command: 'cargo test', path: 'a.ts' }, failed)).toBeUndefined();
+      }
+      expect(codingNudge('sh', { command: 'echo "pytest failed"' }, failed)).toBeUndefined();
+      expect(codingNudge('edit', { path: 'notes.md' }, failed)).toBeUndefined();
+    }
+  });
+
+  it('preserves format corrections, filenames and raw output across delivery modes', () => {
+    for (const nudge of Object.values(NUDGES)) {
+      const receipt = attachmentReceipt('result.txt', false, 'Format fix', true, nudge);
+      expect(receipt).toMatch(/search/i);
+      expect(receipt.endsWith('result.txt\nFormat fix\n' + nudge)).toBe(true);
+      expect(withResultTrailer('original', 'Format fix', nudge)).toBe('original\nFormat fix\n' + nudge);
+    }
+  });
+});
 
 describe('diagnoseDrift', () => {
   it('steers legacy <mcp_call> output to jsonl (not read by prescript)', () => {
