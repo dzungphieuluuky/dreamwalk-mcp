@@ -454,6 +454,15 @@ async function tryConnectToServer(
     const primitives = await getPrimitivesWithBackwardsCompatibility(uri, false, type);
     if (!connectionAttempts.isCurrent(attemptId)) return;
 
+    if (!isMcpServerConnected()) {
+      logger.debug('MCP socket dropped before connection attempt finalized; scheduling backoff reconnect');
+      updateConnectionStatus(false);
+      broadcastConnectionStatusToContentScripts(false);
+      connectionAttempts.finish(attemptId);
+      scheduleReconnectAfterDisconnect(uri, type);
+      return;
+    }
+
     logger.debug('MCP client connected successfully');
     updateConnectionStatus(true);
     broadcastConnectionStatusToContentScripts(true);
@@ -467,7 +476,7 @@ async function tryConnectToServer(
       logger.warn('[Background] Error broadcasting tools after connection:', toolsError);
     }
 
-    connectionAttempts.finish(attemptId, true);
+    connectionAttempts.markConnected(attemptId);
   } catch (error: any) {
     if (!connectionAttempts.isCurrent(attemptId)) return;
     const errorCategory = categorizeToolError(error instanceof Error ? error : new Error(String(error)));
@@ -506,6 +515,19 @@ async function tryConnectToServer(
   }
 }
 
+function scheduleReconnectAfterDisconnect(uri = getServerUrl(), type: ConnectionType = connectionType): void {
+  const { wasStable, nextDelayMs } = connectionAttempts.recordDisconnect();
+  if (connectionAttempts.isConnecting) return;
+  if (wasStable || nextDelayMs <= 0) {
+    tryConnectToServer(uri, type, true).catch(() => {});
+  } else {
+    connectionAttempts.scheduleDelayedReconnect(nextDelayMs, () => {
+      if (getConnectionStatus() || uri !== getServerUrl() || type !== connectionType) return;
+      tryConnectToServer(uri, type, false).catch(() => {});
+    });
+  }
+}
+
 /** Applies a health result: on a change, store it, tell the pages, and on a drop start reconnecting. */
 function applyStatus(ok: boolean, cause?: DropCause): void {
   if (ok === getConnectionStatus()) return;
@@ -513,8 +535,8 @@ function applyStatus(ok: boolean, cause?: DropCause): void {
   logger.debug(`Connection status changed: ${!ok} -> ${ok}`);
   updateConnectionStatus(ok);
   broadcastConnectionStatusToContentScripts(ok);
-  if (!ok && !connectionAttempts.isConnecting) {
-    tryConnectToServer(getServerUrl(), connectionType, true).catch(() => {});
+  if (!ok) {
+    scheduleReconnectAfterDisconnect();
   }
 }
 
@@ -765,7 +787,50 @@ async function commandGuardrail(sender: chrome.runtime.MessageSender, enabled?: 
   return (await chrome.storage.session.get(key))[key] === origin;
 }
 
+const SPA_SCOPED_CHAT_URL_RE =
+  /^https:\/\/(?:[^/]+\.)?(?:github\.com\/copilot(?:$|[/?#])|(?:x|twitter)\.com\/i\/grok(?:$|[/?#]))/i;
+
+function isGoogleAIModeUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.origin === 'https://www.google.com' && (parsed.pathname === '/search' || parsed.pathname === '/webhp')
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (chrome.tabs?.onUpdated?.addListener) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.url && SPA_SCOPED_CHAT_URL_RE.test(changeInfo.url)) {
+      void chrome.scripting?.executeScript?.({ target: { tabId }, files: ['content/index.iife.js'] }).catch(() => {});
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type === 'mcp:load-google-ai-mode') {
+    if (sender.id !== chrome.runtime.id) return false;
+    const tabId = sender.tab?.id;
+    const senderUrl = sender.url ?? sender.tab?.url ?? '';
+    if (typeof tabId !== 'number' || !isGoogleAIModeUrl(senderUrl)) {
+      sendResponse({ ok: false, error: 'Unsupported tab for Google AI Mode loader' });
+      return false;
+    }
+    void (async () => {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId, ...(typeof sender.frameId === 'number' ? { frameIds: [sender.frameId] } : {}) },
+          files: ['content/index.iife.js'],
+        });
+        sendResponse({ ok: true });
+      } catch (err) {
+        sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return true;
+  }
   if (message.type === 'mcp:open-trace') {
     if (sender.id !== chrome.runtime.id) return false;
     void (async () => {
@@ -1376,25 +1441,29 @@ async function handleMcpMessage(
 
         let mcpTools: any[] = [];
         try {
-          const primitives = await currentPrimitives(forceRefresh);
-          logger.debug(`Retrieved ${primitives.length} primitives from server`);
+          if (!isMcpServerConnected() && (connectionAttempts.isWaitingRetry || getConnectionStatus())) {
+            logger.debug('Skipping MCP tool fetch while disconnected / waiting for reconnect backoff');
+          } else {
+            const primitives = await currentPrimitives(forceRefresh);
+            logger.debug(`Retrieved ${primitives.length} primitives from server`);
 
-          // Use the helper function to normalize tools with proper schema handling
-          mcpTools = normalizeTools(primitives);
-          recordToolAnnotations(mcpTools);
-          if (
-            !getConnectionStatus() &&
-            isMcpServerConnected() &&
-            (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
-          ) {
-            if (connectionAttempts.isWaitingRetry) {
-              const syncedId = connectionAttempts.supersede();
-              connectionAttempts.finish(syncedId, true);
+            // Use the helper function to normalize tools with proper schema handling
+            mcpTools = normalizeTools(primitives);
+            recordToolAnnotations(mcpTools);
+            if (
+              !getConnectionStatus() &&
+              isMcpServerConnected() &&
+              (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
+            ) {
+              if (connectionAttempts.isWaitingRetry) {
+                const syncedId = connectionAttempts.supersede();
+                connectionAttempts.finish(syncedId, true);
+              }
+              lastHealthCheckAt = Date.now();
+              applyStatus(true);
             }
-            lastHealthCheckAt = Date.now();
-            applyStatus(true);
+            logger.debug(`Returning ${mcpTools.length} normalized tools to content script`);
           }
-          logger.debug(`Returning ${mcpTools.length} normalized tools to content script`);
         } catch (error) {
           logger.error('[Background] Error getting tools:', error);
           // Keep going with an empty MCP list so virtual browser tools still surface.
@@ -1414,6 +1483,7 @@ async function handleMcpMessage(
         const attemptId = connectionAttempts.supersede();
         const targetUri = getServerUrl();
         const targetType = connectionType;
+        let markedConnected = false;
 
         try {
           // Broadcast reconnection started status
@@ -1470,6 +1540,16 @@ async function handleMcpMessage(
             }
           }
 
+          if (isConnected && connectionAttempts.isCurrent(attemptId)) {
+            connectionAttempts.markConnected(attemptId);
+            markedConnected = true;
+            if (!getConnectionStatus() || !isMcpServerConnected()) {
+              updateConnectionStatus(false);
+              broadcastConnectionStatusToContentScripts(false);
+              scheduleReconnectAfterDisconnect(targetUri, targetType);
+            }
+          }
+
           result = { isConnected, message: 'Reconnection completed' };
         } catch (error) {
           if (!connectionAttempts.isCurrent(attemptId)) {
@@ -1497,7 +1577,9 @@ async function handleMcpMessage(
 
           result = { isConnected, error: errorMessage };
         } finally {
-          connectionAttempts.finish(attemptId, true);
+          if (!markedConnected) {
+            connectionAttempts.finish(attemptId, true);
+          }
         }
         break;
       }
@@ -1581,6 +1663,7 @@ async function handleMcpMessage(
         // Start async reconnection but don't block the response
         const attemptId = connectionAttempts.supersede();
         const reconnectPromise = (async () => {
+          let markedConnected = false;
           try {
             logger.debug('[Background] Starting async reconnection after config update...');
             void telemetry.conn.manualReconnect();
@@ -1605,6 +1688,15 @@ async function handleMcpMessage(
                 logger.warn('[Background] Failed to fetch tools after config update:', toolError);
               }
             }
+            if (isConnected && connectionAttempts.isCurrent(attemptId)) {
+              connectionAttempts.markConnected(attemptId);
+              markedConnected = true;
+              if (!getConnectionStatus() || !isMcpServerConnected()) {
+                updateConnectionStatus(false);
+                broadcastConnectionStatusToContentScripts(false);
+                scheduleReconnectAfterDisconnect(normalizedUri, newType);
+              }
+            }
           } catch (error) {
             if (!connectionAttempts.isCurrent(attemptId)) return;
             logger.warn('[Background] Async reconnect after config update failed:', error);
@@ -1619,7 +1711,9 @@ async function handleMcpMessage(
             const errorMessage = error instanceof Error ? error.message : String(error);
             broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
           } finally {
-            connectionAttempts.finish(attemptId, true);
+            if (!markedConnected) {
+              connectionAttempts.finish(attemptId, true);
+            }
           }
         })();
 

@@ -1,5 +1,14 @@
 # Dreamwalk MCP changelog
 
+## v0.10.0 (2026-12-26)
+
+- **Performance, Preact & pure-CSS UI.** Replaced the WebGL `ui-glass` engine with pure CSS, switched production extension UI builds to Preact (`dist/content/index.iife.js` down **44.3%** to ~715 KB; Options shared chunk down **83.6%**), dropped `@ui-sdk`, `tailwind-merge`, and `class-variance-authority`, collapsed 13 declarative site adapters into `site-profiles.ts`, consolidated streaming observers and watchdog timers, and ported the Rust/WASM scanner to pure TypeScript (`dist/background.js` down **16.8%** to ~222 KB, `'wasm-unsafe-eval'` removed from extension CSP, no Rust toolchain required).
+- **Scoped injection & lazy mounting.** Restricted GitHub Copilot and X/Twitter Grok content scripts to AI routes, added a 3.6 KB `google-bootstrap.js` stub so ordinary Google Search pages skip the full bundle, and lazily mounted `#mcp-popover-portal` only while open.
+- **Built-in tools, Hashline editing & RTK.** Added snapshot-based Hashline editing with structured error nudges, a 250-line default read window for `dreamwalk.read`, proxy secret environment scrubbing for `dreamwalk.sh`, automatic 3-failure per-file edit retry pause, auto-detected `rtk` shell instructions, and strict read-only `rtk` unwrapping in Command Guardrail.
+- **Resumable SSE & reliability.** Added `Last-Event-ID` resumable SSE with session-scoped bounded replay buffers and `minUptime` reconnect gating, plus proxy token auth, host OS instructions, and audit fixes (`#1`–`#18`).
+- **Google AI Mode auto-execute.** Restored `Paused · Click Run` on unarmed/restored calls, added `ArmedFollowUp` conversation-scope promotion for trusted follow-ups, cleared `request.restored` on manual **Run**, and fixed a debounce race that could swallow fresh turns.
+- **Faster builds & Brave tests.** Added worker-scoped Brave test contexts with a gated warm SSE proxy and Turbo `ready` task caching (full Brave suite down from ~13.9m to ~5.5m).
+
 ## v0.9.4 (2026-12-25)
 
 - **Google AI Mode auto-submit.** Dreamwalk now recognizes Send when Google places it outside the composer. It waits when multiple external buttons match and recognizes manual sends after a reload.

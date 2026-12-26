@@ -1,4 +1,4 @@
-import { CircuitBreaker } from './circuit-breaker';
+import { CircuitBreaker, normalizeEditTarget } from './circuit-breaker';
 import {
   EPHEMERAL_SCOPE_PATHS,
   canPromoteConversation,
@@ -13,6 +13,7 @@ export {
   isConcreteConversation,
   isEphemeralConversation,
   normalizeConversationKey,
+  normalizeEditTarget,
 };
 
 export type CallStage = 'detected' | 'parsed' | 'validated' | 'approved' | 'executed' | 'processed';
@@ -750,7 +751,7 @@ export class AutomationStateMachine {
       })),
       history: turn.history.map(h => ({ ...h })),
       attachmentQueueLength: this.attachmentQueue.length,
-      circuitBreakerBlocked: this.breaker.blocked,
+      circuitBreakerBlocked: this.breaker.blocked || this.breaker.editLoopBlocked,
     };
     return snapshot;
   }
@@ -768,6 +769,7 @@ export class AutomationStateMachine {
       this.currentTurn.controller.abort('reset');
     }
     this.currentTurn = undefined;
+    this.breaker.reset();
     this.notify();
   }
 

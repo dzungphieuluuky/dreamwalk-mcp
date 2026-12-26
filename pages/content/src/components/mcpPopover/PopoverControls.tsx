@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 
 export interface ToggleItemProps {
@@ -11,6 +11,7 @@ export interface ToggleItemProps {
 }
 
 export const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, onChange }) => {
+  const lastClickTrustedRef = useRef<boolean | null>(null);
   // Tokens fork light/dark in CSS (packages/shared/lib/tokens.css) — no per-theme hex needed.
   const toggleTheme = {
     itemBackground: 'var(--ma-card)',
@@ -32,7 +33,28 @@ export const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disa
             id={id}
             checked={checked}
             disabled={disabled}
-            onChange={e => onChange(e.target.checked, e.nativeEvent.isTrusted)}
+            onClick={e => {
+              const native = (e as unknown as { nativeEvent?: Event }).nativeEvent ?? (e as unknown as Event);
+              const trusted = Boolean(native?.isTrusted);
+              lastClickTrustedRef.current = trusted;
+              queueMicrotask(() => {
+                if (lastClickTrustedRef.current === trusted) lastClickTrustedRef.current = null;
+              });
+            }}
+            onChange={e => {
+              const input = e.currentTarget;
+              const next = input.checked;
+              const native = (e as unknown as { nativeEvent?: Event }).nativeEvent ?? (e as unknown as Event);
+              // Preact binds checkbox onChange to native 'change', which Chromium marks isTrusted=true
+              // even on programmatic input.click(); trust the preceding click event when present.
+              const trusted =
+                lastClickTrustedRef.current !== null ? lastClickTrustedRef.current : Boolean(native?.isTrusted);
+              lastClickTrustedRef.current = null;
+              // Preact diffs controlled checked against the prior VNode, so a rejected click
+              // (untrusted or cancelled confirm) must restore DOM state explicitly.
+              input.checked = checked;
+              onChange(next, trusted);
+            }}
           />
           <span
             className="mcp-toggle-slider"

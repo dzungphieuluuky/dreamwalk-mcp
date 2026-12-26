@@ -26,17 +26,63 @@ export const streamingTimers = new Map<string, ReturnType<typeof setInterval>>()
 export const streamingLastUpdated = new Map<string, number>(); // blockId -> timestamp
 export const updateQueue = new Map<string, HTMLElement>(); // Store target elements (pre, code, etc.)
 
+// Consolidated watchdog state: a single shared 1-second interval checks all active blocks.
+const activeWatchdogs = new Map<string, () => void>();
+let sharedWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+
+// Consolidated mutation registry: when the document MutationObserver is active,
+// monitored nodes register here instead of spawning per-block MutationObservers.
+const monitoredNodes = new Map<string, { node: HTMLElement; onMutation: (mutations?: MutationRecord[]) => void }>();
+
+let directMonitoringActiveCheck: () => boolean = () => false;
+
+export const setDirectMonitoringActiveCheck = (check: () => boolean): void => {
+  directMonitoringActiveCheck = check;
+};
+
+export const notifyMonitoredMutation = (blockId: string, mutations?: MutationRecord[]): void => {
+  monitoredNodes.get(blockId)?.onMutation(mutations);
+};
+
+const ensureSharedWatchdog = (): ReturnType<typeof setInterval> => {
+  if (sharedWatchdogTimer === null) {
+    sharedWatchdogTimer = setInterval(() => {
+      for (const [id, check] of Array.from(activeWatchdogs.entries())) {
+        if (!activeWatchdogs.has(id)) continue;
+        check();
+      }
+      if (activeWatchdogs.size === 0 && sharedWatchdogTimer !== null) {
+        clearInterval(sharedWatchdogTimer);
+        sharedWatchdogTimer = null;
+      }
+    }, 1000);
+  }
+  return sharedWatchdogTimer;
+};
+
 export const clearStreamTimer = (blockId: string): void => {
   const timer = streamingTimers.get(blockId);
-  if (timer !== undefined) {
+  if (timer !== undefined && timer !== sharedWatchdogTimer) {
     clearInterval(timer);
-    streamingTimers.delete(blockId);
+  }
+  activeWatchdogs.delete(blockId);
+  streamingTimers.delete(blockId);
+  if (activeWatchdogs.size === 0 && sharedWatchdogTimer !== null) {
+    clearInterval(sharedWatchdogTimer);
+    sharedWatchdogTimer = null;
   }
 };
 
 export const clearAllStreamTimers = (): void => {
-  streamingTimers.forEach(timer => clearInterval(timer));
+  streamingTimers.forEach(timer => {
+    if (timer !== sharedWatchdogTimer) clearInterval(timer);
+  });
+  activeWatchdogs.clear();
   streamingTimers.clear();
+  if (sharedWatchdogTimer !== null) {
+    clearInterval(sharedWatchdogTimer);
+    sharedWatchdogTimer = null;
+  }
 };
 
 // A flag to indicate if updates are currently being processed
@@ -78,6 +124,7 @@ export const recordCompletedStream = (blockId: string): void => {
     observer.disconnect();
     streamingObservers.delete(blockId);
   }
+  monitoredNodes.delete(blockId);
 };
 
 export const touchStreamUpdated = (blockId: string, timestamp = Date.now()): void => {
@@ -147,9 +194,9 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   // Clear any stale timer before registering a new periodic checker
   clearStreamTimer(blockId);
 
-  // Setup a periodic checker for this node that can detect abrupt endings
-  const periodicChecker = setInterval(() => {
-    // Stop checking completed blocks so intervals don't accumulate in long chats
+  // Register this block with the shared 1-second watchdog to detect abrupt endings
+  const checkWatchdog = (): void => {
+    // Stop checking completed blocks so watchdogs don't accumulate in long chats
     if (completedStreams.has(blockId)) {
       clearStreamTimer(blockId);
       return;
@@ -223,7 +270,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
             logger.debug(`Detected abruptly ended stream for block ${blockId}`);
           }
 
-          // We can clear this interval now (keep observer attached for late recovery)
+          // Clear this watchdog now (keep observer/registration attached for late recovery)
           clearStreamTimer(blockId);
         }
       }
@@ -233,10 +280,13 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       lastContentLength = currentLength;
       abruptlyEndedStreams.delete(blockId);
     }
-  }, 1000); // Check every second
-  streamingTimers.set(blockId, periodicChecker);
+  };
 
-  const observer = new MutationObserver(mutations => {
+  activeWatchdogs.set(blockId, checkWatchdog);
+  const timer = ensureSharedWatchdog();
+  streamingTimers.set(blockId, timer);
+
+  const handleBlockMutation = (mutations?: MutationRecord[]): void => {
     const isProcessingFlag = window._isProcessing !== undefined ? window._isProcessing : isProcessing;
     if (isProcessingFlag) return;
 
@@ -247,43 +297,42 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const functionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
     if (functionBlock?.hasAttribute('data-completing')) return;
 
-    if (CONFIG.debug) {
-      logger.debug(`Mutation detected for blockId: ${blockId}, mutations: ${mutations.length}`);
-    }
-
-    let contentChanged = false;
+    let contentChanged = !mutations;
     let significantChange = false;
     let functionCallPattern = false;
 
-    // Batch analyze all mutations for better performance
-    for (const mutation of mutations) {
-      if (mutation.type === 'characterData' || mutation.type === 'childList') {
-        contentChanged = true;
+    if (mutations) {
+      if (CONFIG.debug) {
+        logger.debug(`Mutation detected for blockId: ${blockId}, mutations: ${mutations.length}`);
+      }
 
-        // Get the content once for analysis
-        const targetNode = mutation.target;
-        const textContent = targetNode.textContent || '';
+      for (const mutation of mutations) {
+        if (mutation.type === 'characterData' || mutation.type === 'childList') {
+          contentChanged = true;
 
-        // Use fast pattern matching for both XML and JSON
-        if (!functionCallPattern) {
-          PATTERN_CACHE.allFunctionPatterns.lastIndex = 0;
-          const hasXMLPattern = PATTERN_CACHE.allFunctionPatterns.test(textContent);
-          const hasJSONPattern =
-            textContent.includes('"type"') &&
-            (textContent.includes('function_call') || textContent.includes('parameter'));
-          functionCallPattern = hasXMLPattern || hasJSONPattern;
-        }
+          const targetNode = mutation.target;
+          const textContent = targetNode.textContent || '';
 
-        // Check for significant size changes in content
-        if (mutation.type === 'characterData') {
-          const newValue = textContent;
-          significantChange = newValue.length !== (mutation.oldValue || '').length;
-        }
+          if (!functionCallPattern) {
+            PATTERN_CACHE.allFunctionPatterns.lastIndex = 0;
+            const hasXMLPattern = PATTERN_CACHE.allFunctionPatterns.test(textContent);
+            const hasJSONPattern =
+              textContent.includes('"type"') &&
+              (textContent.includes('function_call') || textContent.includes('parameter'));
+            functionCallPattern = hasXMLPattern || hasJSONPattern;
+          }
 
-        if (mutation.type === 'childList' && (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0)) {
-          significantChange = true;
+          if (mutation.type === 'characterData') {
+            significantChange = true;
+          }
+
+          if (mutation.type === 'childList' && (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0)) {
+            significantChange = true;
+          }
         }
       }
+    } else if (CONFIG.debug) {
+      logger.debug(`Mutation detected for blockId: ${blockId}`);
     }
 
     if (contentChanged) {
@@ -319,18 +368,26 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
         scheduleOptimizedRender(blockId, target);
       }
     }
-  });
+  };
 
-  // Configure the observer to watch the node and its descendants with optimized options
+  if (directMonitoringActiveCheck()) {
+    monitoredNodes.set(blockId, { node, onMutation: handleBlockMutation });
+    const handle = {
+      disconnect() {
+        monitoredNodes.delete(blockId);
+      },
+    } as unknown as MutationObserver;
+    streamingObservers.set(blockId, handle);
+    return;
+  }
+
+  // Fallback per-node observer for standalone usage/tests when direct monitoring is not active.
+  const observer = new MutationObserver(mutations => handleBlockMutation(mutations));
   observer.observe(node, {
     childList: true,
     characterData: true,
-    characterDataOldValue: true, // Track old values for better change detection
     subtree: true,
-    // Optimize by focusing only on critical attributes that indicate streaming state
-    attributes: false, // Disable general attribute watching for performance
-    // Only watch specific attributes if needed
-    // attributeFilter: ['class', 'data-status'],
+    attributes: false,
   });
 
   // Store the observer for later cleanup

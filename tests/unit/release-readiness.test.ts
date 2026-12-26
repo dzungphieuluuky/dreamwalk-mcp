@@ -70,7 +70,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - run: pnpm test:rust
       - run: pnpm typecheck
       - run: pnpm exec vitest run
       - run: pnpm build:chrome
@@ -338,14 +337,14 @@ describe('checkWorkflowFiles', () => {
     expect(result.errors.join(' ')).toContain('nightly-stress.yml');
   });
 
-  it('fails when build-zip.yml is missing test:rust', async () => {
+  it('fails when build-zip.yml is missing typecheck', async () => {
     const { checkWorkflowFiles } = await loadVerifyRelease();
     const rootDir = createValidRepoFixture();
-    writeFile(rootDir, '.github/workflows/build-zip.yml', VALID_BUILD_ZIP_YML.replace('pnpm test:rust', 'echo skip'));
+    writeFile(rootDir, '.github/workflows/build-zip.yml', VALID_BUILD_ZIP_YML.replace('pnpm typecheck', 'echo skip'));
 
     const result = checkWorkflowFiles(rootDir);
     expect(result.ok).toBe(false);
-    expect(result.errors.join(' ')).toMatch(/test:rust/);
+    expect(result.errors.join(' ')).toMatch(/typecheck/);
   });
 
   it('fails when build-zip.yml is missing verify-release.mjs --checks-only', async () => {
@@ -414,7 +413,7 @@ describe('checkBundleSizes', () => {
   it('fails when a bundle exceeds its budget', async () => {
     const { checkBundleSizes } = await loadVerifyRelease();
     const rootDir = createValidRepoFixture();
-    writeFile(rootDir, 'dist/background.js', Buffer.alloc(780_001, 0x62));
+    writeFile(rootDir, 'dist/background.js', Buffer.alloc(260_001, 0x62));
 
     const result = checkBundleSizes(rootDir);
     expect(result.ok).toBe(false);
@@ -461,7 +460,6 @@ describe('runReleaseChecks', () => {
     const okResult = await runReleaseChecks({ rootDir, mode: 'fast', runCommand });
     expect(okResult.ok).toBe(true);
     const combined = executed.join('\n');
-    expect(combined).toContain('pnpm test:rust');
     expect(combined).toContain('pnpm typecheck');
     expect(combined).toContain('vitest run');
     expect(combined).toContain('pnpm build:chrome');

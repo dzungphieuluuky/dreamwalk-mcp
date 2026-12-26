@@ -13,6 +13,11 @@ import {
   waitForExecutionHistory,
 } from './render_prescript/src/mcpexecute/storage';
 import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../packages/core-automation/src/conversation-scope';
+import {
+  activeAutomationBatch,
   armAutomationSession,
   automationBatch,
   disarmAutomationSession,
@@ -55,17 +60,70 @@ function clearCards() {
   renderedFunctionBlocks.clear();
 }
 
+type ArmedFollowUp = {
+  prompt: string;
+  input: HTMLTextAreaElement;
+  expiresAt: number;
+  confirmed: boolean;
+};
+
+type GoogleSession = {
+  request: GoogleRequest;
+  armedFollowUp?: ArmedFollowUp;
+};
+
+function isSameOrPromotedScope(baseKey: string, href: string): boolean {
+  const nextKey = normalizeConversationKey(href);
+  return nextKey === baseKey || canPromoteConversation(baseKey, nextKey);
+}
+
+function isGoogleSearchUrl(href: string): boolean {
+  try {
+    const parsed = new URL(href);
+    return parsed.origin === 'https://www.google.com' && parsed.pathname === '/search';
+  } catch {
+    return false;
+  }
+}
+
+function getGoogleQuery(href: string): string {
+  try {
+    return new URL(href).searchParams.get('q')?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function promoteExecutionScope(oldUrl: string, newUrl: string): void {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    void chrome.runtime
+      .sendMessage({ type: 'mcp:promote-execution-scope', payload: { oldUrl, newUrl } })
+      .catch(() => {});
+  }
+}
+
 function observeAnswers(
   input: HTMLTextAreaElement,
   url: string,
   history: Set<string | null>,
   adapter: GoogleAIModeAdapter,
-  session: { request: GoogleRequest },
+  session: GoogleSession,
+  renderedSources: WeakSet<HTMLPreElement>,
 ) {
+  let scopeKey = normalizeConversationKey(url);
+  const inScope = () => {
+    const currentKey = normalizeConversationKey(location.href);
+    if (currentKey === scopeKey) return true;
+    if (canPromoteConversation(scopeKey, currentKey)) {
+      scopeKey = currentKey;
+      return true;
+    }
+    return false;
+  };
   let timer: number;
   let current: (() => boolean) | undefined;
   function scan() {
-    if (input !== googleInput() || location.href !== url) return;
+    if (input !== googleInput() || !inScope()) return;
     adapter.mount(input);
     if (current?.()) return;
     clearCards();
@@ -75,7 +133,7 @@ function observeAnswers(
     const texts = blocks.map(pre => pre.textContent);
     const completed = blocks.map(complete);
     const valid = () => {
-      if (location.href !== url || input !== googleInput() || latestTurn() !== turn) return false;
+      if (!inScope() || input !== googleInput() || latestTurn() !== turn) return false;
       const now = sources(turn);
       return (
         now.length === blocks.length &&
@@ -91,13 +149,13 @@ function observeAnswers(
       const request = session.request;
       batch.googleRequest = request;
       const hydrated = !request.restored && isExecutionHistoryHydrated();
-      const armed = isAutomationArmed();
-      const automatic = hydrated && armed;
       const fresh = hydrated && !request.navigated && texts.every(text => !history.has(text));
       const pre = blocks[0]!;
       const { allow, trailing } = request.inspect(blocks.map(jsonBlockText), fresh);
-      for (const source of blocks)
-        renderFunctionCall(source, { current: false }, automatic && allow && !history.has(source.textContent));
+      for (const source of blocks) {
+        renderFunctionCall(source, { current: false }, hydrated && allow && !history.has(source.textContent));
+        renderedSources.add(source);
+      }
       if (batch.pending) {
         request.reviewed.add(turn);
         request.queued = true;
@@ -135,6 +193,7 @@ function observeAnswers(
   const interrupt = (event: Event) => {
     if (!event.isTrusted) return;
     clearTimeout(confirmation);
+    session.armedFollowUp = undefined;
     automationBatch().interrupted = true;
     automationService.cancelTurn('user_edit');
   };
@@ -157,12 +216,21 @@ function observeAnswers(
       automationService.cancelTurn('superseded');
       // Google can clear the composer asynchronously after accepting a prompt.
       clearTimeout(confirmation);
+      const wasArmed = isAutomationArmed(location.href);
       const prompt = input.value;
+      session.armedFollowUp = wasArmed ? { prompt, input, expiresAt: Date.now() + 5000, confirmed: false } : undefined;
       const deadline = Date.now() + 5000;
       const confirm = () => {
-        if (googleInput() !== input || location.href !== url) return;
-        if (!input.value) session.request = new GoogleRequest();
-        else if (input.value === prompt && Date.now() < deadline) confirmation = window.setTimeout(confirm, 50);
+        if (googleInput() !== input || !inScope()) return;
+        if (!input.value) {
+          session.request = new GoogleRequest();
+          if (session.armedFollowUp?.input === input) {
+            session.armedFollowUp.confirmed = true;
+            session.armedFollowUp.expiresAt = Date.now() + 5000;
+          }
+        } else if (input.value === prompt && Date.now() < deadline) {
+          confirmation = window.setTimeout(confirm, 50);
+        }
       };
       confirmation = window.setTimeout(confirm);
     }
@@ -186,31 +254,104 @@ function observeAnswers(
 export function watchGoogleMode() {
   let input: HTMLTextAreaElement | undefined;
   let url = '';
+  let urlKey = '';
   let stop: (() => void) | undefined;
   let pending = Promise.resolve();
+  let syncGen = 0;
+  let currentHistory = new Set<string | null>();
+  const renderedSources = new WeakSet<HTMLPreElement>();
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-  const session = { request: new GoogleRequest(navigation?.type === 'reload' || navigation?.type === 'back_forward') };
-  function sync() {
+  const session: GoogleSession = {
+    request: new GoogleRequest(navigation?.type === 'reload' || navigation?.type === 'back_forward'),
+  };
+  function sync(force = false) {
     const next = googleInput();
-    if (next === input && (!input || url === location.href)) return;
-    const previous = input;
-    const preserveArmed = Boolean(previous) && url === location.href && isAutomationArmed(location.href);
-    input = next;
-    if (url && url !== location.href) {
-      session.request.navigated = true;
-      syncAutomationArmingForUrl(location.href);
+    if (!force && next === input) {
+      if (!input) return;
+      const here = location.href;
+      const nextKey = normalizeConversationKey(here);
+      const sameKey = Boolean(urlKey) && nextKey === urlKey;
+      const promoted = Boolean(urlKey) && !sameKey && canPromoteConversation(urlKey, nextKey);
+      if (sameKey) {
+        url = here;
+        return;
+      }
+      if (promoted) {
+        const prevUrl = url;
+        url = here;
+        urlKey = nextKey;
+        syncAutomationArmingForUrl(here);
+        activeAutomationBatch()?.promoteIfPossible(here);
+        promoteExecutionScope(prevUrl, here);
+        return;
+      }
     }
-    url = location.href;
-    const here = url;
+    const previous = input;
+    const here = location.href;
+    const nextKey = normalizeConversationKey(here);
+    const sameKey = Boolean(urlKey) && nextKey === urlKey;
+    const promoted = Boolean(urlKey) && !sameKey && canPromoteConversation(urlKey, nextKey);
+    const gen = ++syncGen;
+    const followUp = session.armedFollowUp;
+    const followUpAccepted =
+      !force &&
+      !sameKey &&
+      !promoted &&
+      Boolean(previous) &&
+      Boolean(next) &&
+      Boolean(followUp) &&
+      Date.now() <= followUp!.expiresAt &&
+      isGoogleSearchUrl(here) &&
+      (followUp!.confirmed ||
+        !followUp!.input.value ||
+        (next !== followUp!.input && !next!.value) ||
+        getGoogleQuery(here) === followUp!.prompt.trim());
+    if (promoted) {
+      syncAutomationArmingForUrl(here);
+      promoteExecutionScope(url, here);
+    } else if (!sameKey && url) {
+      if (followUpAccepted) {
+        session.armedFollowUp = undefined;
+        session.request = new GoogleRequest();
+      } else {
+        session.armedFollowUp = undefined;
+        session.request.navigated = true;
+        syncAutomationArmingForUrl(here);
+      }
+    }
+    if (force) {
+      session.armedFollowUp = undefined;
+    }
+    const preserveArmed =
+      !force &&
+      Boolean(previous) &&
+      Boolean(next) &&
+      (followUpAccepted || ((sameKey || promoted) && isAutomationArmed(here)));
+    let history: Set<string | null>;
+    if (Boolean(previous) && !force && (sameKey || promoted)) {
+      history = new Set(currentHistory);
+      if (next) {
+        for (const pre of sources(document.documentElement)) {
+          if (complete(pre) && renderedSources.has(pre)) history.add(pre.textContent);
+        }
+      }
+      currentHistory = history;
+    } else {
+      history = new Set(
+        next
+          ? sources(document.documentElement)
+              .filter(complete)
+              .map(pre => pre.textContent)
+          : [],
+      );
+      currentHistory = history;
+    }
+    input = next;
+    url = here;
+    urlKey = nextKey;
+    const hereKey = nextKey;
     stop?.();
     stop = undefined;
-    const history = new Set(
-      next
-        ? sources(document.documentElement)
-            .filter(complete)
-            .map(pre => pre.textContent)
-        : [],
-    );
     pending = pending
       .then(async () => {
         if (previous) {
@@ -220,18 +361,32 @@ export function watchGoogleMode() {
           await applicationCleanup();
           mcpClient.cleanup();
         }
-        if (!next || next !== googleInput() || location.href !== here) return;
+        if (gen !== syncGen || !next || next !== googleInput() || !isSameOrPromotedScope(hereKey, location.href))
+          return;
         mcpClient.initialize();
         Object.assign(window, { mcpClient, pluginRegistry });
         await Promise.all([applicationInit(), waitForExecutionHistory()]);
         await initializeAllServices();
-        if (preserveArmed) armAutomationSession(here);
         const adapter = pluginRegistry.getActivePlugin();
-        if (next !== googleInput() || location.href !== here || !(adapter instanceof GoogleAIModeAdapter)) return;
+        if (
+          gen !== syncGen ||
+          next !== googleInput() ||
+          !isSameOrPromotedScope(hereKey, location.href) ||
+          !(adapter instanceof GoogleAIModeAdapter)
+        )
+          return;
+        const liveHref = location.href;
+        const liveKey = normalizeConversationKey(liveHref);
+        if (liveKey !== urlKey && canPromoteConversation(urlKey, liveKey)) {
+          promoteExecutionScope(url, liveHref);
+        }
+        url = liveHref;
+        urlKey = liveKey;
+        if (preserveArmed) armAutomationSession(liveHref);
         startThemeMonitoring();
         cardStyle('base', styles);
         startLegacyViews();
-        stop = observeAnswers(next, here, history, adapter, session);
+        stop = observeAnswers(next, liveHref, history, adapter, session, renderedSources);
       })
       .catch(error => console.error('Google AI Mode setup failed', error));
   }
@@ -266,18 +421,24 @@ export function watchGoogleMode() {
   const onVisibilityChange = () => {
     if (typeof document !== 'undefined' && document.hidden === false) sync();
   };
-  document.addEventListener('visibilitychange', onVisibilityChange);
-  window.addEventListener('popstate', () => {
+  const onPopState = () => {
     session.request.restored = true;
+    session.armedFollowUp = undefined;
     disarmAutomationSession();
-    sync();
-  });
-  window.addEventListener('pagehide', () => {
+    sync(true);
+  };
+  const onPageShow = () => sync();
+  const teardown = () => {
     stop?.();
     stop = undefined;
+    session.armedFollowUp = undefined;
     session.request.restored = true;
     disarmAutomationSession();
+    syncGen++;
     url = '';
+    urlKey = '';
+    input = undefined;
+    currentHistory = new Set();
     if (syncInterval !== null) {
       window.clearInterval(syncInterval);
       syncInterval = null;
@@ -292,7 +453,17 @@ export function watchGoogleMode() {
       navTarget.removeEventListener('currententrychange', syncWhenVisible);
     }
     document.removeEventListener('visibilitychange', onVisibilityChange);
-  });
-  window.addEventListener('pageshow', sync);
+  };
+  const dispose = () => {
+    teardown();
+    window.removeEventListener('popstate', onPopState);
+    window.removeEventListener('pagehide', teardown);
+    window.removeEventListener('pageshow', onPageShow);
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('popstate', onPopState);
+  window.addEventListener('pagehide', teardown);
+  window.addEventListener('pageshow', onPageShow);
   sync();
+  return dispose;
 }

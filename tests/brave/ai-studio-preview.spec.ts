@@ -50,28 +50,35 @@ test('release preview preserves history, drafts, focus and numeric preferences a
     const [tab] = await chrome.tabs.query({ url: 'https://aistudio.google.com/*' });
     await chrome.tabs.setZoom(tab.id!, 2);
   });
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.evaluate(() => {
-    document.body.style.backgroundColor = '#181818';
-    document.body.style.color = 'white';
-  });
-  await expect(page.locator('html')).toHaveAttribute('data-ma-theme', 'dark');
-  await expect(warning).toHaveCSS('color', 'rgb(255, 153, 10)');
-  await warning.scrollIntoViewIfNeeded();
-  await expect(warning).toBeInViewport({ ratio: 1 });
-  await page.screenshot({ path: info.outputPath('preview-dark.png') });
-  await page.evaluate(() => (window as any).finishReply(260000));
-  await expect(page.getByText(/Conversation changed/)).toBeVisible();
-  await page.getByRole('button', { name: /← Settings/ }).click();
-  await expect(context).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(settings).toBeFocused();
-  await expect(draft).toHaveValue('keep this draft');
-  await page.reload();
-  await show();
-  await expect(trigger).toHaveValue('250000');
-  await expect(warning).toHaveCount(0);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem(location.pathname)!).clicks)).toEqual([]);
+  try {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => {
+      document.body.style.backgroundColor = '#181818';
+      document.body.style.color = 'white';
+    });
+    await expect(page.locator('html')).toHaveAttribute('data-ma-theme', 'dark');
+    await expect(warning).toHaveCSS('color', 'rgb(255, 153, 10)');
+    await warning.scrollIntoViewIfNeeded();
+    await expect(warning).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath('preview-dark.png') });
+    await page.evaluate(() => (window as any).finishReply(260000));
+    await expect(page.getByText(/Conversation changed/)).toBeVisible();
+    await page.getByRole('button', { name: /← Settings/ }).click();
+    await expect(context).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(settings).toBeFocused();
+    await expect(draft).toHaveValue('keep this draft');
+    await page.reload();
+    await show();
+    await expect(trigger).toHaveValue('250000');
+    await expect(warning).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem(location.pathname)!).clicks)).toEqual([]);
+  } finally {
+    await worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ url: 'https://aistudio.google.com/*' });
+      if (tab?.id) await chrome.tabs.setZoom(tab.id, 1);
+    });
+  }
 });
 
 test('release preview rejects missing boundaries, duplicate IDs and ambiguous counters', async ({ lab }) => {

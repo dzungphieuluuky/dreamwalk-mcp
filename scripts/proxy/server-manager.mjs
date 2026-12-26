@@ -5,12 +5,71 @@ import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
+const RTK_VERSION_RE = /^rtk\s+\d+/i;
+const MAX_RTK_PROBE_BYTES = 256;
+
+export function probeRtkAvailable({
+  timeoutMs = 1500,
+  env = process.env,
+  platform = process.platform,
+} = {}) {
+  let spec;
+  try {
+    spec = resolveSpawnSpec('rtk', ['--version'], { env, platform });
+  } catch {
+    return Promise.resolve(false);
+  }
+
+  return new Promise(resolve => {
+    let settled = false;
+    let out = '';
+    let child;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => {
+      try {
+        terminateChildProcess(child, { platform, force: true });
+      } catch {
+        // ignore
+      }
+      finish(false);
+    }, timeoutMs);
+    timer.unref?.();
+
+    try {
+      child = spawn(spec.command, spec.args, {
+        env,
+        windowsHide: true,
+        ...spec.options,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+
+    child.stdout?.on('data', chunk => {
+      if (out.length < MAX_RTK_PROBE_BYTES) {
+        out += chunk.toString('utf8').slice(0, MAX_RTK_PROBE_BYTES - out.length);
+      }
+    });
+    child.once('error', () => finish(false));
+    child.once('close', (code, signal) => {
+      finish(code === 0 && signal === null && RTK_VERSION_RE.test(out.trim()));
+    });
+  });
+}
 
 export class DreamwalkServerManager {
   constructor({
     logger,
     version = '0.9.4',
     hostOs = process.platform === 'win32' ? 'windows' : 'unix',
+    rtkAvailable = false,
     requestTimeoutMs = 300_000,
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
@@ -19,6 +78,7 @@ export class DreamwalkServerManager {
     this.logger = logger;
     this.version = version;
     this.hostOs = hostOs === 'windows' ? 'windows' : 'unix';
+    this.rtkAvailable = rtkAvailable === true;
     this.requestTimeoutMs = requestTimeoutMs;
     this.reconnectDelayMs = reconnectDelayMs;
     this.maxReconnectAttempts = maxReconnectAttempts;
@@ -401,8 +461,16 @@ export class DreamwalkServerManager {
               ? params.protocolVersion
               : DEFAULT_PROTOCOL_VERSION,
           capabilities,
-          serverInfo: { name: 'dreamwalk-proxy', version: this.version, hostOs: this.hostOs },
-          _meta: { 'dreamwalk/platform': this.hostOs },
+          serverInfo: {
+            name: 'dreamwalk-proxy',
+            version: this.version,
+            hostOs: this.hostOs,
+            ...(this.rtkAvailable ? { rtkAvailable: true } : {}),
+          },
+          _meta: {
+            'dreamwalk/platform': this.hostOs,
+            ...(this.rtkAvailable ? { 'dreamwalk/rtk': true } : {}),
+          },
         },
       };
     }

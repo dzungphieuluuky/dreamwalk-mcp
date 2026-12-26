@@ -7,21 +7,24 @@
 export { BaseAdapterPlugin } from './base.adapter';
 export { DeclarativeHostAdapter } from './declarative.adapter';
 export { DefaultAdapter } from './default.adapter';
-export { ChatGPTAdapter } from './chatgpt.adapter';
 export { GoogleAIModeAdapter } from './google-ai-mode.adapter';
 export { GeminiAdapter } from './gemini.adapter';
-export { GrokAdapter } from './grok.adapter';
-export { PerplexityAdapter } from './perplexity.adapter';
-export { AIStudioAdapter } from './aistudio.adapter';
-export { OpenRouterAdapter } from './openrouter.adapter';
-export { DeepSeekAdapter } from './deepseek.adapter';
-export { T3ChatAdapter } from './t3chat.adapter';
-export { MistralAdapter } from './mistral.adapter';
-export { GitHubCopilotAdapter } from './ghcopilot.adapter';
-export { KimiAdapter } from './kimi.adapter';
-export { QwenAdapter } from './qwenchat.adapter';
-export { ZAdapter } from './z.adapter';
-export { ClaudeAdapter } from './claude.adapter';
+export {
+  SITE_PROFILES,
+  ChatGPTAdapter,
+  GrokAdapter,
+  PerplexityAdapter,
+  AIStudioAdapter,
+  OpenRouterAdapter,
+  DeepSeekAdapter,
+  T3ChatAdapter,
+  MistralAdapter,
+  GitHubCopilotAdapter,
+  KimiAdapter,
+  QwenAdapter,
+  ZAdapter,
+  ClaudeAdapter,
+} from './site-profiles';
 
 // Export types
 export type {

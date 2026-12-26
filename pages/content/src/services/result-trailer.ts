@@ -11,6 +11,7 @@ export const NUDGES = {
   staleSnapshot: 'Read the affected region again and rebuild the patch.',
   invalidRange: 'Use line numbers from the latest read.',
   overlap: 'Combine or separate conflicting ranges.',
+  editLoop: '3 consecutive edits failed on this file. Read the affected lines fresh before attempting another edit.',
 } as const;
 export type Nudge = keyof typeof NUDGES;
 
@@ -24,6 +25,7 @@ const HASHLINE_ERROR_NUDGES: Record<string, Nudge> = {
 };
 
 const NUDGE_PRIORITY: Record<Nudge, number> = {
+  editLoop: 4,
   staleSnapshot: 3,
   invalidRange: 3,
   overlap: 3,

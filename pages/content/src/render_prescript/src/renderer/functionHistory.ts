@@ -1,7 +1,13 @@
 import { getCallErrorCode, type CallErrorCode } from '../../../../../../packages/core-protocol/src/call-error';
 import { ToolResultError } from '../../../types/mcp';
 import { cardTrace, record } from '../../../services/diagnostics';
-import { activeAutomationBatch, armAutomationSession, isAutomationArmed } from '../../../services/automation-batch';
+import { activeAutomationBatch, isAutomationArmed } from '../../../services/automation-batch';
+import {
+  armManualInteraction,
+  checkMcpClientReady,
+  handleDuplicateLedgerError,
+  invokeToolCall,
+} from './executionRunner';
 /**
  * Function history component for displaying previously executed functions
  * This module provides functionality to display and re-execute previously run functions
@@ -291,61 +297,42 @@ export const updateHistoryPanel = (
     const t0 = performance.now();
 
     try {
-      if (!mcpClient) {
-        record(trace, 'offline');
+      const offlineMsg = checkMcpClientReady(mcpClient, trace);
+      if (offlineMsg) {
         fnBlock?.classList.replace('exec-running', 'exec-error');
-        displayResult(resultsPanel, loadingIndicator, false, 'Error: mcpClient not found');
-        return;
-      }
-
-      // Check if mcpClient is ready
-      if (!mcpClient.isReady || !mcpClient.isReady()) {
-        record(trace, 'offline');
-        fnBlock?.classList.replace('exec-running', 'exec-error');
-        displayResult(resultsPanel, loadingIndicator, false, 'Error: MCP client not ready');
+        displayResult(resultsPanel, loadingIndicator, false, offlineMsg);
         return;
       }
 
       logger.debug(`Re-executing function ${executionData.functionName}`);
       if (!isAutomated) {
-        armAutomationSession();
+        armManualInteraction(activeAutomationBatch()?.googleRequest);
       }
 
       try {
-        const toolName = isAutomated
-          ? executionData.functionName
-          : (mcpClient.resolveToolName?.(executionData.functionName, trace) ?? executionData.functionName);
-        let manualApprovalToken: string | undefined;
-        if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          try {
-            const minted = await chrome.runtime.sendMessage({
-              type: 'mcp:mint-manual-approval',
-              payload: {
-                toolName,
-                args: executionData.params,
-                mode: 'rerun',
-                ...(confirmUnknown ? { confirmUnknown: true } : {}),
-              },
-            });
-            if (minted?.ok && typeof minted.token === 'string') {
-              manualApprovalToken = minted.token;
-            }
-          } catch {
-            // Fall through without token
-          }
-        }
-        if (batch?.validTurn && !batch.current) {
-          record(trace, 'navigation');
-          return;
-        }
-        if (confirmUnknown) resetUnknownConfirm(reExecuteBtn, 'Run again');
-        const result = await mcpClient.callTool(toolName, executionData.params, executionData.callId, {
-          automated: isAutomated,
+        const invoked = await invokeToolCall({
+          mcpClient,
+          functionName: executionData.functionName,
+          parameters: executionData.params,
+          callId: executionData.callId,
+          isAutomated,
+          mode: 'rerun',
+          confirmUnknown,
           trace,
-          manualApprovalToken,
-          executionMode: isAutomated ? 'automatic' : 'rerun',
-          ...(confirmUnknown ? { confirmUnknown: true } : {}),
+          isStale: () => {
+            if (batch?.validTurn && !batch.current) {
+              record(trace, 'navigation');
+              return true;
+            }
+            return false;
+          },
+          beforeCall: () => {
+            if (confirmUnknown) resetUnknownConfirm(reExecuteBtn, 'Run again');
+            return true;
+          },
         });
+        if (invoked.stale) return;
+        const result = invoked.result;
 
         if (fnBlock) {
           fnBlock.dataset.ledgerStatus = 'succeeded';
@@ -379,23 +366,24 @@ export const updateHistoryPanel = (
         updateHistoryPanel(historyPanel, updatedExecutionData, mcpClient);
       } catch (toolError: any) {
         const { message: errorMessage, control, code } = describeCallError(toolError);
-        if (code === 'duplicate_unknown' || (!code && isDuplicateUnknownError(control))) {
-          if (fnBlock) {
-            fnBlock.dataset.ledgerStatus = 'unknown';
-            fnBlock.classList.remove('exec-running');
-          }
-          if (!isAutomated) armUnknownConfirm(reExecuteBtn, fnBlock);
-          else showLedgerBanner(fnBlock, 'warning', 'Outcome unknown — check side effects before rerunning');
-          resultsPanel.style.display = 'none';
-          return;
-        }
-        if (code === 'duplicate_completed' || (!code && isDuplicateCompletedError(control))) {
-          if (fnBlock) {
-            fnBlock.dataset.ledgerStatus = 'succeeded';
-            fnBlock.classList.remove('exec-running');
-          }
-          showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
-          resultsPanel.style.display = 'none';
+        if (
+          handleDuplicateLedgerError(
+            { control, code },
+            {
+              fnBlock,
+              button: reExecuteBtn,
+              resultsPanel,
+              isAutomated,
+              isDuplicateCompleted: isDuplicateCompletedError,
+              isDuplicateUnknown: isDuplicateUnknownError,
+              showBanner: showLedgerBanner,
+              armConfirm: armUnknownConfirm,
+              onCompleted: () => {
+                resultsPanel.style.display = 'none';
+              },
+            },
+          )
+        ) {
           return;
         }
 

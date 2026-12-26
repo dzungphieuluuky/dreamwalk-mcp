@@ -41,7 +41,6 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('GlobalEventHandlers');
 
-
 class GlobalEventHandlers {
   private unsubscribeFunctions: UnsubscribeFunction[] = [];
 
@@ -62,51 +61,60 @@ class GlobalEventHandlers {
     this.destroy(); // Clear any existing listeners before re-initializing
     logger.debug('[GlobalEventHandlers] Initializing global event handlers...');
 
-  
+    // Error events (always active)
+    this.unsubscribeFunctions.push(
+      eventBus.on('error:unhandled', data => {
+        try {
+          logger.error(
+            '[GlobalEventHandlers] Event "error:unhandled":',
+            data.error,
+            'Context:',
+            data.context,
+            'Stack:',
+            data.error?.stack,
+          );
+          // TODO: Integrate with a global error tracking service if available
+        } catch (handlerError) {
+          // Prevent recursive error handling by just logging to console without emitting events
+          logger.error('[GlobalEventHandlers] Error in error:unhandled handler:', handlerError);
+        }
+      }),
+    );
 
-  // App lifecycle events
-  this.unsubscribeFunctions.push(eventBus.on('app:initialized', this._logEvent('app:initialized')));
-  this.unsubscribeFunctions.push(eventBus.on('app:shutdown', this._logEvent('app:shutdown')));
-  this.unsubscribeFunctions.push(eventBus.on('app:site-changed', this._logEvent('app:site-changed')));
-  this.unsubscribeFunctions.push(eventBus.on('app:settings-updated', this._logEvent('app:settings-updated')));
+    if (process.env.NODE_ENV === 'development') {
+      // App lifecycle events
+      this.unsubscribeFunctions.push(eventBus.on('app:initialized', this._logEvent('app:initialized')));
+      this.unsubscribeFunctions.push(eventBus.on('app:shutdown', this._logEvent('app:shutdown')));
+      this.unsubscribeFunctions.push(eventBus.on('app:site-changed', this._logEvent('app:site-changed')));
+      this.unsubscribeFunctions.push(eventBus.on('app:settings-updated', this._logEvent('app:settings-updated')));
 
-  // Connection events
-  this.unsubscribeFunctions.push(eventBus.on('connection:status-changed', this._logEvent('connection:status-changed')));
-  this.unsubscribeFunctions.push(eventBus.on('connection:error', this._logEvent('connection:error')));
+      // Connection events
+      this.unsubscribeFunctions.push(
+        eventBus.on('connection:status-changed', this._logEvent('connection:status-changed')),
+      );
+      this.unsubscribeFunctions.push(eventBus.on('connection:error', this._logEvent('connection:error')));
 
-  // Adapter events
-  this.unsubscribeFunctions.push(eventBus.on('adapter:activated', this._logEvent('adapter:activated')));
-  this.unsubscribeFunctions.push(eventBus.on('adapter:deactivated', this._logEvent('adapter:deactivated')));
-  this.unsubscribeFunctions.push(eventBus.on('adapter:error', this._logEvent('adapter:error')));
+      // Adapter events
+      this.unsubscribeFunctions.push(eventBus.on('adapter:activated', this._logEvent('adapter:activated')));
+      this.unsubscribeFunctions.push(eventBus.on('adapter:deactivated', this._logEvent('adapter:deactivated')));
+      this.unsubscribeFunctions.push(eventBus.on('adapter:error', this._logEvent('adapter:error')));
 
-  // Plugin events
-  this.unsubscribeFunctions.push(eventBus.on('plugin:registered', this._logEvent('plugin:registered')));
-  this.unsubscribeFunctions.push(eventBus.on('plugin:unregistered', this._logEvent('plugin:unregistered')));
-  this.unsubscribeFunctions.push(eventBus.on('plugin:activation-failed', this._logEvent('plugin:activation-failed')));
+      // Plugin events
+      this.unsubscribeFunctions.push(eventBus.on('plugin:registered', this._logEvent('plugin:registered')));
+      this.unsubscribeFunctions.push(eventBus.on('plugin:unregistered', this._logEvent('plugin:unregistered')));
+      this.unsubscribeFunctions.push(
+        eventBus.on('plugin:activation-failed', this._logEvent('plugin:activation-failed')),
+      );
 
-  // Error events
-  this.unsubscribeFunctions.push(
-    eventBus.on('error:unhandled', (data) => {
-      try {
-        logger.error('[GlobalEventHandlers] Event "error:unhandled":', data.error, 'Context:', data.context, 'Stack:', data.error?.stack);
-        // TODO: Integrate with a global error tracking service if available
-      } catch (handlerError) {
-        // Prevent recursive error handling by just logging to console without emitting events
-        logger.error('[GlobalEventHandlers] Error in error:unhandled handler:', handlerError);
-      }
-    })
-  );
-  this.unsubscribeFunctions.push(eventBus.on('error:circuit-breaker-opened', this._logEvent('error:circuit-breaker-opened')));
-  this.unsubscribeFunctions.push(eventBus.on('error:circuit-breaker-closed', this._logEvent('error:circuit-breaker-closed')));
-  
-  // UI events (optional, can be noisy, but useful for debugging)
-  // UI events (optional, can be noisy, but useful for debugging if enabled)
-    // this.unsubscribeFunctions.push(eventBus.on('ui:sidebar-toggle', this._logEvent('ui:sidebar-toggle')));
-    // this.unsubscribeFunctions.push(eventBus.on('ui:theme-changed', this._logEvent('ui:theme-changed')));
-    // this.unsubscribeFunctions.push(eventBus.on('ui:notification-added', this._logEvent('ui:notification-added')));
-
-    // Performance events
-    this.unsubscribeFunctions.push(eventBus.on('performance:measurement', this._logEvent('performance:measurement')));
+      // Circuit breaker & performance debug events
+      this.unsubscribeFunctions.push(
+        eventBus.on('error:circuit-breaker-opened', this._logEvent('error:circuit-breaker-opened')),
+      );
+      this.unsubscribeFunctions.push(
+        eventBus.on('error:circuit-breaker-closed', this._logEvent('error:circuit-breaker-closed')),
+      );
+      this.unsubscribeFunctions.push(eventBus.on('performance:measurement', this._logEvent('performance:measurement')));
+    }
 
     logger.debug('[GlobalEventHandlers] Global event handlers initialized.');
   }
@@ -130,4 +138,3 @@ export const initializeGlobalEventHandlers = (): void => {
 export const cleanupGlobalEventHandlers = (): void => {
   globalEventHandlers.destroy();
 };
-

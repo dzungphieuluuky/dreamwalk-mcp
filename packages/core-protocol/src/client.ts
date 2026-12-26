@@ -31,6 +31,7 @@ export interface ServerInfo {
   name?: string;
   version?: string;
   hostOs?: HostOs;
+  rtkAvailable?: boolean;
 }
 
 export interface OptionalDiscoveryResult {
@@ -102,11 +103,14 @@ export class McpClient {
     const rawMeta = isRecord(result._meta) ? result._meta : undefined;
     const candidateOs = rawInfo?.hostOs ?? rawMeta?.['dreamwalk/platform'];
     const hostOs: HostOs | undefined = candidateOs === 'unix' || candidateOs === 'windows' ? candidateOs : undefined;
-    if (!rawInfo && !hostOs) return;
+    const candidateRtk = rawInfo?.rtkAvailable ?? rawMeta?.['dreamwalk/rtk'];
+    const rtkAvailable = typeof candidateRtk === 'boolean' ? candidateRtk : undefined;
+    if (!rawInfo && !hostOs && rtkAvailable === undefined) return;
     this.serverInfo = {
       ...(typeof rawInfo?.name === 'string' ? { name: rawInfo.name } : {}),
       ...(typeof rawInfo?.version === 'string' ? { version: rawInfo.version } : {}),
       ...(hostOs ? { hostOs } : {}),
+      ...(rtkAvailable !== undefined ? { rtkAvailable } : {}),
     };
   }
 

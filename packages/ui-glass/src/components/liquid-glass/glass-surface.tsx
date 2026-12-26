@@ -1,147 +1,76 @@
-'use client'
+import { createContext, useContext, type ReactNode, type Ref, type RefCallback } from 'react';
 
-// GlassSurface — which glass the kit's components are made of. The look only: a component moves,
-// answers the keyboard and is used in the same way on either.
-//
-//   <GlassButton surface="frosted">Save</GlassButton>                // this one
-//   <GlassSurfaceProvider surface="frosted">…</GlassSurfaceProvider> // everything inside
-//
-// `hybrid` is what the components are made of when nobody says (DEFAULT_SURFACE). One that is given
-// a `tint`, `blur` or `optics` is `liquid` then: those are that glass's.
-//
-// `liquid` is the kit's own glass: clear, bent deep at the rim, lit from the side.
-// `frosted` is a soft, milky glass: what lies behind is blurred, its tones are drawn towards
-// white (black on a dark page), and the light comes from straight above.
-// `hybrid` is `frosted` with a brighter light on its rim, which comes from the side the pointer is
-// on; what is behind it is blurred as `frosted` blurs it, to the very edge. On a dark page it is darker.
-// The lens that moves over Tabs is the clear glass of `liquid`, that of Tab Bar is `frosted`'s
-// (its `lens` says otherwise), and on a dark page the light on the glass is that of `liquid`, and a Card is its Card, line and all.
-//
-// A Card can also be `clear`: no frost and no tone at all, only the bend, a split of the colours
-// at the rim, and the light. It is the other material of the same source, and what a Card may be
-// told about either is a GlassLook.
-//
-// `frosted` is the regular material of moerat's Liquid Glass (https://github.com/unzoid/liquid-glass,
-// `core/material.ts` and its shaders at 918891d): the numbers below are its own, taken as they
-// stand, and so is the way the engine draws them (`faceGlass` in engine.ts). It builds on
-// ktiays's UiUi and IPR. Do not tune them casually. Its notice:
-//
-//   MIT License
-//   Copyright (c) 2026 Glass HQ
-//   Copyright (c) 2026 unzoid
-//   Copyright (c) 2026 ktiays (UiUi)
-//   Copyright (c) 2025-2026 ktiays (IPR)
-//   Copyright (c) 2024-Present ktiays (Respring)
-//
-//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software
-//   and associated documentation files (the "Software"), to deal in the Software without
-//   restriction, including without limitation the rights to use, copy, modify, merge, publish,
-//   distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
-//   Software is furnished to do so, subject to the following conditions:
-//
-//   The above copyright notice and this permission notice shall be included in all copies or
-//   substantial portions of the Software.
-//
-//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
-//   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-//   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-//   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+export type GlassSurface = 'liquid' | 'frosted' | 'hybrid';
+export type GlassMaterial = 'clear' | 'tinted';
+export type GlassTempo = 'default' | 'quick';
 
-import { createContext, useContext, type ReactNode } from 'react'
+export const DEFAULT_SURFACE: GlassSurface = 'hybrid';
 
-import { clamp, lerp, type GlassFace, type GlassLens, type Rgb } from './engine'
+const SurfaceContext = createContext<GlassSurface | null>(null);
 
-export type GlassSurface = 'liquid' | 'frosted' | 'hybrid'
-
-/** How `frosted` and `clear` glass is made, beyond its surface (GlassCard's props of the same names). */
-export type GlassLook = {
-  /** Frosted glass, from 0 (more of what is behind shows through, sharper) to 1 (frostier, flatter). 0.5 is the material as it is. */
-  amount?: number
-  /** Coloured glass: any CSS colour. Its opacity is how strongly it colours. */
-  color?: string
-  /** It answers what is behind it (glass-adapt.ts), so what sits on it stays readable. */
-  adaptive?: boolean
-}
-
-/** What a component that takes a `surface` is made of when nobody says. A bare GlassLayer is `liquid` then. */
-export const DEFAULT_SURFACE: GlassSurface = 'hybrid'
-
-const SurfaceContext = createContext<GlassSurface | null>(null)
-
-/** The glass of every component inside it that does not say its own. */
 export function GlassSurfaceProvider({ surface, children }: { surface: GlassSurface; children?: ReactNode }) {
-  return <SurfaceContext.Provider value={surface}>{children}</SurfaceContext.Provider>
+  return <SurfaceContext.Provider value={surface}>{children}</SurfaceContext.Provider>;
 }
 
-/** A component's surface: its own `surface`, the nearest provider's, or `otherwise`. */
 export function useGlassSurface(own?: GlassSurface, otherwise: GlassSurface = 'liquid'): GlassSurface {
-  const around = useContext(SurfaceContext)
-  return own ?? around ?? otherwise
+  const around = useContext(SurfaceContext);
+  return own ?? around ?? otherwise;
 }
 
-/** Lengths in CSS px, the rest shares. `lift`, `gain` and `curve` are the face's tone. */
-export const FROSTED = {
-  frost: 10,
-  light: { gamma: 1.4, lift: 128 / 255, gain: 0.55, curve: 0.06, saturation: 1.2, shine: 0.198, sheen: 0.099, hairline: 0.38, hairlineCap: 0.3 },
-  dark: { gamma: 0.8, lift: 30 / 255, gain: 0.83, curve: 0.405, saturation: 1.3, shine: 0.275, sheen: 0.0825, hairline: 0.46, hairlineCap: 0 },
-  /** The drop shadow: how far down, its deviation and its strength, under a control, a panel and glass that floats. */
-  shadow: {
-    control: { y: 7, sigma: 2.2, alpha: 0.012 },
-    panel: { y: 8, sigma: 12, alpha: 0.06 },
-    floating: { y: 8, sigma: 24, alpha: 0.12 },
-    floatingDark: { y: 8, sigma: 24, alpha: 0.18 },
-  },
-}
+export const GLASS_CSS = `
+:where([data-glass-host]){position:relative;isolation:isolate;-webkit-tap-highlight-color:transparent}
+[data-glass-host]:focus-visible{outline:2px solid #3291FF;outline-offset:2px}
+@keyframes glass-in{from{opacity:0;transform:translateY(4px)}}
+[data-glass-in]{animation:glass-in .22s cubic-bezier(.2,.8,.2,1) both}
+@keyframes glass-draw{from{stroke-dashoffset:25}}
+[data-glass-draw]{stroke-dasharray:25;animation:glass-draw .36s cubic-bezier(.65,0,.35,1) .08s both}
+@keyframes glass-spin{to{transform:rotate(1turn)}}
+[data-glass-spin]{animation:glass-spin .8s linear infinite}
+@keyframes glass-fade{from{opacity:0}}
+@keyframes glass-breathe{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){[data-glass-draw]{animation:none}[data-glass-in]{animation:glass-fade .15s ease-out both}[data-glass-spin]{animation:glass-breathe 1.6s ease-in-out infinite}}
+`;
 
-/** `clear`, where it is not `frosted`: how wide its bend is (a share of the shorter side), how far it pulls at most, how far the colours part, and its light. */
-export const CLEAR = { bezel: 0.36, pull: 1.3, split: 0.22, light: { shine: 0.165, sheen: 0.099, hairline: 0.34, hairlineCap: 0.3 }, dark: { shine: 0.22, sheen: 0.0825, hairline: 0.34, hairlineCap: 0 } }
+const injectedRoots = new WeakSet<Node>();
 
-/** The labels a strong colour calls for, whatever is behind it: light ones on a dark or vivid colour, dark ones on a pale one; null for a faint colour, or one between the two. */
-export function labelsOn(color: Rgb, alpha: number): 'light' | 'dark' | null {
-  if (alpha < 0.45) return null
-  const luma = 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
-  return luma < 0.52 ? 'light' : luma > 0.78 ? 'dark' : null
-}
-
-/** The frame of a frosted Card, for glass with a look of its own (a Dialog, the list that opens out of a Select): the light on its rim and the line outside it. */
-export function frameOf(dark: boolean, body = 1): NonNullable<GlassLens['frame']> {
-  const { shine, sheen, hairline, hairlineCap } = dark ? FROSTED.dark : FROSTED.light
-  return { shine, sheen, hairline, hairlineCap, body }
-}
-
-/** `hybrid`, over `frosted`: how much its light follows the pointer, and how much brighter that light is. On a dark page its body stays darker over bright colour, so that white text reads there (4.5:1). */
-export const HYBRID = { follow: 1, shine: 1.5, dark: { gain: 0.62, curve: 0.34 } }
-
-/** The face of glass this large. `amount`: GlassLook.amount, on `frosted`. `floating`: it stands off the page (a tab bar), and casts the deeper shadow. */
-export function faceOf(surface: Exclude<GlassSurface, 'liquid'> | 'clear', width: number, height: number, dark: boolean, floating = false, amount = 0.5): GlassFace {
-  const tone = dark ? FROSTED.dark : FROSTED.light
-  const shorter = Math.max(1, Math.min(width, height))
-  const panel = clamp((shorter - 64) / 96)
-  const { control, panel: wide, floating: high, floatingDark } = FROSTED.shadow
-  const hybrid = surface === 'hybrid'
-  const bare = surface === 'clear'
-  // More or less of the material than it has as it is: its frost, its lift on a light page, its range and its saturation.
-  const more = surface === 'frosted' ? clamp(amount) - 0.5 : 0
-  const range = 1 - (dark ? 0.3 : 0.5) * more
-  const made = !more ? tone : { ...tone, lift: dark ? tone.lift : clamp(tone.lift * (1 + 0.5 * more)), gain: tone.gain * range, curve: tone.curve * range, saturation: tone.saturation * (1 - 0.4 * more) }
-  return {
-    ...made,
-    ...(more ? { frost: FROSTED.frost * (1 + 0.8 * more) } : undefined),
-    ...(bare ? { frost: 0, lift: 0, gain: 1, curve: 0, saturation: 1, split: CLEAR.split } : undefined),
-    ...(hybrid && dark ? HYBRID.dark : undefined),
-    shine: tone.shine * (hybrid ? HYBRID.shine : 1),
-    ...(bare ? (dark ? CLEAR.dark : CLEAR.light) : undefined),
-    dark,
-    follow: hybrid && !dark ? HYBRID.follow : undefined,
-    // On a dark page the light is the kit's own, and the face draws no line around itself.
-    ...(hybrid && dark ? { kitLight: 0.6, hairline: 0 } : undefined),
-    bezel: Math.min(20, shorter * (bare ? CLEAR.bezel : 0.25)),
-    pull: Math.min(bare ? CLEAR.pull : 1, 120 / shorter),
-    shadow: floating
-      ? dark
-        ? floatingDark
-        : high
-      : { y: lerp(control.y, wide.y, panel), sigma: lerp(control.sigma, wide.sigma, panel), alpha: lerp(control.alpha, wide.alpha, panel) },
+export function ensureGlassStyles(el: Element | null): void {
+  if (!el || typeof document === 'undefined') return;
+  const root = el.getRootNode();
+  const target = root instanceof ShadowRoot ? root : (el.ownerDocument?.head ?? document.head);
+  if (!target) return;
+  const existing = target.querySelector('style[data-dw-glass-styles]');
+  if (existing) {
+    injectedRoots.add(root);
+    return;
   }
+  const style = (el.ownerDocument ?? document).createElement('style');
+  style.setAttribute('data-dw-glass-styles', '');
+  style.textContent = GLASS_CSS;
+  target.appendChild(style);
+  injectedRoots.add(root);
 }
+
+export function mergeRefs<T>(...refs: Array<Ref<T> | undefined>): RefCallback<T> {
+  return (value: T | null) => {
+    for (const ref of refs) {
+      if (!ref) continue;
+      if (typeof ref === 'function') {
+        ref(value);
+      } else {
+        (ref as { current: T | null }).current = value;
+      }
+    }
+  };
+}
+
+// Style injection runs via ensureGlassStyles ref callbacks so Preact never
+// renders raw <style> text nodes inside buttons (which would pollute textContent).
+export function GlassStyles(): null {
+  return null;
+}
+
+export const CLEAR_GLASS_CLASS =
+  'border border-black/10 bg-white/65 text-neutral-900 shadow-sm backdrop-blur-md backdrop-saturate-150 dark:border-white/15 dark:bg-white/12 dark:text-white';
+
+export const GLASS_INTERACTIVE_CLASS =
+  'transition-[background-color,border-color,box-shadow,transform,filter] duration-150 ease-out hover:brightness-[0.97] dark:hover:brightness-110 active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none';

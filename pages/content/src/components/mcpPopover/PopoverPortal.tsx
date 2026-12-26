@@ -11,32 +11,41 @@ interface PopoverPortalProps {
 }
 
 const PopoverPortal: React.FC<PopoverPortalProps> = ({ children, isOpen, triggerRef, onMouseEnter, onMouseLeave }) => {
-  const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null);
+  const portalRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const dragHandleRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    // Create portal container if it doesn't exist
-    if (!portalContainer) {
-      const div = document.createElement('div');
-      div.id = 'mcp-popover-portal';
-      div.style.position = 'absolute';
-      div.style.zIndex = '10000';
-      div.style.top = '0';
-      div.style.left = '0';
-      document.body.appendChild(div);
-      setPortalContainer(div);
-    }
+  // Create portal container synchronously when opened so focus effects see rendered controls
+  // on the very first open commit, while keeping zero idle portal nodes in document.body.
+  if (isOpen && !portalRef.current && typeof document !== 'undefined') {
+    const div = document.createElement('div');
+    div.id = 'mcp-popover-portal';
+    div.style.position = 'absolute';
+    div.style.zIndex = '10000';
+    div.style.top = '0';
+    div.style.left = '0';
+    document.body.appendChild(div);
+    portalRef.current = div;
+  }
+  const portalContainer = isOpen ? portalRef.current : null;
 
+  useEffect(() => {
+    if (!isOpen && portalRef.current) {
+      portalRef.current.remove();
+      portalRef.current = null;
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     return () => {
-      // Cleanup on unmount
-      if (portalContainer && document.body.contains(portalContainer)) {
-        document.body.removeChild(portalContainer);
+      if (portalRef.current) {
+        portalRef.current.remove();
+        portalRef.current = null;
       }
     };
-  }, [portalContainer]);
+  }, []);
 
   useEffect(() => {
     const updatePosition = () => {

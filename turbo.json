@@ -7,8 +7,18 @@
   "tasks": {
     "ready": {
       "dependsOn": ["^ready"],
-      "outputs": ["../../dist/**", "dist/**"],
-      "cache": false
+      "inputs": [
+        "src/**",
+        "lib/**",
+        "index.mts",
+        "rollup.config.ts",
+        "manifest.ts",
+        "package.json",
+        "tsconfig*.json",
+        "pre-build.tsconfig.json"
+      ],
+      "outputs": ["dist/**", "build/**", "manifest.js"],
+      "cache": true
     },
     "dev": {
       "dependsOn": ["ready"],

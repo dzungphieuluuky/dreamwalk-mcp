@@ -16,8 +16,8 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-
 const FORBIDDEN_DEP = '@srbhptl39/mcp-superassistant-proxy';
 const REQUIRED_PACKAGE_FILES = ['scripts/dreamwalk.mjs', 'scripts/terminal.mjs', 'scripts/proxy'];
 const BUNDLE_BUDGETS = [
-  { file: 'dist/content/index.iife.js', maxBytes: 1_350_000 },
-  { file: 'dist/background.js', maxBytes: 780_000 },
+  { file: 'dist/content/index.iife.js', maxBytes: 780_000 },
+  { file: 'dist/background.js', maxBytes: 260_000 },
 ];
 
 function readJson(filePath) {
@@ -113,7 +113,6 @@ const WORKFLOW_REQUIREMENTS = [
   {
     file: '.github/workflows/build-zip.yml',
     checks: [
-      { label: 'pnpm test:rust', match: text => text.includes('pnpm test:rust') },
       { label: 'pnpm typecheck', match: text => text.includes('pnpm typecheck') },
       { label: 'pnpm exec vitest run', match: text => text.includes('pnpm exec vitest run') },
       { label: 'pnpm build:chrome', match: text => text.includes('pnpm build:chrome') },
@@ -251,7 +250,7 @@ export async function runReleaseChecks({ rootDir = DEFAULT_ROOT, mode = 'full', 
     return { ok: false, steps };
   }
 
-  const fastCommands = ['pnpm test:rust', 'pnpm typecheck', 'pnpm exec vitest run', 'pnpm build:chrome'];
+  const fastCommands = ['pnpm typecheck', 'pnpm exec vitest run', 'pnpm build:chrome'];
   const fullCommands = [
     ...fastCommands,
     'pnpm exec playwright test',

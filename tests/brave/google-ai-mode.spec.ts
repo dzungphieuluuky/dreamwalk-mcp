@@ -63,13 +63,14 @@ test('Google Search stays inactive until AI Mode mounts and deactivates on exit'
   await page.evaluate(() => history.pushState({}, '', '/search?q=ordinary'));
   await response(page, call('echo', 1, 'search snippet'));
   await page.waitForTimeout(1200);
-  await expect(page.locator('#mcp-sidebar-shadow-host, .function-block')).toHaveCount(0);
+  await expect(page.locator('#mcp-sidebar-shadow-host, #mcp-popover-portal, .function-block')).toHaveCount(0);
   await page.evaluate(() => {
     document.querySelector('main')!.replaceChildren();
     history.pushState({}, '', '/search?q=fixture');
     document.body.append(document.querySelector<HTMLTemplateElement>('#aim')!.content.cloneNode(true));
   });
   await expect(settings(page)).toBeVisible();
+  await expect(page.locator('#mcp-popover-portal')).toHaveCount(0);
   await page.evaluate(() => {
     document.querySelector('.esoFne')!.remove();
     history.pushState({}, '', '/search?q=ordinary');
@@ -825,5 +826,175 @@ test.describe('automatic AI Mode delivery', () => {
     ).toEqual(['Xin chào 🦀']);
     expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-009-sample-echo.txt']);
     expect(await page.evaluate(() => window.submissions)).toHaveLength(1);
+  });
+
+  test('unarmed AI Mode card displays Paused · Click Run instead of Ready and arms on manual Run', async ({
+    lab,
+  }, info) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await response(page, call('echo', 101, 'unarmed-first'));
+    const card = page.locator('main .function-block:visible').last();
+    await expect(card).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(lab.calls()).toEqual([]);
+    await expect(card).toContainText('Paused · Click Run');
+    await expect(card).not.toContainText(/\bReady\b/);
+    await page.screenshot({ path: info.outputPath('paused-click-run.png') });
+
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect.poll(() => page.evaluate(() => window.submissions.length)).toBeGreaterThanOrEqual(1);
+    await page.evaluate(() => {
+      window.uploads.length = 0;
+      window.submissions.length = 0;
+      document.querySelectorAll('.iLxK4c').forEach(node => node.remove());
+      document.querySelectorAll<HTMLInputElement>('input[type=file]').forEach(el => {
+        el.value = '';
+      });
+      const input = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask anything"]');
+      if (input) input.value = '';
+    });
+
+    await response(page, call('echo', 102, 'auto-after-run'));
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('102-sample-echo.txt')]);
+  });
+
+  test('armed AI Mode stays armed across ephemeral promotion, query param updates, and trusted follow-up q changes', async ({
+    lab,
+  }, info) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page, '/search?udm=50&aep=11');
+    await page.evaluate(() => (window as any).remount());
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+
+    const clearComposer = () =>
+      page.evaluate(() => {
+        window.uploads.length = 0;
+        window.submissions.length = 0;
+        document.querySelectorAll('.iLxK4c').forEach(node => node.remove());
+        document.querySelectorAll<HTMLInputElement>('input[type=file]').forEach(el => {
+          el.value = '';
+        });
+        const input = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask anything"]');
+        if (input) input.value = '';
+      });
+
+    await page.evaluate(() => history.replaceState({}, '', '/search?q=first&udm=50&mstk=tok1'));
+    await response(page, call('echo', 102, 'after-promote'));
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('102-sample-echo.txt')]);
+    await clearComposer();
+
+    await page.evaluate(() => history.replaceState({}, '', '/search?q=first&udm=50&mstk=tok2&csuir=1&ved=abc'));
+    await response(page, call('echo', 103, 'after-mstk'));
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('103-sample-echo.txt')]);
+    await clearComposer();
+
+    await page.locator('[data-xid="input-plate-send-button"]').evaluate((button: HTMLButtonElement) => {
+      const orig = button.onclick;
+      button.onclick = event => {
+        history.pushState({}, '', '/search?q=go+for+5867&udm=50&mstk=tok3');
+        orig?.call(button, event);
+      };
+    });
+    await page.getByPlaceholder('Ask anything').fill('go for 5867');
+    await page.locator('[data-xid="input-plate-send-button"]').click();
+    await expect.poll(() => page.evaluate(() => window.submissions)).toEqual(['go for 5867']);
+    await clearComposer();
+
+    await response(page, call('echo', 104, 'after-followup'));
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('104-sample-echo.txt')]);
+    await page.screenshot({ path: info.outputPath('armed-followup-auto-executed.png') });
+    await clearComposer();
+
+    await page.evaluate(() => history.pushState({}, '', '/search?q=unrelated-thread&udm=50'));
+    await response(page, call('echo', 105, 'unrelated'));
+    const card105 = page.locator('main .function-block:visible').last();
+    await expect(card105).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(lab.calls().filter(c => c.args.message === 'unrelated')).toEqual([]);
+    await expect(card105).toContainText('Paused · Click Run');
+  });
+
+  test('reloaded AI Mode tab auto-executes subsequent turns immediately after manual Run', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await page.reload();
+    await expect(settings(page)).toBeVisible();
+
+    await response(page, call('echo', 201, 'after-reload-manual'));
+    const card = page.locator('main .function-block:visible').last();
+    await expect(card).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(lab.calls()).toEqual([]);
+
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect.poll(() => page.evaluate(() => window.submissions.length)).toBeGreaterThanOrEqual(1);
+    await page.evaluate(() => {
+      window.uploads.length = 0;
+      window.submissions.length = 0;
+      document.querySelectorAll('.iLxK4c').forEach(node => node.remove());
+      document.querySelectorAll<HTMLInputElement>('input[type=file]').forEach(el => {
+        el.value = '';
+      });
+      const input = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask anything"]');
+      if (input) input.value = '';
+    });
+
+    await response(page, call('echo', 202, 'after-reload-auto'));
+    await expect(progress).toBeVisible();
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('202-sample-echo.txt')]);
+    expect(lab.calls().map(c => c.args.message)).toEqual(['after-reload-manual', 'after-reload-auto']);
+  });
+
+  test('composer remount before 350ms debounce does not swallow a fresh turn into history', async ({ lab }) => {
+    await lab.connect();
+    const { page } = lab;
+    await openGoogle(page);
+    await expect(settings(page)).toBeVisible();
+    await armGoogle(page, true);
+
+    await response(page, call('echo', 301, 'remount-before-debounce'));
+    await page.waitForTimeout(50);
+    await page.evaluate(() => (window as any).remount());
+    const progress = page.getByRole('progressbar', { name: 'Uploading file' });
+    await expect(progress).toBeVisible({ timeout: 8000 });
+    await progress.evaluate(node => node.remove());
+    await expect
+      .poll(() => page.evaluate(() => window.submissions))
+      .toEqual([expect.stringContaining('301-sample-echo.txt')]);
+    expect(lab.calls().filter(c => c.args.message === 'remount-before-debounce')).toHaveLength(1);
   });
 });

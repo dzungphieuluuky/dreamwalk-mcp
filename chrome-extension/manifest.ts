@@ -19,7 +19,7 @@ const packageJson = JSON.parse(readFileSync('./package.json', 'utf8'));
  */
 const manifest = {
   manifest_version: 3,
-  content_security_policy: { extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
+  content_security_policy: { extension_pages: "script-src 'self'; object-src 'self'" },
   default_locale: 'en',
   name: 'Dreamwalk MCP',
   browser_specific_settings: {
@@ -41,6 +41,8 @@ const manifest = {
     '*://*.twitter.com/*',
     '*://*.gemini.google.com/*',
     '*://*.aistudio.google.com/*',
+    'https://www.google.com/search*',
+    'https://www.google.com/webhp*',
     '*://*.openrouter.ai/*',
     '*://*.chat.deepseek.com/*',
     '*://*.t3.chat/*',
@@ -111,7 +113,7 @@ const manifest = {
     },
     // Specific content script for x.com and twitter.com tool call parsing (Grok integration)
     {
-      matches: ['*://*.x.com/*', '*://*.twitter.com/*', '*://*.x.com/i/grok*', '*://*.twitter.com/i/grok*'],
+      matches: ['*://*.x.com/i/grok*', '*://*.twitter.com/i/grok*'],
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },
@@ -122,7 +124,7 @@ const manifest = {
         'https://www.google.com/webhp',
         'https://www.google.com/webhp?*',
       ],
-      js: ['content/index.iife.js'],
+      js: ['google-bootstrap.js'],
       run_at: 'document_idle',
     },
     // Specific content script for Gemini tool call parsing
@@ -169,7 +171,7 @@ const manifest = {
     },
     // Specific content script for GitHub Copilot tool call parsing
     {
-      matches: ['*://*.github.com/*', '*://*.copilot.github.com/*'],
+      matches: ['*://*.github.com/copilot*', '*://*.copilot.github.com/*'],
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },

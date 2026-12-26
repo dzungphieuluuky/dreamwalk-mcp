@@ -62,6 +62,32 @@ describe('manual-start automation arming gate', () => {
     expect(isAutomationArmed('https://claude.ai/chat/123')).toBe(false);
   });
 
+  describe('Google AI Mode conversation scope', () => {
+    it.each(['https://www.google.com/webhp?sourceid=chrome', 'https://www.google.com/search?udm=50&aep=11'])(
+      'promotes ephemeral %s -> concrete search conversation and keeps armed',
+      ephemeral => {
+        armAutomationSession(ephemeral);
+        expect(isAutomationArmed('https://www.google.com/search?q=hello&udm=50&mstk=A')).toBe(true);
+      },
+    );
+
+    it('stays armed across same-conversation query and hash changes', () => {
+      armAutomationSession('https://www.google.com/search?q=hello&udm=50&mstk=A');
+      expect(isAutomationArmed('https://www.google.com/search?q=hello&udm=50&mstk=B&csuir=1&ved=xyz#top')).toBe(true);
+    });
+
+    it('disarms on concrete switch, concrete -> ephemeral, and ephemeral -> non-search Google page', () => {
+      armAutomationSession('https://www.google.com/search?q=hello&udm=50');
+      expect(isAutomationArmed('https://www.google.com/search?q=other&udm=50')).toBe(false);
+
+      armAutomationSession('https://www.google.com/search?q=hello&udm=50');
+      expect(isAutomationArmed('https://www.google.com/search?udm=50')).toBe(false);
+
+      armAutomationSession('https://www.google.com/search?udm=50');
+      expect(isAutomationArmed('https://www.google.com/maps')).toBe(false);
+    });
+  });
+
   it('disarmAutomationSession resets armed state immediately', () => {
     armAutomationSession('https://chatgpt.com/c/chat-a');
     expect(isAutomationArmed('https://chatgpt.com/c/chat-a')).toBe(true);

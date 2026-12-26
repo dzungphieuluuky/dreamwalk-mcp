@@ -2,7 +2,6 @@ import { cardTrace, record, completion, type Context } from '../../../services/d
 import { ToolResultError } from '../../../types/mcp';
 import { resultFilename } from '../../../services/result-filename';
 import {
-  armAutomationSession,
   automationBatch,
   automationMachine,
   isAutomationArmed,
@@ -13,6 +12,12 @@ import { diagnoseDrift } from '../../../../../../packages/core-parser/src/drift-
 import { CONFIG } from '../core/config';
 import { scheduleWork } from '../utils/index';
 import { storeExecutedFunction, generateContentSignature } from '../mcpexecute/storage';
+import {
+  armManualInteraction,
+  checkMcpClientReady,
+  handleDuplicateLedgerError,
+  invokeToolCall,
+} from './executionRunner';
 import {
   armUnknownConfirm,
   checkAndDisplayFunctionHistory,
@@ -340,11 +345,10 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
 
     try {
       const mcpClient = (window as any).mcpClient;
-      if (!mcpClient || !mcpClient.isReady?.()) {
-        record(trace, 'offline');
+      const offlineMsg = checkMcpClientReady(mcpClient, trace);
+      if (offlineMsg) {
         stopElapsedTimer();
         resetButton();
-        const offlineMsg = mcpClient ? 'Error: MCP client not ready' : 'Error: mcpClient not found';
         setStatus('error');
         if (fnBlock) {
           renderLifecyclePill(
@@ -361,90 +365,81 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
       resultsPanel.style.display = 'block';
       resultsPanel.textContent = '';
       if (!isAutomated) {
-        armAutomationSession();
+        armManualInteraction(request);
       }
       loadingIndicator.style.display = '';
       resultsPanel.appendChild(loadingIndicator);
 
       try {
-        const toolName = isAutomated
-          ? functionName
-          : (mcpClient.resolveToolName?.(functionName, trace) ?? functionName);
-        let manualApprovalToken: string | undefined;
-        if (!isAutomated && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          try {
-            const minted = await chrome.runtime.sendMessage({
-              type: 'mcp:mint-manual-approval',
-              payload: {
-                toolName,
-                args: parameters,
-                mode: confirmUnknown ? 'rerun' : 'manual',
-                ...(confirmUnknown ? { confirmUnknown: true } : {}),
-              },
-            });
-            if (minted?.ok && typeof minted.token === 'string') manualApprovalToken = minted.token;
-          } catch {
-            // fall through
-          }
-        }
-        if (hasLiteralCommand(rawContent)) {
-          const source = fnBlock?._mcpSource;
-          const current = source?.isConnected ? jsonBlockText(source) : '';
-          if (
-            !hasLiteralCommand(current) ||
-            literalError(current) ||
-            normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')
-          ) {
-            stopElapsedTimer();
-            resetButton();
-            setStatus('error');
-            if (fnBlock) {
-              const changedMsg = 'Command changed. Request a fresh call.';
-              renderLifecyclePill(
-                fnBlock,
-                formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: changedMsg }),
-              );
-              showActionStrip(fnBlock, {
-                tone: 'warning',
-                message: changedMsg,
-                actions: buildActionButtons(changedMsg),
-              });
-            }
-            record(trace, 'invalid');
-            displayResult(resultsPanel, loadingIndicator, false, 'Command changed. Request a fresh call.');
-            return;
-          }
-        }
-        if (batch.validTurn && !batch.current) {
-          stopElapsedTimer();
-          resetButton();
-          fnBlock?.classList.remove('exec-running');
-          if (fnBlock) {
-            renderLifecyclePill(
-              fnBlock,
-              formatLifecycleStatus({ stage: 'approved', outcome: 'cancelled', reason: 'navigation' }),
-            );
-          }
-          resultsPanel.style.display = 'none';
-          record(trace, 'navigation');
-          return;
-        }
-        automationMachine.registerCall(callKey, 'detected');
-        if (!isAutomated) automationMachine.reopenSkippedCall(callKey);
-        automationMachine.advanceCallTo(callKey, 'approved');
-        if (request) {
-          const turn = fnBlock?.closest('[data-container-id="main-col"]');
-          if (turn) request.reviewed.add(turn);
-          request.calls.set(callId, 'pending');
-        }
-        if (confirmUnknown) resetUnknownConfirm(executeButton, 'Run');
-        const result = await mcpClient.callTool(toolName, parameters, callId, {
-          automated: isAutomated,
-          manualApprovalToken,
-          executionMode: isAutomated ? 'automatic' : confirmUnknown ? 'rerun' : 'manual',
-          ...(confirmUnknown ? { confirmUnknown: true } : {}),
+        const invoked = await invokeToolCall({
+          mcpClient,
+          functionName,
+          parameters,
+          callId,
+          isAutomated,
+          mode: confirmUnknown ? 'rerun' : 'manual',
+          confirmUnknown,
           trace,
+          isStale: () => {
+            if (hasLiteralCommand(rawContent)) {
+              const source = fnBlock?._mcpSource;
+              const current = source?.isConnected ? jsonBlockText(source) : '';
+              if (
+                !hasLiteralCommand(current) ||
+                literalError(current) ||
+                normalizeJSONLines(current).join('\n') !== normalizeJSONLines(rawContent).join('\n')
+              ) {
+                stopElapsedTimer();
+                resetButton();
+                setStatus('error');
+                if (fnBlock) {
+                  const changedMsg = 'Command changed. Request a fresh call.';
+                  renderLifecyclePill(
+                    fnBlock,
+                    formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: changedMsg }),
+                  );
+                  showActionStrip(fnBlock, {
+                    tone: 'warning',
+                    message: changedMsg,
+                    actions: buildActionButtons(changedMsg),
+                  });
+                }
+                record(trace, 'invalid');
+                displayResult(resultsPanel, loadingIndicator, false, 'Command changed. Request a fresh call.');
+                return true;
+              }
+            }
+            if (batch.validTurn && !batch.current) {
+              stopElapsedTimer();
+              resetButton();
+              fnBlock?.classList.remove('exec-running');
+              if (fnBlock) {
+                renderLifecyclePill(
+                  fnBlock,
+                  formatLifecycleStatus({ stage: 'approved', outcome: 'cancelled', reason: 'navigation' }),
+                );
+              }
+              resultsPanel.style.display = 'none';
+              record(trace, 'navigation');
+              return true;
+            }
+            return false;
+          },
+          beforeCall: () => {
+            automationMachine.registerCall(callKey, 'detected');
+            if (!isAutomated) automationMachine.reopenSkippedCall(callKey);
+            automationMachine.advanceCallTo(callKey, 'approved');
+            if (request) {
+              const turn = fnBlock?.closest('[data-container-id="main-col"]');
+              if (turn) request.reviewed.add(turn);
+              request.calls.set(callId, 'pending');
+            }
+            if (confirmUnknown) resetUnknownConfirm(executeButton, 'Run');
+            return true;
+          },
         });
+        if (invoked.stale) return;
+        const result = invoked.result;
         stopElapsedTimer();
         resetButton();
         if (!batch.current || batch.signal.aborted) {
@@ -489,40 +484,43 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         resetButton();
         const { message: errorMessage, control, code } = describeCallError(toolError);
         if (fnBlock && toolError instanceof ToolResultError) fnBlock.dataset.ledgerStatus = 'tool_error';
-        if (code === 'duplicate_completed' || (!code && isDuplicateCompletedError(control))) {
-          if (fnBlock) {
-            fnBlock.dataset.ledgerStatus = 'succeeded';
-            fnBlock.classList.remove('exec-running');
-            renderLifecyclePill(fnBlock, { tone: 'success', label: 'Completed' });
-            showActionStrip(fnBlock, {
-              tone: 'info',
-              message: 'Already executed — use Run again to rerun.',
-              actions: buildActionButtons(control),
-            });
-            if (!fnBlock.classList.contains('exec-success')) {
-              resultsPanel.style.display = 'none';
-            }
-          }
-          showLedgerBanner(fnBlock, 'completed', 'Already executed — use Run again to rerun');
-          return;
-        }
-        if (code === 'duplicate_unknown' || (!code && isDuplicateUnknownError(control))) {
-          if (fnBlock) {
-            fnBlock.dataset.ledgerStatus = 'unknown';
-            fnBlock.classList.remove('exec-running');
-            renderLifecyclePill(fnBlock, formatLifecycleStatus({ stage: 'executed', outcome: 'review_needed' }));
-            showActionStrip(fnBlock, {
-              tone: 'warning',
-              message: 'Outcome unknown — inspect trace before rerunning.',
-              actions: buildActionButtons(control),
-            });
-          }
-          resultsPanel.style.display = 'none';
-          if (!isAutomated) {
-            armUnknownConfirm(executeButton, fnBlock, liveRegion);
-          } else {
-            showLedgerBanner(fnBlock, 'warning', 'Outcome unknown — check side effects before rerunning');
-          }
+        if (
+          handleDuplicateLedgerError(
+            { control, code },
+            {
+              fnBlock,
+              button: executeButton,
+              liveRegion,
+              resultsPanel,
+              isAutomated,
+              isDuplicateCompleted: isDuplicateCompletedError,
+              isDuplicateUnknown: isDuplicateUnknownError,
+              showBanner: showLedgerBanner,
+              armConfirm: armUnknownConfirm,
+              onCompleted: () => {
+                if (!fnBlock) return;
+                renderLifecyclePill(fnBlock, { tone: 'success', label: 'Completed' });
+                showActionStrip(fnBlock, {
+                  tone: 'info',
+                  message: 'Already executed — use Run again to rerun.',
+                  actions: buildActionButtons(control),
+                });
+                if (!fnBlock.classList.contains('exec-success')) {
+                  resultsPanel.style.display = 'none';
+                }
+              },
+              onUnknown: () => {
+                if (!fnBlock) return;
+                renderLifecyclePill(fnBlock, formatLifecycleStatus({ stage: 'executed', outcome: 'review_needed' }));
+                showActionStrip(fnBlock, {
+                  tone: 'warning',
+                  message: 'Outcome unknown — inspect trace before rerunning.',
+                  actions: buildActionButtons(control),
+                });
+              },
+            },
+          )
+        ) {
           return;
         }
         const isRepeatBlocked = code === 'duplicate_repeat' || (!code && isDuplicateRepeatError(control));
@@ -575,6 +573,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           {
             callId,
             functionName,
+            filePath: !isApprovalBlocked && !isRepeatBlocked ? extractTargetPath(parameters) : undefined,
             isError: true,
             nudge:
               toolError instanceof ToolResultError
@@ -778,6 +777,11 @@ const attachResultAsFile = async (
     return { success: false, message: null };
   }
 };
+
+function extractTargetPath(args?: Record<string, unknown>): string | undefined {
+  const raw = args?.path ?? args?.file_path;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
 
 export const displayResult = (
   resultsPanel: HTMLDivElement,
@@ -984,5 +988,17 @@ export const displayResult = (
     clone.querySelectorAll('.function-block').forEach(b => b.remove());
     diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
   }
-  completion({ callId, functionName, fileName, result: wrappedResult, isError, nudge: kind, diagnosis }, trace);
+  completion(
+    {
+      callId,
+      functionName,
+      filePath: extractTargetPath(parameters),
+      fileName,
+      result: wrappedResult,
+      isError,
+      nudge: kind,
+      diagnosis,
+    },
+    trace,
+  );
 };

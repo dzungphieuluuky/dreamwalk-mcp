@@ -113,6 +113,8 @@ function reviewDetail(reason?: string): string {
       return 'Host restricted — verify before sending';
     case 'selector_broken':
       return 'Page controls changed — verify before sending';
+    case 'edit_retry_limit':
+      return 'Paused after 3 consecutive failed edits on this file — re-read before retrying';
     default:
       return 'Attachment unconfirmed — verify before sending';
   }
@@ -356,6 +358,7 @@ export function showActionStrip(card: HTMLElement, opts: ActionStripOptions): vo
 
   const strip = document.createElement('div');
   strip.className = `dw-action-strip dw-action-strip--${opts.tone}`;
+  strip.dataset.tone = opts.tone;
   strip.setAttribute('role', 'note');
 
   const msg = document.createElement('span');

@@ -10,6 +10,7 @@ export interface ConnectionServerInfo {
   name?: string;
   version?: string;
   hostOs?: 'unix' | 'windows';
+  rtkAvailable?: boolean;
 }
 
 export interface ConnectionDiscoveryStatus {

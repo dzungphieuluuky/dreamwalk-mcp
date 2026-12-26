@@ -53,6 +53,7 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   const { preferences, updatePreferences } = useUserPreferences();
   const { enabledTools: enabledToolsSet, isToolEnabled } = useToolEnablement();
   const hostOs = useConnectionStore(state => state.serverInfo?.hostOs);
+  const rtkAvailable = useConnectionStore(state => Boolean(state.serverInfo?.rtkAvailable));
 
   const [instructions, setInstructions] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
@@ -112,9 +113,23 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Generate instructions with custom instructions - memoized to prevent excessive calls
   const generateCurrentInstructions = useCallback(() => {
     return preferences.promptMode === 'full'
-      ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled, hostOs)
-      : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled, hostOs);
-  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, hostOs]);
+      ? generateInstructionsJson(
+          enabledTools,
+          customInstructions,
+          customInstructionsEnabled,
+          hostOs,
+          undefined,
+          rtkAvailable,
+        )
+      : generateInstructionsCompact(
+          enabledTools,
+          customInstructions,
+          customInstructionsEnabled,
+          hostOs,
+          undefined,
+          rtkAvailable,
+        );
+  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, hostOs, rtkAvailable]);
 
   // Memoize the actual current instructions to prevent unnecessary re-calculations
   const currentInstructions = useMemo(() => {

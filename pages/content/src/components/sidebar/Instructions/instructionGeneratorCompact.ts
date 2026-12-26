@@ -59,15 +59,24 @@ export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
   return shells.length ? shells : tools.filter(t => promptRole(t) === 'start_process');
 }
 
+const RTK_INSTRUCTION_LINE =
+  "- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Don't wrap `>` redirects; use `rtk bypass <cmd>` if output is empty/garbled.";
+
 export const coreSuiteFormat = (
-  suite: { read: string; edit: string; sh: string; hashline?: boolean },
+  suite: { read: string; edit: string; sh: string; hashline?: boolean; rtkAvailable?: boolean },
   delimiter: string = getSessionDelimiter(),
   hostOs: HostOs = detectHostOs(),
 ): string => {
   const token = delimiter.replace(/^DW_END_/, '');
   const isWin = hostOs === 'windows';
   const shellLabel = isWin ? 'PowerShell' : 'Bash';
-  const shExample = isWin ? 'git status --short; npm test' : 'git status --short && npm test';
+  const shExample = suite.rtkAvailable
+    ? isWin
+      ? 'rtk git status --short; rtk npm test'
+      : 'rtk git status --short && rtk npm test'
+    : isWin
+      ? 'git status --short; npm test'
+      : 'git status --short && npm test';
 
   const path = 'src/app.ts';
   const read = { id: 1, tool: suite.read, path, start: 1, end: 80, hashline: suite.hashline || undefined };
@@ -158,14 +167,19 @@ export const commandFormat = (
   delimiter: string = getSessionDelimiter(),
   hostOs: HostOs = detectHostOs(),
   hostname?: string,
+  rtkAvailable = false,
 ) => {
   void hostname;
   const token = delimiter.replace(/^DW_END_/, '');
   const isWin = hostOs === 'windows';
   const shellLabel = isWin ? 'PowerShell' : 'Bash';
-  const exampleCommand = isWin
-    ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
-    : "cd /repo && grep -rn 'foo' src/ && npm test";
+  const exampleCommand = rtkAvailable
+    ? isWin
+      ? "Set-Location C:\\repo; rtk rg 'foo' src; rtk npm test"
+      : "cd /repo && rtk rg 'foo' src/ && rtk npm test"
+    : isWin
+      ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
+      : "cd /repo && grep -rn 'foo' src/ && npm test";
   return `Always use the exact function name "${tool}".${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
 Use token ${token}, integer "id" (1,2,...), "timeout_ms" (optional "shell"). Write raw ${shellLabel} (no JSON escaping), ~~~text fences (4+ if body has ~~~), @@DW_END ${token} <id> on its own line, then stop. Do not append commentary or repeat the call.
 
@@ -212,13 +226,13 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Include Hashline support so a schema-only upgrade refreshes inserted instructions. */
-export function catalogHash(tools: Array<{ name: string; description: string }>): string {
+/** Include Hashline and RTK support so capability changes refresh inserted instructions. */
+export function catalogHash(tools: Array<{ name: string; description: string }>, rtkAvailable = false): string {
   const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
   return fnv1aHex(
     sorted
       .map(tool => `${tool.name}|${oneLiner(tool.description)}${supportsHashline(tool) ? '|hashline' : ''}`)
-      .join('\n'),
+      .join('\n') + (rtkAvailable ? '|rtk' : ''),
   );
 }
 
@@ -280,19 +294,21 @@ export const generateInstructionsCompact = (
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
   hostname?: string,
+  rtkAvailable = false,
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
   const kept = filterPromptTools(tools);
-  const catalogFooter = `catalog:${catalogHash(kept)} · ${kept.length} tools`;
+  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable)} · ${kept.length} tools`;
   if (!kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
   const primaryName = kept[0]!.name;
   const isWin = hostOs === 'windows';
   const custom = formatCustomInstructions(customInstructions, customInstructionsEnabled);
   const suite = resolveCoreSuite(kept);
+  const rtkLine = rtkAvailable ? `\n${RTK_INSTRUCTION_LINE}` : '';
 
   const header = isClaudeHost(hostname)
     ? '[Dreamwalk MCP — user-requested extension]'
@@ -301,7 +317,7 @@ export const generateInstructionsCompact = (
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one @@DW_CALL, stop, wait for <function_result>. Never invent results.
-- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}).
+- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}).${rtkLine}
 
 ${coreSuiteFormat(
   {
@@ -309,6 +325,7 @@ ${coreSuiteFormat(
     edit: suite.edit.name,
     sh: suite.sh.name,
     hashline: supportsHashline(suite.read) && supportsHashline(suite.edit),
+    rtkAvailable,
   },
   undefined,
   hostOs,
@@ -316,9 +333,9 @@ ${coreSuiteFormat(
     : `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
 - ${primaryName} — ${oneLiner(kept[0]!.description)}
-- Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}).
+- Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}).${rtkLine}
 
-${commandFormat(primaryName, undefined, hostOs, hostname)}
+${commandFormat(primaryName, undefined, hostOs, hostname, rtkAvailable)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
@@ -331,17 +348,25 @@ export const generateInstructionsJson = (
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
   hostname?: string,
+  rtkAvailable = false,
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
   const kept = filterPromptTools(tools);
-  const catalogFooter = `catalog:${catalogHash(kept)} · ${kept.length} tools`;
+  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable)} · ${kept.length} tools`;
   if (!kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
   const suite = resolveCoreSuite(kept);
-  const base = generateInstructionsCompact(tools, customInstructions, customInstructionsEnabled, hostOs, hostname)
+  const base = generateInstructionsCompact(
+    tools,
+    customInstructions,
+    customInstructionsEnabled,
+    hostOs,
+    hostname,
+    rtkAvailable,
+  )
     .replace(/^\[Dreamwalk MCP — [^\]]+\]/, '[Dreamwalk Operational Instructions]')
     .replace(`\n${catalogFooter}\n`, '');
   const schemas = formatToolSchemas(kept, Boolean(suite));

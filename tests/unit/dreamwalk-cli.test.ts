@@ -30,6 +30,7 @@ it('creates the home config once and respects explicit config paths', () => {
       timeout: 3000,
     });
     expect(help.stdout + help.stderr).toContain('--no-builtin');
+    expect(help.stdout + help.stderr).toContain('--no-rtk');
     const custom = '{"mcpServers":{}}';
     writeFileSync(config, custom);
     run('--port', '4000');

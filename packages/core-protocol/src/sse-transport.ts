@@ -6,10 +6,20 @@ export interface SseTransportOptions {
   token?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
+  maxResumeAttempts?: number;
+  resumeRetryMs?: number;
+  resumeConnectTimeoutMs?: number;
+  minResumeUptimeMs?: number;
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_RESUME_ATTEMPTS = 3;
+const DEFAULT_RESUME_RETRY_MS = 300;
+const DEFAULT_MIN_RESUME_UPTIME_MS = 5_000;
+const MIN_RETRY_MS = 10;
+const MAX_RETRY_MS = 30_000;
+const MAX_RESUME_BACKOFF_MS = 5_000;
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -27,9 +37,21 @@ export class SseTransport implements Transport {
   private readonly auth: Record<string, string> = {};
   private readonly connectTimeoutMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly maxResumeAttempts: number;
+  private readonly resumeConnectTimeoutMs: number;
+  private readonly minResumeUptimeMs: number;
   private postEndpoint: string | null = null;
+  private sessionId: string | null = null;
+  private lastEventId: string | null = null;
+  private retryMs: number;
+  private resumeAttempts = 0;
+  private resumeTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelResumeSleep: (() => void) | null = null;
+  private streamOpenedAt = 0;
+  private receivedMessageOnStream = false;
   private connected = false;
   private closing = false;
+  private resuming = false;
   private abortController: AbortController | null = null;
   private reader: ReadableStreamDefaultReader<string> | null = null;
   private readonly pending = new Map<number, PendingCall>();
@@ -42,12 +64,25 @@ export class SseTransport implements Transport {
     if (opts.token && isLoopback(this.url)) this.auth.Authorization = 'Bearer ' + opts.token;
     this.connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.maxResumeAttempts = opts.maxResumeAttempts ?? DEFAULT_MAX_RESUME_ATTEMPTS;
+    this.retryMs = opts.resumeRetryMs ?? DEFAULT_RESUME_RETRY_MS;
+    this.resumeConnectTimeoutMs = opts.resumeConnectTimeoutMs ?? Math.min(this.connectTimeoutMs, 3_000);
+    this.minResumeUptimeMs = opts.minResumeUptimeMs ?? DEFAULT_MIN_RESUME_UPTIME_MS;
+  }
+
+  getLastEventId(): string | null {
+    return this.lastEventId;
   }
 
   async connect(): Promise<void> {
     if (this.isConnected()) return;
 
     this.closing = false;
+    this.sessionId = null;
+    this.lastEventId = null;
+    this.resumeAttempts = 0;
+    this.receivedMessageOnStream = false;
+    this.streamOpenedAt = 0;
     const controller = new AbortController();
     this.abortController = controller;
 
@@ -92,10 +127,14 @@ export class SseTransport implements Transport {
           if (!response.body) {
             throw new ProtocolError('SSE response missing body stream');
           }
+          this.sessionId = response.headers.get('Mcp-Session-Id');
+          this.streamOpenedAt = Date.now();
+          this.receivedMessageOnStream = false;
+          this.resumeAttempts = 0;
           const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
           this.reader = reader;
 
-          void this.readLoop(reader, succeed, fail);
+          void this.readLoop(reader, succeed, fail, false);
         })
         .catch(fail);
     });
@@ -118,6 +157,7 @@ export class SseTransport implements Transport {
     reader: ReadableStreamDefaultReader<string>,
     onEndpoint: (resolved: string) => void,
     onConnectFail: (err: unknown) => void,
+    isResume = false,
   ): Promise<void> {
     let buffer = '';
     try {
@@ -130,8 +170,11 @@ export class SseTransport implements Transport {
           if (!separator) break;
           const frame = buffer.slice(0, separator.index);
           buffer = buffer.slice(separator.index + separator[0].length);
-          if (!this.handleFrame(frame, onEndpoint, onConnectFail)) {
+          if (!this.handleFrame(frame, onEndpoint, onConnectFail, isResume)) {
             await reader.cancel().catch(() => {});
+            if (isResume && this.connected && !this.closing) {
+              this.handleUnexpectedStreamLoss(new ProtocolError('SSE session endpoint changed during resume'));
+            }
             return;
           }
         }
@@ -141,7 +184,7 @@ export class SseTransport implements Transport {
         if (!this.connected) {
           onConnectFail(new ProtocolError('SSE stream closed before endpoint event'));
         } else {
-          this.handleUnexpectedStreamLoss(new ProtocolError('SSE stream closed unexpectedly'));
+          this.onStreamDropped(new ProtocolError('SSE stream closed unexpectedly'));
         }
       }
     } catch (error) {
@@ -149,9 +192,7 @@ export class SseTransport implements Transport {
         if (!this.connected) {
           onConnectFail(error);
         } else {
-          this.handleUnexpectedStreamLoss(
-            error instanceof ProtocolError ? error : new ProtocolError('SSE stream error'),
-          );
+          this.onStreamDropped(error instanceof ProtocolError ? error : new ProtocolError('SSE stream error'));
         }
       }
     } finally {
@@ -159,17 +200,152 @@ export class SseTransport implements Transport {
     }
   }
 
+  private onStreamDropped(error: ProtocolError): void {
+    if (this.lastEventId === null || this.maxResumeAttempts <= 0) {
+      this.handleUnexpectedStreamLoss(error);
+      return;
+    }
+    if (this.receivedMessageOnStream || Date.now() - this.streamOpenedAt >= this.minResumeUptimeMs) {
+      this.resumeAttempts = 0;
+    }
+    void this.attemptResume(error);
+  }
+
+  private sleepForResume(delayMs: number): Promise<boolean> {
+    if (this.closing) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => {
+      let settled = false;
+      const done = (proceed: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (this.resumeTimer !== null) {
+          clearTimeout(this.resumeTimer);
+          this.resumeTimer = null;
+        }
+        if (this.cancelResumeSleep === cancel) {
+          this.cancelResumeSleep = null;
+        }
+        resolve(proceed);
+      };
+      const cancel = () => done(false);
+      this.cancelResumeSleep = cancel;
+      this.resumeTimer = setTimeout(() => done(!this.closing), delayMs);
+    });
+  }
+
+  private async attemptResume(initialError: ProtocolError): Promise<void> {
+    if (this.resuming || this.closing || !this.connected) return;
+    this.resuming = true;
+    this.abortController = null;
+    this.reader = null;
+    let lastErr = initialError;
+
+    try {
+      while (!this.closing && this.resumeAttempts < this.maxResumeAttempts) {
+        const lastEventId = this.lastEventId;
+        if (lastEventId === null) break;
+
+        this.resumeAttempts += 1;
+        const delayMs = Math.min(this.retryMs * this.resumeAttempts, MAX_RESUME_BACKOFF_MS);
+        const shouldProceed = await this.sleepForResume(delayMs);
+        if (!shouldProceed || this.closing || !this.connected) return;
+
+        const controller = new AbortController();
+        this.abortController = controller;
+        const timeout = setTimeout(() => controller.abort(), this.resumeConnectTimeoutMs);
+
+        try {
+          const response = await fetch(this.url.toString(), {
+            method: 'GET',
+            headers: {
+              ...this.auth,
+              Accept: 'text/event-stream',
+              'Last-Event-ID': lastEventId,
+            },
+            redirect: 'error',
+            credentials: 'omit',
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+
+          if (!response.ok) {
+            await response.body?.cancel().catch(() => {});
+            lastErr = new ProtocolError(`SSE resume failed with HTTP ${response.status}`);
+            if (response.status === 401 || response.status === 403 || response.status === 404) {
+              break;
+            }
+            continue;
+          }
+
+          const resumedSession = response.headers.get('Mcp-Session-Id');
+          if (this.sessionId !== null && resumedSession !== this.sessionId) {
+            await response.body?.cancel().catch(() => {});
+            lastErr = new ProtocolError('SSE session changed during resume');
+            break;
+          }
+
+          if (!response.body) {
+            lastErr = new ProtocolError('SSE resume response missing body stream');
+            continue;
+          }
+
+          if (this.closing || !this.connected) {
+            await response.body.cancel().catch(() => {});
+            return;
+          }
+
+          this.streamOpenedAt = Date.now();
+          this.receivedMessageOnStream = false;
+          const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+          this.reader = reader;
+          void this.readLoop(
+            reader,
+            () => {},
+            () => {},
+            true,
+          );
+          return;
+        } catch (error) {
+          if (this.closing) return;
+          lastErr = error instanceof ProtocolError ? error : new ProtocolError('SSE resume failed');
+        } finally {
+          clearTimeout(timeout);
+          if (this.abortController === controller && !this.reader) {
+            this.abortController = null;
+          }
+        }
+      }
+
+      if (!this.closing && this.connected) {
+        this.handleUnexpectedStreamLoss(lastErr);
+      }
+    } finally {
+      this.resuming = false;
+    }
+  }
+
   private handleFrame(
     frame: string,
     onEndpoint: (resolved: string) => void,
     onConnectFail: (err: unknown) => void,
+    isResume = false,
   ): boolean {
     let eventName = 'message';
     const dataLines: string[] = [];
 
     for (const line of frame.split(/\r?\n/)) {
       if (!line || line.startsWith(':')) continue;
-      if (line.startsWith('event:')) {
+      if (line.startsWith('id:')) {
+        const rawId = line.slice(3).trimStart();
+        if (!rawId.includes('\0')) {
+          this.lastEventId = rawId;
+        }
+      } else if (line.startsWith('retry:')) {
+        const rawRetry = line.slice(6).trim();
+        if (/^\d+$/.test(rawRetry)) {
+          this.retryMs = Math.max(MIN_RETRY_MS, Math.min(MAX_RETRY_MS, Number(rawRetry)));
+        }
+      } else if (line.startsWith('event:')) {
         eventName = line.slice(6).trim();
       } else if (line.startsWith('data:')) {
         dataLines.push(line.slice(5).trimStart());
@@ -180,8 +356,23 @@ export class SseTransport implements Transport {
     const data = dataLines.join('\n');
 
     if (eventName === 'endpoint') {
-      // Ignore subsequent endpoint frames so a mid-session event cannot hijack postEndpoint.
-      if (this.postEndpoint !== null) return true;
+      if (this.postEndpoint !== null) {
+        if (!isResume) return true;
+        let resumedUrl: URL;
+        try {
+          resumedUrl = new URL(data.trim(), this.url);
+        } catch {
+          return false;
+        }
+        if (
+          (resumedUrl.protocol !== 'http:' && resumedUrl.protocol !== 'https:') ||
+          resumedUrl.origin !== this.url.origin ||
+          resumedUrl.toString() !== this.postEndpoint
+        ) {
+          return false;
+        }
+        return true;
+      }
 
       let resolvedUrl: URL;
       try {
@@ -214,6 +405,8 @@ export class SseTransport implements Transport {
     if (eventName === 'message') {
       try {
         const parsed: unknown = JSON.parse(data);
+        this.receivedMessageOnStream = true;
+        this.resumeAttempts = 0;
         if (isRecord(parsed) && typeof parsed.id === 'number') {
           const entry = this.pending.get(parsed.id);
           if (entry) {
@@ -343,13 +536,35 @@ export class SseTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    if (this.closing && !this.connected && !this.abortController && !this.reader) {
+    if (
+      this.closing &&
+      !this.connected &&
+      !this.abortController &&
+      !this.reader &&
+      this.resumeTimer === null &&
+      this.cancelResumeSleep === null
+    ) {
       return;
     }
     this.closing = true;
     const wasConnected = this.connected;
     this.connected = false;
     this.postEndpoint = null;
+    this.sessionId = null;
+    this.lastEventId = null;
+    this.resumeAttempts = 0;
+    this.receivedMessageOnStream = false;
+    this.streamOpenedAt = 0;
+
+    if (this.resumeTimer !== null) {
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
+    if (this.cancelResumeSleep) {
+      const cancel = this.cancelResumeSleep;
+      this.cancelResumeSleep = null;
+      cancel();
+    }
 
     if (this.abortController) {
       this.abortController.abort();

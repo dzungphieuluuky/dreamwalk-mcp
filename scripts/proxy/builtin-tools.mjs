@@ -7,6 +7,7 @@ import { applyHashline, HashlineError, snapshotDigest, snapshots } from './hashl
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_READ_MAX_LINES = 250;
 const DEFAULT_READ_MAX_BYTES = 65_536;
 const MAX_READ_MAX_BYTES = 262_144;
 const MAX_SH_STREAM_BYTES = 128 * 1024;
@@ -24,7 +25,11 @@ export const BUILTIN_TOOLS = [
       properties: {
         path: { type: 'string', description: 'Path to the file to read.' },
         start: { type: 'integer', minimum: 1, description: '1-indexed start line (inclusive).' },
-        end: { type: 'integer', minimum: 1, description: '1-indexed end line (inclusive).' },
+        end: {
+          type: 'integer',
+          minimum: 1,
+          description: '1-indexed end line (inclusive; defaults to 250 lines from start when omitted).',
+        },
         hashline: { type: 'boolean', description: 'Include a snapshot tag and track fully returned lines.' },
         max_bytes: {
           type: 'integer',
@@ -317,7 +322,11 @@ async function runRead(args = {}) {
   const allLines = splitLinesPreserveCount(raw);
   const totalLines = allLines.length;
 
-  const lastTarget = end === undefined ? totalLines : Math.min(end, totalLines);
+  const lineCapped = end === undefined && totalLines >= start + DEFAULT_READ_MAX_LINES;
+  const lastTarget =
+    end === undefined
+      ? Math.min(start + DEFAULT_READ_MAX_LINES - 1, totalLines)
+      : Math.min(end, totalLines);
   const outLines = [];
   let bytesUsed = 0;
   let lastEmitted = start - 1;
@@ -351,7 +360,11 @@ async function runRead(args = {}) {
     return textResult(`[${label} · lines ${start}-${start} of ${totalLines}]\n(start exceeds file length)`);
   }
   const header = `[${label} · lines ${start}-${lastEmitted} of ${totalLines}]`;
-  const suffix = truncated ? `\n[truncated at ${maxBytes} bytes — continue with start: ${lastEmitted + 1}]` : '';
+  const suffix = truncated
+    ? `\n[truncated at ${maxBytes} bytes — continue with start: ${lastEmitted + 1}]`
+    : lineCapped
+      ? `\n[truncated at ${DEFAULT_READ_MAX_LINES} lines — continue with start: ${lastEmitted + 1}]`
+      : '';
   return textResult(`${header}\n${outLines.join('\n')}${suffix}`);
 }
 
@@ -597,6 +610,35 @@ function createBoundedCollector(capBytes) {
   };
 }
 
+const SENSITIVE_ENV_KEY_RE =
+  /(?:^|_)(?:SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|AUTHTOKEN|CREDENTIAL|CREDENTIALS|COOKIE|COOKIES|AUTHORIZATION|AUTH_?HEADER|AUTH_?KEY|AUTH_?SECRET|BASIC_AUTH|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|SERVICE_ROLE_KEY|CLIENT_KEY|APP_KEY|SSH_KEY|PAT)(?:$|_)|__AUTH$/i;
+
+const SENSITIVE_ENV_VALUE_RE =
+  /(?:^[a-z][a-z0-9+.-]*:\/\/[^/\s@]*:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|^(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-(?:proj-|ant-|[A-Za-z0-9]{20,})))/i;
+
+export function sanitizeShellEnv(baseEnv = process.env) {
+  const rawPass = typeof baseEnv?.DREAMWALK_SH_PASSTHROUGH_ENV === 'string' ? baseEnv.DREAMWALK_SH_PASSTHROUGH_ENV : '';
+  const passthrough = new Set(
+    rawPass
+      .split(',')
+      .map(name => name.trim())
+      .filter(Boolean),
+  );
+  const out = {};
+  for (const [key, value] of Object.entries(baseEnv ?? {})) {
+    if (value === undefined) continue;
+    if (key === 'DREAMWALK_SH_PASSTHROUGH_ENV') continue;
+    if (passthrough.has(key)) {
+      out[key] = value;
+      continue;
+    }
+    if (SENSITIVE_ENV_KEY_RE.test(key)) continue;
+    if (typeof value === 'string' && SENSITIVE_ENV_VALUE_RE.test(value)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
 async function runSh(args = {}) {
   if (typeof args.command !== 'string' || !args.command.trim() || args.command.includes('\0')) {
     return textResult('command must be a non-empty string without NUL bytes.', true);
@@ -610,10 +652,11 @@ async function runSh(args = {}) {
   }
   const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd : undefined;
   const [shellCmd, shellArgs] = chooseShell(args.command, args.shell);
+  const env = sanitizeShellEnv(process.env);
 
   let spec;
   try {
-    spec = resolveSpawnSpec(shellCmd, shellArgs, { env: process.env, cwd });
+    spec = resolveSpawnSpec(shellCmd, shellArgs, { env, cwd });
   } catch (err) {
     return textResult(`Failed to prepare shell command: ${err?.message ?? String(err)}`, true);
   }
@@ -637,7 +680,7 @@ async function runSh(args = {}) {
     let child;
     try {
       child = spawn(spec.command, spec.args, {
-        env: process.env,
+        env,
         cwd,
         detached: process.platform !== 'win32',
         windowsHide: true,

@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DreamwalkServerManager } from './proxy/server-manager.mjs';
+import { DreamwalkServerManager, probeRtkAvailable } from './proxy/server-manager.mjs';
 import { createProxyServer, isLoopbackHost } from './proxy/transports.mjs';
 import { createTerminal } from './terminal.mjs';
 
@@ -12,6 +12,7 @@ const args = process.argv.slice(2);
 const quiet = args.includes('--quiet');
 const verbose = args.includes('--verbose');
 const noBuiltin = args.includes('--no-builtin');
+const noRtk = args.includes('--no-rtk');
 
 if (quiet && verbose) {
   console.error('Choose either --quiet or --verbose.');
@@ -28,6 +29,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
       '  --no-builtin               Disable built-in read, edit, and sh tools\n' +
+      '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
       '  --quiet                    Only warnings and errors\n' +
       '  --version                  Show version\n',
@@ -125,7 +127,13 @@ try {
 }
 
 manager.builtinTools = !noBuiltin && manager.config.builtinTools !== false;
-await manager.startAll(manager.config.mcpServers);
+const rtkEnabled = !noRtk && manager.config.rtk !== false;
+const [rtkAvailable] = await Promise.all([
+  rtkEnabled ? probeRtkAvailable() : Promise.resolve(false),
+  manager.startAll(manager.config.mcpServers),
+]);
+manager.rtkAvailable = rtkAvailable;
+if (rtkAvailable) logger.info('  - rtk: available');
 
 const proxy = createProxyServer({
   manager,

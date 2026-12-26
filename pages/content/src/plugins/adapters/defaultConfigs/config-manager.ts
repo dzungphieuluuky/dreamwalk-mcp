@@ -1,6 +1,5 @@
 import type { AdapterConfig } from './types';
 import { GEMINI_DEFAULT_CONFIG } from './gemini.config';
-import { CHATGPT_DEFAULT_CONFIG } from './chatgpt.config';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('AdapterConfigManager');
@@ -35,12 +34,20 @@ export class AdapterConfigManager {
     return config;
   }
 
-  async getSelector(adapterName: string, selectorName: keyof AdapterConfig['selectors'], variant?: string): Promise<string> {
+  async getSelector(
+    adapterName: string,
+    selectorName: keyof AdapterConfig['selectors'],
+    variant?: string,
+  ): Promise<string> {
     const config = await this.getAdapterConfig(adapterName, variant);
     return config.selectors[selectorName] || '';
   }
 
-  async isFeatureEnabled(adapterName: string, featureName: keyof AdapterConfig['features'], variant?: string): Promise<boolean> {
+  async isFeatureEnabled(
+    adapterName: string,
+    featureName: keyof AdapterConfig['features'],
+    variant?: string,
+  ): Promise<boolean> {
     const config = await this.getAdapterConfig(adapterName, variant);
     return config.features[featureName] || false;
   }
@@ -65,8 +72,6 @@ export class AdapterConfigManager {
     switch (adapterName.toLowerCase()) {
       case 'gemini':
         return { ...GEMINI_DEFAULT_CONFIG };
-      case 'chatgpt':
-        return { ...CHATGPT_DEFAULT_CONFIG };
       default:
         logger.warn(`No default config found for ${adapterName}, using Gemini defaults`);
         return { ...GEMINI_DEFAULT_CONFIG };

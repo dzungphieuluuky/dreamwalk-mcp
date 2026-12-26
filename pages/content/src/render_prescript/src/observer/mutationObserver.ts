@@ -3,6 +3,8 @@ import { debounce } from '../utils/index';
 import { renderFunctionCall, renderedFunctionBlocks, processedElements } from '../renderer/index';
 import {
   monitorNode,
+  notifyMonitoredMutation,
+  setDirectMonitoringActiveCheck,
   streamingObservers,
   clearStreamTimer,
   clearAllStreamTimers,
@@ -30,6 +32,8 @@ export const setFunctionResultObserverCallback = (cb: ((mutations: MutationRecor
 };
 
 export const isDirectMonitoringActive = (): boolean => functionCallObserver !== null;
+
+setDirectMonitoringActiveCheck(isDirectMonitoringActive);
 
 const logger = createLogger('MutationObserver');
 
@@ -236,14 +240,21 @@ export const startDirectMonitoring = (): void => {
       const streamSelJoined = streamSel.join(',');
       let shouldProcess = false;
       let potentialFunctionCall = false;
+      const mutatedBlocks = new Set<string>();
 
       for (const mutation of mutations) {
-        // Per-block observers own already-monitored subtrees; the doc observer only needs
-        // to detect *new* blocks. Skip mutations inside a monitored node or rendered block
-        // so streaming chunks don't trigger a full-document rescan (O(n²) with chat length).
+        // Route mutations inside monitored nodes directly to their block handler instead of
+        // spawning per-block MutationObservers or triggering a full-document rescan.
         const t: Node = mutation.target;
         const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
-        if (el && (el.closest('[data-monitored-node]') || el.closest('.function-block'))) continue;
+        const monitored = el?.closest('[data-monitored-node]');
+        if (monitored) {
+          const blockId = monitored.getAttribute('data-monitored-node');
+          if (blockId) mutatedBlocks.add(blockId);
+          continue;
+        }
+        if (shouldProcess) continue;
+        if (el?.closest('.function-block')) continue;
 
         // Check if any added nodes might contain function calls
         if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
@@ -274,8 +285,10 @@ export const startDirectMonitoring = (): void => {
           potentialFunctionCall = true;
           shouldProcess = true;
         }
+      }
 
-        if (shouldProcess) break;
+      for (const blockId of mutatedBlocks) {
+        notifyMonitoredMutation(blockId);
       }
 
       if (shouldProcess) {

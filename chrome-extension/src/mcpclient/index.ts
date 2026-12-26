@@ -119,7 +119,8 @@ export function isMcpServerConnected(): boolean {
   return globalClient.isConnected();
 }
 
-export function getActiveServerInfo(): { name?: string; version?: string; hostOs?: 'unix' | 'windows' } | undefined {
+export function getActiveServerInfo():
+  { name?: string; version?: string; hostOs?: 'unix' | 'windows'; rtkAvailable?: boolean } | undefined {
   return globalClient?.getServerInfo();
 }
 
@@ -132,6 +133,7 @@ export function getMcpDiagnostics(): {
   serverName?: string;
   serverVersion?: string;
   hostOs?: 'unix' | 'windows';
+  rtkAvailable?: boolean;
   inFlight: number;
   lastHealthFailure: 'timeout' | 'unreachable' | null;
 } {
@@ -140,6 +142,7 @@ export function getMcpDiagnostics(): {
     serverName: info?.name,
     serverVersion: info?.version,
     ...(info?.hostOs ? { hostOs: info.hostOs } : {}),
+    ...(typeof info?.rtkAvailable === 'boolean' ? { rtkAvailable: info.rtkAvailable } : {}),
     inFlight: globalClient?.toolCallsInFlight ?? 0,
     lastHealthFailure: globalClient?.lastHealthFailure ?? null,
   };

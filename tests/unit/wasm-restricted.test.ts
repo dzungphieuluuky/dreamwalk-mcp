@@ -31,7 +31,7 @@ it('keeps rendering and tool fingerprints available when page policy blocks WASM
     expect(approvalPolicy({ trusted: false, readOnlyHint: true, allowlisted: false })).toBe('manual');
     const { renderDeltaMarkdown } = await import('../../pages/content/src/services/result-delta');
     expect(renderDeltaMarkdown('prior', '1', 1, ['a', 'b'], ['b', 'a'])).toContain('\n- a\n  b\n+ a\n');
-    expect(module).toHaveBeenCalledTimes(1);
+    expect(module).not.toHaveBeenCalled();
   } finally {
     module.mockRestore();
   }

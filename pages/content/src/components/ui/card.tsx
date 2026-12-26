@@ -2,11 +2,17 @@ import * as React from 'react';
 
 import { cn } from '@src/lib/utils';
 
+const hasBg = (className?: string) => Boolean(className && /(^|\s)(?:dark:)?bg-/.test(className));
+const hasDarkBorder = (className?: string) => Boolean(className && /(^|\s)dark:border-/.test(className));
+const hasPadding = (className?: string) => Boolean(className && /(^|\s)p[xytrbl]?-/.test(className));
+
 const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(({ className, ...props }, ref) => (
   <div
     ref={ref}
     className={cn(
-      'rounded-lg border bg-card text-card-foreground shadow-sm dark:bg-card-dark dark:text-card-foreground-dark dark:border-border-dark',
+      'rounded-lg border text-card-foreground shadow-sm dark:text-card-foreground-dark',
+      !hasBg(className) && 'bg-card dark:bg-card-dark',
+      !hasDarkBorder(className) && 'dark:border-border-dark',
       className,
     )}
     {...props}
@@ -16,7 +22,7 @@ Card.displayName = 'Card';
 
 const CardHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn('flex flex-col space-y-1.5 p-6', className)} {...props} />
+    <div ref={ref} className={cn('flex flex-col space-y-1.5', !hasPadding(className) && 'p-6', className)} {...props} />
   ),
 );
 CardHeader.displayName = 'CardHeader';
@@ -44,13 +50,15 @@ const CardDescription = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HT
 CardDescription.displayName = 'CardDescription';
 
 const CardContent = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => <div ref={ref} className={cn('p-6 pt-0', className)} {...props} />,
+  ({ className, ...props }, ref) => (
+    <div ref={ref} className={cn(!hasPadding(className) && 'p-6 pt-0', className)} {...props} />
+  ),
 );
 CardContent.displayName = 'CardContent';
 
 const CardFooter = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn('flex items-center p-6 pt-0', className)} {...props} />
+    <div ref={ref} className={cn('flex items-center', !hasPadding(className) && 'p-6 pt-0', className)} {...props} />
   ),
 );
 CardFooter.displayName = 'CardFooter';

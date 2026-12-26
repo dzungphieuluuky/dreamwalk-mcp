@@ -14,20 +14,22 @@ import { createPluginContext } from './plugin-context';
 import { createLogger } from '@extension/shared/lib/logger';
 import { GoogleAIModeAdapter } from './adapters/google-ai-mode.adapter';
 import { GeminiAdapter } from './adapters/gemini.adapter';
-import { GitHubCopilotAdapter } from './adapters/ghcopilot.adapter';
-import { DeepSeekAdapter } from './adapters/deepseek.adapter';
-import { GrokAdapter } from './adapters/grok.adapter';
-import { PerplexityAdapter } from './adapters/perplexity.adapter';
-import { AIStudioAdapter } from './adapters/aistudio.adapter';
-import { OpenRouterAdapter } from './adapters/openrouter.adapter';
-import { T3ChatAdapter } from './adapters/t3chat.adapter';
-import { MistralAdapter } from './adapters/mistral.adapter';
 import { SidebarPlugin } from './sidebar.plugin';
-import { ChatGPTAdapter } from './adapters/chatgpt.adapter';
-import { KimiAdapter } from './adapters/kimi.adapter';
-import { ZAdapter } from './adapters/z.adapter';
-import { QwenAdapter } from './adapters/qwenchat.adapter';
-import { ClaudeAdapter } from './adapters/claude.adapter';
+import {
+  GitHubCopilotAdapter,
+  DeepSeekAdapter,
+  GrokAdapter,
+  PerplexityAdapter,
+  AIStudioAdapter,
+  OpenRouterAdapter,
+  T3ChatAdapter,
+  MistralAdapter,
+  ChatGPTAdapter,
+  KimiAdapter,
+  ZAdapter,
+  QwenAdapter,
+  ClaudeAdapter,
+} from './adapters/site-profiles';
 
 const logger = createLogger('PluginRegistry');
 

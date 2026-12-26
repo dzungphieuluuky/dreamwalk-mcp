@@ -93,6 +93,7 @@ export function computeInstructionsInputSignature(): string {
     preferences.customInstructionsEnabled ? '1' : '0',
     preferences.customInstructions || '',
     useConnectionStore.getState().serverInfo?.hostOs ?? '',
+    useConnectionStore.getState().serverInfo?.rtkAvailable ? '1' : '0',
     allSig,
     enabledSig,
   ].join('\0');
@@ -104,10 +105,25 @@ export function buildCurrentInstructions(): string {
   const customInstructions = preferences.customInstructions || '';
   const customInstructionsEnabled = !!preferences.customInstructionsEnabled;
   const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
+  const rtkAvailable = Boolean(useConnectionStore.getState().serverInfo?.rtkAvailable);
 
   return preferences.promptMode === 'full'
-    ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled, hostOs)
-    : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled, hostOs);
+    ? generateInstructionsJson(
+        enabledTools,
+        customInstructions,
+        customInstructionsEnabled,
+        hostOs,
+        undefined,
+        rtkAvailable,
+      )
+    : generateInstructionsCompact(
+        enabledTools,
+        customInstructions,
+        customInstructionsEnabled,
+        hostOs,
+        undefined,
+        rtkAvailable,
+      );
 }
 
 let syncUnsubscribers: Array<() => void> | null = null;

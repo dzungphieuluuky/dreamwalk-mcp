@@ -8,15 +8,17 @@ export { BaseAdapterPlugin } from './adapters/base.adapter';
 export { DefaultAdapter } from './adapters/default.adapter';
 export { GoogleAIModeAdapter } from './adapters/google-ai-mode.adapter';
 export { GeminiAdapter } from './adapters/gemini.adapter';
-export { GrokAdapter } from './adapters/grok.adapter';
-export { PerplexityAdapter } from './adapters/perplexity.adapter';
-export { OpenRouterAdapter } from './adapters/openrouter.adapter';
-export { DeepSeekAdapter } from './adapters/deepseek.adapter';
-export { T3ChatAdapter } from './adapters/t3chat.adapter';
-export { AIStudioAdapter } from './adapters/aistudio.adapter';
-export { MistralAdapter } from './adapters/mistral.adapter';
-export { GitHubCopilotAdapter } from './adapters/ghcopilot.adapter';
-export { ClaudeAdapter } from './adapters/claude.adapter';
+export {
+  GrokAdapter,
+  PerplexityAdapter,
+  OpenRouterAdapter,
+  DeepSeekAdapter,
+  T3ChatAdapter,
+  AIStudioAdapter,
+  MistralAdapter,
+  GitHubCopilotAdapter,
+  ClaudeAdapter,
+} from './adapters/site-profiles';
 export { SidebarPlugin } from './sidebar.plugin';
 export { createPluginContext } from './plugin-context';
 
@@ -42,6 +44,6 @@ if (process.env.NODE_ENV === 'development') {
     async initialize() {
       const { initializePluginRegistry } = await import('./plugin-registry');
       return initializePluginRegistry();
-    }
+    },
   };
 }

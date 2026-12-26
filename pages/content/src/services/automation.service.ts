@@ -6,6 +6,7 @@ import {
   type CancelReason,
   type TurnSnapshot,
 } from '../../../../packages/core-automation/src/automation-machine';
+import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
 import { deliveries, previews, record, type Context } from './diagnostics';
 import { resultFilename } from './result-filename';
 import { resolveAdapterCapability } from '../plugins/adapters/base.adapter';
@@ -58,6 +59,15 @@ export interface ToolExecutionCompleteDetail {
   nudge?: Nudge;
   callId?: string;
   functionName?: string;
+  filePath?: string;
+}
+
+function isEditToolName(name?: string): boolean {
+  return Boolean(name) && (toolCapability(name!) === 'edit' || /(?:^|\.)edit_file$/.test(name!));
+}
+
+function isReadToolName(name?: string): boolean {
+  return Boolean(name) && (toolCapability(name!) === 'read' || /(?:^|\.)read_file$/.test(name!));
 }
 
 export interface AutomationState {
@@ -296,6 +306,7 @@ export class AutomationService {
     this.pendingResults = [];
     this.resultDedup = new ResultDedup();
     this.resultDelta = new ResultDeltaTracker();
+    this.machine.breaker.clearEditLoop();
     resultArtifacts.clear();
   }
 
@@ -513,21 +524,66 @@ export class AutomationService {
         record(trace, 'noInsert');
         return;
       }
+      let editLoopTripped = false;
+      if (detail.filePath) {
+        if (isReadToolName(detail.functionName) && !detail.isError) {
+          this.machine.breaker.recordFileRead(detail.filePath);
+        } else if (isEditToolName(detail.functionName)) {
+          editLoopTripped = this.machine.breaker.recordEditOutcome(detail.filePath, Boolean(detail.isError));
+        }
+      }
+      const effectiveDetail: ToolExecutionCompleteDetail = editLoopTripped ? { ...detail, nudge: 'editLoop' } : detail;
       await this.exposeAutomationStateToWindow();
-      if (state.autoInsert && !detail.skipAutoInsertCheck) {
-        const inserted = await this.handleAutoInsert(detail, callKey, state.autoSubmit);
+      if (state.autoInsert && !effectiveDetail.skipAutoInsertCheck) {
+        const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit && !editLoopTripped);
         if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
-        if (inserted && state.autoSubmit) {
+        if (editLoopTripped) {
+          this.pauseForEditLoop(effectiveDetail, trace);
+        } else if (inserted && state.autoSubmit) {
           this.submission = trace && { ...trace, attemptId: undefined };
           record(this.submission, 'pending');
           this.scheduleCoalescedSubmit(state.autoSubmitDelay);
         } else {
           record(trace, 'noSubmit');
         }
-      } else record(trace, 'noInsert');
+      } else if (editLoopTripped) {
+        this.pauseForEditLoop(effectiveDetail, trace);
+      } else {
+        record(trace, 'noInsert');
+      }
     } catch (error) {
       record(trace, 'processingError');
       logger.error('[AutomationService] Error handling tool execution complete:', error);
+    }
+  }
+
+  private pauseForEditLoop(detail: ToolExecutionCompleteDetail, trace?: Context): void {
+    if (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null) {
+      this.clearPendingSubmit();
+      record(this.submission, 'noSubmit');
+    } else {
+      record(trace, 'noSubmit');
+    }
+    this.machine.settleTurn('review_needed', 'edit_retry_limit');
+    retireAutomationBatch();
+    disarmAutomationSession();
+    const message = 'Paused after 3 consecutive failed edits on this file. Re-read before retrying.';
+    const panel = Array.from(document.querySelectorAll('.function-results-panel')).find(
+      el => el.getAttribute('data-call-id') === detail.callId,
+    );
+    const card = panel?.closest<HTMLElement>('.function-block') ?? this.findLatestCompletedCard();
+    if (card) {
+      renderLifecyclePill(
+        card,
+        formatLifecycleStatus(undefined, {
+          deliveryStage: this.machine.activeTurn?.deliveryStage ?? 'verified',
+          outcome: 'review_needed',
+          reason: 'edit_retry_limit',
+        }),
+      );
+      showActionStrip(card, { tone: 'warning', message, actions: [] });
+    } else {
+      useUIStore.getState().addNotification({ type: 'warning', title: 'Automation paused', message });
     }
   }
 

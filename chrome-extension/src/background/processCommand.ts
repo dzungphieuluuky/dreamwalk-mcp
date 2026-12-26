@@ -7,9 +7,57 @@ const isPowerShell = (shell: string): boolean =>
   /^(?:[a-z]:\\windows\\system32\\(?:windowspowershell\\v1\.0\\)?)?(?:powershell|pwsh)(?:\.exe)?$/i.test(shell);
 const isCmdShell = (shell: string): boolean => /^(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?$/i.test(shell);
 
+const RTK_PASSTHROUGH_COMMANDS = new Set(['git', 'rg', 'grep', 'find', 'ls', 'wc']);
+
+function allowRtkRead(args: string[]): boolean {
+  let hasFile = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '-n' || arg === '--line-numbers') continue;
+    if (arg === '-l' || arg === '--level') {
+      const val = args[++i];
+      if (!val || !/^(none|minimal|aggressive)$/.test(val)) return false;
+      continue;
+    }
+    if (/^--level=(none|minimal|aggressive)$/.test(arg)) continue;
+    if (arg === '-m' || arg === '--max-lines' || arg === '--head-lines' || arg === '--tail-lines') {
+      const val = args[++i];
+      if (!val || !/^[1-9]\d*$/.test(val)) return false;
+      continue;
+    }
+    if (/^--(?:max|head|tail)-lines=[1-9]\d*$/.test(arg)) continue;
+    if (arg.startsWith('-')) return false;
+    hasFile = true;
+  }
+  return hasFile;
+}
+
+function allowRtkStage(args: string[]): boolean {
+  if (!args.length || args[0].startsWith('-')) return false;
+  if (args.some(arg => arg === '--skip-env' || arg.startsWith('--skip-env='))) return false;
+  const [sub, ...subArgs] = args;
+  if (sub === 'bypass') {
+    if (!subArgs.length || subArgs[0].startsWith('-')) return false;
+    if (subArgs[0].replace(/^\/(?:usr\/)?bin\//, '') === 'rtk') return false;
+    return automaticStage(subArgs);
+  }
+  if (RTK_PASSTHROUGH_COMMANDS.has(sub)) {
+    return automaticStage([sub, ...subArgs]);
+  }
+  if (sub === 'diff') {
+    return subArgs.length >= 1 && subArgs.every(arg => !arg.startsWith('-') || arg === '-');
+  }
+  if (sub === 'read') {
+    return allowRtkRead(subArgs);
+  }
+  return false;
+}
+
 function automaticStage([program, ...args]: string[]): boolean {
   const name = program.replace(/^\/(?:usr\/)?bin\//, '');
   switch (name) {
+    case 'rtk':
+      return allowRtkStage(args);
     case 'git':
       return (
         /^(status|diff|log|show|ls-files|rev-parse|blame|shortlog)$/.test(args[0]) &&

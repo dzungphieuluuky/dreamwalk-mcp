@@ -394,4 +394,48 @@ describe('useMcpCommunication & InstructionManager sync', () => {
 
     expect(container.querySelector('pre')?.textContent).toBe('external update');
   });
+
+  it('reactively updates generated instructions when serverInfo.rtkAvailable toggles false -> true -> false', async () => {
+    const tools = [
+      {
+        name: 'start_process',
+        description: 'Run a shell command',
+        schema: JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } }),
+        input_schema: { type: 'object', properties: { command: { type: 'string' } } },
+      },
+    ];
+    const adapter = {
+      insertTextIntoInput: vi.fn(),
+      supportsFileUpload: () => false,
+      attachFile: vi.fn(),
+    };
+
+    useToolStore.setState({
+      availableTools: tools,
+      enabledTools: new Set(['start_process']),
+    });
+    useConnectionStore.setState({
+      serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: false },
+    });
+
+    await act(async () => {
+      root.render(React.createElement(InstructionManager, { adapter, tools }));
+    });
+    expect(instructionsState.instructions).not.toContain('use `rtk` by default');
+
+    await act(async () => {
+      useConnectionStore.setState({
+        serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: true },
+      });
+    });
+    expect(instructionsState.instructions).toContain('use `rtk` by default');
+    expect(instructionsState.instructions).toContain('rtk bypass');
+
+    await act(async () => {
+      useConnectionStore.setState({
+        serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: false },
+      });
+    });
+    expect(instructionsState.instructions).not.toContain('use `rtk` by default');
+  });
 });

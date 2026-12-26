@@ -54,6 +54,7 @@ export interface ConnectionSnapshotServerInfo {
   name?: string;
   version?: string;
   hostOs?: 'unix' | 'windows';
+  rtkAvailable?: boolean;
 }
 
 export interface ConnectionSnapshotDiscoveryStatus {

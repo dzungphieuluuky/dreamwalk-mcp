@@ -128,8 +128,11 @@ function setupSidebarRecovery(): void {
 // Logs are automatically controlled by environment:
 // - Development (import.meta.env.DEV): All logs enabled (DEBUG level)
 // - Production (import.meta.env.PROD): Only errors enabled (ERROR level)
-if (location.hostname === 'www.google.com') watchGoogleMode();
-else startChat();
+if (!(window as { __dwContentLoaded?: boolean }).__dwContentLoaded) {
+  (window as { __dwContentLoaded?: boolean }).__dwContentLoaded = true;
+  if (location.hostname === 'www.google.com') watchGoogleMode();
+  else startChat();
+}
 
 function startChat() {
   initializeLogger();

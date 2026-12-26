@@ -293,7 +293,8 @@ const Icon: React.FC<IconProps> = ({ name, size = 'md', className }) => {
     }
   };
 
-  return <div className={cn(sizeClasses[size], className)}>{renderIcon()}</div>;
+  const hasSizeOverride = Boolean(className && /(^|\s)(?:w|h|size)-/.test(className));
+  return <div className={cn(!hasSizeOverride && sizeClasses[size], className)}>{renderIcon()}</div>;
 };
 
 export default Icon;

@@ -12,19 +12,21 @@ before(async () => {
       contents: `
         export { armAutomationSession, automationBatch } from './services/automation-batch';
         export { automationService } from './services/automation.service';
-        export { ChatGPTAdapter } from './plugins/adapters/chatgpt.adapter';
-        export { ZAdapter } from './plugins/adapters/z.adapter';
-        export { DeepSeekAdapter } from './plugins/adapters/deepseek.adapter';
-        export { AIStudioAdapter } from './plugins/adapters/aistudio.adapter';
-        export { ClaudeAdapter } from './plugins/adapters/claude.adapter';
-        export { GitHubCopilotAdapter } from './plugins/adapters/ghcopilot.adapter';
-        export { GrokAdapter } from './plugins/adapters/grok.adapter';
-        export { KimiAdapter } from './plugins/adapters/kimi.adapter';
-        export { MistralAdapter } from './plugins/adapters/mistral.adapter';
-        export { OpenRouterAdapter } from './plugins/adapters/openrouter.adapter';
-        export { PerplexityAdapter } from './plugins/adapters/perplexity.adapter';
-        export { QwenAdapter } from './plugins/adapters/qwenchat.adapter';
-        export { T3ChatAdapter } from './plugins/adapters/t3chat.adapter';
+        export {
+          ChatGPTAdapter,
+          ZAdapter,
+          DeepSeekAdapter,
+          AIStudioAdapter,
+          ClaudeAdapter,
+          GitHubCopilotAdapter,
+          GrokAdapter,
+          KimiAdapter,
+          MistralAdapter,
+          OpenRouterAdapter,
+          PerplexityAdapter,
+          QwenAdapter,
+          T3ChatAdapter,
+        } from './plugins/adapters/site-profiles';
         export { renderFunctionCall } from './render_prescript/src/renderer/functionBlock';
       `,
       resolveDir: process.cwd() + '/pages/content/src',

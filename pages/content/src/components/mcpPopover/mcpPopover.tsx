@@ -380,6 +380,10 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
       y = rect.bottom + 10;
     } else {
       y = spaceAbove >= spaceBelow ? 10 : window.innerHeight - effHeight - 10;
+      const spaceRight = window.innerWidth - 18 - rect.right;
+      const spaceLeft = rect.left - 18;
+      if (spaceRight >= overlayWidth) x = rect.right + 8;
+      else if (spaceLeft >= overlayWidth) x = rect.left - overlayWidth - 8;
     }
     const maxY = Math.max(10, window.innerHeight - effHeight - 10);
     y = Math.max(10, Math.min(maxY, y));
@@ -559,17 +563,15 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     </>
   );
 
+  const handleEscapeKey = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape' && isPopoverOpen && !isTabPanelOpen) {
+      event.stopPropagation();
+      closePopover();
+    }
+  };
+
   return (
-    <div
-      className="mcp-popover-container"
-      id="mcp-popover-container"
-      ref={containerRef}
-      onKeyDown={event => {
-        if (event.key === 'Escape' && isPopoverOpen && !isTabPanelOpen) {
-          event.stopPropagation();
-          closePopover();
-        }
-      }}>
+    <div className="mcp-popover-container" id="mcp-popover-container" ref={containerRef} onKeyDown={handleEscapeKey}>
       <div
         style={{ position: 'relative', display: 'inline-block' }}
         onMouseEnter={handleMouseEnter}
@@ -661,6 +663,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           data-ma-theme={isDarkMode ? 'dark' : 'light'}
           data-theme={isDarkMode ? 'dark' : 'light'}
           ref={popoverRef}
+          onKeyDown={handleEscapeKey}
           style={{
             display: 'flex',
             flexDirection: 'row',

@@ -18,12 +18,27 @@ describe('isAllowedSidebarHostUrl', () => {
     expect(isAllowedSidebarHostUrl('https://maps.google.com/search', contentScripts)).toBe(false);
   });
 
-  it('allows supported AI chat hosts and their subdomains', () => {
+  it('allows supported AI chat hosts and path-scoped Copilot/Grok URLs', () => {
     expect(isAllowedSidebarHostUrl('https://chatgpt.com/c/123', contentScripts)).toBe(true);
     expect(isAllowedSidebarHostUrl('https://claude.ai/chat/1', contentScripts)).toBe(true);
     expect(isAllowedSidebarHostUrl('https://gemini.google.com/app', contentScripts)).toBe(true);
     expect(isAllowedSidebarHostUrl('https://aistudio.google.com/prompts/new_chat', contentScripts)).toBe(true);
     expect(isAllowedSidebarHostUrl('https://sub.chatgpt.com/x', contentScripts)).toBe(true);
+    expect(isAllowedSidebarHostUrl('https://github.com/copilot', contentScripts)).toBe(true);
+    expect(isAllowedSidebarHostUrl('https://github.com/copilot/c/123', contentScripts)).toBe(true);
+    expect(isAllowedSidebarHostUrl('https://copilot.github.com/chat', contentScripts)).toBe(true);
+    expect(isAllowedSidebarHostUrl('https://x.com/i/grok', contentScripts)).toBe(true);
+    expect(isAllowedSidebarHostUrl('https://twitter.com/i/grok', contentScripts)).toBe(true);
+  });
+
+  it('rejects non-AI GitHub/X pages and uses lazy google-bootstrap.js on Google Search', () => {
+    expect(isAllowedSidebarHostUrl('https://github.com/owner/repo', contentScripts)).toBe(false);
+    expect(isAllowedSidebarHostUrl('https://x.com/home', contentScripts)).toBe(false);
+    expect(isAllowedSidebarHostUrl('https://twitter.com/home', contentScripts)).toBe(false);
+    const googleEntry = contentScripts.find(entry => entry.matches.some(m => m.includes('www.google.com')));
+    expect(googleEntry?.js).toEqual(['google-bootstrap.js']);
+    expect(manifest.host_permissions).toContain('https://www.google.com/search*');
+    expect(manifest.host_permissions).toContain('https://www.google.com/webhp*');
   });
 
   it('rejects untrusted, lookalike, loopback, and non-http(s) URLs', () => {

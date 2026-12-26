@@ -4,6 +4,8 @@ export const EPHEMERAL_SCOPE_PATHS = new Set([
   '/new/',
   '/app',
   '/app/',
+  '/webhp',
+  '/webhp/',
   '/prompts/new_chat',
   '/prompts/new_chat/',
 ]);
@@ -32,7 +34,16 @@ export function normalizeConversationKey(url: string): string {
 
 export function isEphemeralConversation(url: string): boolean {
   try {
-    return EPHEMERAL_SCOPE_PATHS.has(new URL(url).pathname);
+    const parsed = new URL(url);
+    if (EPHEMERAL_SCOPE_PATHS.has(parsed.pathname)) return true;
+    if (
+      parsed.hostname === 'www.google.com' &&
+      parsed.pathname === '/search' &&
+      !parsed.searchParams.get('q')?.trim()
+    ) {
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -40,8 +51,12 @@ export function isEphemeralConversation(url: string): boolean {
 
 export function isConcreteConversation(url: string): boolean {
   try {
-    const { pathname } = new URL(url);
-    if (EPHEMERAL_SCOPE_PATHS.has(pathname)) return false;
+    if (isEphemeralConversation(url)) return false;
+    const parsed = new URL(url);
+    if (parsed.hostname === 'www.google.com') {
+      return parsed.pathname === '/search' && Boolean(parsed.searchParams.get('q')?.trim());
+    }
+    const { pathname } = parsed;
     return /^\/(?:c|app|prompts|chat|conversation)\/[^/]+/.test(pathname) || pathname.length > 1;
   } catch {
     return false;

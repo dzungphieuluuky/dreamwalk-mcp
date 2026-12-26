@@ -285,4 +285,58 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(fullText).toContain('Windows PowerShell');
     expect(fullText).not.toContain('Write raw Bash');
   });
+
+  it('injects default RTK instructions, updates examples, stays under budget, and refreshes catalogHash when rtkAvailable is true', () => {
+    const coreTools = ['read', 'edit', 'sh'].map(name => ({
+      name: `dreamwalk.${name}`,
+      description: `${name} tool`,
+      input_schema: {
+        type: 'object',
+        properties:
+          name === 'sh'
+            ? { command: { type: 'string' } }
+            : name === 'read'
+              ? { path: { type: 'string' } }
+              : { path: { type: 'string' } },
+      },
+    }));
+    const legacyTools = [
+      {
+        name: 'desktop.start_process',
+        description: 'Run a shell command',
+        input_schema: { type: 'object', properties: { command: { type: 'string' } } },
+      },
+    ];
+
+    for (const [label, tools, maxCompactLen] of [
+      ['core', coreTools, 1450],
+      ['legacy', legacyTools, 1600],
+    ] as const) {
+      useToolStore.setState({
+        availableTools: tools,
+        enabledTools: new Set(tools.map(t => t.name)),
+      });
+
+      for (const hostOs of ['unix', 'windows'] as const) {
+        useConnectionStore.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: false } });
+        useUIStore.setState({ preferences: { ...useUIStore.getState().preferences, promptMode: 'compact' } });
+        const withoutRtk = buildCurrentInstructions();
+        expect(withoutRtk, `${label}/${hostOs} off`).not.toContain('use `rtk` by default');
+
+        useConnectionStore.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: true } });
+        const compactRtk = buildCurrentInstructions();
+        expect(compactRtk, `${label}/${hostOs} compact`).toContain('use `rtk` by default');
+        expect(compactRtk, `${label}/${hostOs} bypass`).toContain('rtk bypass');
+        expect(compactRtk, `${label}/${hostOs} example`).toMatch(/rtk (git|rg)/);
+        expect(compactRtk.length, `${label}/${hostOs} len`).toBeLessThanOrEqual(maxCompactLen);
+        expect(compactRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
+
+        useUIStore.setState({ preferences: { ...useUIStore.getState().preferences, promptMode: 'full' } });
+        const fullRtk = buildCurrentInstructions();
+        expect(fullRtk, `${label}/${hostOs} full`).toContain('use `rtk` by default');
+        expect(fullRtk, `${label}/${hostOs} full bypass`).toContain('rtk bypass');
+        expect(fullRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
+      }
+    }
+  });
 });

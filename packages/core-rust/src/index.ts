@@ -1,80 +1,13 @@
 import * as restricted from './restricted';
-import bytes from './wasm.generated';
 
-interface Core {
-  memory: WebAssembly.Memory;
-  prepare(length: number): number;
-  scan_input(mode: number, option: boolean): number;
-  output(): number;
-  stable_hash(): bigint;
-  tool_hash(): bigint;
-  parameter_end(start: number, inInvoke: boolean): number;
-  lcs(split: number): number;
-  auto_run(execute: boolean, discovery: boolean, meta: boolean): number;
-  approve(trusted: boolean, allowlisted: boolean, readOnly: boolean, destructive: boolean): number;
-  submission(
-    enabled: boolean,
-    interrupted: boolean,
-    busy: boolean,
-    complete: boolean,
-    ready: boolean,
-    quietRemaining: number,
-    waitingMs: number,
-    readyMs: number,
-    delayMs: number,
-  ): number;
-}
+const utf8Encoder = new TextEncoder();
 
-const WASM_MIN_CHARS = 16_384;
-const WASM_MIN_ROWS = 256;
-
-let instance: Core | undefined;
-let blocked: WebAssembly.CompileError | undefined;
 export function isWasmLoaded(): boolean {
-  return instance !== undefined;
-}
-function optionalCore() {
-  if (blocked) return undefined;
-  if (!instance) {
-    const binary = Uint8Array.from(atob(bytes), c => c.charCodeAt(0));
-    try {
-      const module = new WebAssembly.Module(binary);
-      instance = new WebAssembly.Instance(module).exports as unknown as Core;
-    } catch (error) {
-      if (!(error instanceof WebAssembly.CompileError)) throw error;
-      blocked = error;
-    }
-  }
-  return instance;
-}
-
-function core(): Core {
-  const wasm = optionalCore();
-  if (!wasm) throw blocked;
-  return wasm;
-}
-
-function prepare(text: string) {
-  const wasm = core();
-  const start = wasm.prepare(text.length);
-  // prepare and scan_input can each grow memory. Always take a fresh view afterwards.
-  const input = new Uint16Array(wasm.memory.buffer, start, text.length);
-  for (let i = 0; i < text.length; i++) input[i] = text.charCodeAt(i);
-  return wasm;
-}
-
-// The returned view is valid only until the next call into the parser.
-function scan(wasm: Core, mode: number, option = false) {
-  const count = wasm.scan_input(mode, option);
-  return new Uint32Array(wasm.memory.buffer, wasm.output(), count);
+  return false;
 }
 
 export function jsonObjects(text: string, partial = false): string[] {
-  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.jsonObjects(text, partial);
-  const spans = scan(prepare(text), 0, partial);
-  const objects: string[] = [];
-  for (let i = 0; i < spans.length; i += 2) objects.push(text.slice(spans[i], spans[i + 1]));
-  return objects;
+  return restricted.jsonObjects(text, partial);
 }
 
 export interface CallGroup {
@@ -88,9 +21,7 @@ export interface CallGroup {
 export function callGroups(
   rows: { parsed: { type: string; call_id?: number | string; key?: string } | null; valid?: boolean }[],
 ): CallGroup[] {
-  const wasm = rows.length >= WASM_MIN_ROWS ? optionalCore() : undefined;
-  const start = wasm?.prepare(rows.length);
-  const input = wasm ? new Uint16Array(wasm.memory.buffer, start, rows.length) : new Uint16Array(rows.length);
+  const input = new Uint16Array(rows.length);
 
   // Enforce call_id pairing: a function_call_end only closes the open group if its call_id
   // matches the open function_call_start's call_id (or if either omits call_id).
@@ -117,7 +48,7 @@ export function callGroups(
     }
   }
 
-  const spans = wasm ? scan(wasm, 2) : restricted.groups(input);
+  const spans = restricted.groups(input);
   const groups: CallGroup[] = [];
   for (let i = 0; i < spans.length; i += 3) {
     const gStart = spans[i]!;
@@ -145,77 +76,240 @@ export interface ParsedCall {
   args?: Record<string, unknown>;
 }
 
+function isSpace(c: number): boolean {
+  return (
+    (c >= 9 && c <= 13) ||
+    c === 32 ||
+    c === 160 ||
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000 ||
+    c === 0xfeff
+  );
+}
+
+function skipSpace(s: string, i: number): number {
+  while (i < s.length && isSpace(s.charCodeAt(i))) i++;
+  return i;
+}
+
+function isAttrNameChar(c: number): boolean {
+  return c === 45 || (c >= 48 && c <= 58) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122);
+}
+
+function parseAttributes(s: string, i: number, end: number): [string, string] | null {
+  let id = '';
+  let tool = '';
+  const seen = new Set<string>();
+  while (i < end) {
+    const start = skipSpace(s, i);
+    if (start >= end) break;
+    if (start === i) return null;
+    i = start;
+    while (i < end && isAttrNameChar(s.charCodeAt(i))) i++;
+    const name = s.slice(start, i);
+    if (!name || seen.has(name)) return null;
+    seen.add(name);
+    i = skipSpace(s, i);
+    if (i >= end || s.charCodeAt(i) !== 61) return null;
+    i = skipSpace(s, i + 1);
+    if (i >= end) return null;
+    const quote = s.charCodeAt(i);
+    if (quote !== 34 && quote !== 39) return null;
+    i++;
+    const valueStart = i;
+    while (i < end && s.charCodeAt(i) !== quote) i++;
+    if (i >= end) return null;
+    const value = s.slice(valueStart, i);
+    if (name === 'id') id = value;
+    else if (name === 'tool') tool = value;
+    i++;
+  }
+  return [id, tool];
+}
+
+function findArgsEnd(s: string, i: number, cdata: boolean): number {
+  let quoted = false;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (cdata && c === 93 && s.startsWith(']]>', i)) return i;
+    if (!cdata && quoted && c === 92) i++;
+    else if (!cdata && c === 34) quoted = !quoted;
+    else if (!cdata && !quoted && c === 60 && s.startsWith('</args>', i)) return i;
+    i++;
+  }
+  return -1;
+}
+
 export function parseTurnCalls(text: string, options: { includeFenced?: boolean } = {}): ParsedCall[] {
   if (!text.includes('<mcp_call')) return [];
-  const spans = scan(prepare(text), 1, options.includeFenced === true);
+  const includeFenced = options.includeFenced === true;
   const calls: ParsedCall[] = [];
-  for (let i = 0; i < spans.length; i += 7) {
-    const id = text.slice(spans[i], spans[i + 1]);
-    const tool = text.slice(spans[i + 2], spans[i + 3]);
-    const status = spans[i + 6];
-    if (status === 1) {
-      // Keep the browser's JSON semantics for numbers, Unicode and object keys.
-      try {
-        const args = JSON.parse(text.slice(spans[i + 4], spans[i + 5]));
-        if (args !== null && typeof args === 'object' && !Array.isArray(args)) {
-          calls.push({ id, tool, status: 'complete', args });
+  let i = 0;
+  let fence: { marker: number; len: number } | null = null;
+  const len = text.length;
+
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (
+      (i === 0 ||
+        text.charCodeAt(i - 1) === 10 ||
+        text.charCodeAt(i - 1) === 13 ||
+        text.charCodeAt(i - 1) === 0x2028 ||
+        text.charCodeAt(i - 1) === 0x2029) &&
+      (ch === 32 || ch === 96 || ch === 126)
+    ) {
+      let p = i;
+      while (p < len && p < i + 3 && text.charCodeAt(p) === 32) p++;
+      if (p < len && (text.charCodeAt(p) === 96 || text.charCodeAt(p) === 126)) {
+        const marker = text.charCodeAt(p);
+        let tail = p;
+        while (tail < len && text.charCodeAt(tail) === marker) tail++;
+        if (tail - p >= 3) {
+          i = tail;
+          while (i < len && text.charCodeAt(i) !== 10 && text.charCodeAt(i) !== 13) i++;
+          if (fence === null) {
+            fence = { marker, len: tail - p };
+          } else if (fence.marker === marker && tail - p >= fence.len) {
+            let allSpace = true;
+            for (let k = tail; k < i; k++) {
+              if (!isSpace(text.charCodeAt(k))) {
+                allSpace = false;
+                break;
+              }
+            }
+            if (allSpace) fence = null;
+          }
           continue;
         }
-      } catch {
-        /* invalid JSON is never executable */
       }
     }
-    calls.push({ id, tool, status: status === 0 ? 'streaming' : 'malformed' });
+
+    if (ch !== 60 || !text.startsWith('<mcp_call', i)) {
+      i++;
+      continue;
+    }
+    const next = i + 9 < len ? text.charCodeAt(i + 9) : -1;
+    if (next < 0 || (!isSpace(next) && next !== 62)) {
+      i++;
+      continue;
+    }
+    const start = i + 9;
+    i = start;
+    while (i < len && text.charCodeAt(i) !== 60 && text.charCodeAt(i) !== 62) i++;
+    if (i === len || text.charCodeAt(i) !== 62) continue;
+    const end = i;
+    i++;
+    if (fence !== null && !includeFenced) continue;
+
+    const attrs = parseAttributes(text, start, end);
+    const id = attrs ? attrs[0] : '';
+    const tool = attrs ? attrs[1] : '';
+    if (!id || !tool) {
+      calls.push({ id, tool, status: 'malformed' });
+      continue;
+    }
+
+    const opening = skipSpace(text, i);
+    if (!text.startsWith('<args>', opening)) {
+      let tail = len;
+      while (tail > opening && isSpace(text.charCodeAt(tail - 1))) tail--;
+      const remLen = tail - opening;
+      if (remLen > 6 || !'<args>'.startsWith(text.slice(opening, tail))) {
+        calls.push({ id, tool, status: 'malformed' });
+      } else {
+        calls.push({ id, tool, status: 'streaming' });
+      }
+      continue;
+    }
+
+    let body = skipSpace(text, opening + 6);
+    const cdata = text.startsWith('<![CDATA[', body);
+    if (cdata) body += 9;
+    const argsEnd = findArgsEnd(text, body, cdata);
+    if (argsEnd < 0) {
+      calls.push({ id, tool, status: 'streaming' });
+      break;
+    }
+    i = argsEnd + (cdata ? 3 : 0);
+    const close = skipSpace(text, i);
+    if (text.startsWith('</args>', close)) {
+      const last = skipSpace(text, close + 7);
+      if (text.startsWith('</mcp_call>', last)) {
+        i = last + 11;
+        // Keep the browser's JSON semantics for numbers, Unicode and object keys.
+        try {
+          const args = JSON.parse(text.slice(body, argsEnd));
+          if (args !== null && typeof args === 'object' && !Array.isArray(args)) {
+            calls.push({ id, tool, status: 'complete', args });
+            continue;
+          }
+        } catch {
+          /* invalid JSON is never executable */
+        }
+        calls.push({ id, tool, status: 'malformed' });
+        continue;
+      }
+    }
+    if (text.indexOf('</mcp_call>', i) >= 0) {
+      calls.push({ id, tool, status: 'malformed' });
+    } else {
+      calls.push({ id, tool, status: 'streaming' });
+    }
   }
+
   return calls;
 }
 
-// Use synchronously before another parser or hash overwrites the shared input.
 export function parameterScanner(text: string, inInvoke: boolean) {
-  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.parameterScanner(text, inInvoke);
-  const wasm = prepare(text);
-  return (start: number) => wasm.parameter_end(start, inInvoke);
+  return restricted.parameterScanner(text, inInvoke);
 }
 
 export function toolHash(text: string) {
-  if (text.length < WASM_MIN_CHARS || !optionalCore()) return restricted.toolHash(text);
-  return BigInt.asUintN(64, prepare(text).tool_hash()).toString(16).padStart(16, '0');
+  return restricted.toolHash(text);
 }
 
 export function lcsTable(oldLines: string[], newLines: string[]) {
-  const wasm = optionalCore();
-  if (!wasm) return undefined;
-  // The cell limit bounds the shorter side to 499 IDs. Zero never matches that side.
-  const ids = new Map<string, number>();
-  const shorter = oldLines.length <= newLines.length ? oldLines : newLines;
-  shorter.forEach((line, index) => ids.set(line, index + 1));
-  const length = oldLines.length + newLines.length;
-  const start = wasm.prepare(length);
-  const input = new Uint16Array(wasm.memory.buffer, start, length);
-  let offset = 0;
-  for (const line of oldLines) input[offset++] = ids.get(line) ?? 0;
-  for (const line of newLines) input[offset++] = ids.get(line) ?? 0;
-  const count = wasm.lcs(oldLines.length);
-  return new Uint32Array(wasm.memory.buffer, wasm.output(), count);
+  const m = oldLines.length;
+  const n = newLines.length;
+  const width = n + 1;
+  const dp = new Uint32Array((m + 1) * width);
+  for (let i = m - 1; i >= 0; i--) {
+    const oldLine = oldLines[i];
+    for (let j = n - 1; j >= 0; j--) {
+      const k = i * width + j;
+      if (oldLine === newLines[j]) {
+        dp[k] = dp[k + width + 1]! + 1;
+      } else {
+        const down = dp[k + width]!;
+        const right = dp[k + 1]!;
+        dp[k] = down >= right ? down : right;
+      }
+    }
+  }
+  return dp;
 }
 
 export function stableHash(text: string) {
-  return BigInt.asUintN(64, prepare(text).stable_hash()).toString(16).padStart(16, '0');
+  const bytes = utf8Encoder.encode(text);
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < bytes.length; i++) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(bytes[i]!)) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, '0');
 }
 
 export function autoRun(name: string | null | undefined, execute?: boolean, discovery?: boolean) {
   const meta = name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range';
-  const wasm = optionalCore();
-  return wasm
-    ? !!wasm.auto_run(execute === true, discovery === true, meta)
-    : restricted.autoRun(execute === true, discovery === true, meta);
+  return restricted.autoRun(execute === true, discovery === true, meta);
 }
 
 export function approve(trusted: boolean, allowed?: boolean, readOnly?: boolean, destructive?: boolean) {
-  const wasm = optionalCore();
-  return wasm
-    ? !!wasm.approve(trusted === true, allowed === true, readOnly === true, destructive === true)
-    : restricted.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
+  return restricted.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
 }
 
 export const RESET = -1;
@@ -225,6 +319,25 @@ export const CANCELLED = -3;
 export interface SubmissionState {
   readySince?: number;
   waitingSince?: number;
+}
+
+function submission(
+  enabled: boolean,
+  interrupted: boolean,
+  busy: boolean,
+  complete: boolean,
+  ready: boolean,
+  quietRemaining: number,
+  waitingMs: number,
+  readyMs: number,
+  delayMs: number,
+): number {
+  if (!enabled || interrupted) return CANCELLED;
+  if (busy || !complete) return RESET;
+  if (!ready) return waitingMs >= 60_000 ? EXPIRED : RESET;
+  if (quietRemaining > 0) return quietRemaining;
+  if (!Number.isFinite(delayMs) || !Number.isFinite(readyMs)) return CANCELLED;
+  return Math.max(0, delayMs - readyMs);
 }
 
 export function submissionStep(
@@ -241,7 +354,7 @@ export function submissionStep(
   now = performance.now(),
 ) {
   const { enabled, interrupted, busy, complete, ready, quietRemaining = 0, delayMs } = snapshot;
-  const wait = core().submission(
+  const wait = submission(
     enabled,
     interrupted,
     busy,

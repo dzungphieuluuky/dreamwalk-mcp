@@ -322,7 +322,7 @@ describe('Phase B: RAM bounds, detached DOM pruning, idle timers, and lazy WASM'
   });
 
   describe('Lazy WASM threshold', () => {
-    it('does not load WASM for small inputs, then loads it above the 16 KB threshold', async () => {
+    it('keeps isWasmLoaded() false even above 20 KB using pure TypeScript', async () => {
       vi.resetModules();
       const coreRust = await import('../../packages/core-rust/src/index');
       const isWasmLoaded = (coreRust as Record<string, any>).isWasmLoaded;
@@ -344,7 +344,7 @@ describe('Phase B: RAM bounds, detached DOM pruning, idle timers, and lazy WASM'
 
       const largePayload = '{"a":"' + 'x'.repeat(20_000) + '"}';
       expect(jsonObjects(largePayload)).toEqual([largePayload]);
-      expect(isWasmLoaded()).toBe(true);
+      expect(isWasmLoaded()).toBe(false);
     });
   });
 });

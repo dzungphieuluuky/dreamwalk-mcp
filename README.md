@@ -252,17 +252,6 @@ pnpm exec playwright test --config tests/brave/playwright.config.ts --grep calcu
 
 For additional coverage, set `DW_MATRIX=1` for all zoom and theme combinations, `DW_STRESS=1` for concurrency and recovery tests, or `DW_SOAK=1` for the 30-minute delivery test. Set `DW_AUDIT` to the path of a local `axe.min.js` to run accessibility and simulated adapter checks.
 
-### Rust and WebAssembly
-
-The extension bundles the [Rust core](packages/core-rust/) as WebAssembly. The normal build reuses the checked-in module while its source checksum matches. If you change the Rust code, install stable Rust with rustup and run the following commands.
-
-```sh
-rustup target add wasm32-unknown-unknown
-pnpm test:rust
-pnpm build:rust
-pnpm test
-```
-
 ## License and credits
 
 Dreamwalk MCP builds on MCP SuperAssistant by [Saurabh Patel](https://github.com/srbhptl39) and the [Chrome Extension Boilerplate](https://github.com/Jonghakseo/chrome-extension-boilerplate-react-vite). See the [MIT license](LICENSE) for copyright and terms.

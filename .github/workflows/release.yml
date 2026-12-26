@@ -24,8 +24,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-
       - name: Validate tag matches package version
         env:
           TAG: ${{ github.ref_name }}
@@ -46,8 +44,6 @@ jobs:
           '
 
       - run: pnpm install --frozen-lockfile --prefer-offline
-
-      - run: pnpm test:rust
 
       - name: Build and package Firefox extension
         env:

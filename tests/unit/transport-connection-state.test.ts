@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { resolve } from 'node:path';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as mcpClientIndex from '../../chrome-extension/src/mcpclient/index';
@@ -46,7 +48,7 @@ interface Phase5ConnectionSnapshot {
   uri: string;
   transport: string;
   error?: string;
-  serverInfo?: { name?: string; version?: string; hostOs?: 'windows' | 'unix' };
+  serverInfo?: { name?: string; version?: string; hostOs?: 'windows' | 'unix'; rtkAvailable?: boolean };
   discoveryStatus?: {
     tools: 'ok' | 'unsupported' | 'failed';
     resources: 'ok' | 'unsupported' | 'failed';
@@ -59,7 +61,7 @@ interface Phase5ConnectionSnapshot {
 interface Phase5ConnectionState {
   status: string;
   revision?: number;
-  serverInfo?: { name?: string; version?: string; hostOs?: 'windows' | 'unix' };
+  serverInfo?: { name?: string; version?: string; hostOs?: 'windows' | 'unix'; rtkAvailable?: boolean };
   discoveryStatus?: {
     tools: 'ok' | 'unsupported' | 'failed';
     resources: 'ok' | 'unsupported' | 'failed';
@@ -101,11 +103,16 @@ type DreamwalkServerManagerCtor = new (opts?: {
   logger?: { info?: (...a: unknown[]) => void; warn?: (...a: unknown[]) => void; error?: (...a: unknown[]) => void };
   version?: string;
   hostOs?: string;
+  rtkAvailable?: boolean;
 }) => DreamwalkServerManagerLike;
 
-async function loadServerManager(): Promise<{ DreamwalkServerManager: DreamwalkServerManagerCtor }> {
+async function loadServerManager(): Promise<{
+  DreamwalkServerManager: DreamwalkServerManagerCtor;
+  probeRtkAvailable: (opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv; platform?: string }) => Promise<boolean>;
+}> {
   return (await import(pathToFileURL(resolve('scripts/proxy/server-manager.mjs')).href)) as {
     DreamwalkServerManager: DreamwalkServerManagerCtor;
+    probeRtkAvailable: (opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv; platform?: string }) => Promise<boolean>;
   };
 }
 
@@ -632,6 +639,102 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       // Direct generator sanity check remains consistent.
       expect(generateInstructionsCompact(tools, '', false, 'windows')).toContain('PowerShell');
       expect(generateInstructionsCompact(tools, '', false, 'unix')).toContain('Bash');
+    });
+
+    it('reports and preserves boolean rtkAvailable across server-manager, probeRtkAvailable, CoreMcpClient, and connection store', async () => {
+      const { DreamwalkServerManager, probeRtkAvailable } = await loadServerManager();
+      const rtkOn = new DreamwalkServerManager({ version: '0.9.4', rtkAvailable: true });
+      const rtkOff = new DreamwalkServerManager({ version: '0.9.4' });
+      activeManagers.push(rtkOn, rtkOff);
+
+      const onInit = await rtkOn.handleRequest({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26' },
+      });
+      expect(onInit.result?.serverInfo).toMatchObject({ rtkAvailable: true });
+      expect((onInit.result?._meta as Record<string, unknown>)?.['dreamwalk/rtk']).toBe(true);
+
+      const offInit = await rtkOff.handleRequest({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26' },
+      });
+      expect(offInit.result?.serverInfo).not.toHaveProperty('rtkAvailable');
+      expect(offInit.result?._meta).not.toHaveProperty('dreamwalk/rtk');
+
+      // probeRtkAvailable checks exit status and version banner
+      const tmp = mkdtempSync(join(tmpdir(), 'dw-rtk-probe-'));
+      try {
+        expect(await probeRtkAvailable({ env: { PATH: '' }, platform: 'linux' })).toBe(false);
+
+        const fakeRtk = join(tmp, 'rtk');
+        writeFileSync(fakeRtk, '#!/bin/sh\necho "rtk 1.4.0"\n');
+        chmodSync(fakeRtk, 0o755);
+        expect(await probeRtkAvailable({ env: { PATH: tmp }, platform: 'linux' })).toBe(true);
+
+        writeFileSync(fakeRtk, '#!/bin/sh\necho "not-rtk"\n');
+        chmodSync(fakeRtk, 0o755);
+        expect(await probeRtkAvailable({ env: { PATH: tmp }, platform: 'linux' })).toBe(false);
+
+        writeFileSync(fakeRtk, '#!/bin/sh\necho "rtk 1.4.0"\nexit 1\n');
+        chmodSync(fakeRtk, 0o755);
+        expect(await probeRtkAvailable({ env: { PATH: tmp }, platform: 'linux' })).toBe(false);
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+
+      const makeClientWithInit = (result: Record<string, unknown>) =>
+        new CoreMcpClient(
+          'rtk-test',
+          {
+            async exchange(req: RpcRequest) {
+              if (req.method === 'initialize') return { jsonrpc: '2.0', id: req.id, result };
+              return undefined;
+            },
+          },
+          undefined,
+          { acceptCompatVersions: true, skipDiscover: true },
+        ) as Phase5CoreClient;
+
+      const fromServerInfo = makeClientWithInit({
+        protocolVersion: '2025-11-25',
+        serverInfo: { name: 'srv', version: '1.0', rtkAvailable: true },
+      });
+      await fromServerInfo.connect();
+      expect(fromServerInfo.getServerInfo()?.rtkAvailable).toBe(true);
+
+      const fromMeta = makeClientWithInit({
+        protocolVersion: '2025-11-25',
+        serverInfo: { name: 'srv', version: '1.0' },
+        _meta: { 'dreamwalk/rtk': false },
+      });
+      await fromMeta.connect();
+      expect(fromMeta.getServerInfo()?.rtkAvailable).toBe(false);
+
+      const invalidType = makeClientWithInit({
+        protocolVersion: '2025-11-25',
+        serverInfo: { name: 'srv', version: '1.0', rtkAvailable: 'true' },
+        _meta: { 'dreamwalk/rtk': 1 },
+      });
+      await invalidType.connect();
+      expect(invalidType.getServerInfo()?.rtkAvailable).toBeUndefined();
+
+      const store = connectionStoreModule.useConnectionStore;
+      const state = store.getState() as unknown as Phase5ConnectionState;
+      const nextRev = (state.revision ?? 0) + 1;
+      state.applyConnectionSnapshot!({
+        status: 'connected',
+        isConnected: true,
+        revision: nextRev,
+        uri: 'http://127.0.0.1:3006/sse',
+        transport: 'sse',
+        serverInfo: { name: 'dreamwalk-proxy', version: '0.9.4', hostOs: 'unix', rtkAvailable: true },
+        timestamp: Date.now(),
+      });
+      expect((store.getState() as unknown as Phase5ConnectionState).serverInfo?.rtkAvailable).toBe(true);
     });
   });
 

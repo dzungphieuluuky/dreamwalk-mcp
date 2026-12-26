@@ -114,6 +114,96 @@ describe('builtin read tool', () => {
     expect(text).not.toContain('100: line-100-');
   });
 
+  it('defaults to 250 lines without end and continues cleanly from start', async () => {
+    const exact250 = join(workDir, 'exact-250.txt');
+    writeFileSync(exact250, Array.from({ length: 250 }, (_, i) => `row-${i + 1}`).join('\n') + '\n');
+    const exactRes = await executeBuiltinTool('read', { path: exact250 });
+    expect(exactRes.isError).toBeFalsy();
+    const exactText = exactRes.content[0].text;
+    expect(exactText).toContain(`[${resolve(exact250)} · lines 1-250 of 250]`);
+    expect(exactText).toContain('250: row-250');
+    expect(exactText).not.toContain('truncated');
+
+    const file300 = join(workDir, 'lines-300.txt');
+    writeFileSync(file300, Array.from({ length: 300 }, (_, i) => `row-${i + 1}`).join('\n') + '\n');
+    const firstPage = await executeBuiltinTool('read', { path: file300 });
+    expect(firstPage.isError).toBeFalsy();
+    const firstText = firstPage.content[0].text;
+    expect(firstText).toContain(`[${resolve(file300)} · lines 1-250 of 300]`);
+    expect(firstText).toContain('250: row-250');
+    expect(firstText).not.toContain('251: ');
+    expect(firstText).toContain('[truncated at 250 lines — continue with start: 251]');
+
+    const secondPage = await executeBuiltinTool('read', { path: file300, start: 251 });
+    expect(secondPage.isError).toBeFalsy();
+    const secondText = secondPage.content[0].text;
+    expect(secondText).toContain(`[${resolve(file300)} · lines 251-300 of 300]`);
+    expect(secondText).toContain('251: row-251');
+    expect(secondText).toContain('300: row-300');
+    expect(secondText).not.toContain('truncated');
+
+    const file400 = join(workDir, 'lines-400.txt');
+    writeFileSync(file400, Array.from({ length: 400 }, (_, i) => `row-${i + 1}`).join('\n') + '\n');
+    const midPage = await executeBuiltinTool('read', { path: file400, start: 100 });
+    expect(midPage.isError).toBeFalsy();
+    const midText = midPage.content[0].text;
+    expect(midText).toContain(`[${resolve(file400)} · lines 100-349 of 400]`);
+    expect(midText).toContain('[truncated at 250 lines — continue with start: 350]');
+  });
+
+  it('allows explicit end to override the default 250-line window while preserving max_bytes priority', async () => {
+    const file300 = join(workDir, 'explicit-300.txt');
+    writeFileSync(file300, Array.from({ length: 300 }, (_, i) => `line-${i + 1}`).join('\n') + '\n');
+    const explicit = await executeBuiltinTool('read', { path: file300, start: 1, end: 300 });
+    expect(explicit.isError).toBeFalsy();
+    const explicitText = explicit.content[0].text;
+    expect(explicitText).toContain(`[${resolve(file300)} · lines 1-300 of 300]`);
+    expect(explicitText).toContain('300: line-300');
+    expect(explicitText).not.toContain('truncated');
+
+    const byteCapped = await executeBuiltinTool('read', { path: file300, max_bytes: 200 });
+    expect(byteCapped.isError).toBeFalsy();
+    expect(byteCapped.content[0].text).toContain('[truncated at 200 bytes — continue with start:');
+  });
+
+  it('tracks only the default 250-line snapshot interval in hashline mode', async () => {
+    const file300 = join(workDir, 'hashline-300.txt');
+    writeFileSync(file300, Array.from({ length: 300 }, (_, i) => `item-${i + 1}`).join('\n') + '\n');
+    const first = await executeBuiltinTool('read', { path: file300, hashline: true });
+    expect(first.isError).toBeFalsy();
+    const tag = first.content[0].text.match(/#([A-F0-9]{12}) · lines 1-250 of 300\]/)![1];
+    expect(snapshots.get(tag)?.intervals).toEqual([[1, 250]]);
+
+    const unseen = await executeBuiltinTool('edit', {
+      path: file300,
+      mode: 'hashline',
+      snapshot: tag,
+      patch: 'PUT 251.=251:\n+edited-251',
+    });
+    expect(unseen.isError).toBe(true);
+    expect(unseen.structuredContent).toEqual({ code: 'EDIT_UNSEEN_RANGE' });
+
+    const ok = await executeBuiltinTool('edit', {
+      path: file300,
+      mode: 'hashline',
+      snapshot: tag,
+      patch: 'PUT 250.=250:\n+edited-250',
+    });
+    expect(ok.isError).toBeFalsy();
+
+    // After edit, snapshot is fresh again; read 251-300 and verify line 251 becomes editable.
+    const rest = await executeBuiltinTool('read', { path: file300, start: 251, end: 300, hashline: true });
+    expect(rest.isError).toBeFalsy();
+    const nextTag = rest.content[0].text.match(/#([A-F0-9]{12}) · lines 251-300 of 300\]/)![1];
+    const nowAllowed = await executeBuiltinTool('edit', {
+      path: file300,
+      mode: 'hashline',
+      snapshot: nextTag,
+      patch: 'PUT 251.=251:\n+edited-251',
+    });
+    expect(nowAllowed.isError).toBeFalsy();
+  });
+
   it('errors for missing file, directory, binary file, and invalid ranges', async () => {
     const missing = await executeBuiltinTool('read', { path: join(workDir, 'nope.txt') });
     expect(missing.isError).toBe(true);
@@ -494,6 +584,71 @@ describe('builtin sh tool', () => {
   it('errors on empty or missing command', async () => {
     expect((await executeBuiltinTool('sh', {})).isError).toBe(true);
     expect((await executeBuiltinTool('sh', { command: '   ' })).isError).toBe(true);
+  });
+
+  it('scrubs secrets and credentials from child process env while preserving safe variables', async () => {
+    const scrubbed: Record<string, string> = {
+      GEMINI_API_KEY: 'fake-gemini-key',
+      OPENROUTER_API_KEY: 'fake-openrouter-key',
+      OPENCODE_API_KEY_FITUS: 'fake-fitus-key',
+      CARGO_REGISTRY_TOKEN: 'fake-cargo-token',
+      DREAMWALK_TOKEN: 'fake-dreamwalk-token',
+      AWS_ACCESS_KEY_ID: 'AKIA1234567890ABCDEF',
+      AWS_SECRET_ACCESS_KEY: 'fake-aws-secret',
+      POSTGRES_PASSWORD: 'fake-pg-password',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/fake-creds.json',
+      NPM_CONFIG__AUTH: 'fake-npm-auth',
+      DATABASE_URL: 'postgres://admin:secret@db.local/app',
+      CUSTOM_PEM: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+      CUSTOM_GH: 'ghp_123456789012345678901234567890',
+    };
+    const preserved: Record<string, string> = {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: process.env.HOME ?? '/tmp',
+      PWD: process.env.PWD ?? process.cwd(),
+      SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK ?? '/tmp/ssh-agent.sock',
+      XAUTHORITY: process.env.XAUTHORITY ?? '/tmp/.Xauthority',
+      PNPM_HOME: process.env.PNPM_HOME ?? '/tmp/pnpm-home',
+      WANDB_MODE: 'offline',
+      TERN_WINDOW_KEY: 'win-1',
+      CLEAN_DATABASE_URL: 'postgres://localhost/dev',
+      DREAMWALK_SAFE_FLAG: 'keep-me',
+    };
+    const allKeys = [...Object.keys(scrubbed), ...Object.keys(preserved), 'DREAMWALK_SH_PASSTHROUGH_ENV'];
+    const backup = new Map<string, string | undefined>(allKeys.map(k => [k, process.env[k]]));
+    const nodeBin = `'${process.execPath.replace(/'/g, "'\\''")}'`;
+    const dumpCmd = `${nodeBin} -e 'const ks=${JSON.stringify(allKeys)};console.log(JSON.stringify(Object.fromEntries(ks.map(k=>[k,process.env[k]??null]))))'`;
+
+    try {
+      for (const [k, v] of Object.entries({ ...scrubbed, ...preserved })) process.env[k] = v;
+      delete process.env.DREAMWALK_SH_PASSTHROUGH_ENV;
+
+      const res = await executeBuiltinTool('sh', { command: dumpCmd });
+      expect(res.isError).toBeFalsy();
+      const jsonLine = res.content[0].text.split('\n').slice(1).join('\n').trim();
+      const env = JSON.parse(jsonLine) as Record<string, string | null>;
+
+      for (const key of Object.keys(scrubbed)) {
+        expect(env[key], `expected ${key} to be scrubbed`).toBeNull();
+      }
+      for (const [key, expected] of Object.entries(preserved)) {
+        expect(env[key], `expected ${key} to be preserved`).toBe(expected);
+      }
+
+      process.env.DREAMWALK_SH_PASSTHROUGH_ENV = 'GEMINI_API_KEY';
+      const optInRes = await executeBuiltinTool('sh', { command: dumpCmd });
+      expect(optInRes.isError).toBeFalsy();
+      const optInJson = optInRes.content[0].text.split('\n').slice(1).join('\n').trim();
+      const optInEnv = JSON.parse(optInJson) as Record<string, string | null>;
+      expect(optInEnv.GEMINI_API_KEY).toBe('fake-gemini-key');
+      expect(optInEnv.OPENROUTER_API_KEY).toBeNull();
+      expect(optInEnv.DREAMWALK_SH_PASSTHROUGH_ENV).toBeNull();
+    } finally {
+      for (const [k, prev] of backup) {
+        if (prev === undefined) delete process.env[k];
+        else process.env[k] = prev;
+      }
+    }
   });
 });
 

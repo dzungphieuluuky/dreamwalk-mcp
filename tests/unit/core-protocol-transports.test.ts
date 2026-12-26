@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -23,6 +25,10 @@ interface SseTransportOptions {
   token?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
+  maxResumeAttempts?: number;
+  resumeRetryMs?: number;
+  resumeConnectTimeoutMs?: number;
+  minResumeUptimeMs?: number;
 }
 
 interface SseTransportInstance extends Transport {
@@ -31,6 +37,7 @@ interface SseTransportInstance extends Transport {
   onStreamLoss(listener: () => void): () => void;
   onClose(listener: () => void): () => void;
   isConnected(): boolean;
+  getLastEventId?(): string | null;
   close(): Promise<void>;
 }
 
@@ -202,9 +209,18 @@ function createControllableSseStream() {
   });
   return {
     stream,
-    pushEvent(event: string, data: string) {
+    pushEvent(event: string, data: string, opts?: { id?: string; retry?: number }) {
       if (closed) return;
-      controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+      const lines: string[] = [];
+      if (opts?.retry !== undefined) lines.push(`retry: ${opts.retry}`);
+      if (opts?.id !== undefined) lines.push(`id: ${opts.id}`);
+      lines.push(`event: ${event}`);
+      lines.push(`data: ${data}`);
+      controller.enqueue(encoder.encode(`${lines.join('\n')}\n\n`));
+    },
+    pushRaw(raw: string) {
+      if (closed) return;
+      controller.enqueue(encoder.encode(raw));
     },
     close() {
       if (closed) return;
@@ -677,6 +693,348 @@ describe('SseTransport', () => {
       expect(fail.isError).toBe(true);
     } finally {
       await transport.close();
+    }
+  });
+
+  it('parses id/retry frames, ignores NUL ids, and auto-resumes mid-call drops using Last-Event-ID', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const s1 = createControllableSseStream();
+    const s2 = createControllableSseStream();
+    const getHeaders: Headers[] = [];
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          getCount += 1;
+          getHeaders.push(new Headers(init?.headers));
+          if (getCount === 1) {
+            queueMicrotask(() => {
+              s1.pushRaw('retry: 25\nid: sess-1:u1:0\ndata:\n\n');
+              s1.pushRaw('id: bad\0id\ndata:\n\n');
+              s1.pushEvent('endpoint', '/message?sessionId=sess-1', { id: 'sess-1:u1:1' });
+            });
+            return new Response(s1.stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-1' },
+            });
+          }
+          queueMicrotask(() => {
+            s2.pushEvent('message', JSON.stringify({ jsonrpc: '2.0', id: 99, result: { resumed: true } }), {
+              id: 'sess-1:u1:2',
+            });
+          });
+          return new Response(s2.stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-1' },
+          });
+        }
+        return new Response('Accepted', { status: 202, headers: { 'Content-Type': 'text/plain' } });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse', {
+      maxResumeAttempts: 3,
+      resumeRetryMs: 25,
+    });
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    expect(transport.getLastEventId?.()).toBe('sess-1:u1:1');
+
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    await new Promise(r => setTimeout(r, 15));
+    s1.close();
+
+    const reply = await pending;
+    expect(reply).toEqual({ jsonrpc: '2.0', id: 99, result: { resumed: true } });
+    expect(getCount).toBe(2);
+    expect(getHeaders[1]?.get('Last-Event-ID')).toBe('sess-1:u1:1');
+    expect(transport.getLastEventId?.()).toBe('sess-1:u1:2');
+    expect(transport.isConnected()).toBe(true);
+    expect(onLoss).not.toHaveBeenCalled();
+
+    await transport.close();
+  });
+
+  it.each(['mismatch', 401, 403, 404] as const)('aborts resume immediately without extra retries on %s', async mode => {
+    const { SseTransport } = await loadSseTransport();
+    const s1 = createControllableSseStream();
+    const s2 = createControllableSseStream();
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            queueMicrotask(() => {
+              s1.pushEvent('endpoint', '/message?sessionId=sess-orig', { id: 'sess-orig:u1:1' });
+            });
+            return new Response(s1.stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-orig' },
+            });
+          }
+          if (mode === 'mismatch') {
+            return new Response(s2.stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-other' },
+            });
+          }
+          return new Response('Denied', { status: mode });
+        }
+        return new Response('Accepted', { status: 202 });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse', {
+      maxResumeAttempts: 3,
+      resumeRetryMs: 10,
+    });
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    await new Promise(r => setTimeout(r, 15));
+    s1.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(getCount).toBe(2);
+    expect(transport.isConnected()).toBe(false);
+    expect(onLoss).toHaveBeenCalledTimes(1);
+
+    await transport.close();
+  });
+
+  it('exhausts maxResumeAttempts on persistent network failure and fires onStreamLoss once', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const s1 = createControllableSseStream();
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            queueMicrotask(() => {
+              s1.pushEvent('endpoint', '/message?sessionId=sess-net', { id: 'sess-net:u1:1' });
+            });
+            return new Response(s1.stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-net' },
+            });
+          }
+          throw new TypeError('network down');
+        }
+        return new Response('Accepted', { status: 202 });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse', {
+      maxResumeAttempts: 2,
+      resumeRetryMs: 10,
+    });
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    await new Promise(r => setTimeout(r, 15));
+    s1.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(getCount).toBe(3);
+    expect(transport.isConnected()).toBe(false);
+    expect(onLoss).toHaveBeenCalledTimes(1);
+
+    await transport.close();
+  });
+
+  it('prevents infinite resume loops when resumed streams flap shut before minResumeUptimeMs', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const s1 = createControllableSseStream();
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          getCount += 1;
+          if (getCount === 1) {
+            queueMicrotask(() => {
+              s1.pushEvent('endpoint', '/message?sessionId=sess-flap', { id: 'sess-flap:u1:1' });
+            });
+            return new Response(s1.stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-flap' },
+            });
+          }
+          const flap = createControllableSseStream();
+          queueMicrotask(() => flap.close());
+          return new Response(flap.stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-flap' },
+          });
+        }
+        return new Response('Accepted', { status: 202 });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse', {
+      maxResumeAttempts: 2,
+      resumeRetryMs: 10,
+      minResumeUptimeMs: 5_000,
+    });
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    await new Promise(r => setTimeout(r, 15));
+    s1.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(getCount).toBe(3);
+    expect(transport.isConnected()).toBe(false);
+    expect(onLoss).toHaveBeenCalledTimes(1);
+
+    await transport.close();
+  });
+
+  it('cancels resume backoff cleanly on close() without firing onStreamLoss', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const s1 = createControllableSseStream();
+    let getCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'GET') {
+          getCount += 1;
+          queueMicrotask(() => {
+            s1.pushEvent('endpoint', '/message?sessionId=sess-cancel', { id: 'sess-cancel:u1:1' });
+          });
+          return new Response(s1.stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'sess-cancel' },
+          });
+        }
+        return new Response('Accepted', { status: 202 });
+      }),
+    );
+
+    const transport = new SseTransport('http://127.0.0.1:4100/sse', {
+      maxResumeAttempts: 3,
+      resumeRetryMs: 5_000,
+    });
+    const onLoss = vi.fn();
+    transport.onStreamLoss(onLoss);
+
+    await transport.connect();
+    const pending = transport.exchange(
+      { jsonrpc: '2.0', id: 33, method: 'tools/call', params: { name: 'slow' } },
+      LEGACY,
+    );
+    pending.catch(() => {});
+    await new Promise(r => setTimeout(r, 15));
+    s1.close();
+    await new Promise(r => setTimeout(r, 20));
+    await transport.close();
+
+    await expect(pending).rejects.toBeInstanceOf(ProtocolError);
+    expect(transport.isConnected()).toBe(false);
+    expect(onLoss).not.toHaveBeenCalled();
+    await new Promise(r => setTimeout(r, 50));
+    expect(getCount).toBe(1);
+  });
+
+  it('recovers a real in-flight sample.slow call across an abrupt SSE drop against createProxyServer', async () => {
+    const { SseTransport } = await loadSseTransport();
+    const fixture = await startProxyFixture('sse');
+    const target = new URL(fixture.endpoint);
+    const seenLastEventIds: string[] = [];
+    let droppedOnce = false;
+    let activeSse: { clientRes: http.ServerResponse; proxyRes: http.IncomingMessage } | null = null;
+
+    const relay = http.createServer((clientReq, clientRes) => {
+      if (clientReq.method === 'GET' && clientReq.url === '/sse') {
+        const lastId = clientReq.headers['last-event-id'];
+        if (typeof lastId === 'string' && lastId) seenLastEventIds.push(lastId);
+      }
+
+      const proxyReq = http.request(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          method: clientReq.method,
+          path: clientReq.url,
+          headers: { ...clientReq.headers, host: target.host },
+        },
+        proxyRes => {
+          const isSse = clientReq.method === 'GET' && clientReq.url === '/sse';
+          if (isSse && !droppedOnce) {
+            activeSse = { clientRes, proxyRes };
+          }
+          clientRes.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers);
+          clientRes.flushHeaders();
+          proxyRes.pipe(clientRes);
+        },
+      );
+      proxyReq.on('error', () => {
+        if (!clientRes.destroyed && !clientRes.writableEnded) clientRes.destroy();
+      });
+      clientReq.pipe(proxyReq);
+    });
+
+    await new Promise<void>(resolveListen => relay.listen(0, '127.0.0.1', () => resolveListen()));
+    const relayPort = (relay.address() as AddressInfo).port;
+    const transport = new SseTransport(`http://127.0.0.1:${relayPort}/sse`, {
+      maxResumeAttempts: 3,
+      resumeRetryMs: 100,
+    });
+    const client = new McpClientStageB('sse-resume-e2e', transport, undefined, { acceptCompatVersions: true });
+
+    try {
+      await transport.connect();
+      await client.connect();
+
+      const slowCall = client.callToolRaw('sample.slow', { message: 'survived-drop' });
+      await new Promise(r => setTimeout(r, 150));
+
+      expect(activeSse).not.toBeNull();
+      droppedOnce = true;
+      activeSse!.proxyRes.destroy();
+      activeSse!.clientRes.destroy();
+      activeSse = null;
+
+      const result = await slowCall;
+      expect(result.isError).toBe(false);
+      expect(result.content).toEqual([{ type: 'text', text: 'survived-drop' }]);
+      expect(seenLastEventIds.length).toBeGreaterThanOrEqual(1);
+      expect(seenLastEventIds[0]).toMatch(/^[^:\s]+:[^:\s]+:\d+$/);
+      expect(transport.isConnected()).toBe(true);
+    } finally {
+      await transport.close();
+      relay.closeAllConnections?.();
+      await new Promise<void>(resolveClose => relay.close(() => resolveClose()));
     }
   });
 });

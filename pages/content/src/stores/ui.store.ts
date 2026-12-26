@@ -4,7 +4,7 @@ import { chromeStateStorage, subscribeChromeStorageKey } from './chromeStateStor
 import { withDevtools } from './withDevtools';
 import { eventBus } from '../events';
 import type { UserPreferences, SidebarState, Notification, GlobalSettings } from '../types/stores';
-import type { RemoteNotification, NotificationAction } from './config.store';
+import { useConfigStore, type RemoteNotification, type NotificationAction } from './config.store';
 import { useAppStore, type AppState } from './app.store'; // Assuming AppState includes theme
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../utils/telemetry';
@@ -158,8 +158,6 @@ export const useUIStore = create<UIState>()(
         },
 
         addRemoteNotification: (notification: RemoteNotification): string => {
-          // Import config store to check notification limits
-          const { useConfigStore } = require('./config.store');
           const configStore = useConfigStore.getState();
 
           // Check if notifications are enabled

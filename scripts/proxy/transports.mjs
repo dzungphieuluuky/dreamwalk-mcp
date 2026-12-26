@@ -166,6 +166,76 @@ function readJsonBody(req, res) {
   });
 }
 
+const DEFAULT_SSE_RETRY_MS = 300;
+const DEFAULT_SSE_SESSION_GRACE_MS = 60_000;
+const DEFAULT_SSE_RING_BUFFER_MAX_EVENTS = 256;
+const DEFAULT_SSE_RING_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_SSE_SESSIONS = 128;
+const EVENT_ID_PART_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const EVENT_SEQ_RE = /^(0|[1-9]\d*)$/;
+
+function parseEventId(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(':');
+  if (parts.length !== 3) return null;
+  const [sessionId, streamUuid, seqStr] = parts;
+  if (!EVENT_ID_PART_RE.test(sessionId) || !EVENT_ID_PART_RE.test(streamUuid) || !EVENT_SEQ_RE.test(seqStr)) {
+    return null;
+  }
+  const seq = Number(seqStr);
+  if (!Number.isSafeInteger(seq)) return null;
+  return { sessionId, streamUuid, seq };
+}
+
+class EventRingBuffer {
+  constructor(sessionId, streamUuid, { maxEvents, maxBytes }) {
+    this.sessionId = sessionId;
+    this.streamUuid = streamUuid;
+    this.maxEvents = maxEvents;
+    this.maxBytes = maxBytes;
+    this.seq = 0;
+    this.entries = [];
+    this.totalBytes = 0;
+  }
+
+  push(eventName, data) {
+    this.seq += 1;
+    const entry = {
+      seq: this.seq,
+      id: `${this.sessionId}:${this.streamUuid}:${this.seq}`,
+      event: eventName,
+      data,
+      bytes: Buffer.byteLength(data, 'utf8'),
+    };
+    if (entry.bytes > this.maxBytes) {
+      this.entries.length = 0;
+      this.totalBytes = 0;
+      return entry;
+    }
+    this.entries.push(entry);
+    this.totalBytes += entry.bytes;
+    while (this.entries.length > this.maxEvents || this.totalBytes > this.maxBytes) {
+      const removed = this.entries.shift();
+      if (removed) this.totalBytes -= removed.bytes;
+    }
+    return entry;
+  }
+
+  replayAfter(afterSeq) {
+    return this.entries.filter(entry => entry.seq > afterSeq);
+  }
+}
+
+function formatPrimingFrame(sessionId, streamUuid, retryMs) {
+  return `retry: ${retryMs}\nid: ${sessionId}:${streamUuid}:0\ndata:\n\n`;
+}
+
+function formatEventFrame(entry) {
+  return `id: ${entry.id}\nevent: ${entry.event}\ndata: ${entry.data}\n\n`;
+}
+
 export function createProxyServer({
   manager,
   host = '127.0.0.1',
@@ -176,6 +246,11 @@ export function createProxyServer({
   maxHttpSessions = 1024,
   maxSseStreams = 64,
   httpSessionTtlMs = 24 * 60 * 60 * 1000,
+  sseRetryMs = DEFAULT_SSE_RETRY_MS,
+  sseSessionGraceMs = DEFAULT_SSE_SESSION_GRACE_MS,
+  sseRingBufferMaxEvents = DEFAULT_SSE_RING_BUFFER_MAX_EVENTS,
+  sseRingBufferMaxBytes = DEFAULT_SSE_RING_BUFFER_MAX_BYTES,
+  maxSseSessions = DEFAULT_MAX_SSE_SESSIONS,
   logger,
 }) {
   const hasToken = typeof authToken === 'string' && authToken.trim().length > 0;
@@ -187,6 +262,7 @@ export function createProxyServer({
   const isAllowedOrigin = createOriginValidator(cors);
 
   const sseSessions = new Map();
+  const httpStreamBuffers = new Map();
   const httpSessions = new Map();
   const openSseStreams = new Set();
   const wsSockets = new Set();
@@ -216,7 +292,51 @@ export function createProxyServer({
     return id;
   };
 
-  const openSse = (req, res, onCleanup) => {
+  const clearGraceTimer = entry => {
+    if (entry.graceTimer !== null) {
+      clearTimeout(entry.graceTimer);
+      entry.graceTimer = null;
+    }
+  };
+
+  const scheduleSessionExpiry = (map, key, entry) => {
+    clearGraceTimer(entry);
+    entry.graceTimer = setTimeout(() => {
+      entry.graceTimer = null;
+      if (map.get(key) === entry && entry.activeStream === null) {
+        map.delete(key);
+      }
+    }, sseSessionGraceMs);
+    entry.graceTimer.unref?.();
+  };
+
+  const evictOldestDetached = (map, limit) => {
+    while (map.size >= limit) {
+      let oldestKey;
+      let oldestEntry;
+      for (const [key, entry] of map) {
+        if (entry.activeStream !== null) continue;
+        if (oldestEntry === undefined || (entry.detachedAt ?? 0) < (oldestEntry.detachedAt ?? 0)) {
+          oldestKey = key;
+          oldestEntry = entry;
+        }
+      }
+      if (oldestEntry === undefined) break;
+      clearGraceTimer(oldestEntry);
+      map.delete(oldestKey);
+    }
+  };
+
+  const tearDownStream = stream => {
+    clearInterval(stream.keepalive);
+    openSseStreams.delete(stream);
+    if (!stream.res.destroyed && !stream.res.writableEnded) {
+      stream.res.end();
+    }
+    stream.res.destroy();
+  };
+
+  const openSse = (req, res, onCleanup, extraHeaders = {}) => {
     if (openSseStreams.size >= maxSseStreams) {
       sendJson(res, 503, { error: 'Too many active event streams' });
       return null;
@@ -225,6 +345,7 @@ export function createProxyServer({
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
+      ...extraHeaders,
     });
     res.flushHeaders?.();
     const keepalive = setInterval(() => {
@@ -237,10 +358,13 @@ export function createProxyServer({
     const stream = { res, keepalive };
     openSseStreams.add(stream);
 
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(keepalive);
       openSseStreams.delete(stream);
-      onCleanup?.();
+      onCleanup?.(stream);
     };
     req.on('close', cleanup);
     res.on('close', cleanup);
@@ -284,16 +408,80 @@ export function createProxyServer({
 
     if (transport === 'sse') {
       if (req.method === 'GET' && url.pathname === '/sse') {
-        const sessionId = randomUUID();
-        const stream = openSse(req, res, () => {
-          if (sseSessions.delete(sessionId)) {
-            logger?.info?.('SSE connection closed');
+        const parsedId = parseEventId(req.headers['last-event-id']);
+        const existing = parsedId ? sseSessions.get(parsedId.sessionId) : undefined;
+        if (existing && existing.streamUuid === parsedId.streamUuid && parsedId.seq <= existing.ringBuffer.seq) {
+          clearGraceTimer(existing);
+          const oldStream = existing.activeStream;
+          if (oldStream) {
+            existing.activeStream = null;
+            tearDownStream(oldStream);
           }
+          const stream = openSse(
+            req,
+            res,
+            closedStream => {
+              if (existing.activeStream === closedStream) {
+                existing.activeStream = null;
+                existing.detachedAt = Date.now();
+                scheduleSessionExpiry(sseSessions, existing.sessionId, existing);
+                logger?.info?.('SSE connection closed');
+              }
+            },
+            { 'Mcp-Session-Id': existing.sessionId },
+          );
+          if (!stream) {
+            existing.detachedAt = Date.now();
+            scheduleSessionExpiry(sseSessions, existing.sessionId, existing);
+            return;
+          }
+          existing.activeStream = stream;
+          existing.detachedAt = null;
+          logger?.info?.('SSE connection resumed');
+          res.write(`retry: ${sseRetryMs}\n\n`);
+          for (const entry of existing.ringBuffer.replayAfter(parsedId.seq)) {
+            if (!res.destroyed && !res.writableEnded) {
+              res.write(formatEventFrame(entry));
+            }
+          }
+          return;
+        }
+
+        evictOldestDetached(sseSessions, maxSseSessions);
+        const sessionId = randomUUID();
+        const streamUuid = randomUUID();
+        const ringBuffer = new EventRingBuffer(sessionId, streamUuid, {
+          maxEvents: sseRingBufferMaxEvents,
+          maxBytes: sseRingBufferMaxBytes,
         });
+        const session = {
+          sessionId,
+          streamUuid,
+          ringBuffer,
+          activeStream: null,
+          graceTimer: null,
+          detachedAt: null,
+        };
+        const stream = openSse(
+          req,
+          res,
+          closedStream => {
+            if (session.activeStream === closedStream) {
+              session.activeStream = null;
+              session.detachedAt = Date.now();
+              scheduleSessionExpiry(sseSessions, sessionId, session);
+              logger?.info?.('SSE connection closed');
+            }
+          },
+          { 'Mcp-Session-Id': sessionId },
+        );
         if (!stream) return;
-        sseSessions.set(sessionId, stream);
+        session.activeStream = stream;
+        sseSessions.set(sessionId, session);
         logger?.info?.('New SSE connection');
-        res.write(`event: endpoint\ndata: /message?sessionId=${sessionId}\n\n`);
+        res.write(formatPrimingFrame(sessionId, streamUuid, sseRetryMs));
+        const endpointEntry = ringBuffer.push('endpoint', `/message?sessionId=${sessionId}`);
+        res.write(formatEventFrame(endpointEntry));
         return;
       }
 
@@ -313,9 +501,11 @@ export function createProxyServer({
         Promise.resolve()
           .then(() => manager.handleRequest(parsed.value))
           .then(reply => {
-            if (reply === undefined) return;
-            if (!session.res.destroyed && !session.res.writableEnded) {
-              session.res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+            if (reply === undefined || sseSessions.get(sessionId) !== session) return;
+            const entry = session.ringBuffer.push('message', JSON.stringify(reply));
+            const active = session.activeStream;
+            if (active && !active.res.destroyed && !active.res.writableEnded) {
+              active.res.write(formatEventFrame(entry));
             }
           })
           .catch(() => {
@@ -327,7 +517,86 @@ export function createProxyServer({
 
     if (transport === 'streamableHttp' && url.pathname === '/mcp') {
       if (req.method === 'GET') {
-        openSse(req, res);
+        const incomingSession =
+          typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
+        const parsedId = parseEventId(req.headers['last-event-id']);
+        const bufKey = parsedId ? `${parsedId.sessionId}:${parsedId.streamUuid}` : '';
+        const existing = bufKey ? httpStreamBuffers.get(bufKey) : undefined;
+        const canResume =
+          existing &&
+          parsedId.seq <= existing.ringBuffer.seq &&
+          (!incomingSession || incomingSession === parsedId.sessionId) &&
+          (!existing.boundToHttpSession || httpSessions.has(parsedId.sessionId));
+
+        if (canResume) {
+          clearGraceTimer(existing);
+          const oldStream = existing.activeStream;
+          if (oldStream) {
+            existing.activeStream = null;
+            tearDownStream(oldStream);
+          }
+          const stream = openSse(
+            req,
+            res,
+            closedStream => {
+              if (existing.activeStream === closedStream) {
+                existing.activeStream = null;
+                existing.detachedAt = Date.now();
+                scheduleSessionExpiry(httpStreamBuffers, bufKey, existing);
+              }
+            },
+            { 'Mcp-Session-Id': existing.sessionId },
+          );
+          if (!stream) {
+            existing.detachedAt = Date.now();
+            scheduleSessionExpiry(httpStreamBuffers, bufKey, existing);
+            return;
+          }
+          existing.activeStream = stream;
+          existing.detachedAt = null;
+          res.write(`retry: ${sseRetryMs}\n\n`);
+          for (const entry of existing.ringBuffer.replayAfter(parsedId.seq)) {
+            if (!res.destroyed && !res.writableEnded) {
+              res.write(formatEventFrame(entry));
+            }
+          }
+          return;
+        }
+
+        const boundToHttpSession = Boolean(incomingSession && httpSessions.has(incomingSession));
+        const sessionId = boundToHttpSession ? incomingSession : randomUUID();
+        const streamUuid = randomUUID();
+        const newKey = `${sessionId}:${streamUuid}`;
+        evictOldestDetached(httpStreamBuffers, maxSseSessions);
+        const ringBuffer = new EventRingBuffer(sessionId, streamUuid, {
+          maxEvents: sseRingBufferMaxEvents,
+          maxBytes: sseRingBufferMaxBytes,
+        });
+        const buf = {
+          sessionId,
+          streamUuid,
+          boundToHttpSession,
+          ringBuffer,
+          activeStream: null,
+          graceTimer: null,
+          detachedAt: null,
+        };
+        const stream = openSse(
+          req,
+          res,
+          closedStream => {
+            if (buf.activeStream === closedStream) {
+              buf.activeStream = null;
+              buf.detachedAt = Date.now();
+              scheduleSessionExpiry(httpStreamBuffers, newKey, buf);
+            }
+          },
+          { 'Mcp-Session-Id': sessionId },
+        );
+        if (!stream) return;
+        buf.activeStream = stream;
+        httpStreamBuffers.set(newKey, buf);
+        res.write(formatPrimingFrame(sessionId, streamUuid, sseRetryMs));
         return;
       }
 
@@ -335,6 +604,15 @@ export function createProxyServer({
         const sessionId = req.headers['mcp-session-id'];
         if (typeof sessionId === 'string' && sessionId) {
           httpSessions.delete(sessionId);
+          for (const [key, buf] of httpStreamBuffers) {
+            if (buf.sessionId === sessionId) {
+              clearGraceTimer(buf);
+              const active = buf.activeStream;
+              buf.activeStream = null;
+              if (active) tearDownStream(active);
+              httpStreamBuffers.delete(key);
+            }
+          }
         }
         res.writeHead(204);
         res.end();
@@ -554,15 +832,20 @@ export function createProxyServer({
     async close() {
       if (closed) return;
       closed = true;
-      for (const stream of openSseStreams) {
-        clearInterval(stream.keepalive);
-        if (!stream.res.destroyed && !stream.res.writableEnded) {
-          stream.res.end();
-        }
-        stream.res.destroy();
+      for (const stream of Array.from(openSseStreams)) {
+        tearDownStream(stream);
       }
       openSseStreams.clear();
+      for (const session of sseSessions.values()) {
+        clearGraceTimer(session);
+        session.activeStream = null;
+      }
       sseSessions.clear();
+      for (const buf of httpStreamBuffers.values()) {
+        clearGraceTimer(buf);
+        buf.activeStream = null;
+      }
+      httpStreamBuffers.clear();
       httpSessions.clear();
 
       for (const socket of wsSockets) {

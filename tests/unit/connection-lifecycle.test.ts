@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as connectionLifecycle from '../../chrome-extension/src/background/connectionLifecycle';
 import {
   ConnectionAttemptController,
   DEFAULT_STREAMABLE_HTTP_URL,
@@ -164,6 +165,166 @@ describe('ConnectionAttemptController', () => {
 
     ctrl.finish(secondManual, true);
     expect(ctrl.isConnecting).toBe(false);
+  });
+});
+
+interface LifecycleBackoffOptions {
+  baseMs?: number;
+  maxMs?: number;
+}
+
+interface DisconnectOutcome {
+  wasStable: boolean;
+  attempts: number;
+  nextDelayMs: number;
+}
+
+interface ControllerWithStability {
+  readonly isStable?: boolean;
+  readonly attempts: number;
+  readonly isConnecting: boolean;
+  readonly isWaitingRetry: boolean;
+  beginAuto(resetCounter?: boolean): number | null;
+  supersede(): number;
+  markConnected?(id: number): boolean;
+  recordDisconnect?(): DisconnectOutcome;
+  scheduleDelayedReconnect?(delayMs: number, onRetry: () => void): boolean;
+}
+
+type ControllerCtorWithOpts = new (opts?: {
+  minUptimeMs?: number;
+  baseBackoffMs?: number;
+  maxBackoffMs?: number;
+  now?: () => number;
+}) => ControllerWithStability;
+
+describe('ConnectionAttemptController minUptime stability gate', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('computes capped exponential backoff with computeReconnectBackoffMs', () => {
+    const computeReconnectBackoffMs = (connectionLifecycle as Record<string, unknown>).computeReconnectBackoffMs as
+      ((attempts: number, opts?: LifecycleBackoffOptions) => number) | undefined;
+    expect(typeof computeReconnectBackoffMs).toBe('function');
+
+    expect(computeReconnectBackoffMs!(0)).toBe(0);
+    expect(computeReconnectBackoffMs!(-3)).toBe(0);
+    expect(computeReconnectBackoffMs!(1)).toBe(1_000);
+    expect(computeReconnectBackoffMs!(2)).toBe(2_000);
+    expect(computeReconnectBackoffMs!(3)).toBe(4_000);
+    expect(computeReconnectBackoffMs!(4)).toBe(8_000);
+    expect(computeReconnectBackoffMs!(5)).toBe(16_000);
+    expect(computeReconnectBackoffMs!(6)).toBe(30_000);
+    expect(computeReconnectBackoffMs!(1000)).toBe(30_000);
+    expect(computeReconnectBackoffMs!(2, { baseMs: 250, maxMs: 600 })).toBe(500);
+    expect(computeReconnectBackoffMs!(3, { baseMs: 250, maxMs: 600 })).toBe(600);
+  });
+
+  it('does not reset attempts on flapping connections and escalates delayed reconnect backoff', () => {
+    let clock = 1_000;
+    const Ctor = ConnectionAttemptController as unknown as ControllerCtorWithOpts;
+    const ctrl = new Ctor({ minUptimeMs: 10_000, baseBackoffMs: 1_000, maxBackoffMs: 30_000, now: () => clock });
+    expect(typeof ctrl.markConnected).toBe('function');
+    expect(typeof ctrl.recordDisconnect).toBe('function');
+    expect(typeof ctrl.scheduleDelayedReconnect).toBe('function');
+
+    const expectedDelays = [1_000, 2_000, 4_000];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      const id = ctrl.beginAuto()!;
+      expect(id).not.toBeNull();
+      expect(ctrl.markConnected!(id)).toBe(true);
+      expect(ctrl.isStable).toBe(false);
+
+      clock += 500;
+      vi.advanceTimersByTime(500);
+      const outcome = ctrl.recordDisconnect!();
+      expect(outcome).toEqual({
+        wasStable: false,
+        attempts: i + 1,
+        nextDelayMs: expectedDelays[i],
+      });
+
+      const onRetry = vi.fn();
+      expect(ctrl.scheduleDelayedReconnect!(outcome.nextDelayMs, onRetry)).toBe(true);
+      vi.advanceTimersByTime(expectedDelays[i]! - 1);
+      expect(onRetry).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('resets attempts after minUptimeMs via stability timer and via wall-clock now() jump', () => {
+    let clock = 5_000;
+    const Ctor = ConnectionAttemptController as unknown as ControllerCtorWithOpts;
+    const ctrl = new Ctor({ minUptimeMs: 10_000, baseBackoffMs: 1_000, maxBackoffMs: 30_000, now: () => clock });
+    expect(typeof ctrl.markConnected).toBe('function');
+    expect(typeof ctrl.recordDisconnect).toBe('function');
+
+    // Path 1: timer fires at minUptimeMs.
+    const first = ctrl.beginAuto()!;
+    expect(ctrl.markConnected!(first)).toBe(true);
+    expect(ctrl.attempts).toBe(1);
+    clock += 10_000;
+    vi.advanceTimersByTime(10_000);
+    expect(ctrl.isStable).toBe(true);
+    expect(ctrl.attempts).toBe(0);
+    expect(ctrl.recordDisconnect!()).toEqual({ wasStable: true, attempts: 0, nextDelayMs: 0 });
+
+    // Path 2: wall-clock jumps past minUptimeMs before timer fires.
+    const second = ctrl.beginAuto()!;
+    expect(ctrl.markConnected!(second)).toBe(true);
+    expect(ctrl.attempts).toBe(1);
+    clock += 12_000;
+    expect(ctrl.recordDisconnect!()).toEqual({ wasStable: true, attempts: 0, nextDelayMs: 0 });
+    expect(ctrl.attempts).toBe(0);
+  });
+
+  it('cancels pending scheduleDelayedReconnect timers and resets attempts on manual supersede()', () => {
+    let clock = 0;
+    const Ctor = ConnectionAttemptController as unknown as ControllerCtorWithOpts;
+    const ctrl = new Ctor({ minUptimeMs: 10_000, baseBackoffMs: 1_000, maxBackoffMs: 30_000, now: () => clock });
+    expect(typeof ctrl.markConnected).toBe('function');
+    expect(typeof ctrl.recordDisconnect).toBe('function');
+    expect(typeof ctrl.scheduleDelayedReconnect).toBe('function');
+
+    const id = ctrl.beginAuto()!;
+    expect(ctrl.markConnected!(id)).toBe(true);
+    clock += 200;
+    const outcome = ctrl.recordDisconnect!();
+    const onRetry = vi.fn();
+    expect(ctrl.scheduleDelayedReconnect!(outcome.nextDelayMs, onRetry)).toBe(true);
+
+    const manual = ctrl.supersede();
+    expect(ctrl.attempts).toBe(0);
+    expect(ctrl.isWaitingRetry).toBe(false);
+    vi.advanceTimersByTime(30_000);
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(ctrl.isConnecting).toBe(true);
+    expect(manual).toBeGreaterThan(id);
+  });
+
+  it('still engages backoff when a manual connect drops quickly before minUptimeMs', () => {
+    let clock = 0;
+    const Ctor = ConnectionAttemptController as unknown as ControllerCtorWithOpts;
+    const ctrl = new Ctor({ minUptimeMs: 10_000, baseBackoffMs: 1_000, maxBackoffMs: 30_000, now: () => clock });
+    expect(typeof ctrl.markConnected).toBe('function');
+    expect(typeof ctrl.recordDisconnect).toBe('function');
+
+    const manual = ctrl.supersede();
+    expect(ctrl.markConnected!(manual)).toBe(true);
+    clock += 50;
+    vi.advanceTimersByTime(50);
+
+    expect(ctrl.recordDisconnect!()).toEqual({
+      wasStable: false,
+      attempts: 1,
+      nextDelayMs: 1_000,
+    });
   });
 });
 
