@@ -16,12 +16,13 @@ it.each([
   'node --test',
   'make',
   'go test ./...',
-])('allows %s through the syntax guard without promising read-only effects', command => {
+  'cd /tmp/evil && make',
+])('fails closed on project command %s and classifies it as shell', command => {
   const args = { command };
-  expect(canAutoRunProcess(args)).toBe(true);
+  expect(canAutoRunProcess(args)).toBe(false);
   for (const toolName of ['sample.start_process', 'dreamwalk.sh']) {
     const input = { toolName, args, automated: true, storedEnablement: [toolName], readOnly: true };
-    expect(evaluateCallGate({ ...input, bridgeMode: 'sse' }).ok).toBe(true);
+    expect(evaluateCallGate({ ...input, bridgeMode: 'sse' }).ok).toBe(false);
     expect(classifyCallRisk(toolName, args, { readOnly: true }).level).toBe('shell');
     expect(evaluateCallGate({ ...input, bridgeMode: 'native', trustedBridges: ['native'] }).ok).toBe(false);
     const bridgePolicies = { loopback: { trusted: true, allowedTools: [] } };
@@ -32,7 +33,8 @@ it.each([
         bridgeMode: 'native',
         bridgePolicies: { native: { trusted: false, allowedTools: [toolName] } },
       }).ok,
-    ).toBe(true);
+    ).toBe(false);
+    expect(evaluateCallGate({ ...input, automated: false, bridgeMode: 'sse' }).ok).toBe(true);
   }
 });
 

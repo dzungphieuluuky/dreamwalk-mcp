@@ -9,7 +9,6 @@ import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
 const DEFAULT_READ_MAX_BYTES = 65_536;
 const MAX_READ_MAX_BYTES = 262_144;
-const BINARY_PROBE_BYTES = 8192;
 const MAX_SH_STREAM_BYTES = 128 * 1024;
 const DEFAULT_SH_TIMEOUT_MS = 30_000;
 const MIN_SH_TIMEOUT_MS = 100;
@@ -172,10 +171,6 @@ async function atomicWriteFile(filePath, content, expected) {
     if (createdTmp) {
       await unlink(tmpPath).catch(() => {});
     }
-    if (!expected && err && (err.code === 'EXDEV' || err.code === 'EPERM')) {
-      await writeFile(targetPath, content, 'utf8');
-      return;
-    }
     throw err;
   }
 }
@@ -264,12 +259,6 @@ async function loadTextFile(resolved, mode) {
   let handle;
   try {
     handle = await open(resolved, 'r');
-    if (mode === 'read') {
-      const probe = Buffer.alloc(Math.min(info.size, BINARY_PROBE_BYTES));
-      if (probe.length) await handle.read(probe, 0, probe.length, 0);
-      if (probe.includes(0)) return textResult(`Cannot read binary file: ${resolved}`, true);
-      return await handle.readFile('utf8');
-    }
 
     // Bound the read even if the file grows after stat.
     const bytes = Buffer.alloc(info.size + 1);
@@ -337,8 +326,8 @@ async function runRead(args = {}) {
   for (let lineNum = start; lineNum <= lastTarget; lineNum++) {
     const formatted = `${lineNum}: ${allLines[lineNum - 1]}`;
     const lineBytes = Buffer.byteLength(formatted, 'utf8') + (outLines.length > 0 ? 1 : 0);
-    if (hashline && !outLines.length && lineBytes > maxBytes) {
-      return textResult(`Line ${lineNum} exceeds max_bytes (${maxBytes}). Raise it or read without hashline.`, true);
+    if (!outLines.length && lineBytes > maxBytes) {
+      return textResult(`Line ${lineNum} exceeds max_bytes (${maxBytes}). Raise max_bytes to read this line.`, true);
     }
     if (outLines.length > 0 && bytesUsed + lineBytes > maxBytes) {
       truncated = true;

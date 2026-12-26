@@ -4,6 +4,8 @@ import { renderFunctionCall, renderedFunctionBlocks, processedElements } from '.
 import {
   monitorNode,
   streamingObservers,
+  clearStreamTimer,
+  clearAllStreamTimers,
   updateQueue,
   streamingLastUpdated,
   startProgressiveUpdates,
@@ -44,6 +46,7 @@ declare global {
 }
 
 const cleanupBlockState = (blockId: string): void => {
+  clearStreamTimer(blockId);
   const observer = streamingObservers.get(blockId);
   if (observer) {
     observer.disconnect();
@@ -309,6 +312,9 @@ export const stopDirectMonitoring = (): void => {
     functionCallObserver.disconnect();
     functionCallObserver = null;
   }
+
+  // Clear all per-block periodic checker timers
+  clearAllStreamTimers();
 
   // Disconnect all streaming observers
   streamingObservers.forEach(observer => observer.disconnect());

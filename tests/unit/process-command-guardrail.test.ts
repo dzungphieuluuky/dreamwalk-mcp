@@ -57,12 +57,14 @@ describe('PowerShell double-quote command guardrail', () => {
     }
   });
 
-  it('continues allowing safe project command npm test', () => {
+  it('requires manual approval for project command npm test', () => {
     for (const shell of SHELLS) {
       const args = shell === undefined ? { command: 'npm test' } : { command: 'npm test', shell };
-      expect(canAutoRunProcess(args)).toBe(true);
+      expect(canAutoRunProcess(args)).toBe(false);
       expect(callEffect(toolName, args)).toBe('shell');
-      expect(evaluateCallGate({ ...baseGate, args }).ok).toBe(true);
+      const gate = evaluateCallGate({ ...baseGate, args });
+      expect(gate.ok).toBe(false);
+      expect(gate.reason).toMatch(/requires manual approval/i);
     }
   });
 });

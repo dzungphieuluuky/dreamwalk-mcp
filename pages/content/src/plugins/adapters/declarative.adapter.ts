@@ -272,6 +272,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     this.setupRouteListener();
     this.setupMutationObserver();
     this.mountPopover();
+    if (this.profile.enableInputChips !== false) {
+      void inputChips.restoreForAdapter(this);
+    }
     this.context.eventBus.emit('adapter:activated', { pluginName: this.name, timestamp: Date.now() });
   }
 
@@ -755,6 +758,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
         const prev = this.lastUrl;
         this.lastUrl = nextUrl;
         this.onPageChanged?.(nextUrl, prev);
+        if (this.profile.enableInputChips !== false) {
+          void inputChips.restoreForAdapter(this);
+        }
       }
       if (this.currentStatus === 'active' && !this.isMCPPopoverInjected()) {
         this.scheduleRemount();

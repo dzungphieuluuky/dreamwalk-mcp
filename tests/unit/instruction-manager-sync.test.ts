@@ -261,4 +261,137 @@ describe('useMcpCommunication & InstructionManager sync', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith('final saved manual instructions');
   });
+
+  it('preserves unsaved custom instructions draft across preference updates while editing until Save', async () => {
+    const adapter = {
+      insertTextIntoInput: vi.fn(),
+      supportsFileUpload: () => false,
+      attachFile: vi.fn(),
+    };
+
+    useUIStore.setState({
+      preferences: {
+        ...initialUserPreferences,
+        customInstructionsEnabled: true,
+        customInstructions: 'saved before',
+      },
+    });
+
+    await act(async () => {
+      root.render(React.createElement(InstructionManager, { adapter, tools: [] }));
+    });
+
+    const editButtons = Array.from(container.querySelectorAll('button')).filter(b => b.textContent?.trim() === 'Edit');
+    expect(editButtons.length).toBeGreaterThanOrEqual(2);
+
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+
+    const textarea = container.querySelector('textarea');
+    expect(textarea).not.toBeNull();
+    expect(textarea!.value).toBe('saved before');
+
+    await act(async () => {
+      setTextareaValue(textarea!, 'unsaved draft text');
+    });
+    expect(textarea!.value).toBe('unsaved draft text');
+
+    const checkbox = container.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox!.checked).toBe(true);
+
+    // Toggle Enable checkbox off and update another preference while still editing
+    await act(async () => {
+      checkbox!.click();
+    });
+    expect(checkbox!.checked).toBe(false);
+    expect(useUIStore.getState().preferences.customInstructionsEnabled).toBe(false);
+
+    await act(async () => {
+      useUIStore.setState({
+        preferences: {
+          ...useUIStore.getState().preferences,
+          promptMode: 'full',
+        },
+      });
+    });
+
+    // Draft and Save/Cancel controls remain intact
+    expect(container.querySelector('textarea')).toBe(textarea);
+    expect(textarea!.value).toBe('unsaved draft text');
+    expect(findButtonByText(container, 'Save')).toBeDefined();
+    expect(findButtonByText(container, 'Cancel')).toBeDefined();
+
+    // Re-enable and save
+    await act(async () => {
+      checkbox!.click();
+    });
+    expect(checkbox!.checked).toBe(true);
+    expect(textarea!.value).toBe('unsaved draft text');
+
+    await act(async () => {
+      findButtonByText(container, 'Save').click();
+    });
+
+    expect(useUIStore.getState().preferences.customInstructions).toBe('unsaved draft text');
+    expect(useUIStore.getState().preferences.customInstructionsEnabled).toBe(true);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe('unsaved draft text');
+  });
+
+  it('restores saved custom instructions on Cancel and syncs external preference updates when not editing', async () => {
+    const adapter = {
+      insertTextIntoInput: vi.fn(),
+      supportsFileUpload: () => false,
+      attachFile: vi.fn(),
+    };
+
+    useUIStore.setState({
+      preferences: {
+        ...initialUserPreferences,
+        customInstructionsEnabled: true,
+        customInstructions: 'saved before',
+      },
+    });
+
+    await act(async () => {
+      root.render(React.createElement(InstructionManager, { adapter, tools: [] }));
+    });
+
+    const editButtons = Array.from(container.querySelectorAll('button')).filter(b => b.textContent?.trim() === 'Edit');
+    expect(editButtons.length).toBeGreaterThanOrEqual(2);
+
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+
+    const textarea = container.querySelector('textarea');
+    expect(textarea).not.toBeNull();
+
+    await act(async () => {
+      setTextareaValue(textarea!, 'discard me');
+    });
+    expect(textarea!.value).toBe('discard me');
+
+    await act(async () => {
+      findButtonByText(container, 'Cancel').click();
+    });
+
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('pre')?.textContent).toBe('saved before');
+    expect(useUIStore.getState().preferences.customInstructions).toBe('saved before');
+
+    // External update while not editing still syncs into display
+    await act(async () => {
+      useUIStore.setState({
+        preferences: {
+          ...useUIStore.getState().preferences,
+          customInstructions: 'external update',
+        },
+      });
+    });
+
+    expect(container.querySelector('pre')?.textContent).toBe('external update');
+  });
 });

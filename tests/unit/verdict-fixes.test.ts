@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -38,6 +38,7 @@ interface ProxyServerHandle {
 }
 
 interface TransportsModule {
+  isLoopbackHost(host: string): boolean;
   createProxyServer(opts: {
     manager: DreamwalkServerManagerInstance;
     host?: string;
@@ -422,5 +423,72 @@ describe('verdict #10 & #11: dead file and unused dependency pruning', () => {
       const present = forbidden.filter(dep => Object.prototype.hasOwnProperty.call(allDeps, dep));
       expect(present, `${relPath} still lists unused deps: ${present.join(', ')}`).toEqual([]);
     }
+  });
+});
+
+describe('must-fix #1: refuse unauthenticated non-loopback proxy bind', () => {
+  it('classifies loopback and non-loopback hosts accurately', async () => {
+    const { isLoopbackHost } = await loadTransports();
+
+    for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]', ' LOCALHOST ', '  [::1]  ', '127.0.0.1 ']) {
+      expect(isLoopbackHost(host), `expected loopback for ${JSON.stringify(host)}`).toBe(true);
+    }
+
+    for (const host of ['0.0.0.0', '::', '192.168.1.50', 'example.com', '']) {
+      expect(isLoopbackHost(host), `expected non-loopback for ${JSON.stringify(host)}`).toBe(false);
+    }
+  });
+
+  it('throws when createProxyServer binds a non-loopback host without a non-empty authToken', async () => {
+    const { DreamwalkServerManager } = await loadServerManager();
+    const { createProxyServer } = await loadTransports();
+    const manager = new DreamwalkServerManager({ logger: silentLogger });
+    managers.push(manager);
+
+    for (const host of ['0.0.0.0', '::', '192.168.1.50']) {
+      expect(() => createProxyServer({ manager, host, logger: silentLogger })).toThrow(/non-loopback.*token/i);
+      expect(() => createProxyServer({ manager, host, authToken: '', logger: silentLogger })).toThrow(
+        /non-loopback.*token/i,
+      );
+      expect(() => createProxyServer({ manager, host, authToken: '   ', logger: silentLogger })).toThrow(
+        /non-loopback.*token/i,
+      );
+    }
+  });
+
+  it('allows non-loopback host with authToken and loopback hosts without authToken', async () => {
+    const { DreamwalkServerManager } = await loadServerManager();
+    const { createProxyServer } = await loadTransports();
+    const manager = new DreamwalkServerManager({ logger: silentLogger });
+    managers.push(manager);
+
+    expect(() =>
+      createProxyServer({ manager, host: '0.0.0.0', authToken: 'valid-token', logger: silentLogger }),
+    ).not.toThrow();
+
+    for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
+      expect(() => createProxyServer({ manager, host, logger: silentLogger })).not.toThrow();
+    }
+  });
+
+  it('exits with status 1 when dreamwalk.mjs is invoked with non-loopback host and no token', () => {
+    const dir = makeTempDir('dw-bind-guard-');
+    const configPath = join(dir, 'config.json');
+    writeFileSync(configPath, JSON.stringify({ builtinTools: false, mcpServers: {} }));
+
+    const env = { ...process.env };
+    delete env.DREAMWALK_TOKEN;
+
+    const result = spawnSync(
+      process.execPath,
+      [resolve('scripts/dreamwalk.mjs'), '--host', '0.0.0.0', '--port', '0', '--config', configPath],
+      { env, encoding: 'utf8', timeout: 5000 },
+    );
+
+    const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/non-loopback/i);
+    expect(result.stderr).toContain('--token');
+    expect(combined).not.toContain('Listening on');
   });
 });

@@ -27,6 +27,11 @@ function extractHostname(hostHeader) {
   return colon === -1 ? trimmed : trimmed.slice(0, colon);
 }
 
+export function isLoopbackHost(host) {
+  const normalized = String(host ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return LOOPBACK_HOSTS.has(normalized);
+}
+
 function isAllowedHost(hostHeader, configuredHost) {
   const hostname = extractHostname(hostHeader);
   if (!hostname) return false;
@@ -173,6 +178,11 @@ export function createProxyServer({
   httpSessionTtlMs = 24 * 60 * 60 * 1000,
   logger,
 }) {
+  const hasToken = typeof authToken === 'string' && authToken.trim().length > 0;
+  if (!isLoopbackHost(host) && !hasToken) {
+    throw new Error(`Refusing to bind non-loopback host "${host}" without --token (or DREAMWALK_TOKEN).`);
+  }
+
   const transport = normalizeTransport(outputTransport);
   const isAllowedOrigin = createOriginValidator(cors);
 

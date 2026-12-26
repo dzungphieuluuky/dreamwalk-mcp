@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as stalledHandler from '../../pages/content/src/render_prescript/src/observer/stalledStreamHandler';
 import {
   abruptlyEndedStreams,
+  clearAllStreamTimers,
   completedStreams,
   monitorNode,
   streamingLastUpdated,
   streamingObservers,
+  streamingTimers,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { renderFunctionCall } from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
 
@@ -36,6 +38,7 @@ describe('stalled stream indicator guards and cleanup', () => {
     abruptlyEndedStreams.clear();
     completedStreams.clear();
     streamingLastUpdated.clear();
+    clearAllStreamTimers();
     streamingObservers.forEach(observer => observer.disconnect());
     streamingObservers.clear();
     window._stalledStreams = new Set<string>();
@@ -43,6 +46,7 @@ describe('stalled stream indicator guards and cleanup', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    clearAllStreamTimers();
     streamingObservers.forEach(observer => observer.disconnect());
     streamingObservers.clear();
     document.body.innerHTML = '';
@@ -181,6 +185,8 @@ describe('stalled stream indicator guards and cleanup', () => {
       expect(dispatched).toHaveLength(1);
       expect(abruptlyEndedStreams.has(blockId)).toBe(true);
       expect(card.querySelectorAll('.stalled-indicator').length).toBe(1);
+      expect(streamingTimers.has(blockId)).toBe(false);
+      expect(streamingObservers.has(blockId)).toBe(true);
 
       // When closing JSONL line arrives and re-renders, banner and abruptlyEndedStreams clear
       pre.textContent = `${INCOMPLETE_JSONL}\n${END_LINE}`;
@@ -189,6 +195,8 @@ describe('stalled stream indicator guards and cleanup', () => {
       expect(card.querySelectorAll('.stalled-indicator').length).toBe(0);
       expect(card.classList.contains('function-stalled')).toBe(false);
       expect(abruptlyEndedStreams.has(blockId)).toBe(false);
+      expect(completedStreams.has(blockId)).toBe(true);
+      expect(streamingObservers.has(blockId)).toBe(false);
     } finally {
       document.removeEventListener('stream-abruptly-ended', onAbrupt);
     }

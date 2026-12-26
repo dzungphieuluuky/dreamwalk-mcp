@@ -1,4 +1,4 @@
-import { assertTransportUrl, isLoopback } from '../../../packages/core-protocol/src/streamable-http';
+import { assertTransportUrl } from '../../../packages/core-protocol/src/streamable-http';
 import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
@@ -7,7 +7,6 @@ import { installTraceInspector, traces } from '../../../apps/extension/src/backg
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import { exampleThemeStorage } from '@extension/storage';
 import {
-  runWithBackwardsCompatibility,
   isMcpServerConnected,
   forceReconnectToMcpServer,
   checkMcpServerConnection,
@@ -59,6 +58,7 @@ import {
   defaultServerUrlFor,
   isAllowedSidebarHostUrl,
   resolveServerConfig,
+  validateProxyTokenUpdate,
 } from './connectionLifecycle';
 
 // Import message types for type safety
@@ -451,7 +451,7 @@ async function tryConnectToServer(
   );
 
   try {
-    await runWithBackwardsCompatibility(uri, type);
+    const primitives = await getPrimitivesWithBackwardsCompatibility(uri, false, type);
     if (!connectionAttempts.isCurrent(attemptId)) return;
 
     logger.debug('MCP client connected successfully');
@@ -460,14 +460,8 @@ async function tryConnectToServer(
 
     // Also broadcast available tools after successful connection
     try {
-      logger.debug('[Background] Connection successful, fetching and broadcasting tools...');
-      const primitives = await getPrimitivesWithBackwardsCompatibility(uri, true, type);
-      if (!connectionAttempts.isCurrent(attemptId)) return;
-      logger.debug(`Retrieved ${primitives.length} primitives after connection`);
-
       const tools = normalizeTools(primitives);
       logger.debug(`Broadcasting ${tools.length} normalized tools after successful connection`);
-
       broadcastToolsUpdateToContentScripts(tools);
     } catch (toolsError) {
       logger.warn('[Background] Error broadcasting tools after connection:', toolsError);
@@ -1560,18 +1554,17 @@ async function handleMcpMessage(
           newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
         }
         assertTransportUrl(parsedUrl, newType === 'websocket');
-        if (config.proxyToken !== undefined) {
-          if (!isOptionsPage || typeof config.proxyToken !== 'string') {
-            throw new Error('Only extension options can change the proxy token');
-          }
-          if (config.proxyToken) {
-            if (!isLoopback(parsedUrl) || !/^[!-~]+$/.test(config.proxyToken)) {
-              throw new Error('Use a loopback URL and a proxy token without spaces or control characters');
-            }
-            await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken } });
-          } else {
-            await chrome.storage.session.remove('mcpProxyAuth');
-          }
+        const tokenAction = validateProxyTokenUpdate({
+          isOptionsPage,
+          parsedUrl,
+          proxyToken: config.proxyToken,
+        });
+        if (tokenAction === 'set') {
+          await chrome.storage.session.set({
+            mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string },
+          });
+        } else if (tokenAction === 'clear') {
+          await chrome.storage.session.remove('mcpProxyAuth');
         }
         logger.debug(`Updating server config to: ${normalizedUri} (${newType})`);
 

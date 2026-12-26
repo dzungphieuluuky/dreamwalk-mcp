@@ -53,6 +53,7 @@ export interface RawToolResult {
 
 const COMPAT_VERSIONS = [MODERN, '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const REQUEST_TIMEOUT_MS = 300_000;
+const MAX_PAGINATION_PAGES = 100;
 
 /** Bound every exchange: a hanging transport must not poison the shared
  * connection promise forever. Loser's late settlement is ignored by race. */
@@ -199,21 +200,39 @@ export class McpClient {
     await this.request('ping', {}, this.trace, timeoutMs);
   }
 
-  async listTools(trace = this.trace) {
-    if (!this.connected) throw new ProtocolError('Connect before listing tools');
-    const raw: unknown[] = [];
+  private async paginateList(
+    method: 'tools/list' | 'resources/list' | 'prompts/list',
+    key: 'tools' | 'resources' | 'prompts',
+    trace = this.trace,
+  ): Promise<unknown[]> {
+    const items: unknown[] = [];
     const cursors = new Set<string>();
     let cursor: string | undefined;
+    let pages = 0;
     do {
-      const page = await this.request('tools/list', cursor ? { cursor } : {}, trace);
-      if (!Array.isArray(page.tools)) throw new ProtocolError('Missing tool list');
-      raw.push(...page.tools);
-      if (page.nextCursor !== undefined && typeof page.nextCursor !== 'string')
-        throw new ProtocolError('Invalid tools cursor');
+      if (++pages > MAX_PAGINATION_PAGES) {
+        throw new ProtocolError(`${method} exceeded maximum pagination limit (${MAX_PAGINATION_PAGES} pages)`);
+      }
+      const page = await this.request(method, cursor ? { cursor } : {}, trace);
+      if (!Array.isArray(page[key])) {
+        throw new ProtocolError(key === 'tools' ? 'Missing tool list' : `${method} returned a non-array ${key} field`);
+      }
+      items.push(...page[key]);
+      if (page.nextCursor !== undefined && typeof page.nextCursor !== 'string') {
+        throw new ProtocolError(`Invalid ${key} cursor`);
+      }
       cursor = page.nextCursor;
-      if (cursor && cursors.has(cursor)) throw new ProtocolError('Repeated tools cursor');
+      if (cursor && cursors.has(cursor)) {
+        throw new ProtocolError(`Repeated ${key} cursor`);
+      }
       if (cursor) cursors.add(cursor);
     } while (cursor);
+    return items;
+  }
+
+  async listTools(trace = this.trace) {
+    if (!this.connected) throw new ProtocolError('Connect before listing tools');
+    const raw = await this.paginateList('tools/list', 'tools', trace);
     const { tools, warnings } = sanitizeTools(raw);
     return { catalog: new ToolCatalog(this.server, tools), warnings };
   }
@@ -225,15 +244,8 @@ export class McpClient {
   ): Promise<OptionalDiscoveryResult> {
     if (!this.connected) throw new ProtocolError(`Connect before listing ${key}`);
     try {
-      const page = await this.request(method, {}, trace);
-      if (!Array.isArray(page[key])) {
-        return {
-          status: 'failed',
-          items: [],
-          warning: `${method} returned a non-array ${key} field`,
-        };
-      }
-      return { status: 'ok', items: page[key] };
+      const items = await this.paginateList(method, key, trace);
+      return { status: 'ok', items };
     } catch (error) {
       if (error instanceof ProtocolError && [-32601, -32600].includes(error.code ?? 0)) {
         return { status: 'unsupported', items: [] };

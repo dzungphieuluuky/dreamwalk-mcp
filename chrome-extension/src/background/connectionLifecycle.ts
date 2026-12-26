@@ -1,8 +1,9 @@
+import { isLoopback } from '../../../packages/core-protocol/src/streamable-http';
 import type { TransportType } from '../mcpclient/index';
 
 export const DEFAULT_SSE_URL = 'http://localhost:3006/sse';
 export const DEFAULT_WEBSOCKET_URL = 'ws://localhost:3006/message';
-export const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006';
+export const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006/mcp';
 export const DEFAULT_CONNECTION_TYPE: TransportType = 'sse';
 
 export function defaultServerUrlFor(type: TransportType): string {
@@ -20,6 +21,22 @@ export function resolveServerConfig(
     uri: stored.mcpServerUrl || defaultServerUrlFor(connectionType),
     connectionType,
   };
+}
+
+export function validateProxyTokenUpdate(input: {
+  isOptionsPage: boolean;
+  parsedUrl: URL;
+  proxyToken: unknown;
+}): 'unchanged' | 'clear' | 'set' {
+  if (input.proxyToken === undefined) return 'unchanged';
+  if (!input.isOptionsPage || typeof input.proxyToken !== 'string') {
+    throw new Error('Only extension options can change the proxy token');
+  }
+  if (!input.proxyToken) return 'clear';
+  if (!isLoopback(input.parsedUrl) || !/^[!-~]+$/.test(input.proxyToken)) {
+    throw new Error('Use a loopback URL and a proxy token without spaces or control characters');
+  }
+  return 'set';
 }
 
 const MANIFEST_MATCH_PATTERN_RE = /^(\*|https?):\/\/(\*\.)?([^/*]+)(\/.*)$/;

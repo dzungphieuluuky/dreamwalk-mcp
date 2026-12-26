@@ -132,6 +132,33 @@ describe('builtin read tool', () => {
     expect((await executeBuiltinTool('read', { path: txtFile, start: 0 })).isError).toBe(true);
     expect((await executeBuiltinTool('read', { path: txtFile, end: -1 })).isError).toBe(true);
   });
+
+  it('rejects binary, invalid UTF-8, and oversized line 1 in plain read mode', async () => {
+    const file = join(workDir, 'plain-bounds');
+    for (const hashlineOpts of [{}, { hashline: false }]) {
+      const nulBytes = Buffer.alloc(9000, 65);
+      nulBytes[8999] = 0;
+      writeFileSync(file, nulBytes);
+      const nulRes = await executeBuiltinTool('read', { path: file, max_bytes: 10, ...hashlineOpts });
+      expect(nulRes.isError).toBe(true);
+      expect(nulRes.content[0].text).toMatch(/binary/i);
+
+      for (const offset of [8999, 10]) {
+        const badUtf8 = Buffer.alloc(9000, 65);
+        badUtf8[offset] = 0xff;
+        writeFileSync(file, badUtf8);
+        const utf8Res = await executeBuiltinTool('read', { path: file, ...hashlineOpts });
+        expect(utf8Res.isError).toBe(true);
+        expect(utf8Res.content[0].text).toMatch(/UTF-8/i);
+      }
+
+      writeFileSync(file, 'a'.repeat(100_000));
+      const longLineRes = await executeBuiltinTool('read', { path: file, max_bytes: 10, ...hashlineOpts });
+      expect(longLineRes.isError).toBe(true);
+      expect(longLineRes.content[0].text).toMatch(/max_bytes/i);
+      expect(longLineRes.content[0].text.length).toBeLessThan(1000);
+    }
+  });
 });
 
 describe('builtin hashline edits', () => {

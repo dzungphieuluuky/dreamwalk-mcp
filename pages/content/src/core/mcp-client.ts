@@ -127,7 +127,7 @@ class McpClient {
             logMessage(
               `[McpClient] Initial connection status: ${statusResponse.status} (isConnected: ${statusResponse.isConnected})`,
             );
-            this.applyStatusSnapshot(statusResponse);
+            this.applyStatusSnapshot(statusResponse, false);
           }
         } catch (statusError) {
           hadFailure = true;
@@ -294,8 +294,12 @@ class McpClient {
     logMessage('[McpClient] Message listeners configured successfully');
   }
 
-  private applyStatusSnapshot(snapshot: Partial<ConnectionSnapshot> & { status: string; isConnected?: boolean }): void {
+  private applyStatusSnapshot(
+    snapshot: Partial<ConnectionSnapshot> & { status: string; isConnected?: boolean },
+    fetchTools = true,
+  ): void {
     const normalizedStatus = snapshot.status as ConnectionStatus;
+    const previousStatus = useConnectionStore.getState().status;
     const applied = useConnectionStore.getState().applyConnectionSnapshot({
       status: normalizedStatus,
       isConnected: typeof snapshot.isConnected === 'boolean' ? snapshot.isConnected : normalizedStatus === 'connected',
@@ -309,7 +313,7 @@ class McpClient {
     });
     if (!applied) return;
 
-    if (normalizedStatus === 'connected') {
+    if (fetchTools && normalizedStatus === 'connected' && previousStatus !== 'connected') {
       this.getAvailableTools(true)
         .then(tools => {
           logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);

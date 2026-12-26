@@ -634,4 +634,391 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       expect(generateInstructionsCompact(tools, '', false, 'unix')).toContain('Bash');
     });
   });
+
+  describe('#9 Stop forced tool discovery every 30s per tab & double fetch on connect', () => {
+    it('applyStatusSnapshot fetches tools only on transition into connected and ignores repeated connected snapshots', async () => {
+      vi.stubGlobal('chrome', {
+        runtime: {
+          id: 'test-ext',
+          getManifest: () => ({ version: '0.8.0' }),
+          onMessage: { addListener: () => {} },
+          sendMessage: () => {},
+        },
+        storage: {
+          local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
+          onChanged: { addListener: () => {} },
+        },
+      });
+      const prevLocation = globalThis.location;
+      const canRedefineLocation = Object.getOwnPropertyDescriptor(globalThis, 'location')?.configurable ?? true;
+      if (canRedefineLocation) {
+        vi.stubGlobal('location', { ...prevLocation, hostname: 'www.google.com', href: 'https://www.google.com/' });
+      }
+
+      const mod = await import('../../pages/content/src/core/mcp-client');
+      const client = mod.mcpClient as unknown as {
+        applyStatusSnapshot: (
+          snapshot: Partial<Phase5ConnectionSnapshot> & { status: string; isConnected?: boolean },
+          fetchTools?: boolean,
+        ) => void;
+        getAvailableTools: (forceRefresh?: boolean) => Promise<unknown[]>;
+        cleanup?: () => void;
+      };
+      // Ensure any auto-init heartbeat is cleaned up if jsdom did not allow stubbing location.
+      client.cleanup?.();
+
+      try {
+        connectionStoreModule.useConnectionStore.setState({
+          status: 'disconnected',
+          revision: 0,
+          error: null,
+          serverInfo: null,
+          discoveryStatus: null,
+        });
+
+        const fetchSpy = vi.spyOn(client, 'getAvailableTools').mockResolvedValue([]);
+
+        // 1. disconnected -> connected triggers getAvailableTools(true) once.
+        client.applyStatusSnapshot({ status: 'connected', isConnected: true, revision: 1, timestamp: 1000 });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(fetchSpy).toHaveBeenLastCalledWith(true);
+
+        // 2. Repeated connected snapshots with increasing revision (30s health checks) trigger 0 extra fetches.
+        client.applyStatusSnapshot({ status: 'connected', isConnected: true, revision: 2, timestamp: 31_000 });
+        client.applyStatusSnapshot({ status: 'connected', isConnected: true, revision: 3, timestamp: 61_000 });
+        client.applyStatusSnapshot({ status: 'connected', isConnected: true, revision: 4, timestamp: 91_000 });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // 3. connected -> disconnected -> connected triggers getAvailableTools(true) once again.
+        client.applyStatusSnapshot({ status: 'disconnected', isConnected: false, revision: 5, timestamp: 120_000 });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        client.applyStatusSnapshot({ status: 'connected', isConnected: true, revision: 6, timestamp: 121_000 });
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenLastCalledWith(true);
+      } finally {
+        client.cleanup?.();
+      }
+    });
+
+    it('getPrimitivesWithBackwardsCompatibility(uri, false, type) calls listTools once on fresh connect and caches back-to-back calls', async () => {
+      vi.stubGlobal('chrome', {
+        storage: {
+          session: { get: vi.fn(async () => ({})) },
+        },
+      });
+
+      let connected = true;
+      const fakeTransport: Transport & { isConnected: () => boolean; close: () => Promise<void> } = {
+        isConnected: () => connected,
+        close: async () => {
+          connected = false;
+        },
+        async exchange(request: RpcRequest) {
+          if (request.method === 'initialize') {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: {
+                protocolVersion: '2025-11-25',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'cache-test', version: '1.0.0' },
+              },
+            };
+          }
+          if (request.method === 'notifications/initialized') return undefined;
+          if (request.method === 'tools/list') {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] },
+            };
+          }
+          return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
+        },
+      };
+
+      vi.spyOn(
+        McpClient.prototype as unknown as { createTransport: () => Transport },
+        'createTransport',
+      ).mockReturnValue(fakeTransport);
+      const listToolsSpy = vi.spyOn(CoreMcpClient.prototype, 'listTools');
+
+      const uri = 'http://127.0.0.1:4301/mcp';
+      const first = await mcpClientIndex.getPrimitivesWithBackwardsCompatibility(uri, false, 'streamable-http');
+      expect(first.some(p => p.type === 'tool' && p.value.name === 'ping')).toBe(true);
+      expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+      const second = await mcpClientIndex.getPrimitivesWithBackwardsCompatibility(uri, false, 'streamable-http');
+      expect(second).toEqual(first);
+      expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+      mcpClientIndex.resetMcpConnectionState();
+    });
+  });
+
+  describe('#10 Serialized McpClient.connect()', () => {
+    const createDeferred = <T = void>() => {
+      let resolve!: (value: T | PromiseLike<T>) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const makeFakeTransport = (opts: {
+      onInit?: () => Promise<void>;
+    }): {
+      transport: Transport & { isConnected: () => boolean; close: () => Promise<void> };
+      closeCalls: () => number;
+    } => {
+      let connected = true;
+      let closes = 0;
+      const transport: Transport & { isConnected: () => boolean; close: () => Promise<void> } = {
+        isConnected: () => connected,
+        close: async () => {
+          connected = false;
+          closes++;
+        },
+        async exchange(request: RpcRequest) {
+          if (request.method === 'initialize') {
+            if (opts.onInit) await opts.onInit();
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: {
+                protocolVersion: '2025-11-25',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'serialize-test', version: '1.0.0' },
+              },
+            };
+          }
+          if (request.method === 'notifications/initialized') return undefined;
+          return { jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Method not found' } };
+        },
+      };
+      return { transport, closeCalls: () => closes };
+    };
+
+    beforeEach(() => {
+      vi.stubGlobal('chrome', {
+        storage: {
+          session: { get: vi.fn(async () => ({})) },
+        },
+      });
+    });
+
+    it('serializes concurrent connect(URL1), connect(URL2), connect(URL3) and closes earlier transports', async () => {
+      const url1 = 'http://127.0.0.1:4401/mcp';
+      const url2 = 'http://127.0.0.1:4402/mcp';
+      const url3 = 'http://127.0.0.1:4403/mcp';
+
+      const client = new McpClient();
+      const internal = client as unknown as {
+        connectionPromise: Promise<void> | null;
+        isConnectedFlag: boolean;
+        activeUri: string;
+        createTransport: (req: { uri: string; type: string }) => Transport;
+        performConnection: (req: { uri: string; type: string }) => Promise<void>;
+      };
+
+      const gates = new Map([
+        [url1, createDeferred()],
+        [url2, createDeferred()],
+        [url3, createDeferred()],
+      ]);
+      const started = new Map([
+        [url1, createDeferred()],
+        [url2, createDeferred()],
+        [url3, createDeferred()],
+      ]);
+      const transports = new Map<string, ReturnType<typeof makeFakeTransport>>();
+
+      vi.spyOn(internal, 'createTransport').mockImplementation(req => {
+        const entry = makeFakeTransport({
+          onInit: async () => {
+            started.get(req.uri)!.resolve();
+            await gates.get(req.uri)!.promise;
+          },
+        });
+        transports.set(req.uri, entry);
+        return entry.transport;
+      });
+
+      let active = 0;
+      let maxActive = 0;
+      const origPerform = internal.performConnection.bind(client);
+      vi.spyOn(internal, 'performConnection').mockImplementation(async req => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        try {
+          await origPerform(req);
+        } finally {
+          active--;
+        }
+      });
+
+      const p1 = client.connect({ uri: url1, type: 'streamable-http' });
+      const p2 = client.connect({ uri: url2, type: 'streamable-http' });
+      const p3 = client.connect({ uri: url3, type: 'streamable-http' });
+
+      await started.get(url1)!.promise;
+      expect(transports.has(url2)).toBe(false);
+      expect(transports.has(url3)).toBe(false);
+
+      gates.get(url1)!.resolve();
+      await p1;
+      await started.get(url2)!.promise;
+      expect(transports.get(url1)!.closeCalls()).toBe(1);
+      expect(transports.has(url3)).toBe(false);
+
+      gates.get(url2)!.resolve();
+      await p2;
+      await started.get(url3)!.promise;
+      expect(transports.get(url2)!.closeCalls()).toBe(1);
+
+      gates.get(url3)!.resolve();
+      await p3;
+
+      expect(maxActive).toBe(1);
+      expect(internal.activeUri).toBe(url3);
+      expect(internal.isConnectedFlag).toBe(true);
+      expect(internal.connectionPromise).toBeNull();
+      expect(transports.get(url1)!.closeCalls()).toBe(1);
+      expect(transports.get(url2)!.closeCalls()).toBe(1);
+      expect(transports.get(url3)!.closeCalls()).toBe(0);
+    });
+
+    it('holds a caller arriving while a previous switch is suspended inside disconnect()', async () => {
+      const url1 = 'http://127.0.0.1:4411/mcp';
+      const url2 = 'http://127.0.0.1:4412/mcp';
+      const url3 = 'http://127.0.0.1:4413/mcp';
+
+      const client = new McpClient();
+      const internal = client as unknown as {
+        connectionPromise: Promise<void> | null;
+        isConnectedFlag: boolean;
+        activeType: string | null;
+        activeUri: string;
+        activeTransport: { isConnected: () => boolean; close: () => Promise<void> } | null;
+        performConnection: (req: { uri: string; type: string }) => Promise<void>;
+      };
+
+      internal.isConnectedFlag = true;
+      internal.activeType = 'streamable-http';
+      internal.activeUri = url1;
+      internal.activeTransport = { isConnected: () => true, close: vi.fn(async () => {}) };
+
+      const disconnectEntered = createDeferred();
+      const disconnectRelease = createDeferred();
+      const origDisconnect = client.disconnect.bind(client);
+      vi.spyOn(client, 'disconnect').mockImplementation(async () => {
+        disconnectEntered.resolve();
+        await disconnectRelease.promise;
+        await origDisconnect();
+      });
+
+      let active = 0;
+      let maxActive = 0;
+      const seenUris: string[] = [];
+      const performSpy = vi.spyOn(internal, 'performConnection').mockImplementation(async req => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        seenUris.push(req.uri);
+        await Promise.resolve();
+        internal.isConnectedFlag = true;
+        internal.activeType = req.type;
+        internal.activeUri = req.uri;
+        internal.activeTransport = { isConnected: () => true, close: vi.fn(async () => {}) };
+        active--;
+      });
+
+      const switchTo2 = client.connect({ uri: url2, type: 'streamable-http' });
+      await disconnectEntered.promise;
+
+      // Arrives while switchTo2 is suspended inside disconnect().
+      const switchTo3 = client.connect({ uri: url3, type: 'streamable-http' });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(performSpy).not.toHaveBeenCalled();
+
+      disconnectRelease.resolve();
+      await Promise.all([switchTo2, switchTo3]);
+
+      expect(maxActive).toBe(1);
+      expect(seenUris).toEqual([url2, url3]);
+      expect(internal.activeUri).toBe(url3);
+      expect(internal.connectionPromise).toBeNull();
+    });
+
+    it('concurrent connect(URL1) + connect(URL1) calls performConnection exactly once', async () => {
+      const url1 = 'http://127.0.0.1:4421/mcp';
+      const client = new McpClient();
+      const internal = client as unknown as {
+        connectionPromise: Promise<void> | null;
+        isConnectedFlag: boolean;
+        activeUri: string;
+        createTransport: (req: { uri: string; type: string }) => Transport;
+        performConnection: (req: { uri: string; type: string }) => Promise<void>;
+      };
+
+      const initGate = createDeferred();
+      vi.spyOn(internal, 'createTransport').mockImplementation(() => {
+        return makeFakeTransport({ onInit: () => initGate.promise }).transport;
+      });
+      const performSpy = vi.spyOn(internal, 'performConnection');
+
+      const p1 = client.connect({ uri: url1, type: 'streamable-http' });
+      const p2 = client.connect({ uri: url1, type: 'streamable-http' });
+
+      initGate.resolve();
+      await Promise.all([p1, p2]);
+
+      expect(performSpy).toHaveBeenCalledTimes(1);
+      expect(internal.isConnectedFlag).toBe(true);
+      expect(internal.activeUri).toBe(url1);
+      expect(internal.connectionPromise).toBeNull();
+    });
+
+    it('failed connect(URL1) unblocks waiting connect(URL2) which succeeds cleanly', async () => {
+      const url1 = 'http://127.0.0.1:4431/mcp';
+      const url2 = 'http://127.0.0.1:4432/mcp';
+
+      const client = new McpClient();
+      const internal = client as unknown as {
+        connectionPromise: Promise<void> | null;
+        isConnectedFlag: boolean;
+        activeUri: string;
+        createTransport: (req: { uri: string; type: string }) => Transport;
+      };
+
+      const failGate = createDeferred();
+      const initStarted = createDeferred();
+      vi.spyOn(internal, 'createTransport').mockImplementation(req => {
+        if (req.uri === url1) {
+          return makeFakeTransport({
+            onInit: async () => {
+              initStarted.resolve();
+              await failGate.promise;
+              throw new Error('connect boom');
+            },
+          }).transport;
+        }
+        return makeFakeTransport({}).transport;
+      });
+
+      const p1 = client.connect({ uri: url1, type: 'streamable-http' });
+      await initStarted.promise;
+      const p2 = client.connect({ uri: url2, type: 'streamable-http' });
+
+      failGate.resolve();
+      await expect(p1).rejects.toThrow();
+      await p2;
+
+      expect(internal.isConnectedFlag).toBe(true);
+      expect(internal.activeUri).toBe(url2);
+      expect(internal.connectionPromise).toBeNull();
+    });
+  });
 });

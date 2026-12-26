@@ -6,6 +6,7 @@ import {
   loadChromeJson,
   peekPersistedState,
   saveChromeJson,
+  saveChromeJsonImmediate,
   subscribeChromeStorageKey,
 } from '../../pages/content/src/stores/chromeStateStorage';
 
@@ -212,5 +213,95 @@ describe('chromeStateStorage', () => {
     expect(persisted.state.preferences.autoExecute).toBe(false);
     expect(persisted.state.preferences.autoSubmit).toBe(false);
     expect(persisted.state.mcpEnabled).toBe(false);
+  });
+
+  it('logs failed debounced set, keeps key pending, retries on pagehide, and clears after success', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const originalSet = (globalThis as any).chrome.storage.local.set;
+    let shouldFail = true;
+    const setSpy = vi.fn(async (items: Record<string, unknown>) => {
+      if (shouldFail) throw new Error('quota exceeded');
+      return originalSet(items);
+    });
+    (globalThis as any).chrome.storage.local.set = setSpy;
+
+    backing.set('retry-key', 'stale-disk');
+    await chromeStateStorage.setItem('retry-key', 'fresh-memory');
+    window.dispatchEvent(new Event('pagehide'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('retry-key'), expect.any(Error));
+    // Keeps pending in-memory value instead of reverting to stale disk
+    expect(await chromeStateStorage.getItem('retry-key')).toBe('fresh-memory');
+    expect(backing.get('retry-key')).toBe('stale-disk');
+
+    // Retry succeeds on subsequent pagehide and clears pending state
+    shouldFail = false;
+    window.dispatchEvent(new Event('pagehide'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(backing.get('retry-key')).toBe('fresh-memory');
+
+    // Pending state is cleared so external storage changes take effect again
+    backing.set('retry-key', 'external-after-retry');
+    expect(await chromeStateStorage.getItem('retry-key')).toBe('external-after-retry');
+    warnSpy.mockRestore();
+  });
+
+  it('logs failed saveChromeJsonImmediate, keeps pending value, and retries on pagehide until success', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const originalSet = (globalThis as any).chrome.storage.local.set;
+    let shouldFail = true;
+    const setSpy = vi.fn(async (items: Record<string, unknown>) => {
+      if (shouldFail) throw new Error('transient write error');
+      return originalSet(items);
+    });
+    (globalThis as any).chrome.storage.local.set = setSpy;
+
+    backing.set('imm-key', JSON.stringify({ step: 0 }));
+    await saveChromeJsonImmediate('imm-key', { step: 1 });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('imm-key'), expect.any(Error));
+    expect(await chromeStateStorage.getItem('imm-key')).toBe('{"step":1}');
+    expect(backing.get('imm-key')).toBe('{"step":0}');
+
+    shouldFail = false;
+    window.dispatchEvent(new Event('pagehide'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(backing.get('imm-key')).toBe('{"step":1}');
+
+    backing.set('imm-key', '{"step":2}');
+    expect(await chromeStateStorage.getItem('imm-key')).toBe('{"step":2}');
+    warnSpy.mockRestore();
+  });
+
+  it('reconciles concurrent external writes on post-flush read without spurious matching notifications', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeChromeStorageKey('race-key', listener);
+    const originalSet = (globalThis as any).chrome.storage.local.set;
+
+    // Case 1: disk matches flushed value -> no notification
+    await saveChromeJsonImmediate('race-key', { from: 'tab-a' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(listener).not.toHaveBeenCalled();
+    expect(peekPersistedState('race-key')).toBe('{"from":"tab-a"}');
+
+    // Case 2: Tab B overwrites disk concurrently before post-flush get()
+    (globalThis as any).chrome.storage.local.set = async (items: Record<string, unknown>) => {
+      await originalSet(items);
+      backing.set('race-key', '{"from":"tab-b"}');
+    };
+    await saveChromeJsonImmediate('race-key', { from: 'tab-a-2' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(peekPersistedState('race-key')).toBe('{"from":"tab-b"}');
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledWith('{"from":"tab-b"}');
+    unsub();
   });
 });

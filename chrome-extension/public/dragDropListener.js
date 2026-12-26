@@ -5,13 +5,15 @@
     delete scriptEl.dataset.mcpDropToken;
   }
 
-  // Avoid multiple listener registration
-  if (window.__mcpDragListener || !expectedToken) return;
-  window.__mcpDragListener = true;
+  if (!expectedToken) return;
+
+  if (typeof window.__mcpDragListenerDispose === 'function') {
+    window.__mcpDragListenerDispose();
+  }
 
   const DATA_URL_RE = /^data:([^;,]*)(;base64)?,([\s\S]*)$/i;
 
-  window.addEventListener('message', event => {
+  const onMessage = event => {
     if (event.source !== window || event.origin !== window.location.origin) return;
     if (
       !event.data ||
@@ -121,5 +123,13 @@
     //     console.warn('Note: File preview element not found in DOM. The operation might still have worked.');
     //   }
     // }, 1000);
-  });
+  };
+
+  window.addEventListener('message', onMessage);
+  window.__mcpDragListener = true;
+  window.__mcpDragListenerDispose = () => {
+    window.removeEventListener('message', onMessage);
+    delete window.__mcpDragListener;
+    delete window.__mcpDragListenerDispose;
+  };
 })();

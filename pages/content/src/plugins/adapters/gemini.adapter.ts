@@ -77,6 +77,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       const prev = this.lastUrl;
       this.lastUrl = url;
       this.onPageChanged?.(url, prev);
+      void inputChips.restoreForAdapter(this);
     }
   };
   private mutationObserver: MutationObserver | null = null;
@@ -120,6 +121,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     this.injectGeminiButtonStyles();
     this.setupDOMObservers();
     this.setupUIIntegration();
+    void inputChips.restoreForAdapter(this);
     this.context.eventBus.emit('adapter:activated', { pluginName: this.name, timestamp: Date.now() });
   }
 

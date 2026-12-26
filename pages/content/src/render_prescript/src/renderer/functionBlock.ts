@@ -33,6 +33,7 @@ import {
 } from '../parser/index';
 import { addRawXmlToggle, addExecuteButton, executeActions, extractFunctionParameters } from './components';
 import { clearStalledIndicator } from '../observer/stalledStreamHandler';
+import { recordCompletedStream } from '../observer/streamObserver';
 import { queryExecutionStatus, showLedgerBanner } from './functionHistory';
 import { onDelegatedClick, onDelegatedScroll } from './delegatedEvents';
 import { scheduleWork } from '../utils/index';
@@ -837,7 +838,6 @@ export const renderFunctionCall = (
 
   const blockId =
     block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-  if ((window as any).resyncingBlocks?.has(blockId)) return false;
   const isPreExistingIncomplete = ((window as any).preExistingIncompleteBlocks || new Set<string>()).has(blockId);
 
   if (functionInfo.detectedBlockType === 'json' || functionInfo.detectedBlockType === 'antml') {
@@ -857,22 +857,24 @@ export const renderFunctionCall = (
       if (allComplete) return false;
       processedElements.add(block);
       block.setAttribute('data-block-id', blockId);
+      let allSegmentsComplete = functionInfo.isComplete;
       segments.forEach((seg: any, i) => {
         const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        if (isJson)
-          renderCard(
-            block,
-            cardId,
-            i,
-            seg,
-            analyzeJSONSegment(seg),
-            isPreExistingIncomplete,
-            'json',
-            undefined,
-            allowAuto,
-          );
-        else renderCard(block, cardId, i, seg.segment, seg, isPreExistingIncomplete, 'antml', undefined, allowAuto);
+        const info = isJson ? analyzeJSONSegment(seg) : seg;
+        const rendered = renderCard(
+          block,
+          cardId,
+          i,
+          isJson ? seg : seg.segment,
+          info,
+          isPreExistingIncomplete,
+          isJson ? 'json' : 'antml',
+          undefined,
+          allowAuto,
+        );
+        if (!rendered || !info.isComplete) allSegmentsComplete = false;
       });
+      if (allSegmentsComplete) recordCompletedStream(blockId);
       return true;
     }
   }
@@ -897,7 +899,7 @@ export const renderFunctionCall = (
         };
       })();
 
-  return renderCard(
+  const rendered = renderCard(
     block,
     blockId,
     0,
@@ -908,6 +910,10 @@ export const renderFunctionCall = (
     tag || functionInfo.languageTag || undefined,
     allowAuto,
   );
+  if (rendered && cardInfo.isComplete) {
+    recordCompletedStream(blockId);
+  }
+  return rendered;
 };
 
 export const createOrUpdateParamElement = (

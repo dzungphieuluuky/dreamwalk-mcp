@@ -98,12 +98,6 @@ describe('start_process command approval', () => {
     'find . -type f -name "*.ts"',
     "sed -n '10,25p' file",
     'git diff --stat',
-    'pnpm build 2>&1 | tail -30',
-    'npm test',
-    'npm run build',
-    'cargo test --workspace',
-    'node --test',
-    'python3 -m pytest -q',
   ])('auto-runs %s despite the tool hint', command => {
     expect(evaluateCallGate({ ...input, args: { command, shell: '/bin/bash' } }).ok).toBe(true);
   });
@@ -134,6 +128,14 @@ describe('start_process command approval', () => {
     'python script.py',
     'python -m custom_module',
     'printf -v variable 1',
+    'pnpm build 2>&1 | tail -30',
+    'npm test',
+    'npm run build',
+    'cargo test --workspace',
+    'node --test',
+    'python3 -m pytest -q',
+    'make',
+    'cd /tmp/evil && make',
     'npm run clean',
     'npm test && rm file',
     'echo "unterminated',
@@ -165,7 +167,7 @@ describe('start_process command approval', () => {
     ]) {
       expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
       expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell } }).ok).toBe(true);
-      expect(evaluateCallGate({ ...input, args: { command: 'npm test', shell } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...input, args: { command: 'npm test', shell } }).ok).toBe(false);
       expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"', shell } }).ok).toBe(false);
     }
     expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"' } }).ok).toBe(false);

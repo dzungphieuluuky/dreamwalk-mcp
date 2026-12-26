@@ -302,6 +302,7 @@ beforeEach(() => {
   vi.spyOn(inputChips, 'tryCapture').mockReturnValue(false);
   vi.spyOn(inputChips, 'flushBeforeSubmit').mockResolvedValue(true);
   vi.spyOn(inputChips, 'teardown').mockImplementation(() => {});
+  vi.spyOn(inputChips, 'restoreForAdapter').mockResolvedValue(0);
 });
 
 afterEach(() => {

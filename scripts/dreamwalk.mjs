@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DreamwalkServerManager } from './proxy/server-manager.mjs';
-import { createProxyServer } from './proxy/transports.mjs';
+import { createProxyServer, isLoopbackHost } from './proxy/transports.mjs';
 import { createTerminal } from './terminal.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -97,6 +97,12 @@ const rawPort = getFlagValue(args, 'port');
 const port = rawPort === undefined ? 3006 : Number(rawPort);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   console.error(`Invalid Argument: port (${rawPort}).`);
+  process.exit(1);
+}
+
+const hasAuthToken = typeof authToken === 'string' && authToken.trim().length > 0;
+if (!isLoopbackHost(host) && !hasAuthToken) {
+  console.error(`Refusing to bind non-loopback host "${host}" without --token (or DREAMWALK_TOKEN).`);
   process.exit(1);
 }
 

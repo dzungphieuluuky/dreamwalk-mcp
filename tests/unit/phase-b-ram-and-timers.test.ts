@@ -3,19 +3,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResultDedup } from '../../pages/content/src/services/result-markdown';
 import * as functionBlockMod from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
 import * as streamObserverMod from '../../pages/content/src/render_prescript/src/observer/streamObserver';
+import * as mutationObserverMod from '../../pages/content/src/render_prescript/src/observer/mutationObserver';
 import { inputChips } from '../../pages/content/src/services/input-chips';
 import { AutomationService } from '../../pages/content/src/services/automation.service';
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   delete (window as any).navigation;
   functionBlockMod.renderedFunctionBlocks.clear();
+  streamObserverMod.clearAllStreamTimers();
+  streamObserverMod.streamingObservers.forEach(observer => observer.disconnect());
+  streamObserverMod.streamingObservers.clear();
   streamObserverMod.completedStreams.clear();
   streamObserverMod.streamingLastUpdated.clear();
+  document.body.innerHTML = '';
   try {
-    inputChips.teardown();
+    await inputChips.clearPersistedForTests();
   } catch {
     // ignore teardown issues if DOM was already cleared
   }
@@ -115,6 +120,144 @@ describe('Phase B: RAM bounds, detached DOM pruning, idle timers, and lazy WASM'
       expect(streamObserverMod.streamingLastUpdated.has('block-0')).toBe(false);
       expect(streamObserverMod.streamingLastUpdated.has('block-59')).toBe(false);
       expect(streamObserverMod.streamingLastUpdated.has(`block-${total - 1}`)).toBe(true);
+    });
+  });
+
+  describe('Per-block streaming timer tracking and cleanup', () => {
+    const makeAssistantPre = (text: string): HTMLPreElement => {
+      const assistant = document.createElement('div');
+      assistant.setAttribute('data-message-author-role', 'assistant');
+      const pre = document.createElement('pre');
+      pre.textContent = text;
+      assistant.appendChild(pre);
+      document.body.appendChild(assistant);
+      return pre;
+    };
+
+    const INCOMPLETE_JSONL = [
+      '{"type":"function_call_start","name":"sample.echo","call_id":1}',
+      '{"type":"parameter","key":"message","value":"hello"}',
+    ].join('\n');
+    const COMPLETE_JSONL = `${INCOMPLETE_JSONL}\n{"type":"function_call_end","call_id":1}`;
+
+    it('registers timer while streaming and clears timer + observer upon completion', () => {
+      vi.useFakeTimers();
+      const pre = makeAssistantPre(INCOMPLETE_JSONL);
+
+      expect(functionBlockMod.renderFunctionCall(pre, { current: false })).toBe(true);
+      const blockId = pre.getAttribute('data-block-id')!;
+
+      streamObserverMod.monitorNode(pre, blockId);
+      expect(streamObserverMod.streamingTimers.has(blockId)).toBe(true);
+      expect(streamObserverMod.streamingObservers.has(blockId)).toBe(true);
+      const observer = streamObserverMod.streamingObservers.get(blockId)!;
+      const disconnectSpy = vi.spyOn(observer, 'disconnect');
+
+      pre.textContent = COMPLETE_JSONL;
+      expect(functionBlockMod.renderFunctionCall(pre, { current: false })).toBe(true);
+
+      expect(streamObserverMod.completedStreams.has(blockId)).toBe(true);
+      expect(streamObserverMod.streamingTimers.has(blockId)).toBe(false);
+      expect(streamObserverMod.streamingObservers.has(blockId)).toBe(false);
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not create timer or observer for an already-complete block', () => {
+      vi.useFakeTimers();
+      const pre = makeAssistantPre(COMPLETE_JSONL);
+
+      expect(functionBlockMod.renderFunctionCall(pre, { current: false })).toBe(true);
+      const blockId = pre.getAttribute('data-block-id')!;
+
+      expect(streamObserverMod.completedStreams.has(blockId)).toBe(true);
+      streamObserverMod.monitorNode(pre, blockId);
+      expect(streamObserverMod.streamingTimers.size).toBe(0);
+      expect(streamObserverMod.streamingObservers.size).toBe(0);
+    });
+
+    it('stopDirectMonitoring clears all active streaming timers', () => {
+      vi.useFakeTimers();
+      const pre1 = makeAssistantPre(INCOMPLETE_JSONL);
+      const pre2 = makeAssistantPre(INCOMPLETE_JSONL);
+      streamObserverMod.monitorNode(pre1, 'block-timer-1');
+      streamObserverMod.monitorNode(pre2, 'block-timer-2');
+      expect(streamObserverMod.streamingTimers.size).toBe(2);
+
+      mutationObserverMod.stopDirectMonitoring();
+      expect(streamObserverMod.streamingTimers.size).toBe(0);
+      expect(streamObserverMod.streamingObservers.size).toBe(0);
+    });
+
+    it('clears and deletes timer on next 1s tick when monitored node is removed from DOM', () => {
+      vi.useFakeTimers();
+      const pre = makeAssistantPre(INCOMPLETE_JSONL);
+      streamObserverMod.monitorNode(pre, 'block-removed-1');
+      expect(streamObserverMod.streamingTimers.has('block-removed-1')).toBe(true);
+
+      pre.remove();
+      vi.advanceTimersByTime(1000);
+      expect(streamObserverMod.streamingTimers.has('block-removed-1')).toBe(false);
+    });
+
+    it('does not mark multi-call block complete until all segments complete', () => {
+      vi.useFakeTimers();
+      const seg0Complete = [
+        '{"type":"function_call_start","name":"sample.one","call_id":1}',
+        '{"type":"parameter","key":"a","value":"1"}',
+        '{"type":"function_call_end","call_id":1}',
+      ].join('\n');
+      const seg1Incomplete = [
+        '{"type":"function_call_start","name":"sample.two","call_id":2}',
+        '{"type":"parameter","key":"b","value":"2"}',
+      ].join('\n');
+      const seg1End = '{"type":"function_call_end","call_id":2}';
+
+      const pre = makeAssistantPre(`${seg0Complete}\n${seg1Incomplete}`);
+      expect(functionBlockMod.renderFunctionCall(pre, { current: false })).toBe(true);
+      const blockId = pre.getAttribute('data-block-id')!;
+
+      streamObserverMod.monitorNode(pre, blockId);
+      expect(streamObserverMod.completedStreams.has(blockId)).toBe(false);
+      expect(streamObserverMod.streamingTimers.has(blockId)).toBe(true);
+
+      pre.textContent = `${seg0Complete}\n${seg1Incomplete}\n${seg1End}`;
+      expect(functionBlockMod.renderFunctionCall(pre, { current: false })).toBe(true);
+      expect(streamObserverMod.completedStreams.has(blockId)).toBe(true);
+      expect(streamObserverMod.streamingTimers.has(blockId)).toBe(false);
+      expect(streamObserverMod.streamingObservers.has(blockId)).toBe(false);
+    });
+
+    it('removes dead resync exports/globals and still queues streaming updates', async () => {
+      vi.useFakeTimers();
+      expect('resyncWithOriginalContent' in streamObserverMod).toBe(false);
+      expect('resyncingBlocks' in streamObserverMod).toBe(false);
+      expect((window as any).resyncingBlocks).toBeUndefined();
+
+      const blockId = 'block-queue-1';
+      const pre = makeAssistantPre(INCOMPLETE_JSONL);
+      const originalProcess = window._processUpdateQueue;
+      const queued: Array<[string, HTMLElement]> = [];
+      window._processUpdateQueue = vi.fn(() => {
+        for (const entry of streamObserverMod.updateQueue.entries()) {
+          queued.push(entry);
+        }
+        streamObserverMod.updateQueue.clear();
+      });
+
+      try {
+        streamObserverMod.monitorNode(pre, blockId);
+
+        // Mutate monitored <pre>; MutationObserver delivers in a microtask and scheduleWork uses setTimeout(cb, 16)
+        pre.textContent = `${INCOMPLETE_JSONL}\n{"type":"parameter","key":"extra","value":"world"}`;
+        await Promise.resolve();
+        vi.advanceTimersByTime(50);
+
+        expect(window._processUpdateQueue).toHaveBeenCalledTimes(1);
+        expect(queued).toContainEqual([blockId, pre]);
+      } finally {
+        window._processUpdateQueue = originalProcess;
+        streamObserverMod.updateQueue.delete(blockId);
+      }
     });
   });
 

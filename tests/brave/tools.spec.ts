@@ -412,7 +412,7 @@ test('server config derives default URL from resolved streamable-http transport'
   const optionsPage = await page.context().newPage();
   await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
   const serverCard = optionsPage.locator('section', { hasText: 'MCP server' });
-  await expect(serverCard.getByPlaceholder('http://localhost:3006/sse')).toHaveValue('http://localhost:3006');
+  await expect(serverCard.getByPlaceholder('http://localhost:3006/sse')).toHaveValue('http://localhost:3006/mcp');
   await expect(serverCard.locator('select')).toHaveValue('streamable-http');
   await optionsPage.close();
 });

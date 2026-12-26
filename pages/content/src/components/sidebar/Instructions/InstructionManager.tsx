@@ -70,6 +70,8 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     preferences.customInstructionsEnabled || false,
   );
   const [isEditingCustom, setIsEditingCustom] = useState(false);
+  const isEditingCustomRef = useRef(false);
+  isEditingCustomRef.current = isEditingCustom;
 
   // Memoize tools to prevent unnecessary regeneration - use deep comparison of tool data
   const toolsSignature = useMemo(() => {
@@ -101,7 +103,9 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
 
   // Update local state when preferences change
   useEffect(() => {
-    setCustomInstructions(preferences.customInstructions || '');
+    if (!isEditingCustomRef.current) {
+      setCustomInstructions(preferences.customInstructions || '');
+    }
     setCustomInstructionsEnabled(preferences.customInstructionsEnabled || false);
   }, [preferences]);
 
@@ -224,17 +228,20 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   );
 
   const handleCustomInstructionsSave = useCallback(async () => {
-    setIsEditingCustom(false);
     try {
       updatePreferences({ customInstructions });
       logMessage('Custom instructions saved');
     } catch (error) {
       logMessage(`Error saving custom instructions: ${error}`);
+    } finally {
+      isEditingCustomRef.current = false;
+      setIsEditingCustom(false);
     }
   }, [customInstructions, updatePreferences]);
 
   const handleCustomInstructionsCancel = useCallback(() => {
     setCustomInstructions(preferences.customInstructions || '');
+    isEditingCustomRef.current = false;
     setIsEditingCustom(false);
   }, [preferences]);
 

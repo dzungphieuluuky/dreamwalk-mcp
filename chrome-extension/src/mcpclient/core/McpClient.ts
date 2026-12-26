@@ -71,46 +71,50 @@ export class McpClient extends EventEmitter<AllEvents> {
     // Zero-SDK core-protocol transports require no dynamic plugin loading.
   }
 
-  async connect(request: ConnectionRequest): Promise<void> {
-    if (
+  private isAlreadyConnectedTo(request: ConnectionRequest): boolean {
+    return (
       this.isConnectedFlag &&
       this.activeType === request.type &&
       this.activeUri === request.uri &&
-      this.activeTransport?.isConnected()
-    ) {
-      logger.debug(`Already connected via ${request.type}, skipping`);
-      return;
-    }
+      this.activeTransport?.isConnected() === true
+    );
+  }
 
-    if (this.connectionPromise) {
-      logger.debug('[McpClient] Connection already in progress, waiting...');
-      try {
-        await this.connectionPromise;
-        if (
-          this.isConnectedFlag &&
-          this.activeType === request.type &&
-          this.activeUri === request.uri &&
-          this.activeTransport?.isConnected()
-        ) {
-          logger.debug('[McpClient] Existing connection matches request');
-          return;
-        }
-      } catch {
-        logger.debug('[McpClient] Previous connection failed, starting new one');
-        this.connectionPromise = null;
+  async connect(request: ConnectionRequest): Promise<void> {
+    for (;;) {
+      if (this.isAlreadyConnectedTo(request)) {
+        logger.debug(`Already connected via ${request.type}, skipping`);
+        return;
       }
-    }
 
-    if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri)) {
-      logger.debug(`Switching from ${this.activeType} to ${request.type}`);
-      await this.disconnect();
-    }
+      const inflight = this.connectionPromise;
+      if (inflight) {
+        logger.debug('[McpClient] Connection already in progress, waiting...');
+        try {
+          await inflight;
+        } catch {
+          logger.debug('[McpClient] Previous connection failed, starting new one');
+        }
+        continue;
+      }
 
-    this.connectionPromise = this.performConnection(request);
-    try {
-      await this.connectionPromise;
-    } finally {
-      this.connectionPromise = null;
+      const promise = (async () => {
+        if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri)) {
+          logger.debug(`Switching from ${this.activeType} to ${request.type}`);
+          await this.disconnect();
+        }
+        await this.performConnection(request);
+      })();
+
+      this.connectionPromise = promise;
+      try {
+        await promise;
+        return;
+      } finally {
+        if (this.connectionPromise === promise) {
+          this.connectionPromise = null;
+        }
+      }
     }
   }
 

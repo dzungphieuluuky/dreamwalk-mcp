@@ -25,9 +25,17 @@ const LEGACY_KEY_ALIASES: Record<string, string> = {
 const memory = new Map<string, string>();
 const writeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: () => void }>();
 const pendingWrites = new Set<string>();
+const writeGenerations = new Map<string, number>();
+const failedWrites = new Map<string, string>();
 const keyListeners = new Map<string, Set<(newValue: string | null) => void>>();
 const attachedOnChanged = new WeakSet<object>();
 const WRITE_DEBOUNCE_MS = 150;
+
+function nextGeneration(key: string): number {
+  const next = (writeGenerations.get(key) ?? 0) + 1;
+  writeGenerations.set(key, next);
+  return next;
+}
 
 function serializeStorageValue(raw: unknown): string | null {
   if (raw === undefined || raw === null) return null;
@@ -89,26 +97,63 @@ export function chromeStorageAvailable(): boolean {
   }
 }
 
+async function persistKey(key: string, value: string, generation: number): Promise<void> {
+  if (!chromeStorageAvailable()) {
+    if (writeGenerations.get(key) === generation && !writeTimers.has(key)) {
+      pendingWrites.delete(key);
+      failedWrites.delete(key);
+    }
+    return;
+  }
+  try {
+    await chrome.storage.local.set({ [key]: value });
+  } catch (error) {
+    console.warn(`[chromeStateStorage] Failed to persist "${key}":`, error);
+    if (writeGenerations.get(key) === generation) {
+      failedWrites.set(key, value);
+    }
+    return;
+  }
+  if (writeGenerations.get(key) !== generation || writeTimers.has(key)) return;
+  failedWrites.delete(key);
+  pendingWrites.delete(key);
+  if (!chromeStorageAvailable() || typeof chrome.storage.local.get !== 'function') return;
+  let result: Record<string, unknown> | undefined;
+  try {
+    result = await chrome.storage.local.get(key);
+  } catch (error) {
+    console.warn(`[chromeStateStorage] Failed to reconcile "${key}":`, error);
+    return;
+  }
+  if (writeGenerations.get(key) !== generation || writeTimers.has(key) || pendingWrites.has(key)) return;
+  const diskValue = serializeStorageValue(result?.[key]);
+  if (diskValue !== value && diskValue !== (memory.get(key) ?? null)) {
+    if (diskValue === null) {
+      memory.delete(key);
+    } else {
+      memory.set(key, diskValue);
+    }
+    const listeners = keyListeners.get(key);
+    if (listeners) {
+      for (const listener of listeners) listener(diskValue);
+    }
+  }
+}
+
 function scheduleChromeWrite(key: string, value: string): void {
   if (keyListeners.size > 0) ensureOnChangedListener();
+  const generation = nextGeneration(key);
+  failedWrites.delete(key);
   pendingWrites.add(key);
+  clearTimeout(writeTimers.get(key)?.timer);
   if (!chromeStorageAvailable()) {
+    writeTimers.delete(key);
     pendingWrites.delete(key);
     return;
   }
-  clearTimeout(writeTimers.get(key)?.timer);
   const flush = () => {
     writeTimers.delete(key);
-    if (!chromeStorageAvailable()) {
-      pendingWrites.delete(key);
-      return;
-    }
-    void chrome.storage.local
-      .set({ [key]: value })
-      .catch(() => {})
-      .finally(() => {
-        if (!writeTimers.has(key)) pendingWrites.delete(key);
-      });
+    void persistKey(key, value, generation);
   };
   writeTimers.set(key, { timer: setTimeout(flush, WRITE_DEBOUNCE_MS), flush });
 }
@@ -116,9 +161,15 @@ function scheduleChromeWrite(key: string, value: string): void {
 // A reload can discard the debounce timer immediately after a toggle changes.
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
-    for (const { timer, flush } of writeTimers.values()) {
+    const flushedKeys = new Set<string>();
+    for (const [key, { timer, flush }] of Array.from(writeTimers.entries())) {
       clearTimeout(timer);
+      flushedKeys.add(key);
       flush();
+    }
+    for (const [key, value] of Array.from(failedWrites.entries())) {
+      if (flushedKeys.has(key) || writeTimers.has(key)) continue;
+      void persistKey(key, value, nextGeneration(key));
     }
   });
 }
@@ -164,13 +215,17 @@ export const chromeStateStorage: StateStorage = {
   },
   removeItem: async (name: string): Promise<void> => {
     const legacyKey = LEGACY_KEY_ALIASES[name];
+    nextGeneration(name);
     memory.delete(name);
     pendingWrites.delete(name);
+    failedWrites.delete(name);
     clearTimeout(writeTimers.get(name)?.timer);
     writeTimers.delete(name);
     if (legacyKey) {
+      nextGeneration(legacyKey);
       memory.delete(legacyKey);
       pendingWrites.delete(legacyKey);
+      failedWrites.delete(legacyKey);
       clearTimeout(writeTimers.get(legacyKey)?.timer);
       writeTimers.delete(legacyKey);
     }
@@ -207,6 +262,25 @@ export function saveChromeJson(key: string, value: unknown): void {
   const serialized = JSON.stringify(value);
   memory.set(key, serialized);
   scheduleChromeWrite(key, serialized);
+}
+
+/** Persist a JSON value immediately (cancels any pending debounce timer + updates memory mirror). */
+export async function saveChromeJsonImmediate(key: string, value: unknown): Promise<void> {
+  const serialized = JSON.stringify(value);
+  memory.set(key, serialized);
+  const generation = nextGeneration(key);
+  failedWrites.delete(key);
+  const pending = writeTimers.get(key);
+  if (pending) {
+    clearTimeout(pending.timer);
+    writeTimers.delete(key);
+  }
+  if (!chromeStorageAvailable()) {
+    pendingWrites.delete(key);
+    return;
+  }
+  pendingWrites.add(key);
+  await persistKey(key, serialized, generation);
 }
 
 /** Remove a key everywhere (memory mirror + chrome storage). */

@@ -20,6 +20,7 @@ const SSE_TRANSPORT_MODULE = '../../packages/core-protocol/src/sse-transport';
 const WS_TRANSPORT_MODULE = '../../packages/core-protocol/src/ws-transport';
 
 interface SseTransportOptions {
+  token?: string;
   connectTimeoutMs?: number;
   requestTimeoutMs?: number;
 }
@@ -610,6 +611,47 @@ describe('SseTransport', () => {
     await transport.close();
   });
 
+  it('sends Authorization bearer token only on loopback URLs for both GET and POST', async () => {
+    const { SseTransport } = await loadSseTransport();
+
+    const runWithEndpoint = async (endpoint: string) => {
+      const sse = createControllableSseStream();
+      const calls: Array<{ method: string; url: string; auth: string | null }> = [];
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL, init?: RequestInit) => {
+          const method = init?.method ?? 'GET';
+          const headers = new Headers(init?.headers);
+          calls.push({ method, url: String(input), auth: headers.get('Authorization') });
+          if (method === 'GET') {
+            queueMicrotask(() => sse.pushEvent('endpoint', '/message'));
+            return new Response(sse.stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+          }
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }),
+      );
+
+      const transport = new SseTransport(endpoint, { token: 'local-secret' });
+      await transport.connect();
+      await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY);
+      await transport.close();
+      return calls;
+    };
+
+    expect(await runWithEndpoint('http://127.0.0.1:4100/sse')).toEqual([
+      { method: 'GET', url: 'http://127.0.0.1:4100/sse', auth: 'Bearer local-secret' },
+      { method: 'POST', url: 'http://127.0.0.1:4100/message', auth: 'Bearer local-secret' },
+    ]);
+
+    expect(await runWithEndpoint('https://example.org/sse')).toEqual([
+      { method: 'GET', url: 'https://example.org/sse', auth: null },
+      { method: 'POST', url: 'https://example.org/message', auth: null },
+    ]);
+  });
+
   it('completes a real end-to-end round-trip against createProxyServer({ outputTransport: "sse" })', async () => {
     const { SseTransport } = await loadSseTransport();
     const fixture = await startProxyFixture('sse');
@@ -841,6 +883,183 @@ describe('StreamableHttpTransport', () => {
   it('still rejects non-HTTPS non-loopback HTTP URLs', () => {
     expect(() => new StreamableHttpTransportStageB('http://example.com/mcp')).toThrow(/HTTPS or loopback HTTP/i);
   });
+
+  it('neither calls getToken nor sends Authorization on remote HTTPS URLs', async () => {
+    const getToken = vi.fn(async () => 'local-secret');
+    let seenAuth: string | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        seenAuth = new Headers(init?.headers).get('Authorization');
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const transport = new StreamableHttpTransport('https://example.org/mcp', getToken);
+    await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY);
+    expect(getToken).not.toHaveBeenCalled();
+    expect(seenAuth).toBeNull();
+  });
+
+  it('marks disconnected, clears session, and does not retry on HTTP 404', async () => {
+    const seenSessions: Array<string | null> = [];
+    let callCount = 0;
+    const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      callCount++;
+      seenSessions.push(new Headers(init?.headers).get('Mcp-Session-Id'));
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: LEGACY } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess-1' },
+        });
+      }
+      if (callCount === 2) {
+        return new Response('Session not found', { status: 404 });
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 3, result: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new StreamableHttpTransportStageB('http://127.0.0.1:4200/mcp');
+    await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, LEGACY);
+    expect(transport.isConnected()).toBe(true);
+
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      new ProtocolError('HTTP 404'),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(seenSessions[1]).toBe('sess-1');
+    expect(transport.isConnected()).toBe(false);
+
+    await transport.exchange({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }, LEGACY);
+    expect(seenSessions[2]).toBeNull();
+    expect(transport.isConnected()).toBe(true);
+  });
+
+  it('marks disconnected on HTTP 500, HTTP 400 JSON-RPC error, network rejection, and truncated SSE stream', async () => {
+    let nextResponse: () => Promise<Response> = async () =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const fetchMock = vi.fn(async () => nextResponse());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const transport = new StreamableHttpTransportStageB('http://127.0.0.1:4200/mcp');
+    const reconnect = async () => {
+      nextResponse = async () =>
+        new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      await transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY);
+      expect(transport.isConnected()).toBe(true);
+    };
+
+    // HTTP 500
+    await reconnect();
+    nextResponse = async () => new Response('boom', { status: 500 });
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 2, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      new ProtocolError('HTTP 500'),
+    );
+    expect(transport.isConnected()).toBe(false);
+
+    // HTTP 400 with JSON-RPC error body
+    await reconnect();
+    nextResponse = async () =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 3, error: { code: -32600, message: 'Bad request' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const badReqErr = await transport
+      .exchange({ jsonrpc: '2.0', id: 3, method: 'ping', params: {} }, LEGACY)
+      .catch((e: unknown) => e);
+    expect(badReqErr).toBeInstanceOf(ProtocolError);
+    expect(badReqErr).toMatchObject({ message: 'Bad request', code: -32600 });
+    expect(transport.isConnected()).toBe(false);
+
+    // Network fetch rejection
+    await reconnect();
+    nextResponse = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 4, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      'Failed to fetch',
+    );
+    expect(transport.isConnected()).toBe(false);
+
+    // Truncated SSE response stream (closes without matching reply id)
+    await reconnect();
+    nextResponse = async () =>
+      new Response('data: {"jsonrpc":"2.0","id":999,"result":{}}\n\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 5, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      new ProtocolError('Stream closed before JSON-RPC reply'),
+    );
+    expect(transport.isConnected()).toBe(false);
+
+    // HTTP 200 with JSON-RPC application error leaves connected true
+    await reconnect();
+    const appError = { jsonrpc: '2.0', id: 6, error: { code: -32601, message: 'Method not found' } };
+    nextResponse = async () =>
+      new Response(JSON.stringify(appError), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 6, method: 'unknown', params: {} }, LEGACY)).resolves.toEqual(
+      appError,
+    );
+    expect(transport.isConnected()).toBe(true);
+  });
+
+  it('recovers via fresh connect() against streamableHttp proxy after an expired session 404', async () => {
+    const fixture = await startProxyFixture('streamableHttp');
+    const realFetch = globalThis.fetch;
+    let inject404Once = false;
+    const seenSessionsAfter404: Array<string | null> = [];
+    let after404 = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (inject404Once) {
+          inject404Once = false;
+          after404 = true;
+          return new Response('Session expired', { status: 404 });
+        }
+        if (after404) {
+          seenSessionsAfter404.push(new Headers(init?.headers).get('Mcp-Session-Id'));
+        }
+        return realFetch(input, init);
+      }),
+    );
+
+    const transport = new StreamableHttpTransportStageB(fixture.endpoint);
+    const client = new McpClientStageB('http-proxy-404', transport, undefined, { acceptCompatVersions: true });
+
+    await client.connect();
+    expect(transport.isConnected()).toBe(true);
+    await expect(client.ping(5000)).resolves.toBeUndefined();
+
+    inject404Once = true;
+    await expect(client.ping(5000)).rejects.toThrow(new ProtocolError('HTTP 404'));
+    expect(transport.isConnected()).toBe(false);
+
+    await client.connect();
+    expect(transport.isConnected()).toBe(true);
+    expect(seenSessionsAfter404[0]).toBeNull();
+    await expect(client.ping(5000)).resolves.toBeUndefined();
+
+    await transport.close();
+  });
 });
 
 describe('McpClient extensions', () => {
@@ -968,6 +1187,147 @@ describe('McpClient extensions', () => {
       await expect(compatClient.connect(), `acceptCompatVersions should accept ${version}`).resolves.toBeUndefined();
       expect(compatClient.isConnected()).toBe(true);
     }
+  });
+
+  it('paginates resources/list and prompts/list across nextCursor pages', async () => {
+    const resourceCursors: Array<string | undefined> = [];
+    const promptCursors: Array<string | undefined> = [];
+    const client = new McpClientStageB('paged-optional-server', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+        }
+        const cursor = typeof request.params.cursor === 'string' ? request.params.cursor : undefined;
+        if (request.method === 'resources/list') {
+          resourceCursors.push(cursor);
+          if (!cursor) {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: { resources: [{ uri: 'file:///a' }], nextCursor: 'r2' },
+            };
+          }
+          if (cursor === 'r2') {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: { resources: [{ uri: 'file:///b' }], nextCursor: 'r3' },
+            };
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { resources: [{ uri: 'file:///c' }] } };
+        }
+        if (request.method === 'prompts/list') {
+          promptCursors.push(cursor);
+          if (!cursor) {
+            return {
+              jsonrpc: '2.0',
+              id: request.id,
+              result: { prompts: [{ name: 'p1' }], nextCursor: 'p2' },
+            };
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { prompts: [{ name: 'p2' }] } };
+        }
+        return undefined;
+      },
+    });
+
+    await client.connect();
+    await expect(client.listResourcesWithStatus()).resolves.toEqual({
+      status: 'ok',
+      items: [{ uri: 'file:///a' }, { uri: 'file:///b' }, { uri: 'file:///c' }],
+    });
+    await expect(client.listResources()).resolves.toEqual([
+      { uri: 'file:///a' },
+      { uri: 'file:///b' },
+      { uri: 'file:///c' },
+    ]);
+    expect(resourceCursors).toEqual([undefined, 'r2', 'r3', undefined, 'r2', 'r3']);
+
+    await expect(client.listPromptsWithStatus()).resolves.toEqual({
+      status: 'ok',
+      items: [{ name: 'p1' }, { name: 'p2' }],
+    });
+    await expect(client.listPrompts()).resolves.toEqual([{ name: 'p1' }, { name: 'p2' }]);
+    expect(promptCursors).toEqual([undefined, 'p2', undefined, 'p2']);
+  });
+
+  it('handles repeated and non-string nextCursor values cleanly on tools, resources, and prompts', async () => {
+    const makeClient = (mode: 'repeated' | 'invalid') =>
+      new McpClientStageB(`${mode}-cursor-server`, {
+        async exchange(request) {
+          if (request.method === 'server/discover') {
+            return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+          }
+          const key =
+            request.method === 'tools/list' ? 'tools' : request.method === 'resources/list' ? 'resources' : 'prompts';
+          if (mode === 'repeated') {
+            return { jsonrpc: '2.0', id: request.id, result: { [key]: [], nextCursor: 'loop' } };
+          }
+          return { jsonrpc: '2.0', id: request.id, result: { [key]: [], nextCursor: 123 } };
+        },
+      });
+
+    const repeated = makeClient('repeated');
+    await repeated.connect();
+    await expect(repeated.listTools()).rejects.toThrow(/Repeated tools cursor/);
+    const repRes = await repeated.listResourcesWithStatus();
+    expect(repRes.status).toBe('failed');
+    expect(repRes.items).toEqual([]);
+    expect(repRes.warning).toMatch(/Repeated resources cursor/);
+    const repPrompts = await repeated.listPromptsWithStatus();
+    expect(repPrompts.status).toBe('failed');
+    expect(repPrompts.items).toEqual([]);
+    expect(repPrompts.warning).toMatch(/Repeated prompts cursor/);
+
+    const invalid = makeClient('invalid');
+    await invalid.connect();
+    await expect(invalid.listTools()).rejects.toThrow(/Invalid tools cursor/);
+    const invRes = await invalid.listResourcesWithStatus();
+    expect(invRes.status).toBe('failed');
+    expect(invRes.items).toEqual([]);
+    expect(invRes.warning).toMatch(/Invalid resources cursor/);
+    const invPrompts = await invalid.listPromptsWithStatus();
+    expect(invPrompts.status).toBe('failed');
+    expect(invPrompts.items).toEqual([]);
+    expect(invPrompts.warning).toMatch(/Invalid prompts cursor/);
+  });
+
+  it('caps infinite pagination at 100 pages on tools/list, resources/list, and prompts/list', async () => {
+    const counts = { 'tools/list': 0, 'resources/list': 0, 'prompts/list': 0 };
+    const client = new McpClientStageB('infinite-cursor-server', {
+      async exchange(request) {
+        if (request.method === 'server/discover') {
+          return { jsonrpc: '2.0', id: request.id, result: { supportedVersions: [MODERN] } };
+        }
+        if (
+          request.method === 'tools/list' ||
+          request.method === 'resources/list' ||
+          request.method === 'prompts/list'
+        ) {
+          const n = ++counts[request.method];
+          const key =
+            request.method === 'tools/list' ? 'tools' : request.method === 'resources/list' ? 'resources' : 'prompts';
+          return { jsonrpc: '2.0', id: request.id, result: { [key]: [], nextCursor: `c${n}` } };
+        }
+        return undefined;
+      },
+    });
+
+    await client.connect();
+    await expect(client.listTools()).rejects.toThrow(/pagination limit/i);
+    expect(counts['tools/list']).toBe(100);
+
+    const resResult = await client.listResourcesWithStatus();
+    expect(resResult.status).toBe('failed');
+    expect(resResult.items).toEqual([]);
+    expect(resResult.warning).toMatch(/pagination limit/i);
+    expect(counts['resources/list']).toBe(100);
+
+    const promptResult = await client.listPromptsWithStatus();
+    expect(promptResult.status).toBe('failed');
+    expect(promptResult.items).toEqual([]);
+    expect(promptResult.warning).toMatch(/pagination limit/i);
+    expect(counts['prompts/list']).toBe(100);
   });
 });
 

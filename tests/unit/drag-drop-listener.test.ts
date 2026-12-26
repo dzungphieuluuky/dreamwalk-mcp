@@ -50,6 +50,7 @@ describe('dragDropListener', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.resetModules();
+    (window as unknown as { __mcpDragListenerDispose?: () => void }).__mcpDragListenerDispose?.();
     delete (window as unknown as Record<string, unknown>).__mcpDragListener;
 
     document.body.innerHTML = '<div class="ql-editor"></div>';
@@ -72,6 +73,7 @@ describe('dragDropListener', () => {
 
   afterEach(() => {
     // Remove listeners by verifying fresh window state isn't polluted and resetting stubs
+    (window as unknown as { __mcpDragListenerDispose?: () => void }).__mcpDragListenerDispose?.();
     delete (window as unknown as Record<string, unknown>).__mcpDragListener;
     delete (document as { currentScript?: unknown }).currentScript;
     vi.unstubAllGlobals();
@@ -231,5 +233,50 @@ describe('dragDropListener', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(dispatched).toHaveLength(0);
+  });
+
+  it('replaces the previous listener when re-injected with a new token without exposing tokens on window', () => {
+    loadListener('token-old');
+    loadListener('token-new');
+
+    expect((Object.values(window) as unknown[]).includes('token-old')).toBe(false);
+    expect((Object.values(window) as unknown[]).includes('token-new')).toBe(false);
+    expect(Object.getOwnPropertyNames(window)).not.toContain('token-old');
+    expect(Object.getOwnPropertyNames(window)).not.toContain('token-new');
+    expect((window as unknown as Record<string, unknown>).__mcpDragListener).toBe(true);
+
+    dispatchDropMessage({
+      type: 'MCP_DROP_FILE',
+      token: 'token-old',
+      fileName: 'old.txt',
+      fileType: 'text/plain',
+      fileData: 'data:text/plain;base64,aGVsbG8=',
+    });
+    expect(dispatched).toHaveLength(0);
+
+    dispatchDropMessage({
+      type: 'MCP_DROP_FILE',
+      token: 'token-new',
+      fileName: 'new.txt',
+      fileType: 'text/plain',
+      fileData: 'data:text/plain;base64,aGVsbG8=',
+    });
+    expect(dispatched.map(d => d.type)).toEqual(['dragenter', 'dragover', 'drop']);
+  });
+
+  it('preserves the active listener when re-injected without a token', () => {
+    loadListener('token-active');
+    loadListener(undefined);
+
+    expect((window as unknown as Record<string, unknown>).__mcpDragListener).toBe(true);
+
+    dispatchDropMessage({
+      type: 'MCP_DROP_FILE',
+      token: 'token-active',
+      fileName: 'active.txt',
+      fileType: 'text/plain',
+      fileData: 'data:text/plain;base64,aGVsbG8=',
+    });
+    expect(dispatched.map(d => d.type)).toEqual(['dragenter', 'dragover', 'drop']);
   });
 });

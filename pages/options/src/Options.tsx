@@ -18,6 +18,14 @@ import { getConnectionStatus, getServerConfig, updateServerConfig, type Connecti
 
 const caution = 'text-xs leading-relaxed text-amber-700 dark:text-amber-500';
 
+const originOf = (raw: string): string | null => {
+  try {
+    return new URL(raw.trim()).origin;
+  } catch {
+    return null;
+  }
+};
+
 const useSavedFlash = () => {
   const [saved, setSaved] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -139,6 +147,8 @@ const OptionsInner = () => {
   /* --- MCP server --- */
   const [uri, setUri] = useState('');
   const [proxyToken, setProxyToken] = useState('');
+  const savedAuthOriginRef = useRef<string | null>(null);
+  const tokenDirtyRef = useRef(false);
   const [ctype, setCtype] = useState<ConnectionType>('sse');
   const [connected, setConnected] = useState<boolean | null>(null);
   const statusRevisionRef = useRef<number>(0);
@@ -150,7 +160,11 @@ const OptionsInner = () => {
         const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
           'mcpProxyAuth',
         );
-        if (mcpProxyAuth?.uri === cfg.uri) setProxyToken(mcpProxyAuth.token);
+        if (mcpProxyAuth?.uri === cfg.uri) {
+          setProxyToken(mcpProxyAuth.token);
+          savedAuthOriginRef.current = originOf(cfg.uri);
+          tokenDirtyRef.current = false;
+        }
         setUri(cfg.uri);
         setCtype(cfg.connectionType);
       })
@@ -195,8 +209,22 @@ const OptionsInner = () => {
 
   const saveServer = async () => {
     setMcpErr('');
+    const nextUri = uri.trim();
+    const nextOrigin = originOf(nextUri);
+    let tokenToSave = proxyToken.trim();
+    if (
+      !tokenDirtyRef.current &&
+      tokenToSave &&
+      savedAuthOriginRef.current &&
+      nextOrigin !== savedAuthOriginRef.current
+    ) {
+      tokenToSave = '';
+      setProxyToken('');
+    }
     try {
-      await updateServerConfig({ uri: uri.trim(), connectionType: ctype, proxyToken: proxyToken.trim() });
+      await updateServerConfig({ uri: nextUri, connectionType: ctype, proxyToken: tokenToSave });
+      savedAuthOriginRef.current = tokenToSave ? nextOrigin : null;
+      tokenDirtyRef.current = false;
     } catch (e) {
       setMcpErr(e instanceof Error ? e.message : String(e));
       throw e;
@@ -333,10 +361,7 @@ const OptionsInner = () => {
                 className={inputClass}
                 placeholder="http://localhost:3006/sse"
                 value={uri}
-                onChange={e => {
-                  setUri(e.target.value);
-                  setProxyToken('');
-                }}
+                onChange={e => setUri(e.target.value)}
               />
               <span className="flex items-center gap-1.5 whitespace-nowrap text-xs text-neutral-500 dark:text-neutral-400">
                 <StatusDot state={connected} />
@@ -353,7 +378,10 @@ const OptionsInner = () => {
               aria-label="Proxy token"
               className={inputClass}
               value={proxyToken}
-              onChange={e => setProxyToken(e.target.value)}
+              onChange={e => {
+                tokenDirtyRef.current = true;
+                setProxyToken(e.target.value);
+              }}
             />
           </Field>
           <Field label="Transport">
@@ -376,7 +404,7 @@ const OptionsInner = () => {
               successLabel="Saved"
               errorLabel="Save failed — retry"
               resetAfter={2400}
-              resetKey={`${uri}|${ctype}`}
+              resetKey={`${uri}|${ctype}|${proxyToken}`}
               onAction={saveServer}
               onActionError={() => {}}>
               Save

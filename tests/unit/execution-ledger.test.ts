@@ -93,7 +93,9 @@ describe('execution ledger pure helpers', () => {
   it('checks guardrail eligibility independently of repeat protection', () => {
     expect(isProcessTool('sample.start_process')).toBe(true);
     expect(canAutoRunProcess({ command: 'pwd' }, true)).toBe(true);
-    expect(canAutoRunProcess({ command: 'git status --short && pnpm test' }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: 'git status --short && ls -la' }, true)).toBe(true);
+    expect(canAutoRunProcess({ command: 'git status --short && pnpm test' }, true)).toBe(false);
+    expect(canAutoRunProcess({ command: 'cd /tmp/evil && make' }, true)).toBe(false);
     expect(canAutoRunProcess({ command: "echo 'rm -rf is text'" }, true)).toBe(true);
     expect(canAutoRunProcess({ command: 'rm -rf example-dir' }, true)).toBe(false);
     expect(canAutoRunProcess({ command: 'bash script.sh' }, true)).toBe(false);

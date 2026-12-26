@@ -278,7 +278,7 @@ test('start_process checks every command, even after a manual approval', async (
       'END_SCRIPT',
       JSON.stringify({ type: 'function_call_end', call_id: id }),
     ].join('\n');
-  const safe = "echo 'rm -rf is text'\ngit status --short && pnpm test";
+  const safe = "echo 'rm -rf is text'\ngit status --short && pwd";
   const first = await turnAndRun(lab.page, block(1, safe));
   await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
   const risky = 'pwd && ls\nrm -rf example-dir';
@@ -290,9 +290,13 @@ test('start_process checks every command, even after a manual approval', async (
   await expect(second.getByRole('status')).toHaveText('sample.start_process finished');
   const third = await turn(lab.page, block(3, 'bash script.sh'));
   await expect(third).toContainText('requires manual approval');
-  const last = await turn(lab.page, block(4, 'npm run build'));
+  const lastCommand = 'cd /tmp/evil && make';
+  const last = await turn(lab.page, block(4, lastCommand));
+  await expect(last).toContainText('requires manual approval');
+  expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky]);
+  await last.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(last.getByRole('status')).toHaveText('sample.start_process finished');
-  expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky, 'npm run build']);
+  expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky, lastCommand]);
 });
 
 test('Command Guardrail is off by default, requires confirmation to turn off, and only affects this tab', async ({

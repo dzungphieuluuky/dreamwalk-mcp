@@ -7,7 +7,7 @@ const isPowerShell = (shell: string): boolean =>
   /^(?:[a-z]:\\windows\\system32\\(?:windowspowershell\\v1\.0\\)?)?(?:powershell|pwsh)(?:\.exe)?$/i.test(shell);
 const isCmdShell = (shell: string): boolean => /^(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?$/i.test(shell);
 
-function automaticStage([program, ...args]: string[]): boolean | 'project' {
+function automaticStage([program, ...args]: string[]): boolean {
   const name = program.replace(/^\/(?:usr\/)?bin\//, '');
   switch (name) {
     case 'git':
@@ -36,35 +36,6 @@ function automaticStage([program, ...args]: string[]): boolean | 'project' {
         /^\d+(,\d+)?p$/.test(args[1]) &&
         args.slice(2).every(arg => !arg.startsWith('-'))
       );
-    case 'npm':
-    case 'pnpm':
-    case 'yarn':
-      if (args[0] === 'run') args.shift();
-      return (
-        /^(test|build|build:chrome|typecheck|type-check)$/.test(args[0]) &&
-        args.slice(1).every(arg => /^(--|--run|--runInBand|--no-cache|--coverage|--silent)$/.test(arg)) &&
-        'project'
-      );
-    case 'cargo':
-    case 'go':
-      return (
-        /^(build|test|check)$/.test(args[0]) &&
-        args.slice(1).every(arg => /^(--workspace|--release|--all|\.\/\.\.\.)$/.test(arg)) &&
-        'project'
-      );
-    case 'node':
-      return args.length === 1 && args[0] === '--test' && 'project';
-    case 'python':
-    case 'python3':
-      return (
-        args[0] === '-m' &&
-        /^(pytest|unittest)$/.test(args[1]) &&
-        args.slice(2).every(arg => /^(?:-q|-v)$/.test(arg)) &&
-        'project'
-      );
-    case 'pytest':
-    case 'make':
-      return (args.length === 0 || (args.length === 1 && /^(test|build|-q|-v)$/.test(args[0]))) && 'project';
     case 'printf':
       return !args.some(arg => arg.startsWith('-v') || arg.includes('%n'));
     default:
@@ -76,7 +47,7 @@ function automaticStage([program, ...args]: string[]): boolean | 'project' {
 
 type ProcessArgs = { command?: unknown; shell?: unknown } | undefined;
 
-function inspectProcess(args: ProcessArgs, guardrail = true): boolean | 'project' {
+function inspectProcess(args: ProcessArgs, guardrail = true): boolean {
   const command = args?.command;
   if (typeof command !== 'string' || !command.trim() || command.includes('\0')) return false;
   if (
@@ -96,13 +67,11 @@ function inspectProcess(args: ProcessArgs, guardrail = true): boolean | 'project
     /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"$`]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
   let words: string[] = [];
   let seen = false;
-  let project = false;
   function finishStage() {
     if (!words.length) return true;
     const stage = automaticStage(words);
-    if (stage === 'project') project = true;
     words = [];
-    return Boolean(stage);
+    return stage;
   }
   while (token.lastIndex < command.length) {
     const start = token.lastIndex;
@@ -119,7 +88,7 @@ function inspectProcess(args: ProcessArgs, guardrail = true): boolean | 'project
     words.push(/^['"]/.test(part) ? part.slice(1, -1) : part);
     seen = true;
   }
-  return seen && finishStage() && (project ? 'project' : true);
+  return seen && finishStage();
 }
 
 export function canAutoRunProcess(args: ProcessArgs, guardrail = true): boolean {

@@ -8,8 +8,15 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { useToolStore } from '../stores/tool.store';
 import { generateBrowserPrimer } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { telemetry } from '../utils/telemetry';
+import { loadChromeJson, saveChromeJsonImmediate } from '../stores/chromeStateStorage';
 
 const logger = createLogger('InputChips');
+
+const STAGED_CHIPS_STORAGE_KEY = 'dreamwalk.stagedChips.v1';
+const MAX_PERSISTED_CONVERSATIONS = 20;
+const MAX_CHIPS_PER_CONVERSATION = 50;
+const MAX_PERSISTED_TOTAL_CHARS = 512 * 1024;
+const PERSISTED_CHIP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Set true the first time an 'instructions' chip is flushed this page session. Once the model has
 // the full instructions, the browser primer is redundant, so we suppress it for the rest of the session.
@@ -132,6 +139,16 @@ interface Chip {
   label: string;
   text: string;
   source: ChipSource;
+}
+
+interface PersistedChipBucket {
+  updatedAt: number;
+  chips: Chip[];
+}
+
+interface PersistedChipsState {
+  version: 1;
+  buckets: Record<string, PersistedChipBucket>;
 }
 
 interface CaptureOptions {
@@ -313,6 +330,139 @@ class InputChipManager {
   private listenersAttached = false;
   private openPreviewChipId: string | null = null;
   private themeVars: Record<string, string> = {};
+  private persistQueue: Promise<void> = Promise.resolve();
+
+  private enqueuePersist(fn: () => Promise<void>): Promise<void> {
+    const run = this.persistQueue.then(fn, fn).catch(error => {
+      logger.error('Failed to persist staged chips', error);
+    });
+    this.persistQueue = run;
+    return run;
+  }
+
+  private prunePersistedState(state: PersistedChipsState, now = Date.now()): PersistedChipsState {
+    const entries: Array<{ key: string; bucket: PersistedChipBucket }> = [];
+    for (const [key, bucket] of Object.entries(state.buckets)) {
+      if (!bucket || typeof bucket.updatedAt !== 'number' || !Array.isArray(bucket.chips)) continue;
+      if (now - bucket.updatedAt > PERSISTED_CHIP_TTL_MS) continue;
+      const validChips = bucket.chips.filter(
+        chip => chip && typeof chip.id === 'string' && typeof chip.text === 'string',
+      );
+      if (!validChips.length) continue;
+      entries.push({
+        key,
+        bucket: {
+          updatedAt: bucket.updatedAt,
+          chips: validChips.slice(-MAX_CHIPS_PER_CONVERSATION),
+        },
+      });
+    }
+
+    entries.sort((a, b) => b.bucket.updatedAt - a.bucket.updatedAt);
+    const bounded = entries.slice(0, MAX_PERSISTED_CONVERSATIONS);
+
+    let totalChars = 0;
+    for (const entry of bounded) {
+      for (const chip of entry.bucket.chips) totalChars += chip.text.length;
+    }
+
+    while (totalChars > MAX_PERSISTED_TOTAL_CHARS && bounded.length > 0) {
+      const oldest = bounded[bounded.length - 1];
+      const removed = oldest.bucket.chips.shift();
+      if (removed) totalChars -= removed.text.length;
+      if (!oldest.bucket.chips.length) bounded.pop();
+    }
+
+    const buckets: Record<string, PersistedChipBucket> = {};
+    for (const entry of bounded) buckets[entry.key] = entry.bucket;
+    return { version: 1, buckets };
+  }
+
+  private async readPersistedState(): Promise<PersistedChipsState> {
+    const raw = await loadChromeJson<PersistedChipsState>(STAGED_CHIPS_STORAGE_KEY);
+    if (raw && raw.version === 1 && raw.buckets && typeof raw.buckets === 'object') {
+      return raw;
+    }
+    return { version: 1, buckets: {} };
+  }
+
+  private mergeChipsById(existing: Chip[], incoming: Chip[], key: string): Chip[] {
+    const seen = new Set<string>();
+    const merged: Chip[] = [];
+    for (const chip of [...existing, ...incoming]) {
+      if (seen.has(chip.id)) continue;
+      seen.add(chip.id);
+      merged.push({ ...chip, conversationKey: key });
+    }
+    return merged;
+  }
+
+  private writeBucket(key: string, chips: Chip[]): Promise<void> {
+    const snapshot = chips.map(c => ({ ...c, conversationKey: key }));
+    return this.enqueuePersist(async () => {
+      const state = await this.readPersistedState();
+      if (snapshot.length > 0) {
+        state.buckets[key] = { updatedAt: Date.now(), chips: snapshot };
+      } else {
+        delete state.buckets[key];
+      }
+      const pruned = this.prunePersistedState(state);
+      await saveChromeJsonImmediate(STAGED_CHIPS_STORAGE_KEY, pruned);
+    });
+  }
+
+  private mutatePersistedBuckets(
+    mutator: (buckets: Record<string, PersistedChipBucket>) => boolean | void,
+  ): Promise<void> {
+    return this.enqueuePersist(async () => {
+      const state = await this.readPersistedState();
+      if (mutator(state.buckets) === false) return;
+      const pruned = this.prunePersistedState(state);
+      await saveChromeJsonImmediate(STAGED_CHIPS_STORAGE_KEY, pruned);
+    });
+  }
+
+  /** Restore persisted staged chips for the current conversation key. Returns count of newly added chips. */
+  async restoreForAdapter(adapter: AdapterPlugin): Promise<number> {
+    this.discardStaleResults();
+    const key = normalizeConversationKey(location.href);
+    await this.persistQueue;
+    const state = await this.readPersistedState();
+    if (normalizeConversationKey(location.href) !== key) return 0;
+
+    const bucket = state.buckets[key];
+    if (!bucket || typeof bucket.updatedAt !== 'number' || !Array.isArray(bucket.chips) || !bucket.chips.length) {
+      return 0;
+    }
+    if (Date.now() - bucket.updatedAt > PERSISTED_CHIP_TTL_MS) return 0;
+
+    const existingIds = new Set(this.chips.map(c => c.id));
+    let added = 0;
+    for (const chip of bucket.chips) {
+      if (!chip || typeof chip.id !== 'string' || typeof chip.text !== 'string') continue;
+      if (existingIds.has(chip.id)) continue;
+      existingIds.add(chip.id);
+      this.chips.push({ ...chip, conversationKey: key });
+      added++;
+    }
+
+    if (!this.chips.length) return 0;
+    this.adapter = adapter;
+    this.ensureListeners();
+    this.ensureWatchdog();
+    const anchors = adapter.getChipAnchors?.();
+    if (anchors) {
+      this.ensureUI(anchors);
+    }
+    return added;
+  }
+
+  /** Clear in-memory and persisted staged chips (test isolation helper). */
+  async clearPersistedForTests(): Promise<void> {
+    this.teardown();
+    await this.persistQueue;
+    await saveChromeJsonImmediate(STAGED_CHIPS_STORAGE_KEY, { version: 1, buckets: {} });
+  }
 
   /** Called from pilot insertText. Returns true if the payload was captured as a chip (→ caller returns early). */
   tryCapture(adapter: AdapterPlugin, text: string, options?: CaptureOptions): boolean {
@@ -328,13 +478,18 @@ class InputChipManager {
       return false;
     }
     this.discardStaleResults();
+    const currentKey = normalizeConversationKey(location.href);
     this.chips.push({
-      conversationKey: options?.source === 'tool-result' ? normalizeConversationKey(location.href) : undefined,
+      conversationKey: currentKey,
       id: crypto.randomUUID(),
       label: options?.label ?? labelFor(options?.source, text),
       text,
       source: options?.source ?? 'unknown',
     });
+    void this.writeBucket(
+      currentKey,
+      this.chips.filter(c => (c.conversationKey ?? currentKey) === currentKey),
+    );
     this.adapter = adapter;
     this.ensureUI(anchors);
     this.ensureListeners();
@@ -346,18 +501,59 @@ class InputChipManager {
   // The same adapter instance can survive a SPA conversation switch.
   private discardStaleResults() {
     const nextScope = normalizeConversationKey(location.href);
-    const kept = this.chips.filter(chip => {
-      if (chip.conversationKey === undefined || chip.conversationKey === nextScope) return true;
-      if (canPromoteConversation(chip.conversationKey, nextScope)) {
+    const kept: Chip[] = [];
+    const promotedFrom = new Set<string>();
+    const shelvedByKey = new Map<string, Chip[]>();
+
+    for (const chip of this.chips) {
+      if (chip.conversationKey === undefined || chip.conversationKey === nextScope) {
+        kept.push(chip);
+      } else if (canPromoteConversation(chip.conversationKey, nextScope)) {
+        promotedFrom.add(chip.conversationKey);
         chip.conversationKey = nextScope;
-        return true;
+        kept.push(chip);
+      } else {
+        const list = shelvedByKey.get(chip.conversationKey) ?? [];
+        list.push(chip);
+        shelvedByKey.set(chip.conversationKey, list);
       }
-      return false;
+    }
+
+    if (promotedFrom.size === 0 && shelvedByKey.size === 0) return;
+
+    const keptSnapshot = kept.map(c => ({ ...c }));
+    const shelvedSnapshot = new Map<string, Chip[]>();
+    for (const [oldKey, list] of shelvedByKey) {
+      shelvedSnapshot.set(
+        oldKey,
+        list.map(c => ({ ...c })),
+      );
+    }
+
+    void this.mutatePersistedBuckets(buckets => {
+      const now = Date.now();
+      for (const oldKey of promotedFrom) {
+        const merged = this.mergeChipsById(buckets[oldKey]?.chips ?? [], keptSnapshot, nextScope);
+        if (merged.length > 0) {
+          buckets[nextScope] = { updatedAt: now, chips: merged };
+        } else {
+          delete buckets[nextScope];
+        }
+        delete buckets[oldKey];
+      }
+      for (const [oldKey, shelvedChips] of shelvedSnapshot) {
+        const merged = this.mergeChipsById(buckets[oldKey]?.chips ?? [], shelvedChips, oldKey);
+        if (merged.length > 0) {
+          buckets[oldKey] = { updatedAt: now, chips: merged };
+        } else {
+          delete buckets[oldKey];
+        }
+      }
     });
-    if (kept.length === this.chips.length) return;
+
     this.chips = kept;
     if (kept.length) this.renderBar();
-    else this.teardown();
+    else if (shelvedByKey.size > 0) this.teardown();
   }
 
   /** Called from pilot submitForm (first line). Merges chips into the input via raw insertText, clears them, settles 300ms. */
@@ -367,6 +563,7 @@ class InputChipManager {
     if (!this.chips.length) return true;
     if (adapter !== this.adapter || hostBusy()) return false;
 
+    const flushKey = normalizeConversationKey(location.href);
     const flushed = this.chips;
     const payload = this.composePayload(flushed);
     this.chips = [];
@@ -376,6 +573,10 @@ class InputChipManager {
     try {
       const ok = await adapter.insertText?.(payload);
       if (!ok) throw Error('Adapter rejected chip insertion');
+      void this.writeBucket(
+        flushKey,
+        this.chips.filter(c => (c.conversationKey ?? flushKey) === flushKey),
+      );
       // Mark instructions as delivered for the session only after a successful insert, so the
       // browser primer stops appearing once the model has the real instructions.
       if (flushed.some(c => c.source === 'instructions')) instructionsFlushedThisSession = true;
@@ -386,6 +587,10 @@ class InputChipManager {
         this.chips = [...flushed, ...this.chips];
         this.renderBar();
       }
+      const restoredForKey = (this.adapter === adapter ? this.chips : flushed).filter(
+        c => (c.conversationKey ?? flushKey) === flushKey,
+      );
+      void this.writeBucket(flushKey, restoredForKey);
       return false;
     } finally {
       this.flushing = false;
@@ -681,11 +886,17 @@ class InputChipManager {
   }
 
   private removeChip(chipId: string): void {
+    const removed = this.chips.find(c => c.id === chipId);
+    const key = removed?.conversationKey ?? normalizeConversationKey(location.href);
     this.chips = this.chips.filter(c => c.id !== chipId);
     if (this.openPreviewChipId === chipId) {
       this.openPreviewChipId = null;
       this.removeOutsideClose();
     }
+    void this.writeBucket(
+      key,
+      this.chips.filter(c => (c.conversationKey ?? key) === key),
+    );
     if (!this.chips.length) {
       this.teardown();
       return;

@@ -80,8 +80,8 @@ describe('Phase 4 conversation, call, and attempt identity', () => {
     vi.setSystemTime(new Date('2026-12-24T06:00:00.000Z'));
   });
 
-  afterEach(() => {
-    inputChips.teardown?.();
+  afterEach(async () => {
+    await inputChips.clearPersistedForTests();
     (inputChips as unknown as { chips: unknown[] }).chips = [];
     retireAutomationBatch();
     vi.useRealTimers();

@@ -97,6 +97,8 @@ export class StreamableHttpTransport implements Transport {
         signal: controller.signal,
       });
       if (!response.ok) {
+        this.connected = false;
+        if (response.status === 404) this.session = undefined;
         if (response.status === 400) {
           const body: unknown = await response.json().catch(() => null);
           if (isRecord(body) && isRecord(body.error))
@@ -116,6 +118,7 @@ export class StreamableHttpTransport implements Transport {
         return await readEventStream(response, message.id);
       return response.json();
     } catch (error) {
+      this.connected = false;
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ProtocolError(`MCP request timed out after ${REQUEST_TIMEOUT_MS}ms`, -32001);
       }

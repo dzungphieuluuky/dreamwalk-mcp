@@ -81,3 +81,76 @@ for (const transport of TRANSPORTS) {
     expect(log).not.toContain(recoverySecret);
   });
 }
+
+test('content-script world cannot change proxyToken via mcp:update-server-config', async ({ lab }) => {
+  const { page, worker } = lab;
+  const endpoint = await lab.startProxy('sse');
+  const session = await page.context().newCDPSession(page);
+  try {
+    let contextId = 0;
+    session.on('Runtime.executionContextCreated', ({ context }) => {
+      if (context.origin.startsWith('chrome-extension://')) contextId = context.id;
+    });
+    await session.send('Runtime.enable');
+    await expect.poll(() => contextId).toBeGreaterThan(0);
+    const result = await session.send('Runtime.evaluate', {
+      contextId,
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `chrome.runtime.sendMessage({
+        type: 'mcp:update-server-config',
+        payload: { config: { uri: ${JSON.stringify(endpoint)}, connectionType: 'sse', proxyToken: 'stolen-token' } }
+      })`,
+    });
+    expect(result.exceptionDetails).toBeUndefined();
+    expect(result.result.value).toMatchObject({
+      success: false,
+      error: expect.stringMatching(/options/i),
+    });
+  } finally {
+    await session.detach();
+  }
+  expect(await worker.evaluate(() => chrome.storage.session.get('mcpProxyAuth'))).toEqual({});
+});
+
+test('Options preserves saved proxy token during same-origin URL edits and clears it on cross-origin save', async ({
+  lab,
+}, info) => {
+  const { page, worker } = lab;
+  const token = 'fixture-only-token-123';
+  const endpoint = await lab.startProxy('sse', token);
+  const options = await page.context().newPage();
+  await options.goto(new URL('/options/index.html', worker.url()).href);
+  const url = options.getByPlaceholder('http://localhost:3006/sse');
+  const field = options.getByLabel('Proxy token');
+  const save = options.getByRole('button', { name: 'Save', exact: true });
+
+  await expect(url).not.toHaveValue('');
+  await options.getByLabel('Transport', { exact: true }).selectOption('sse');
+  await url.fill(endpoint);
+  await field.fill(token);
+  await save.click();
+  await expect(options.getByText('Connected', { exact: true })).toBeVisible({ timeout: 15000 });
+
+  await options.reload();
+  await expect(url).toHaveValue(endpoint);
+  await expect(field).toHaveValue(token);
+
+  await url.fill(endpoint.replace('/sse', '/ss'));
+  await expect(field).toHaveValue(token);
+  await url.fill(endpoint);
+  await expect(field).toHaveValue(token);
+  await save.click();
+  await expect(options.getByText('Connected', { exact: true })).toBeVisible({ timeout: 15000 });
+  await expect
+    .poll(() => worker.evaluate(() => chrome.storage.session.get('mcpProxyAuth')))
+    .toEqual({ mcpProxyAuth: { uri: endpoint, token } });
+  await options.screenshot({ path: info.outputPath('url-edit-token-preserved.png') });
+
+  const other = new URL(endpoint);
+  other.port = String(Number(other.port) === 65000 ? 64999 : Number(other.port) + 1);
+  await url.fill(other.href);
+  await save.click();
+  await expect.poll(() => worker.evaluate(() => chrome.storage.session.get('mcpProxyAuth'))).toEqual({});
+  await expect(field).toHaveValue('');
+});
