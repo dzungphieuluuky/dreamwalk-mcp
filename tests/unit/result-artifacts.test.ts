@@ -69,6 +69,72 @@ describe('ResultArtifactStore', () => {
     expect(store.has('0')).toBe(false);
     expect(store.has('32')).toBe(true);
   });
+
+  it('strips Hashline snapshot tag when register truncates over the 1 MiB store cap', () => {
+    const store = new ResultArtifactStore();
+    const tag = 'A7F29C81D402';
+    const notice = ' (snapshot omitted: output truncated — reread a smaller start/end range with hashline:true)';
+    const header = `[src/huge.ts#${tag} · lines 1-2000 of 2000]`;
+    const body = Array.from({ length: 2000 }, (_, i) => `${i + 1}: ${'x'.repeat(540)}`).join('\n');
+    const oversized = `${header}\n${body}`;
+    expect(oversized.length).toBeGreaterThan(1024 * 1024);
+
+    const stored = store.register('50', 'mcp-50.md', oversized);
+    expect(stored).not.toContain(`#${tag}`);
+    expect(stored).toContain(notice);
+
+    const firstSlice = store.getRange('50', 1, 5);
+    expect(firstSlice).not.toBeNull();
+    expect(firstSlice!.text).not.toContain(`#${tag}`);
+    expect(firstSlice!.text).toContain(notice);
+    expect(firstSlice!.truncatedAtStoreCap).toBe(true);
+  });
+
+  it('strips Hashline snapshot tag on partial getRange and preserves it on full non-truncated read', () => {
+    const store = new ResultArtifactStore();
+    const tag = 'A7F29C81D402';
+    const notice = ' (snapshot omitted: output truncated — reread a smaller start/end range with hashline:true)';
+
+    const makeRead = (count: number, path: string) =>
+      `[${path}#${tag} · lines 1-${count} of ${count}]\n` +
+      Array.from({ length: count }, (_, i) => `${i + 1}: row ${i + 1}`).join('\n');
+
+    // 250-line file -> totalLines = 251 (header + 250 rows)
+    const longRead = makeRead(250, 'src/long.ts');
+    store.register('60', 'mcp-60.md', longRead);
+
+    const headSlice = store.getRange('60', 1, 200);
+    expect(headSlice).not.toBeNull();
+    expect(headSlice!.hasMoreAfter).toBe(true);
+    expect(headSlice!.text).not.toContain(`#${tag}`);
+    expect(headSlice!.text).toContain(notice);
+
+    const midSlice = store.getRange('60', 50, 251);
+    expect(midSlice).not.toBeNull();
+    expect(midSlice!.startLine).toBe(50);
+    expect(midSlice!.text).not.toMatch(/#[A-F0-9]{12}/);
+
+    // 100-line file -> totalLines = 101 (fits in one full read)
+    const shortRead = makeRead(100, 'src/short.ts');
+    store.register('61', 'mcp-61.md', shortRead);
+
+    const fullSlice = store.getRange('61', 1, 101);
+    expect(fullSlice).not.toBeNull();
+    expect(fullSlice!.startLine).toBe(1);
+    expect(fullSlice!.endLine).toBe(fullSlice!.totalLines);
+    expect(fullSlice!.hasMoreAfter).toBe(false);
+    expect(fullSlice!.text).toContain(`[src/short.ts#${tag} · lines 1-100 of 100]`);
+    expect(fullSlice!.text).not.toContain(notice);
+
+    // Markdown-formatted Hashline read: partial strips tag, full preserves tag.
+    const mdShort = `# Tool result\n\n\`\`\`text\n${shortRead}\n\`\`\`\n`;
+    store.register('62', 'mcp-62.md', mdShort);
+    const mdPartial = store.getRange('62', 1, 20);
+    expect(mdPartial!.text).not.toContain(`#${tag}`);
+    expect(mdPartial!.text).toContain(notice);
+    const mdFull = store.getRange('62', 1, 200);
+    expect(mdFull!.text).toContain(`[src/short.ts#${tag} · lines 1-100 of 100]`);
+  });
 });
 
 describe('lineIndex and fetchHintMarkdown', () => {

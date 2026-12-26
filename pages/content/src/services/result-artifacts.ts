@@ -2,6 +2,7 @@ import {
   canPromoteConversation,
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
+import { isHashlineReadContent, stripHashlineSnapshot } from './result-markdown';
 
 /**
  * Result artifact store — full (uncapped) post-processed tool-result texts,
@@ -86,6 +87,7 @@ interface Artifact {
   bytes: number;
   sourceChars: number;
   sourceTruncated: boolean;
+  isHashlineRead: boolean;
 }
 
 function normalizeCallId(key: string): string {
@@ -118,8 +120,10 @@ export class ResultArtifactStore {
       this.totalBytes -= existing.bytes;
       this.artifacts.delete(key); // refresh eviction order on re-register
     }
-    const capped = cappedArtifactText(text);
-    const sourceTruncated = capped.length < text.length;
+    const isHashlineRead = isHashlineReadContent(text);
+    const rawCapped = cappedArtifactText(text);
+    const sourceTruncated = rawCapped.length < text.length;
+    const capped = sourceTruncated && isHashlineRead ? stripHashlineSnapshot(rawCapped) : rawCapped;
     const bytes = capped.length * 2;
     this.artifacts.set(key, {
       fileName,
@@ -127,6 +131,7 @@ export class ResultArtifactStore {
       bytes,
       sourceChars: text.length,
       sourceTruncated,
+      isHashlineRead,
     });
     this.totalBytes += bytes;
     while (this.artifacts.size > MAX_ARTIFACTS || (this.artifacts.size > 1 && this.totalBytes > MAX_TOTAL_BYTES)) {
@@ -158,6 +163,9 @@ export class ResultArtifactStore {
     const end = Math.max(start, Math.min(requestedEnd, start + MAX_RANGE_LINES - 1, totalLines));
     const atStoredEnd = end >= totalLines;
     let text = artifact.lines.slice(start - 1, end).join('\n');
+    if (artifact.isHashlineRead && (start > 1 || end < totalLines)) {
+      text = stripHashlineSnapshot(text);
+    }
     if (atStoredEnd && artifact.sourceTruncated) {
       text += `\n[Truncated at store cap: stored ${artifact.bytes / 2} of ${artifact.sourceChars} source chars]`;
     }

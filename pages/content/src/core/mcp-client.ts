@@ -1,6 +1,10 @@
 import { getCallErrorCode } from '../../../../packages/core-protocol/src/call-error';
-import { normalizeToolRecord, type CanonicalTool } from '../../../../packages/core-protocol/src/schema-sanitizer';
-import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
+import {
+  normalizeToolRecord,
+  supportsHashline,
+  type CanonicalTool,
+} from '../../../../packages/core-protocol/src/schema-sanitizer';
+import { isLocalBrowserTool, toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
 import { contextBridge } from './context-bridge';
 import { useConnectionStore, type ConnectionSnapshot } from '../stores/connection.store';
@@ -505,7 +509,7 @@ class McpClient {
           }
           return this.callTool(name, subArgs, undefined, { automated, trace: child });
         });
-        if (result?.isError === true) throw new ToolResultError(toolResultText(result));
+        if (result?.isError === true) throw new ToolResultError(toolResultText(result), result.structuredContent);
         record(trace, 'localOk', start);
         return result;
       } catch (error) {
@@ -532,6 +536,15 @@ class McpClient {
       throw new Error(
         `Not connected to MCP server. Current status: ${connectionStore.status}. Please check your connection.`,
       );
+    }
+
+    const tool = toolStore.availableTools.find(t => t.name === toolName);
+    const role = toolCapability(toolName, tool?.providerId);
+    if ((role === 'read' && args?.hashline !== undefined) || (role === 'edit' && args?.mode === 'hashline')) {
+      if (!tool || !supportsHashline(tool)) {
+        record(trace, 'invalid');
+        throw new Error(`Tool "${toolName}" does not advertise Hashline support. Use the current tool instructions.`);
+      }
     }
 
     logMessage(`[McpClient] Calling tool: ${toolName}`);
@@ -617,7 +630,7 @@ class McpClient {
       this.appendSchemaHint(toolName, result);
       const message = toolResultText(result);
       useToolStore.getState().completeToolExecution(executionId, result, 'error', message);
-      throw new ToolResultError(message);
+      throw new ToolResultError(message, result.structuredContent);
     }
     useToolStore.getState().completeToolExecution(executionId, result, 'success');
     return result;
@@ -625,6 +638,8 @@ class McpClient {
 
   /** Add validation guidance only after the producer has reported a failure. */
   private appendSchemaHint(toolName: string, result: any): void {
+    const code = result?.structuredContent?.code;
+    if (typeof code === 'string' && code.startsWith('EDIT_')) return;
     const item = Array.isArray(result?.content)
       ? result.content.find((c: any) => c?.type === 'text' && typeof c.text === 'string')
       : undefined;

@@ -61,7 +61,7 @@ export const test = base.extend<{ lab: Lab; automation: Automation; provider: st
         mcpServers: Object.fromEntries(
           (automation.ambiguous ? [provider, 'second'] : [provider]).map(name => [
             name,
-            { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root] },
+            { command: process.execPath, args: [resolve('tests/brave/server.mjs'), root, name] },
           ]),
         ),
       };

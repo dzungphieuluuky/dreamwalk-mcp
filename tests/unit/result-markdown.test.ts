@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
+import * as resultMarkdown from '../../pages/content/src/services/result-markdown';
 import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
+
+type HashlineResultMarkdownModule = typeof resultMarkdown & {
+  HASHLINE_READ_HEADER_RE?: RegExp;
+  HASHLINE_BODY_BUDGET?: number;
+  isHashlineReadContent?: (text: string) => boolean;
+  stripHashlineSnapshot?: (text: string) => string;
+};
+type ResultMarkdownOptions = Parameters<typeof toResultMarkdown>[1] & { maxHashlineChars?: number };
+const hashlineModule = resultMarkdown as HashlineResultMarkdownModule;
+const OMITTED_NOTICE = ' (snapshot omitted: output truncated — reread a smaller start/end range with hashline:true)';
 
 const EXAMPLE = `---
 <function_result call_id="104">
@@ -233,5 +244,145 @@ describe('ResultDedup', () => {
       expect(dedup.stubFor(String(i), `mcp-${i}.md`, toResultMarkdown(`body ${i}`))).toBeNull();
     }
     expect(dedup.stubFor('99', 'mcp-99.md', body)).toBeNull();
+  });
+});
+
+describe('Phase 5 Hashline protection in result-markdown', () => {
+  const TAG = 'A7F29C81D402';
+  const HAZARD_LINES = [
+    'Process started with PID 42 (shell: /bin/bash)',
+    'Initial output:',
+    '=== HEADING ===',
+    '  leading and trailing spaces  ',
+    '\ttrailing tab\t',
+    'before\rafter',
+    '\u001b[31mred\u001b[0m',
+    '',
+    '',
+    'same line',
+    'same line',
+    'same line',
+    'running 2 tests\ntest a ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; finished in 0.1s',
+    '✅ Process 42 has finished execution',
+    `literal #${TAG} in file content`,
+  ].flatMap(entry => entry.split('\n'));
+
+  function makeHashlineBody(lines: string[], tag = TAG, path = 'src/hazard.ts'): string {
+    const header = `[${path}#${tag} · lines 1-${lines.length} of ${lines.length}]`;
+    return `${header}\n${lines.map((line, i) => `${i + 1}: ${line}`).join('\n')}`;
+  }
+
+  it('exports HASHLINE_READ_HEADER_RE, HASHLINE_BODY_BUDGET, isHashlineReadContent, and stripHashlineSnapshot', () => {
+    const headerRe = hashlineModule.HASHLINE_READ_HEADER_RE;
+    expect(headerRe).toBeInstanceOf(RegExp);
+    expect(headerRe!.test(`[src/app.ts#${TAG} · lines 1-10 of 10]`)).toBe(true);
+    expect(headerRe!.test(`[a b.ts#0123456789AB · lines 0-0 of 0]\n`)).toBe(true);
+    expect(headerRe!.test(`[src/app.ts#a7f29c81d402 · lines 1-10 of 10]`)).toBe(false);
+    expect(headerRe!.test(`[src/app.ts#A7F29C81D40 · lines 1-10 of 10]`)).toBe(false);
+    expect(headerRe!.test(`not a header [${TAG}]`)).toBe(false);
+
+    expect(hashlineModule.HASHLINE_BODY_BUDGET).toBe(262_144);
+
+    const isHashline = hashlineModule.isHashlineReadContent;
+    expect(typeof isHashline).toBe('function');
+    const raw = makeHashlineBody(['alpha', 'beta']);
+    const wrapped = `---\n<function_result call_id="7">\n${raw}\n</function_result>`;
+    const formatted =
+      '# Tool result\n\n| Field | Value |\n| --- | --- |\n| Call ID | 7 |\n\n```text\n' + raw + '\n```\n';
+    const widenedFence = '# Tool result\n\n````text\n' + raw + '\n````\n';
+    expect(isHashline!(raw)).toBe(true);
+    expect(isHashline!(wrapped)).toBe(true);
+    expect(isHashline!(formatted)).toBe(true);
+    expect(isHashline!(widenedFence)).toBe(true);
+    expect(isHashline!('ordinary output')).toBe(false);
+    expect(isHashline!('# Tool result\n\n```text\nprefix line\n' + raw + '\n```\n')).toBe(false);
+
+    const strip = hashlineModule.stripHashlineSnapshot;
+    expect(typeof strip).toBe('function');
+    const withBodyTag = makeHashlineBody([`keep #${TAG} in body`]);
+    const stripped = strip!(withBodyTag);
+    expect(stripped).toContain(`[src/hazard.ts${OMITTED_NOTICE} · lines 1-1 of 1]`);
+    expect(stripped).toContain(`1: keep #${TAG} in body`);
+  });
+
+  it('preserves Hashline read headers and numbered rows verbatim across shell-like hazards', () => {
+    const rawBody = makeHashlineBody(HAZARD_LINES);
+    const wrapped = `---\n<function_result call_id="77">\n${rawBody}\n</function_result>`;
+    const md = toResultMarkdown(wrapped);
+
+    expect(md).toContain('| Call ID | 77 |');
+    expect(md).not.toContain('| PID |');
+    expect(md).not.toContain('| Status | finished |');
+    expect(md).not.toContain('## Summary');
+    expect(md).not.toContain('## Heading');
+    expect(md).not.toContain('passing tests collapsed');
+    expect(md).not.toContain('same line ×3');
+    expect(md).toContain(`\`\`\`text\n${rawBody}\n\`\`\``);
+    expect(md).toContain('\u001b[31mred\u001b[0m');
+    expect(md).toContain('before\rafter');
+    expect(md).toContain('  leading and trailing spaces  ');
+    expect(md).toContain('\ttrailing tab\t');
+  });
+
+  it('keeps normal error handling when isError is true even if output looks like a Hashline header', () => {
+    const raw = makeHashlineBody([`ERROR: boom`, 'x'.repeat(20_000)]);
+    const md = toResultMarkdown(raw, { isError: true });
+    expect(md).toContain('chars removed');
+    expect(md.length).toBeLessThan(12_000);
+  });
+
+  it('skips 49k success cap and capScale for Hashline reads within maxHashlineChars', () => {
+    const lines = Array.from({ length: 1200 }, (_, i) => `row-${String(i + 1).padStart(4, '0')} ${'x'.repeat(42)}`);
+    const raw = makeHashlineBody(lines, TAG, 'src/large.ts');
+    expect(raw.length).toBeGreaterThan(49_000);
+    expect(raw.length).toBeLessThan(262_144);
+
+    const md = toResultMarkdown(raw, { capScale: 0.25 });
+    expect(md).toContain(`[src/large.ts#${TAG} · lines 1-1200 of 1200]`);
+    expect(md).toContain('1200: row-1200');
+    expect(md).toContain('600: row-0600');
+    expect(md).not.toContain('chars truncated');
+    expect(md).not.toContain(OMITTED_NOTICE);
+  });
+
+  it('middle-elides and strips snapshot tag when Hashline read exceeds maxHashlineChars or default 262144 cap', () => {
+    const smallLines = Array.from({ length: 40 }, (_, i) => `line-${String(i + 1).padStart(3, '0')} ${'a'.repeat(20)}`);
+    const smallRaw = makeHashlineBody(smallLines, TAG, 'src/capped.ts');
+    const customCapped = toResultMarkdown(smallRaw, { maxHashlineChars: 600 } as ResultMarkdownOptions);
+    expect(customCapped).toContain('chars truncated');
+    expect(customCapped).toContain(OMITTED_NOTICE);
+    expect(customCapped).not.toMatch(/#[A-F0-9]{12}/);
+
+    const hugeLines = Array.from({ length: 3000 }, (_, i) => `big-${String(i + 1).padStart(4, '0')} ${'z'.repeat(90)}`);
+    const hugeRaw = makeHashlineBody(hugeLines, TAG, 'src/huge.ts');
+    expect(hugeRaw.length).toBeGreaterThan(262_144);
+
+    const defaultCapped = toResultMarkdown(hugeRaw);
+    expect(defaultCapped).toContain('chars truncated');
+    expect(defaultCapped).toContain(OMITTED_NOTICE);
+    expect(defaultCapped).not.toMatch(/#[A-F0-9]{12}/);
+
+    const uncapped = toResultMarkdown(hugeRaw, { applyCaps: false });
+    expect(uncapped).toContain(`[src/huge.ts#${TAG} · lines 1-3000 of 3000]`);
+    expect(uncapped).not.toContain('chars truncated');
+    expect(uncapped).not.toContain(OMITTED_NOTICE);
+  });
+
+  it('ResultDedup bypasses raw and markdown-formatted Hashline reads while still stubbing ordinary output', () => {
+    const dedup = new ResultDedup();
+    const rawHashline = makeHashlineBody(Array.from({ length: 30 }, (_, i) => `code line ${i + 1}`));
+    const mdHashline = toResultMarkdown(rawHashline);
+
+    dedup.record('1', 'mcp-1.md', rawHashline);
+    expect(dedup.peekStubFor('2', 'mcp-2.md', rawHashline)).toBeNull();
+    expect(dedup.stubFor('2', 'mcp-2.md', rawHashline)).toBeNull();
+
+    dedup.record('3', 'mcp-3.md', mdHashline);
+    expect(dedup.peekStubFor('4', 'mcp-4.md', mdHashline)).toBeNull();
+    expect(dedup.stubFor('4', 'mcp-4.md', mdHashline)).toBeNull();
+
+    const ordinary = toResultMarkdown(Array.from({ length: 30 }, (_, i) => `plain ${i + 1}`).join('\n'));
+    expect(dedup.stubFor('5', 'mcp-5.md', ordinary)).toBeNull();
+    expect(dedup.stubFor('6', 'mcp-6.md', ordinary)).toContain('Duplicate of `mcp-5.md`');
   });
 });

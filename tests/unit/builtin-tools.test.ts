@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_TOOLS, executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
+import { snapshots } from '../../scripts/proxy/hashline.mjs';
 import { DreamwalkServerManager } from '../../scripts/proxy/server-manager.mjs';
 
 let workDir: string;
@@ -36,6 +37,56 @@ describe('builtin read tool', () => {
     expect(text).toContain('1: alpha');
     expect(text).toContain('2: beta');
     expect(text).toContain('3: gamma');
+  });
+
+  it('issues a path-bound tag and records only complete returned rows', async () => {
+    const path = join(workDir, 'source');
+    const alias = join(workDir, 'alias');
+    writeFileSync(path, 'one\r\n☃\r\nthree\r\nfour\r\n');
+    symlinkSync(path, alias);
+    const read = (args: object) => executeBuiltinTool('read', { path, hashline: true, ...args });
+    expect(await read({ hashline: false })).toEqual(await executeBuiltinTool('read', { path }));
+    expect((await read({ hashline: 'true' })).isError).toBe(true);
+    expect((await read({ start: 2, max_bytes: 5 })).isError).toBe(true);
+
+    const text = (await read({ start: 2, max_bytes: 6 })).content[0].text;
+    const tag = text.match(/#([A-F0-9]{12}) · lines 2-2 of 4\]\n2: ☃\n\[truncated/)![1];
+    expect(snapshots.get(tag)?.intervals).toEqual([[2, 2]]);
+    expect((await read({ path: alias, start: 4 })).content[0].text).toContain(`#${tag} · lines 4-4 of 4]\n4: four`);
+    expect(snapshots.get(tag)?.intervals).toEqual([
+      [2, 2],
+      [4, 4],
+    ]);
+
+    writeFileSync(path, 'one \r\n☃\r\nthree\r\nfour\r\n');
+    const changed = (await read({ start: 2, end: 2 })).content[0].text;
+    expect(changed).toMatch(/#[A-F0-9]{12} · lines 2-2 of 4/);
+    expect(changed).not.toContain(tag);
+  });
+
+  it('never grants unseen lines on empty or past-end reads', async () => {
+    const path = join(workDir, 'empty');
+    for (const body of ['', 'only line']) {
+      writeFileSync(path, body);
+      const result = await executeBuiltinTool('read', { path, hashline: true, start: 2 });
+      const tag = result.content[0].text.match(/#([A-F0-9]{12}) /)![1];
+      expect(snapshots.get(tag)?.intervals).toEqual([]);
+    }
+  });
+
+  it('rejects oversized, binary and invalid UTF-8 snapshots even beyond the requested range', async () => {
+    const path = join(workDir, 'unsafe');
+    for (const size of [8193, 10 * 1024 * 1024 + 1]) {
+      const bytes = Buffer.alloc(size, 65);
+      bytes[1] = 10;
+      for (const last of size === 8193 ? [0, 255] : [65]) {
+        bytes[size - 1] = last;
+        writeFileSync(path, bytes);
+        const res = await executeBuiltinTool('read', { path, hashline: true, end: 1 });
+        expect(res.isError).toBe(true);
+        expect(res.content[0].text).toMatch(/too large|binary|UTF-8/i);
+      }
+    }
   });
 
   it('reads an inclusive 1-indexed start/end line range', async () => {
@@ -80,6 +131,165 @@ describe('builtin read tool', () => {
     expect((await executeBuiltinTool('read', { path: txtFile, start: 3, end: 2 })).isError).toBe(true);
     expect((await executeBuiltinTool('read', { path: txtFile, start: 0 })).isError).toBe(true);
     expect((await executeBuiltinTool('read', { path: txtFile, end: -1 })).isError).toBe(true);
+  });
+});
+
+describe('builtin hashline edits', () => {
+  const issue = async (path: string, range = {}) => {
+    const read = await executeBuiltinTool('read', { path, hashline: true, ...range });
+    return read.content[0].text.match(/#([A-F0-9]{12}) /)![1];
+  };
+
+  it('rejects the entire patch on malformed, conflicting, unseen or invalid operations', async () => {
+    const path = join(workDir, 'source');
+    const original = Buffer.from('one\r\ntwo\r\nthree\r\nfour\r\n');
+    writeFileSync(path, original);
+    const snapshot = await issue(path, { start: 2, end: 3 });
+    const args = { path, mode: 'hashline', snapshot };
+    for (const [patch, code] of [
+      ['CUT 2.=2\nPUT 3.=3:', 'INVALID_PATCH'],
+      ['CUT 2.=2\n+unexpected', 'INVALID_PATCH'],
+      ['PUT >2:\nmissing plus', 'INVALID_PATCH'],
+      ['PUT <2:\n+\0', 'INVALID_PATCH'],
+      ['PUT <2:\n+\uD800', 'INVALID_PATCH'],
+      ['PUT 2.=2:\n+ok\nCUT 3.=5', 'INVALID_RANGE'],
+      ['CUT 3.=2', 'INVALID_RANGE'],
+      ['CUT 0.=1', 'INVALID_RANGE'],
+      ['CUT 2.=3\nPUT >2:\n+inside', 'OVERLAP'],
+      ['PUT >2:\n+one\nPUT <3:\n+two', 'OVERLAP'],
+      ['CUT 2.=3\nCUT 3.=3', 'OVERLAP'],
+      ['PUT >$:\n+end', 'UNSEEN_RANGE'],
+      ['CUT 1.=2', 'UNSEEN_RANGE'],
+      ['PUT <4:\n+hidden', 'UNSEEN_RANGE'],
+    ]) {
+      const result = await executeBuiltinTool('edit', { ...args, patch });
+      expect(result.isError, patch).toBe(true);
+      expect(result.content[0].text, patch).toContain('EDIT_' + code);
+      expect(result.structuredContent, patch).toEqual({ code: 'EDIT_' + code });
+      expect(readFileSync(path)).toEqual(original);
+    }
+    for (const key of ['old', 'new', 'content', 'replace_all', 'edits']) {
+      expect((await executeBuiltinTool('edit', { ...args, patch: 'CUT 2.=2', [key]: false })).isError).toBe(true);
+    }
+    expect(readFileSync(path)).toEqual(original);
+  });
+
+  it('binds snapshots to the exact file and rejects changed bytes, including outside the range', async () => {
+    const path = join(workDir, 'source');
+    const other = join(workDir, 'other');
+    writeFileSync(path, 'one\ntwo');
+    writeFileSync(other, 'one\ntwo');
+    const snapshot = await issue(path, { end: 1 });
+    const args = { mode: 'hashline', snapshot, patch: 'CUT 1.=1' };
+    const wrong = await executeBuiltinTool('edit', { ...args, path: other });
+    expect(wrong.structuredContent).toEqual({ code: 'EDIT_UNKNOWN_SNAPSHOT' });
+    expect(readFileSync(other, 'utf8')).toBe('one\ntwo');
+    for (const body of ['one\ntwo ', 'one\ntwo\0', 'one\ntwo\r\n']) {
+      writeFileSync(path, body);
+      const stale = await executeBuiltinTool('edit', { ...args, path });
+      expect(stale.isError).toBe(true);
+      expect(stale.content[0].text).toMatch(/EDIT_STALE_SNAPSHOT|binary/);
+      expect(readFileSync(path, 'utf8')).toBe(body);
+    }
+  });
+
+  it('returns both snapshot tags through MCP without authorizing the new tag', async () => {
+    const manager = new DreamwalkServerManager({ builtinTools: true });
+    const path = join(workDir, 'stale');
+    try {
+      writeFileSync(path, 'original');
+      const snapshot = await issue(path);
+      writeFileSync(path, 'external');
+      const call = async (id: number, snapshot: string) =>
+        (await manager.handleRequest({
+          jsonrpc: '2.0',
+          id,
+          method: 'tools/call',
+          params: { name: 'dreamwalk.edit', arguments: { path, mode: 'hashline', snapshot, patch: 'CUT 1.=1' } },
+        }))!.result;
+      const stale = await call(1, snapshot);
+      expect(stale.isError).toBe(true);
+      expect(stale.structuredContent).toEqual({
+        code: 'EDIT_STALE_SNAPSHOT',
+        expectedSnapshot: snapshot,
+        currentSnapshot: expect.stringMatching(/^[A-F0-9]{12}$/),
+      });
+      const current = stale.structuredContent.currentSnapshot;
+      expect((await call(2, current)).structuredContent.code).toBe('EDIT_UNKNOWN_SNAPSHOT');
+      expect(readFileSync(path, 'utf8')).toBe('external');
+      expect(await issue(path)).toBe(current);
+      expect((await call(3, current)).isError).toBeFalsy();
+      expect(readFileSync(path, 'utf8')).toBe('');
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('rejects a patch that would make the file too large to read', async () => {
+    const path = join(workDir, 'source');
+    writeFileSync(path, 'keep\n');
+    const snapshot = await issue(path);
+    const patch = 'PUT >$:\n+' + 'x'.repeat(10 * 1024 * 1024);
+    const result = await executeBuiltinTool('edit', { path, mode: 'hashline', snapshot, patch });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('10 MiB');
+    expect(readFileSync(path, 'utf8')).toBe('keep\n');
+  });
+
+  it('requires a fresh read after eviction even if the original bytes return', async () => {
+    const path = join(workDir, 'source');
+    writeFileSync(path, 'original');
+    const snapshot = await issue(path);
+    for (let i = 0; i < snapshots.limit; i++) {
+      writeFileSync(path, String(i));
+      await issue(path);
+    }
+    writeFileSync(path, 'original');
+    const args = { path, mode: 'hashline', snapshot, patch: 'PUT 1.=1:\n+updated' };
+    const expired = await executeBuiltinTool('edit', args);
+    expect(expired.structuredContent.code).toBe('EDIT_UNKNOWN_SNAPSHOT');
+    expect(readFileSync(path, 'utf8')).toBe('original');
+    expect(await issue(path)).toBe(snapshot);
+    expect((await executeBuiltinTool('edit', args)).isError).toBeFalsy();
+    expect(readFileSync(path, 'utf8')).toBe('updated');
+  });
+
+  it('keeps concurrent legacy appends when editing through an alias', async () => {
+    const path = join(workDir, 'source');
+    const alias = join(workDir, 'alias');
+    writeFileSync(path, 'original\n');
+    symlinkSync(path, alias);
+    const snapshot = await issue(alias);
+    const patch = 'PUT 1.=1:\n+updated';
+    const lines = Array.from({ length: 16 }, (_, i) => 'append-' + i);
+    const [edit, ...appends] = await Promise.all([
+      executeBuiltinTool('edit', { path: alias, mode: 'hashline', snapshot, patch }),
+      ...lines.map(line => executeBuiltinTool('edit', { path, mode: 'append', content: line + '\n' })),
+    ]);
+    expect(appends.every(result => !result.isError)).toBe(true);
+    if (edit.isError) expect(edit.structuredContent.code).toBe('EDIT_STALE_SNAPSHOT');
+    const [first, ...rest] = readFileSync(path, 'utf8').trimEnd().split('\n');
+    expect(first).toBe(edit.isError ? 'original' : 'updated');
+    expect(rest.sort()).toEqual(lines.sort());
+  });
+
+  it('serializes symlink aliases and rejects replay without appending twice', async () => {
+    const path = join(workDir, 'source');
+    const alias = join(workDir, 'alias');
+    writeFileSync(path, '');
+    symlinkSync(path, alias);
+    const snapshot = await issue(path);
+    const append = (path: string) =>
+      executeBuiltinTool('edit', { path, mode: 'hashline', snapshot, patch: 'PUT >$:\n+✓' });
+    const results = await Promise.all([append(path), append(alias), append(path)]);
+    const successes = results.filter(result => !result.isError);
+    expect(successes).toHaveLength(1);
+    for (const failed of results.filter(result => result.isError)) {
+      expect(failed.structuredContent.code).toBe('EDIT_STALE_SNAPSHOT');
+    }
+    expect(successes[0].content[0].text).toContain('#' + (await issue(path)));
+    expect((await append(path)).isError).toBe(true);
+    expect(readFileSync(alias, 'utf8')).toBe('✓');
   });
 });
 
@@ -279,7 +489,13 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     const byName = Object.fromEntries(
       list.result.tools.map((t: { name: string; annotations?: unknown }) => [t.name, t]),
     );
+    expect(byName['dreamwalk.read'].inputSchema.properties.hashline.type).toBe('boolean');
     expect(byName['dreamwalk.read'].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(byName['dreamwalk.edit'].inputSchema.properties).toMatchObject({
+      mode: { enum: ['replace', 'write', 'append', 'hashline'] },
+      snapshot: { type: 'string' },
+      patch: { type: 'string' },
+    });
     expect(byName['dreamwalk.edit'].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName['dreamwalk.sh'].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
 

@@ -1,4 +1,4 @@
-import { isLocalBrowserTool, type ToolIdentity } from './tool-identity';
+import { isLocalBrowserTool, toolCapability, type ToolIdentity } from './tool-identity';
 import { toolHash } from '../../core-rust/src';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,6 +83,26 @@ export function resolveToolInputSchema(tool: unknown): Record<string, unknown> |
     }
   }
   return undefined;
+}
+
+export function supportsHashline(tool: ToolIdentity): boolean {
+  const role = toolCapability(tool.name, tool.providerId);
+  if (role !== 'read' && role !== 'edit') return false;
+  const schema = resolveToolInputSchema(tool);
+  const props = schema?.properties;
+  if (schema?.type !== 'object' || !isRecord(props) || !isRecord(props.path) || props.path.type !== 'string')
+    return false;
+  if (role === 'read') return isRecord(props.hashline) && props.hashline.type === 'boolean';
+  return (
+    isRecord(props.mode) &&
+    (props.mode.type === undefined || props.mode.type === 'string') &&
+    Array.isArray(props.mode.enum) &&
+    props.mode.enum.includes('hashline') &&
+    isRecord(props.snapshot) &&
+    props.snapshot.type === 'string' &&
+    isRecord(props.patch) &&
+    props.patch.type === 'string'
+  );
 }
 
 /** Normalize any tool record shape into canonical object `input_schema` + JSON string `schema`. */

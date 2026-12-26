@@ -95,7 +95,7 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
 
   const capability = toolCapability(tool);
   if (capability === 'read') {
-    const allowed = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes']);
+    const allowed = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes', 'hashline']);
     const hasOnlyAllowed = keys.every(k => allowed.has(k));
     const validPath = typeof header.path === 'string' && header.path.length > 0;
     const validStart = header.start === undefined || (Number.isSafeInteger(header.start) && header.start >= 1);
@@ -103,28 +103,33 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     const validRange = header.start === undefined || header.end === undefined || header.end >= header.start;
     const validMaxBytes =
       header.max_bytes === undefined || (Number.isSafeInteger(header.max_bytes) && header.max_bytes >= 1);
-    if (!hasOnlyAllowed || !validPath || !validStart || !validEnd || !validRange || !validMaxBytes) {
+    const validHashline = header.hashline === undefined || typeof header.hashline === 'boolean';
+    if (!hasOnlyAllowed || !validPath || !validStart || !validEnd || !validRange || !validMaxBytes || !validHashline) {
       return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
     }
     const params: Record<string, unknown> = { path: header.path };
     if (header.start !== undefined) params.start = header.start;
     if (header.end !== undefined) params.end = header.end;
     if (header.max_bytes !== undefined) params.max_bytes = header.max_bytes;
+    if (header.hashline !== undefined) params.hashline = header.hashline;
     return { ok: true, token: token!, id: header.id, tool, kind: 'read', params };
   }
 
   if (capability === 'edit') {
-    const allowed = new Set(['id', 'tool', 'path', 'mode', 'replace_all']);
+    const hashline = header.mode === 'hashline';
+    const allowed = new Set(['id', 'tool', 'path', 'mode', hashline ? 'snapshot' : 'replace_all']);
     const hasOnlyAllowed = keys.every(k => allowed.has(k));
     const validPath = typeof header.path === 'string' && header.path.length > 0;
-    const validMode =
-      header.mode === undefined || header.mode === 'replace' || header.mode === 'write' || header.mode === 'append';
+    const validMode = hashline
+      ? typeof header.snapshot === 'string' && /^[A-F0-9]{12}$/.test(header.snapshot)
+      : header.mode === undefined || header.mode === 'replace' || header.mode === 'write' || header.mode === 'append';
     const validReplaceAll = header.replace_all === undefined || typeof header.replace_all === 'boolean';
     if (!hasOnlyAllowed || !validPath || !validMode || !validReplaceAll) {
       return { ok: false, error: 'Invalid @@DW_CALL header fields.', finalError: true };
     }
     const params: Record<string, unknown> = { path: header.path };
     if (header.mode !== undefined) params.mode = header.mode;
+    if (hashline) params.snapshot = header.snapshot;
     if (header.replace_all !== undefined) params.replace_all = header.replace_all;
     return { ok: true, token: token!, id: header.id, tool, kind: 'edit', params };
   }
@@ -287,11 +292,16 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     }
 
     const mode = header.params.mode as string | undefined;
-    if (mode === 'write' || mode === 'append') {
-      if (sections.length !== 1 || sections[0]!.name !== 'content') {
-        return reject('Expected a single content section for write/append edit call.', true);
+    if (mode === 'hashline' || mode === 'write' || mode === 'append') {
+      const key = mode === 'hashline' ? 'patch' : 'content';
+      const section = sections[0]!;
+      if (sections.length !== 1 || section.name !== key) {
+        return reject(`Expected a single ${key} section for ${mode} edit call.`, true);
       }
-      records.push(JSON.stringify({ type: 'parameter', key: 'content', value: sections[0]!.content }));
+      if (key === 'patch' && (!section.content.trim() || /^[ \t]*@@DW_(?:PART|CALL|END)\b/m.test(section.content))) {
+        return reject('Empty patch or mismatched Hashline delimiter.', true);
+      }
+      records.push(JSON.stringify({ type: 'parameter', key, value: section.content }));
     } else {
       if (sections.length < 2 || sections.length % 2 !== 0) {
         return reject('Expected paired old/new sections in edit call.', true);

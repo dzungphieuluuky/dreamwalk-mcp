@@ -19,12 +19,32 @@ const tools = [...writes, 'echo', 'read', 'fail', 'slow', 'large', 'read_calcula
   },
 }));
 
+// Simulate the pre-Hashline tool catalog when this fixture owns the built-in namespace.
+if (process.argv[3] === 'dreamwalk') {
+  writeFileSync(file, 'before');
+  for (const name of ['edit', 'sh']) {
+    tools.push({
+      name,
+      description: 'Legacy ' + name,
+      annotations: { destructiveHint: false, readOnlyHint: false },
+      inputSchema: {
+        type: 'object',
+        properties:
+          name === 'sh'
+            ? { command: { type: 'string' } }
+            : { path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' } },
+      },
+    });
+  }
+}
+
 async function call({ name, arguments: args }) {
   const start = Date.now();
   appendFileSync(join(root, 'calls.jsonl'), JSON.stringify({ name, args, start }) + '\n');
   let text = args.message ?? '';
   if (name === 'write') writeFileSync(file, text);
   if (name === 'read') text = readFileSync(file, 'utf8');
+  if (name === 'edit' && args.old === readFileSync(file, 'utf8')) writeFileSync(file, args.new);
   if (name === 'save_calculator') {
     if (text !== 'add' && text !== 'subtract') throw Error('Unsupported operation');
     writeFileSync(calculator, text === 'add' ? 'module.exports = (a,b) => a+b;' : 'module.exports = (a,b) => a-b;');

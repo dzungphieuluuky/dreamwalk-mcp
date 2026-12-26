@@ -1,4 +1,5 @@
 import { lcsTable } from '../../../../packages/core-rust/src';
+import { isHashlineReadContent } from './result-markdown';
 
 /**
  * Near-duplicate (delta) re-delivery: when a new result is ≥80% line-identical
@@ -157,7 +158,7 @@ export class ResultDeltaTracker {
   private recent: RecentBody[] = [];
 
   record(callId: string, fileName: string, body: string, isError = false): void {
-    if (isError) return;
+    if (isError || isHashlineReadContent(body)) return;
     this.recent = this.recent.filter(entry => entry.fileName !== fileName);
     const lines = body.split('\n');
     this.recent.push({ callId, fileName, lines, counts: lineCounts(lines) });
@@ -165,7 +166,7 @@ export class ResultDeltaTracker {
   }
 
   deltaFor(callId: string, fileName: string, body: string, isError = false): DeltaDelivery | null {
-    if (isError || body.length < MIN_BODY_CHARS) return null;
+    if (isError || body.length < MIN_BODY_CHARS || isHashlineReadContent(body)) return null;
     const lines = body.split('\n');
     const counts = lineCounts(lines);
     for (let i = this.recent.length - 1; i >= 0; i--) {

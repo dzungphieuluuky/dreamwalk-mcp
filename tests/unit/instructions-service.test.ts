@@ -48,6 +48,42 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(instructionsState.instructions).toBe(text);
   });
 
+  it('refreshes the catalog only when a compatible read and edit pair is available for Hashline', () => {
+    ensureInstructionsSync();
+    const path = { type: 'string' };
+    const read = { path, hashline: { type: 'boolean' } };
+    const edit = { path, mode: { type: 'string', enum: ['replace', 'hashline'] }, snapshot: path, patch: path };
+    const update = (reader: object, editor: object) => {
+      const availableTools = Object.entries({ read: reader, edit: editor, sh: { command: path } }).map(
+        ([name, properties]) => ({
+          name: 'dreamwalk.' + name,
+          description: name,
+          input_schema: { type: 'object', properties },
+        }),
+      );
+      useToolStore.setState({ availableTools, enabledTools: new Set(availableTools.map(tool => tool.name)) });
+      return instructionsState.instructions;
+    };
+    const legacy = update({ path }, { path });
+    expect(legacy).toContain('@@DW_PART');
+    for (const text of [
+      legacy,
+      update(read, { ...edit, mode: { type: 'number', enum: ['hashline'] } }),
+      update(read, { path }),
+      update({ path }, edit),
+      update(read, { ...edit, patch: undefined }),
+      update(read, { ...edit, snapshot: { type: 'number' } }),
+      update(read, { ...edit, mode: { enum: ['replace'] } }),
+    ]) {
+      expect(text).not.toContain('"mode":"hashline"');
+    }
+    const modern = update(read, edit);
+    expect(modern).toContain('"hashline":true');
+    expect(modern).toMatch(/@@DW_PART \w+ patch/);
+    expect(modern.match(/catalog:\w+/)?.[0]).not.toBe(legacy.match(/catalog:\w+/)?.[0]);
+    expect(update({ path }, { path })).toBe(legacy);
+  });
+
   it('reactively updates instructionsState on tool, enablement, promptMode, and customInstructions changes', () => {
     ensureInstructionsSync();
     expect(instructionsState.instructions).toContain('# No tools available');

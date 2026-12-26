@@ -1,4 +1,7 @@
-import { resolveToolInputSchema } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
+import {
+  resolveToolInputSchema,
+  supportsHashline,
+} from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import {
   generateInstructionsCompact,
   generateInstructionsJson,
@@ -69,7 +72,7 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
       name: tool.name,
       providerId: tool.providerId,
       description: tool.description || '',
-      schema: typeof tool.schema === 'string' ? tool.schema : JSON.stringify(resolveToolInputSchema(tool) ?? {}),
+      schema: JSON.stringify(resolveToolInputSchema(tool) ?? {}),
     }));
 }
 
@@ -77,7 +80,7 @@ export function computeInstructionsInputSignature(): string {
   const { availableTools, isToolEnabled } = useToolStore.getState();
   const { preferences } = useUIStore.getState();
   const allSig = availableTools
-    .map(tool => `${tool.providerId || ''}:${tool.name}:${tool.description || ''}`)
+    .map(tool => `${tool.providerId || ''}:${tool.name}:${tool.description || ''}:${supportsHashline(tool)}`)
     .sort()
     .join('|');
   const enabledSig = availableTools

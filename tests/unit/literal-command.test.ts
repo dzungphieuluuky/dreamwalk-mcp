@@ -1153,6 +1153,65 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     expect(complete(badRange)).toBe(false);
   });
 
+  it('preserves Hashline payloads and keeps every incomplete prefix inert', () => {
+    const path = 'a b.ts';
+    const snapshot = 'A7F29C81D402';
+    const read = [hdr({ id: 1, tool: 'read', path, hashline: true }), endLine()].join('\n');
+    expect(extractJSONParameters(read)).toEqual({ path, hashline: true });
+    expect(complete(read.replace('true', '"true"'))).toBe(false);
+    const patch =
+      'PUT 2.=3:\n+\t雪  \n+\n++literal\n+@@DW_END 7K2M9Q 1\n+{"type":"function_call_end","call_id":1}\nCUT 5.=6';
+    const args = { path, mode: 'hashline', snapshot };
+    const block = [hdr({ id: 1, tool: 'dreamwalk.edit', ...args }), part('patch'), patch, endLine()].join('\n');
+    for (let n = 1; n < block.length; n++) {
+      const prefix = block.slice(0, n);
+      expect(
+        splitJSONFunctionSegments(prefix).some(s => analyzeJSONSegment(s).isComplete),
+        prefix,
+      ).toBe(false);
+    }
+    expect(complete(block)).toBe(true);
+    expect(extractJSONParameters(block)).toEqual({ ...args, patch });
+  });
+
+  it('rejects mixed modes, invalid tags, repeated parts and mismatched delimiters', () => {
+    const edit = { id: 1, tool: 'edit', path: 'app.ts', mode: 'hashline', snapshot: 'A7F29C81D402' };
+    const body = [part('patch'), 'CUT 1.=1'];
+    for (const extra of [
+      { snapshot: undefined },
+      { snapshot: 'a7f29c81d402' },
+      { snapshot: '1234' },
+      { snapshot: 123456789012 },
+      { mode: 'write' },
+      { mode: 'replace' },
+      { mode: undefined },
+      { replace_all: false },
+      { old: 'a' },
+      { new: 'b' },
+      { content: 'a' },
+      { edits: [] },
+      { patch: 'CUT 1.=1' },
+    ]) {
+      const text = [hdr({ ...edit, ...extra }), ...body, endLine()].join('\n');
+      expect(literalRows(text).finalError, text).toBe(true);
+      expect(complete(text)).toBe(false);
+    }
+    for (const lines of [
+      [],
+      [part('patch'), '  '],
+      [part('content'), 'CUT 1.=1'],
+      [...body, ...body],
+      [...body, part('old'), 'a', part('new'), 'b'],
+      [...body, part('patch', 'WRONG1'), 'CUT 1.=2'],
+      [part('patch', 'WRONG1'), 'CUT 1.=1'],
+    ]) {
+      expect(complete([hdr(edit), ...lines, endLine()].join('\n'))).toBe(false);
+    }
+    for (const end of [endLine(2), endLine(1, 'WRONG1')]) {
+      expect(complete([hdr(edit), ...body, end].join('\n'))).toBe(false);
+    }
+  });
+
   it('parses single-hunk and multi-hunk edit calls verbatim with @@DW_PART sections', () => {
     const single = [
       '~~~text',
@@ -1345,6 +1404,27 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     }
   });
 
+  it('round-trips provider-specific Hashline examples within the compact budget', async () => {
+    const { BUILTIN_TOOLS } = await import('../../scripts/proxy/builtin-tools.mjs');
+    const tools = BUILTIN_TOOLS.map(tool => ({
+      name: 'dreamwalk.' + tool.name,
+      description: tool.description,
+      schema: JSON.stringify(tool.inputSchema),
+    }));
+    for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
+      const prompt = generate(tools, undefined, false, 'windows', 'claude.ai');
+      if (generate === generateInstructionsCompact) expect(prompt.length).toBeLessThanOrEqual(1250);
+      const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
+      expect(examples).toHaveLength(3);
+      for (const example of examples) expect(complete(example)).toBe(true);
+      expect(extractJSONParameters(examples[0]!).hashline).toBe(true);
+      expect(extractJSONParameters(examples[1]!)).toMatchObject({
+        mode: 'hashline',
+        patch: 'PUT 2.=2:\n+const value = 2;',
+      });
+    }
+  });
+
   it('filters prompt tools to [read, edit, sh] preferring dreamwalk.* and falls back to start_process', () => {
     const mixed = [
       { name: 'sample.echo', description: 'echo' },
@@ -1396,6 +1476,122 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
       for (const example of examples) {
         expect(complete(example), `${os}: ${example}`).toBe(true);
       }
+    }
+  });
+});
+
+describe('Phase 5 compact Hashline instructions', () => {
+  const hosts = [undefined, 'gemini.google.com', 'chatgpt.com', 'claude.ai'] as const;
+  const oses = ['unix', 'windows'] as const;
+  const legacyTools = [
+    { name: 'dreamwalk.read', schema: '{}', description: 'Read a file' },
+    { name: 'dreamwalk.edit', schema: '{}', description: 'Edit or write a file' },
+    { name: 'dreamwalk.sh', schema: '{}', description: 'Run a shell command' },
+  ];
+
+  async function loadHashlineTools() {
+    const { BUILTIN_TOOLS } = await import('../../scripts/proxy/builtin-tools.mjs');
+    return BUILTIN_TOOLS.map(tool => ({
+      name: 'dreamwalk.' + tool.name,
+      description: tool.description,
+      schema: JSON.stringify(tool.inputSchema),
+    }));
+  }
+
+  function expectSharedInvariants(prompt: string, label: string) {
+    expect(prompt.length, label).toBeLessThanOrEqual(1250);
+    expect(prompt, label).toContain('HOW TO CALL THE TOOL');
+    expect(prompt, label).toContain('batch all necessary terminal commands');
+    expect(prompt, label).toContain('catalog:');
+    expect(prompt, label).toContain('@@DW_PART');
+    expect(prompt, label).toContain('dreamwalk.read');
+    expect(prompt, label).toContain('dreamwalk.edit');
+    expect(prompt, label).toContain('dreamwalk.sh');
+    expect(prompt.match(/Do not append commentary or repeat the call/g), label).toHaveLength(1);
+    const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
+    expect(examples, label).toHaveLength(3);
+    for (const example of examples) {
+      expect(complete(example), `${label}: ${example}`).toBe(true);
+    }
+    return examples;
+  }
+
+  function expectHashlineRules(prompt: string, label: string) {
+    expect(prompt, label).toContain('"hashline":true');
+    expect(prompt, label).toContain('"mode":"hashline","snapshot":"A7F29C81D402"');
+    expect(prompt, label).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} patch\nPUT 2\.=2:\n\+const value = 2;/);
+    expect(prompt, label).toContain('PUT N.=M:');
+    expect(prompt, label).toContain('PUT <N:');
+    expect(prompt, label).toContain('PUT >N:');
+    expect(prompt, label).toContain('PUT >$:');
+    expect(prompt, label).toContain('CUT N.=M');
+    expect(prompt, label).toMatch(/copy.*snapshot/i);
+    expect(prompt, label).toMatch(/(?:never|don't|do not) invent/i);
+    expect(prompt, label).toMatch(/original.*line numbers/i);
+    expect(prompt, label).toMatch(/prefix.*new lines.*\+/i);
+    expect(prompt, label).toMatch(/indent/i);
+    expect(prompt, label).toMatch(/re-?read.*stale/i);
+  }
+
+  it('stays <= 1250 chars and teaches all Hashline ops and rules across all os x host combos', async () => {
+    const hashlineTools = await loadHashlineTools();
+    for (const os of oses) {
+      for (const host of hosts) {
+        const label = `${os}/${host ?? 'default'}`;
+        const prompt = generateInstructionsCompact(hashlineTools, undefined, false, os, host);
+        const examples = expectSharedInvariants(prompt, label);
+        expectHashlineRules(prompt, label);
+        expect(extractJSONParameters(examples[0]!)).toMatchObject({ hashline: true });
+        expect(extractJSONParameters(examples[1]!)).toMatchObject({
+          mode: 'hashline',
+          snapshot: 'A7F29C81D402',
+          patch: 'PUT 2.=2:\n+const value = 2;',
+        });
+        expect(examples[1]!).not.toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} old/);
+        expect(examples[1]!).not.toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} new/);
+      }
+    }
+  });
+
+  it('omits Hashline syntax and keeps exact-replacement example when Hashline is not supported', () => {
+    for (const os of oses) {
+      for (const host of hosts) {
+        const label = `legacy ${os}/${host ?? 'default'}`;
+        const prompt = generateInstructionsCompact(legacyTools, undefined, false, os, host);
+        const examples = expectSharedInvariants(prompt, label);
+        expect(prompt, label).not.toContain('hashline');
+        expect(prompt, label).not.toContain('PUT ');
+        expect(prompt, label).not.toContain('CUT ');
+        expect(examples[1]!, label).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} old/);
+        expect(examples[1]!, label).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} new/);
+        expect(extractJSONParameters(examples[1]!)).toMatchObject({
+          old: 'const value = 1;',
+          new: 'const value = 2;',
+        });
+      }
+    }
+  });
+
+  it('generateInstructionsJson inherits Hashline ops and rules cleanly', async () => {
+    const hashlineTools = await loadHashlineTools();
+    for (const os of oses) {
+      const prompt = generateInstructionsJson(hashlineTools, undefined, false, os, 'chatgpt.com');
+      const headerSection = prompt.split('## AVAILABLE TOOLS')[0]!;
+      expectHashlineRules(headerSection, `json/${os}`);
+      const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
+      expect(examples).toHaveLength(3);
+      for (const example of examples) expect(complete(example)).toBe(true);
+      expect(extractJSONParameters(examples[0]!)).toMatchObject({ hashline: true });
+      expect(extractJSONParameters(examples[1]!)).toMatchObject({
+        mode: 'hashline',
+        snapshot: 'A7F29C81D402',
+        patch: 'PUT 2.=2:\n+const value = 2;',
+      });
+
+      const legacyJson = generateInstructionsJson(legacyTools, undefined, false, os, 'chatgpt.com');
+      expect(legacyJson).not.toContain('PUT N.=M:');
+      expect(legacyJson).not.toContain('CUT N.=M');
+      expect(legacyJson).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} old/);
     }
   });
 });

@@ -1,4 +1,7 @@
-import { resolveToolInputSchema } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
+import {
+  resolveToolInputSchema,
+  supportsHashline,
+} from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import {
   hasCommandInput,
   isLocalBrowserTool,
@@ -57,7 +60,7 @@ export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
 }
 
 export const coreSuiteFormat = (
-  suite: { read: string; edit: string; sh: string },
+  suite: { read: string; edit: string; sh: string; hashline?: boolean },
   delimiter: string = getSessionDelimiter(),
   hostOs: HostOs = detectHostOs(),
 ): string => {
@@ -66,23 +69,37 @@ export const coreSuiteFormat = (
   const shellLabel = isWin ? 'PowerShell' : 'Bash';
   const shExample = isWin ? 'git status --short; npm test' : 'git status --short && npm test';
 
-  return `Use token ${token}, integer "id" (1,2,...), ~~~text fences (4+ if body has ~~~), @@DW_END ${token} <id> on its own line, then stop. Do not append commentary or repeat the call.
-
-1) Read (${suite.read}):
-~~~text
-@@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(suite.read)},"path":"src/app.ts","start":1,"end":80}
-@@DW_END ${token} 1
-~~~
-2) Edit (${suite.edit}, @@DW_PART old/new pairs or "mode":"write"|"append" with content):
-~~~text
-@@DW_CALL ${token} {"id":2,"tool":${JSON.stringify(suite.edit)},"path":"src/app.ts"}
+  const path = 'src/app.ts';
+  const read = { id: 1, tool: suite.read, path, start: 1, end: 80, hashline: suite.hashline || undefined };
+  const edit = { id: 2, tool: suite.edit, path };
+  const example = suite.hashline
+    ? `${JSON.stringify({ ...edit, mode: 'hashline', snapshot: 'A7F29C81D402' })}
+@@DW_PART ${token} patch
+PUT 2.=2:
++const value = 2;`
+    : `${JSON.stringify(edit)}
 @@DW_PART ${token} old
 const value = 1;
 @@DW_PART ${token} new
-const value = 2;
+const value = 2;`;
+
+  return `Token ${token}, integer "id" (1,2,...), ~~~text (4+ if ~~~), @@DW_END ${token} <id> alone on its line, stop. Do not append commentary or repeat the call.
+
+1) Read:
+~~~text
+@@DW_CALL ${token} ${JSON.stringify(read)}
+@@DW_END ${token} 1
+~~~
+2) Edit (@@DW_PART ${suite.hashline ? 'patch, ' : ''}old/new or write/append):${
+    suite.hashline
+      ? '\nCopy snapshot; never invent. Ops: PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (keep indent); reread if stale.'
+      : ''
+  }
+~~~text
+@@DW_CALL ${token} ${example}
 @@DW_END ${token} 2
 ~~~
-3) Run ${shellLabel} (${suite.sh}, optional "cwd","shell"):
+3) ${shellLabel} (optional "cwd","shell"):
 ~~~text
 @@DW_CALL ${token} {"id":3,"tool":${JSON.stringify(suite.sh)},"timeout_ms":30000}
 ${shExample}
@@ -195,10 +212,14 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Stable catalog identity over sorted names + one-liners (order-independent). */
+/** Include Hashline support so a schema-only upgrade refreshes inserted instructions. */
 export function catalogHash(tools: Array<{ name: string; description: string }>): string {
   const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
-  return fnv1aHex(sorted.map(tool => `${tool.name}|${oneLiner(tool.description)}`).join('\n'));
+  return fnv1aHex(
+    sorted
+      .map(tool => `${tool.name}|${oneLiner(tool.description)}${supportsHashline(tool) ? '|hashline' : ''}`)
+      .join('\n'),
+  );
 }
 
 /**
@@ -279,10 +300,19 @@ export const generateInstructionsCompact = (
 
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
-No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
-- ${suite.read.name}: read files. ${suite.edit.name}: edit files. ${suite.sh.name}: batch all necessary terminal commands into one ${isWin ? 'Windows PowerShell' : 'Bash'} call.
+No native tools/python/canvas. Emit one @@DW_CALL, stop, wait for <function_result>. Never invent results.
+- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}).
 
-${coreSuiteFormat({ read: suite.read.name, edit: suite.edit.name, sh: suite.sh.name }, undefined, hostOs)}`
+${coreSuiteFormat(
+  {
+    read: suite.read.name,
+    edit: suite.edit.name,
+    sh: suite.sh.name,
+    hashline: supportsHashline(suite.read) && supportsHashline(suite.edit),
+  },
+  undefined,
+  hostOs,
+)}`
     : `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
 - ${primaryName} — ${oneLiner(kept[0]!.description)}

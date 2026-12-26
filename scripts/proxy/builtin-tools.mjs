@@ -1,8 +1,9 @@
 import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
+import { applyHashline, HashlineError, snapshotDigest, snapshots } from './hashline.mjs';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
@@ -25,6 +26,7 @@ export const BUILTIN_TOOLS = [
         path: { type: 'string', description: 'Path to the file to read.' },
         start: { type: 'integer', minimum: 1, description: '1-indexed start line (inclusive).' },
         end: { type: 'integer', minimum: 1, description: '1-indexed end line (inclusive).' },
+        hashline: { type: 'boolean', description: 'Include a snapshot tag and track fully returned lines.' },
         max_bytes: {
           type: 'integer',
           minimum: 1,
@@ -38,15 +40,20 @@ export const BUILTIN_TOOLS = [
   },
   {
     name: 'edit',
-    description: 'Create, append, or perform exact verbatim single/multi-hunk edits on a file.',
+    description: 'Create, append, or edit a file using exact text or snapshot line ranges.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path to the file to edit or write.' },
         mode: {
           type: 'string',
-          enum: ['replace', 'write', 'append'],
+          enum: ['replace', 'write', 'append', 'hashline'],
           description: 'Edit mode (default: replace).',
+        },
+        snapshot: { type: 'string', pattern: '^[A-F0-9]{12}$', description: 'Tag from a hashline read.' },
+        patch: {
+          type: 'string',
+          description: 'Hashline PUT N.=M:, PUT <N:, PUT >N:, PUT >$: with + lines, or CUT N.=M.',
         },
         old: { type: 'string', description: 'Exact text to replace (single-hunk replace mode).' },
         new: { type: 'string', description: 'Replacement text (empty string deletes old).' },
@@ -115,30 +122,57 @@ function splitLinesPreserveCount(text) {
   return lines;
 }
 
-async function atomicWriteFile(filePath, content) {
-  let targetPath = filePath;
+function fileChanged(reason) {
+  return new HashlineError('EDIT_FILE_CHANGED', `${reason} Read the file again and rebuild the patch.`);
+}
+
+async function atomicWriteFile(filePath, content, expected) {
+  let targetPath = expected?.target ?? filePath;
   let existingMode;
-  try {
-    targetPath = await realpath(filePath);
-    existingMode = (await stat(targetPath)).mode & 0o7777;
-  } catch (err) {
-    if (err?.code !== 'ENOENT') throw err;
+  if (expected) {
+    existingMode = Number(expected.version.mode & 0o7777n);
+  } else {
+    try {
+      targetPath = await realpath(filePath);
+      existingMode = (await stat(targetPath)).mode & 0o7777;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
   }
   const dir = dirname(targetPath);
   const tmpPath = joinTempPath(dir);
-  let wroteTmp = false;
+  let createdTmp = false;
   try {
-    await writeFile(tmpPath, content, 'utf8');
-    wroteTmp = true;
+    const tmp = await open(tmpPath, 'wx', expected ? 0o600 : 0o666);
+    createdTmp = true;
+    try {
+      await writeFile(tmp, content, 'utf8');
+    } finally {
+      await tmp.close();
+    }
     if (existingMode !== undefined && process.platform !== 'win32') {
       await chmod(tmpPath, existingMode);
     }
+    if (expected) {
+      const current = await loadTextFile(targetPath, 'edit');
+      const resolved = await realpath(filePath).catch(() => null);
+      // Also detect same-byte replacements and changes during the final read.
+      const version = await lstat(targetPath, { bigint: true }).catch(() => null);
+      if (
+        current !== expected.original ||
+        resolved !== targetPath ||
+        !version ||
+        ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].some(key => version[key] !== expected.version[key])
+      ) {
+        throw fileChanged('File changed during editing.');
+      }
+    }
     await rename(tmpPath, targetPath);
   } catch (err) {
-    if (wroteTmp) {
+    if (createdTmp) {
       await unlink(tmpPath).catch(() => {});
     }
-    if (err && (err.code === 'EXDEV' || err.code === 'EPERM')) {
+    if (!expected && err && (err.code === 'EXDEV' || err.code === 'EPERM')) {
       await writeFile(targetPath, content, 'utf8');
       return;
     }
@@ -188,8 +222,8 @@ function buildCompactDiff(appliedHunks) {
   const lines = [];
   let truncated = false;
   for (const hunk of appliedHunks) {
-    const oldLines = hunk.oldText ? hunk.oldText.split(/\r?\n/) : [];
-    const newLines = hunk.newText ? hunk.newText.split(/\r?\n/) : [];
+    const oldLines = hunk.oldText || hunk.end > hunk.start ? hunk.oldText.split(/\r?\n/) : [];
+    const newLines = hunk.payload ?? (hunk.newText ? hunk.newText.split(/\r?\n/) : []);
     for (const line of oldLines) {
       if (lines.length >= MAX_DIFF_LINES) {
         truncated = true;
@@ -278,17 +312,21 @@ async function runRead(args = {}) {
   }
   if (maxBytes > MAX_READ_MAX_BYTES) maxBytes = MAX_READ_MAX_BYTES;
 
-  const raw = await loadTextFile(resolved, 'read');
+  const { hashline = false } = args;
+  if (typeof hashline !== 'boolean') return textResult('hashline must be a boolean.', true);
+  let source = resolved;
+  if (hashline) {
+    try {
+      source = await realpath(resolved);
+    } catch (err) {
+      return textResult(`Cannot read ${resolved}: ${err.message}`, true);
+    }
+  }
+  const raw = await loadTextFile(source, hashline ? 'snapshot' : 'read');
   if (typeof raw !== 'string') return raw;
 
   const allLines = splitLinesPreserveCount(raw);
   const totalLines = allLines.length;
-  if (totalLines === 0) {
-    return textResult(`[${resolved} · lines 0-0 of 0]\n`);
-  }
-  if (start > totalLines) {
-    return textResult(`[${resolved} · lines ${start}-${start} of ${totalLines}]\n(start exceeds file length)`);
-  }
 
   const lastTarget = end === undefined ? totalLines : Math.min(end, totalLines);
   const outLines = [];
@@ -299,6 +337,9 @@ async function runRead(args = {}) {
   for (let lineNum = start; lineNum <= lastTarget; lineNum++) {
     const formatted = `${lineNum}: ${allLines[lineNum - 1]}`;
     const lineBytes = Buffer.byteLength(formatted, 'utf8') + (outLines.length > 0 ? 1 : 0);
+    if (hashline && !outLines.length && lineBytes > maxBytes) {
+      return textResult(`Line ${lineNum} exceeds max_bytes (${maxBytes}). Raise it or read without hashline.`, true);
+    }
     if (outLines.length > 0 && bytesUsed + lineBytes > maxBytes) {
       truncated = true;
       break;
@@ -308,19 +349,91 @@ async function runRead(args = {}) {
     lastEmitted = lineNum;
   }
 
-  const header = `[${resolved} · lines ${start}-${lastEmitted} of ${totalLines}]`;
+  let label = resolved;
+  if (hashline) {
+    try {
+      label += '#' + snapshots.issue(source, snapshotDigest(source, raw), start, lastEmitted);
+    } catch (err) {
+      return textResult(err.message, true);
+    }
+  }
+  if (totalLines === 0) return textResult(`[${label} · lines 0-0 of 0]\n`);
+  if (start > totalLines) {
+    return textResult(`[${label} · lines ${start}-${start} of ${totalLines}]\n(start exceeds file length)`);
+  }
+  const header = `[${label} · lines ${start}-${lastEmitted} of ${totalLines}]`;
   const suffix = truncated ? `\n[truncated at ${maxBytes} bytes — continue with start: ${lastEmitted + 1}]` : '';
   return textResult(`${header}\n${outLines.join('\n')}${suffix}`);
 }
+
+const pendingEdits = new Map();
 
 async function runEdit(args = {}) {
   const pathCheck = validatePathArg(args.path);
   if (pathCheck.error) return textResult(pathCheck.error, true);
   const { resolved } = pathCheck;
+  const target = await realpath(resolved).catch(() => null);
+  if (!target && args.mode === 'hashline') {
+    return editFailure(fileChanged('The file is no longer available.'));
+  }
+  const key = target ?? resolved;
+  const pending = pendingEdits.get(key);
+  const task = (pending ?? Promise.resolve()).then(() => editFile(resolved, target, args));
+  pendingEdits.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (pendingEdits.get(key) === task) pendingEdits.delete(key);
+  }
+}
+
+function editFailure(error) {
+  return { ...textResult(error.message, true), structuredContent: error.structuredContent };
+}
+
+async function editFile(resolved, target, args) {
   const mode = args.mode ?? 'replace';
+  if (mode === 'hashline') {
+    try {
+      if (Object.keys(args).some(key => !['mode', 'path', 'snapshot', 'patch'].includes(key))) {
+        throw new HashlineError('EDIT_INVALID_PATCH', 'Hashline accepts only path, mode, snapshot and patch.');
+      }
+      const entry = snapshots.get(args.snapshot);
+      if (!entry || entry.path !== target) {
+        throw new HashlineError('EDIT_UNKNOWN_SNAPSHOT', 'Read this file again with hashline enabled.');
+      }
+      const version = await lstat(target, { bigint: true }).catch(() => null);
+      if (!version?.isFile()) throw fileChanged('The target is no longer a regular file.');
+      const original = await loadTextFile(target, 'edit');
+      if (typeof original !== 'string') throw fileChanged(original.content[0].text);
+      const digest = snapshotDigest(target, original);
+      if (digest !== entry.digest) {
+        const currentSnapshot = digest.slice(0, 12);
+        throw new HashlineError(
+          'EDIT_STALE_SNAPSHOT',
+          `File changed from ${args.snapshot} to ${currentSnapshot}. Read the affected lines again and rebuild the patch.`,
+          { expectedSnapshot: args.snapshot, currentSnapshot },
+        );
+      }
+      const { content, ops } = applyHashline(original, args.patch, entry.intervals);
+      if (Buffer.byteLength(content) > MAX_READ_FILE_BYTES) {
+        throw new HashlineError('EDIT_INVALID_PATCH', 'Result exceeds the 10 MiB file limit.');
+      }
+      const diff = buildCompactDiff(ops);
+      const tag = snapshotDigest(target, content).slice(0, 12);
+      await atomicWriteFile(resolved, content, { original, target, version });
+      return textResult(`Edited ${resolved}#${tag}. Read again before editing.\n${diff}`);
+    } catch (err) {
+      if (err instanceof HashlineError) return editFailure(err);
+      return editFailure(new HashlineError('EDIT_WRITE_FAILED', `Atomic edit failed. ${err.message}`));
+    }
+  }
+  if (args.patch !== undefined || args.snapshot !== undefined) {
+    return editFailure(new HashlineError('EDIT_INVALID_PATCH', 'snapshot and patch require hashline mode.'));
+  }
 
   if (mode !== 'replace' && mode !== 'write' && mode !== 'append') {
-    return textResult(`Invalid edit mode: ${String(mode)}. Expected replace, write, or append.`, true);
+    return textResult(`Invalid edit mode: ${String(mode)}. Expected replace, write, append, or hashline.`, true);
   }
 
   if (mode === 'write') {

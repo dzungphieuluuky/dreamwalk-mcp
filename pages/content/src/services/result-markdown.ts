@@ -9,6 +9,49 @@
 
 const ANSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
 
+export const HASHLINE_READ_HEADER_RE = /^\[[^\r\n]+#[A-F0-9]{12} · lines \d+-\d+ of \d+\](?:\r?\n|$)/;
+export const HASHLINE_BODY_BUDGET = 262_144;
+
+const HASHLINE_SNAPSHOT_OMITTED =
+  ' (snapshot omitted: output truncated — reread a smaller start/end range with hashline:true)';
+const HASHLINE_HEADER_TAG_RE = /^(\[[^\r\n]+)(#[A-F0-9]{12})( · lines \d+-\d+ of \d+\](?:\r?\n|$))/;
+const HASHLINE_MD_HEADER_TAG_RE =
+  /^(# Tool result\b[\s\S]*?\n`{3,}text\r?\n\[[^\r\n]+)(#[A-F0-9]{12})( · lines \d+-\d+ of \d+\](?:\r?\n|$))/;
+
+function unwrapResultEnvelope(raw: string): { callId?: string; body: string; wrapped: boolean } {
+  let text = raw;
+  if (/^---\r?\n/.test(text)) text = text.replace(/^---\r?\n[ \t\r\n]*/, '');
+  const openMatch = /^<function_result[^>]*>/.exec(text);
+  const closeTag = '</function_result>';
+  const closeIdx = text.lastIndexOf(closeTag);
+  if (openMatch && closeIdx >= openMatch[0].length && !text.slice(closeIdx + closeTag.length).trim()) {
+    const callIdMatch = /\bcall_id="([^"]+)"/.exec(openMatch[0]);
+    let body = text.slice(openMatch[0].length, closeIdx);
+    if (body.startsWith('\r\n')) body = body.slice(2);
+    else if (body.startsWith('\n')) body = body.slice(1);
+    if (body.endsWith('\r\n')) body = body.slice(0, -2);
+    else if (body.endsWith('\n')) body = body.slice(0, -1);
+    return { callId: callIdMatch?.[1], body, wrapped: true };
+  }
+  return { body: text, wrapped: false };
+}
+
+export function isHashlineReadContent(text: string): boolean {
+  if (!text) return false;
+  const env = unwrapResultEnvelope(text);
+  if (HASHLINE_READ_HEADER_RE.test(env.body)) return true;
+  const fence = /^# Tool result\b[\s\S]*?\n`{3,}text\r?\n/.exec(text);
+  if (fence) return HASHLINE_READ_HEADER_RE.test(text.slice(fence[0].length));
+  return false;
+}
+
+export function stripHashlineSnapshot(text: string): string {
+  if (HASHLINE_HEADER_TAG_RE.test(text)) {
+    return text.replace(HASHLINE_HEADER_TAG_RE, `$1${HASHLINE_SNAPSHOT_OMITTED}$3`);
+  }
+  return text.replace(HASHLINE_MD_HEADER_TAG_RE, `$1${HASHLINE_SNAPSHOT_OMITTED}$3`);
+}
+
 function cleanLines(text: string): string {
   return (
     text
@@ -171,25 +214,52 @@ function capSectionBody(body: string, errorTier: boolean, scale: number): string
 
 export function toResultMarkdown(
   raw: string,
-  options?: { applyCaps?: boolean; capScale?: number; isError?: boolean; structured?: boolean },
+  options?: {
+    applyCaps?: boolean;
+    capScale?: number;
+    isError?: boolean;
+    structured?: boolean;
+    maxHashlineChars?: number;
+  },
 ): string {
   const applyCaps = options?.applyCaps !== false;
   const structured = options?.structured !== false;
   const capScale = Math.min(1, Math.max(0.05, options?.capScale ?? 1));
+  const isErrorDoc = options?.isError === true;
+
+  if (!isErrorDoc) {
+    const rawEnv = unwrapResultEnvelope(raw);
+    if (HASHLINE_READ_HEADER_RE.test(rawEnv.body)) {
+      const blocks: string[] = ['# Tool result'];
+      if (rawEnv.callId) {
+        blocks.push(['| Field | Value |', '| --- | --- |', `| Call ID | ${rawEnv.callId} |`].join('\n'));
+      }
+      const hashlineBudget = options?.maxHashlineChars ?? HASHLINE_BODY_BUDGET;
+      const capped =
+        applyCaps && rawEnv.body.length > hashlineBudget
+          ? stripHashlineSnapshot(elideMiddle(rawEnv.body, hashlineBudget))
+          : rawEnv.body;
+      const fence = fenceFor(capped);
+      blocks.push(`${fence}text\n${capped}\n${fence}`);
+      return `${blocks.join('\n\n')}\n`;
+    }
+  }
+
   let text = cleanLines(raw);
   if (text.startsWith('---\n')) text = text.slice(4).trimStart();
 
   let callId: string | undefined;
-  const wrapped = /<function_result[^>]*\bcall_id="([^"]+)"[^>]*>([\s\S]*?)<\/function_result>/.exec(text);
-  if (wrapped) {
-    callId = wrapped[1];
-    text = cleanLines(wrapped[2]);
+  const openMatch = /^<function_result[^>]*\bcall_id="([^"]+)"[^>]*>/.exec(text);
+  const closeTag = '</function_result>';
+  const closeIdx = text.lastIndexOf(closeTag);
+  if (openMatch && closeIdx >= openMatch[0].length && !text.slice(closeIdx + closeTag.length).trim()) {
+    callId = openMatch[1];
+    text = cleanLines(text.slice(openMatch[0].length, closeIdx));
   }
 
   const meta: Array<[string, string]> = [];
   if (callId) meta.push(['Call ID', callId]);
 
-  const isErrorDoc = options?.isError === true;
   if (!structured) {
     const blocks: string[] = ['# Tool result'];
     if (meta.length) {
@@ -285,7 +355,7 @@ export class ResultDedup {
 
   /** Non-mutating check: returns stub markdown when `body` duplicates an earlier delivery, else null. */
   peekStubFor(_callId: string, fileName: string, body: string, isError = false): string | null {
-    if (isError) return null;
+    if (isError || isHashlineReadContent(body)) return null;
     const fingerprint = fingerprintBody(body);
     const prior = this.seen.get(fingerprint);
     if (prior) {
@@ -300,7 +370,7 @@ export class ResultDedup {
 
   /** Explicitly record a delivered result for future duplicate detection. */
   record(callId: string, fileName: string, body: string, isError = false): void {
-    if (isError) return;
+    if (isError || isHashlineReadContent(body)) return;
     const fingerprint = fingerprintBody(body);
     if (this.seen.has(fingerprint)) return;
     this.seen.set(fingerprint, { callId, fileName, fingerprint });

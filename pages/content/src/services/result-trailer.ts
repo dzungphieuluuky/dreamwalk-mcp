@@ -8,12 +8,41 @@ export const NUDGES = {
   edit: 'Verify the changed behavior against the original request and check for regressions before concluding.',
   verification:
     'What does this check prove about the requested behavior? Verify any important gaps. Finish if the evidence is sufficient.',
+  staleSnapshot: 'Read the affected region again and rebuild the patch.',
+  invalidRange: 'Use line numbers from the latest read.',
+  overlap: 'Combine or separate conflicting ranges.',
 } as const;
 export type Nudge = keyof typeof NUDGES;
 
-export function codingNudge(tool: string, args: Record<string, unknown> = {}, failed = false): Nudge | undefined {
+const HASHLINE_ERROR_NUDGES: Record<string, Nudge> = {
+  EDIT_STALE_SNAPSHOT: 'staleSnapshot',
+  EDIT_UNKNOWN_SNAPSHOT: 'staleSnapshot',
+  EDIT_FILE_CHANGED: 'staleSnapshot',
+  EDIT_INVALID_RANGE: 'invalidRange',
+  EDIT_UNSEEN_RANGE: 'invalidRange',
+  EDIT_OVERLAP: 'overlap',
+};
+
+const NUDGE_PRIORITY: Record<Nudge, number> = {
+  staleSnapshot: 3,
+  invalidRange: 3,
+  overlap: 3,
+  failure: 2,
+  edit: 1,
+  verification: 1,
+};
+
+export function codingNudge(
+  tool: string,
+  args: Record<string, unknown> = {},
+  failed = false,
+  errorCode?: string,
+): Nudge | undefined {
   const capability = toolCapability(tool);
   if (capability === 'edit' || /(?:^|\.)edit_file$/.test(tool)) {
+    if (failed && errorCode && Object.hasOwn(HASHLINE_ERROR_NUDGES, errorCode)) {
+      return HASHLINE_ERROR_NUDGES[errorCode];
+    }
     const file = sourceName(args.path ?? args.file_path);
     if (file && !/\.md$/i.test(file)) return failed ? 'failure' : 'edit';
   }
@@ -35,7 +64,8 @@ const byTurn = new WeakMap<TurnSession, Nudge | 'sent'>();
 export function turnNudge(turn: TurnSession | undefined, kind?: Nudge, more = false): string | undefined {
   const previous = turn && byTurn.get(turn);
   if (previous === 'sent') return;
-  const best = previous === 'failure' || kind === 'failure' ? 'failure' : (kind ?? previous);
+  const best =
+    previous && kind ? (NUDGE_PRIORITY[kind] > NUDGE_PRIORITY[previous] ? kind : previous) : (kind ?? previous);
   if (!best || !Object.hasOwn(NUDGES, best)) return;
   if (turn) byTurn.set(turn, best);
   return more ? undefined : NUDGES[best];

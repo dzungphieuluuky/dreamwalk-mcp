@@ -5,6 +5,7 @@ import {
   countsSimilarity,
   renderDeltaMarkdown,
 } from '../../pages/content/src/services/result-delta';
+import { toResultMarkdown } from '../../pages/content/src/services/result-markdown';
 
 function bodyOf(lines: string[]): string {
   return lines.join('\n');
@@ -94,5 +95,32 @@ describe('ResultDeltaTracker', () => {
     const delivery = tracker.deltaFor('5', 'mcp-5.md', prefixedMutated, false);
     expect(delivery).not.toBeNull();
     expect(delivery!.priorCallId).toBe('4');
+  });
+
+  it('bypasses raw and markdown-formatted near-duplicate Hashline reads while still deltaing ordinary output', () => {
+    const tracker = new ResultDeltaTracker();
+    const makeRead = (tag: string, edited = false) => {
+      const lines = [...BASE];
+      if (edited) lines[60] = 'EDITED single line';
+      return `[src/app.ts#${tag} · lines 1-120 of 120]\n${lines.map((line, i) => `${i + 1}: ${line}`).join('\n')}`;
+    };
+
+    const rawFirst = makeRead('A7F29C81D402', false);
+    const rawSecond = makeRead('B8E3AD92E513', true);
+    tracker.record('1', 'mcp-1.md', rawFirst);
+    expect(tracker.deltaFor('2', 'mcp-2.md', rawSecond)).toBeNull();
+    expect(tracker.deltaFor('2', 'mcp-2.md', rawFirst)).toBeNull();
+
+    const mdFirst = toResultMarkdown(rawFirst);
+    const mdSecond = toResultMarkdown(rawSecond);
+    tracker.record('3', 'mcp-3.md', mdFirst);
+    expect(tracker.deltaFor('4', 'mcp-4.md', mdSecond)).toBeNull();
+    expect(tracker.deltaFor('4', 'mcp-4.md', mdFirst)).toBeNull();
+
+    // Ordinary non-Hashline outputs still delta-compress normally.
+    tracker.record('5', 'mcp-5.md', BASE_BODY);
+    const ordinaryDelta = tracker.deltaFor('6', 'mcp-6.md', mutated());
+    expect(ordinaryDelta).not.toBeNull();
+    expect(ordinaryDelta!.priorCallId).toBe('5');
   });
 });

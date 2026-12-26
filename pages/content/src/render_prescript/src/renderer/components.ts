@@ -576,7 +576,10 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             callId,
             functionName,
             isError: true,
-            nudge: toolError instanceof ToolResultError ? codingNudge(functionName, parameters, true) : undefined,
+            nudge:
+              toolError instanceof ToolResultError
+                ? codingNudge(functionName, parameters, true, toolError.errorCode)
+                : undefined,
             fileName: resultFilename(functionName, callId, parameters, true),
             result: `<function_result call_id="${callId}">\nERROR: ${errorMessage}\n</function_result>`,
           },
@@ -862,7 +865,9 @@ export const displayResult = (
   }
 
   const isError = result?.isError === true;
-  const kind = codingNudge(functionName, parameters, isError);
+  const errorCode =
+    isError && typeof result?.structuredContent?.code === 'string' ? result.structuredContent.code : undefined;
+  const kind = codingNudge(functionName, parameters, isError, errorCode);
   const fileName = resultFilename(functionName, callId, parameters, isError);
   let rawResultText = '';
   if (typeof result === 'object' && result !== null) {

@@ -30,7 +30,21 @@ export interface Tool {
 }
 
 /** MCP returned isError. Its message is tool output, never a bridge or approval signal. */
-export class ToolResultError extends Error {}
+export class ToolResultError extends Error {
+  readonly errorCode?: string;
+  readonly structuredContent?: Record<string, unknown>;
+
+  constructor(message: string, structuredContent?: unknown) {
+    super(message);
+    if (structuredContent && typeof structuredContent === 'object' && !Array.isArray(structuredContent)) {
+      const record = structuredContent as Record<string, unknown>;
+      this.structuredContent = record;
+      if (typeof record.code === 'string') {
+        this.errorCode = record.code;
+      }
+    }
+  }
+}
 
 // Callback types for MCP operations
 export type ToolCallCallback = (result: any, error?: string) => void;
