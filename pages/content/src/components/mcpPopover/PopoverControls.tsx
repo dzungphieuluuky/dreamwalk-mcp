@@ -1,31 +1,31 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { proxyCommand } from '../sidebar/ServerStatus/SetupHelp';
 
 export interface ToggleItemProps {
   id: string;
   label: string;
   checked: boolean;
   disabled: boolean;
+  nested?: boolean;
+  helperText?: string;
   onChange: (checked: boolean, trusted: boolean) => void;
 }
 
-export const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disabled, onChange }) => {
+export const ToggleItem: React.FC<ToggleItemProps> = ({
+  id,
+  label,
+  checked,
+  disabled,
+  nested = false,
+  helperText,
+  onChange,
+}) => {
   const lastClickTrustedRef = useRef<boolean | null>(null);
-  // Tokens fork light/dark in CSS (packages/shared/lib/tokens.css) — no per-theme hex needed.
-  const toggleTheme = {
-    itemBackground: 'var(--ma-card)',
-    itemBorderColor: 'var(--ma-border)',
-    labelColor: 'var(--ma-foreground)',
-    toggleBackground: 'var(--ma-control-border)',
-    toggleBackgroundChecked: 'var(--ma-primary)',
-    toggleBackgroundDisabled: 'var(--ma-disabled)',
-  };
 
   return (
-    <div
-      className={`mcp-toggle-item${disabled ? ' disabled' : ''}`}
-      style={{ borderBottom: `1px solid ${toggleTheme.itemBorderColor}`, backgroundColor: toggleTheme.itemBackground }}>
+    <div className={`mcp-toggle-item${disabled ? ' disabled' : ''}${nested ? ' mcp-toggle-item--nested' : ''}`}>
       <label htmlFor={id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
         <span className="mcp-toggle-checkbox">
           <input
@@ -56,31 +56,20 @@ export const ToggleItem: React.FC<ToggleItemProps> = ({ id, label, checked, disa
               onChange(next, trusted);
             }}
           />
-          <span
-            className="mcp-toggle-slider"
-            style={{
-              backgroundColor: disabled
-                ? toggleTheme.toggleBackgroundDisabled
-                : checked
-                  ? toggleTheme.toggleBackgroundChecked
-                  : toggleTheme.toggleBackground,
-            }}
-          />
+          <span className="mcp-toggle-slider" />
         </span>
-        <span
-          className="mcp-toggle-label"
-          style={{ cursor: disabled ? 'not-allowed' : 'pointer', color: toggleTheme.labelColor }}>
-          {label}
-        </span>
+        <span className="mcp-toggle-label">{label}</span>
       </label>
+      {helperText && <div className="mcp-toggle-helper">{helperText}</div>}
     </div>
   );
 };
 
-export const CommandGuardrail: React.FC<{ disabled: boolean }> = ({ disabled }) => {
+export const CommandGuardrail: React.FC<{ disabled: boolean; nested?: boolean }> = ({ disabled, nested = false }) => {
   const [enabled, setEnabled] = useState<boolean>();
   const [pending, setPending] = useState(true);
   const [error, setError] = useState(false);
+  const [confirmingDisable, setConfirmingDisable] = useState(false);
 
   const sync = async (next?: boolean) => {
     setPending(true);
@@ -101,6 +90,10 @@ export const CommandGuardrail: React.FC<{ disabled: boolean }> = ({ disabled }) 
     void sync();
   }, []);
 
+  useEffect(() => {
+    if (disabled || !enabled) setConfirmingDisable(false);
+  }, [disabled, enabled]);
+
   if (error)
     return (
       <button type="button" onClick={() => void sync()}>
@@ -110,31 +103,120 @@ export const CommandGuardrail: React.FC<{ disabled: boolean }> = ({ disabled }) 
   if (enabled === undefined) return <span>Checking guardrail…</span>;
 
   return (
-    <div>
+    <div className={nested ? 'mcp-toggle-nested-group' : undefined}>
       <ToggleItem
         id="command-guardrail-toggle"
         label="Command Guardrail"
         checked={enabled}
         disabled={pending || (disabled && enabled)}
+        nested={nested}
         onChange={(next, trusted) => {
           if (!trusted) return;
-          if (
-            !next &&
-            !window.confirm(
-              'Disable Command Guardrail for this site in this tab until you turn it back on or close the tab?' +
-                '\n\nAutomated commands may delete files or overwrite data without approval.',
-            )
-          )
+          if (!next) {
+            setConfirmingDisable(true);
             return;
-          void sync(next);
+          }
+          setConfirmingDisable(false);
+          void sync(true);
         }}
       />
-      <div role="status" style={{ fontSize: 12, lineHeight: 1.4, whiteSpace: 'normal', color: 'var(--ma-foreground)' }}>
-        {enabled ? (
-          'Ask before running risky commands.'
-        ) : (
-          <strong style={{ display: 'block' }}>⚠ Destructive commands may run without approval in this tab.</strong>
-        )}
+      {confirmingDisable && enabled ? (
+        <div className="dw-guardrail-confirm" role="alertdialog" aria-label="Disable Command Guardrail confirmation">
+          <p className="dw-guardrail-confirm-copy">Destructive commands may run without approval in this tab.</p>
+          <div className="dw-guardrail-confirm-actions">
+            <button
+              type="button"
+              className="dw-guardrail-btn dw-guardrail-btn--secondary"
+              onClick={() => setConfirmingDisable(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="dw-guardrail-btn dw-guardrail-btn--danger"
+              disabled={pending}
+              onClick={e => {
+                const native = (e as unknown as { nativeEvent?: Event }).nativeEvent ?? (e as unknown as Event);
+                if (!native?.isTrusted) return;
+                setConfirmingDisable(false);
+                void sync(false);
+              }}>
+              Disable guardrail
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          role="status"
+          className={nested ? 'mcp-guardrail-status mcp-guardrail-status--nested' : 'mcp-guardrail-status'}>
+          {enabled ? (
+            'Ask before running risky commands.'
+          ) : (
+            <strong style={{ display: 'block' }}>⚠ Destructive commands may run without approval in this tab.</strong>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const TRANSPORT_LABELS: Record<string, string> = {
+  sse: 'SSE',
+  'streamable-http': 'Streamable HTTP',
+  websocket: 'WebSocket',
+};
+
+export interface DisconnectedQuickConnectProps {
+  connectionType: string;
+  serverUri: string;
+  isReconnecting?: boolean;
+  onReconnect: () => unknown;
+  onOpenServerSettings: () => unknown;
+}
+
+export const DisconnectedQuickConnect: React.FC<DisconnectedQuickConnectProps> = ({
+  connectionType,
+  serverUri,
+  isReconnecting = false,
+  onReconnect,
+  onOpenServerSettings,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const command = proxyCommand(connectionType, serverUri);
+  const transportLabel = TRANSPORT_LABELS[connectionType] ?? connectionType.toUpperCase();
+  const endpointDisplay = serverUri.replace(/^[a-z]+:\/\//i, '');
+
+  const handleCopyCommand = () => {
+    void navigator.clipboard.writeText(command).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div className="dw-quick-connect" role="region" aria-label="Quick Connect">
+      <div className="dw-quick-connect-header">
+        <span className="dw-quick-connect-title">Proxy disconnected</span>
+        <button type="button" className="dw-quick-connect-link" onClick={() => void onOpenServerSettings()}>
+          Server Settings
+        </button>
+      </div>
+      <div className="dw-quick-connect-endpoint">
+        {transportLabel} · {endpointDisplay}
+      </div>
+      <div className="dw-quick-connect-cmd-row">
+        <code className="dw-quick-connect-cmd">{command}</code>
+        <button type="button" className="dw-quick-connect-copy" onClick={handleCopyCommand}>
+          {copied ? 'Copied!' : 'Copy'}
+        </button>
+      </div>
+      <div className="dw-quick-connect-actions">
+        <button
+          type="button"
+          className="dw-quick-connect-reconnect"
+          disabled={isReconnecting}
+          onClick={() => void onReconnect()}>
+          {isReconnecting ? 'Reconnecting…' : 'Reconnect'}
+        </button>
       </div>
     </div>
   );

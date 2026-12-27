@@ -104,15 +104,23 @@ const ResizeHandle: React.FC<ResizeHandleProps> = ({
   return (
     <div
       ref={handleRef}
-      className={cn(
-        'absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize group',
-        isDragging ? 'bg-blue-500' : 'bg-transparent hover:bg-blue-400/30',
-        className,
-      )}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      className={cn('absolute -left-1.5 top-0 bottom-0 w-3 cursor-ew-resize group bg-transparent', className)}
       onMouseDown={handleMouseDown}>
-      <div className="absolute left-0 top-1/2 transform -translate-y-1/2 -translate-x-1/2 h-16 w-4 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-        <div className="h-10 w-1 rounded-full bg-blue-500/70 shadow-md"></div>
-      </div>
+      <div
+        className={cn(
+          'pointer-events-none absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 transition-colors duration-150',
+          isDragging ? 'bg-primary' : 'bg-transparent group-hover:bg-primary/50',
+        )}
+      />
+      <div
+        className={cn(
+          'pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-0.5 rounded-full bg-primary transition-opacity duration-150',
+          isDragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+        )}
+      />
     </div>
   );
 };

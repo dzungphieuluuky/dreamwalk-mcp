@@ -522,6 +522,10 @@ section {
   }
 
   .nav-links {
+    gap: 12px;
+  }
+
+  .nav-links a:not([href='#quickstart']):not([href*='github.com']) {
     display: none;
   }
 

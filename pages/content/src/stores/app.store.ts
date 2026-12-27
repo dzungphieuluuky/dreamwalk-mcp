@@ -31,7 +31,7 @@ const initialState = {
   currentSite: window.location.href, // Capture full URL
   currentHost: window.location.hostname,
   globalSettings: {
-    theme: 'system' as GlobalSettings['theme'],
+    theme: 'host' as GlobalSettings['theme'],
     autoSubmit: false,
     debugMode: false,
     sidebarWidth: 320,

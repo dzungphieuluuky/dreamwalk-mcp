@@ -2,6 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { logMessage } from '@src/utils/helpers';
 import { applyDarkMode, applyLightMode, injectTailwindToShadowDom } from '@src/utils/shadowDom';
+import { isDarkTheme } from '../../render_prescript/src/utils/themeDetector';
 import '@src/components/sidebar/styles/sidebar.css';
 import Sidebar from './Sidebar';
 import type { UserPreferences } from '@src/types/stores';
@@ -132,11 +133,12 @@ export class SidebarManager {
     return !this.isFirstLoad;
   }
 
-  public applyThemeClass(theme: 'light' | 'dark' | 'system'): boolean {
+  public applyThemeClass(theme: 'host' | 'light' | 'dark' | 'system'): boolean {
     if (!this.shadowHost || !this.shadowRoot) return false;
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = theme === 'dark' || (theme === 'host' && isDarkTheme()) || (theme === 'system' && prefersDark);
     this.shadowHost.classList.remove('light', 'dark');
-    if (theme === 'dark' || (theme === 'system' && prefersDark)) {
+    if (isDark) {
       this.shadowHost.classList.add('dark');
       applyDarkMode(this.shadowRoot);
     } else {
@@ -271,7 +273,7 @@ export class SidebarManager {
         }
         this.ensureReactRoot();
         try {
-          this.applyThemeClass('system');
+          this.applyThemeClass('host');
         } catch (err) {
           logMessage(`[SidebarManager] Theme application failed: ${err instanceof Error ? err.message : String(err)}`);
         }

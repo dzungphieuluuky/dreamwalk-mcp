@@ -51,7 +51,7 @@ export const initialUserPreferences: UserPreferences = {
   autoInsert: false, // New automation field
   autoExecute: false, // New automation field
   notifications: true,
-  theme: 'system', // Default theme
+  theme: 'host', // Default theme: match chat site luminance
   language: navigator.language || 'en-US',
   isPushMode: false,
   sidebarWidth: 320,

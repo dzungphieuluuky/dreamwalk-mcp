@@ -1,5 +1,5 @@
 export interface GlobalSettings {
-  theme: 'light' | 'dark' | 'system';
+  theme: 'host' | 'light' | 'dark' | 'system';
   autoSubmit: boolean;
   debugMode: boolean;
   sidebarWidth: number;
@@ -65,7 +65,7 @@ export interface UserPreferences {
   autoSubmitDelay: number; // Delay in seconds for auto submit
   autoExecuteDelay: number; // Delay in seconds for auto execute
   notifications: boolean;
-  theme: 'light' | 'dark' | 'system';
+  theme: 'host' | 'light' | 'dark' | 'system';
   language: string;
   isPushMode: boolean;
   sidebarWidth: number;

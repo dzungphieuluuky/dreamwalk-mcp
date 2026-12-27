@@ -19,8 +19,11 @@ import { createLogger } from '@extension/shared/lib/logger';
 const logger = createLogger('Sidebar');
 
 // Define Theme type
-type Theme = 'light' | 'dark' | 'system';
-const THEME_CYCLE: Theme[] = ['light', 'dark', 'system']; // Define the cycle order
+import { addThemeChangeListener, removeThemeChangeListener } from '../../render_prescript/src/utils/themeDetector';
+
+type Theme = 'host' | 'light' | 'dark' | 'system';
+const THEME_CYCLE: Theme[] = ['host', 'light', 'dark', 'system'];
+const THEME_LABELS: Record<Theme, string> = { host: 'Match chat site', light: 'Light', dark: 'Dark', system: 'System' };
 
 // Define a constant for minimized width (should match BaseSidebarManager and CSS logic)
 const SIDEBAR_MINIMIZED_WIDTH = 56;
@@ -334,12 +337,24 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
       }
     };
 
-    // Add listener regardless of theme, but only re-apply if theme is 'system'
-    mediaQuery.addEventListener('change', handleChange);
+    const handleHostThemeChange = () => {
+      if (theme === 'host') {
+        try {
+          applyTheme('host');
+        } catch (error) {
+          logMessage(
+            `[Sidebar] Host theme reapplication error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+    };
 
-    // Cleanup listener
+    mediaQuery.addEventListener('change', handleChange);
+    addThemeChangeListener(handleHostThemeChange);
+
     return () => {
       mediaQuery.removeEventListener('change', handleChange);
+      removeThemeChangeListener(handleHostThemeChange);
     };
   }, [theme, applyTheme]);
   // --- End Theme Application Logic ---
@@ -576,10 +591,10 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
         return 'sun';
       case 'dark':
         return 'moon';
+      case 'host':
       case 'system':
-        return 'laptop';
       default:
-        return 'laptop'; // Default to system
+        return 'laptop';
     }
   };
 
@@ -587,7 +602,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
     <div
       ref={sidebarRef}
       className={cn(
-        'fixed top-0 right-0 h-screen bg-white dark:bg-slate-900 shadow-lg z-50 flex flex-col border-l border-slate-200 dark:border-slate-700 sidebar',
+        'fixed top-0 right-0 h-screen bg-background text-foreground shadow-lg z-50 flex flex-col border-l border-border sidebar',
         isPushMode ? 'push-mode' : '',
         isResizingRef.current ? 'resizing' : '',
         isMinimized ? 'collapsed' : '',
@@ -596,16 +611,11 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
       style={{ width: isMinimized ? `${SIDEBAR_MINIMIZED_WIDTH}px` : `${sidebarWidth}px` }}>
       {/* Resize Handle - only visible when not minimized */}
       {!isMinimized && (
-        <ResizeHandle
-          onResize={handleResize}
-          minWidth={SIDEBAR_DEFAULT_WIDTH}
-          maxWidth={500}
-          className="absolute left-0 top-0 bottom-0 w-1 cursor-ew-resize hover:bg-indigo-400 dark:hover:bg-indigo-600 z-[60] transition-colors duration-300"
-        />
+        <ResizeHandle onResize={handleResize} minWidth={SIDEBAR_DEFAULT_WIDTH} maxWidth={500} className="z-[60]" />
       )}
 
       {/* Header - Adjust content based on isMinimized */}
-      <div className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between flex-shrink-0 sidebar-header">
+      <div className="bg-card border-b border-border flex items-center justify-between flex-shrink-0 sidebar-header">
         {!isMinimized ? (
           <>
             <a
@@ -615,9 +625,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               aria-label="Visit Dreamwalk MCP on GitHub"
               className="flex items-center gap-2 no-underline">
               <img src={chrome.runtime.getURL('icon-34.png')} alt="MCP Logo" className="w-5 h-5 rounded" />
-              <span className="text-sm font-semibold tracking-tight text-slate-800 dark:text-slate-100">
-                Dreamwalk MCP
-              </span>
+              <span className="text-sm font-semibold tracking-tight text-foreground">Dreamwalk MCP</span>
             </a>
             <div className="flex items-center gap-1">
               {/* Theme Toggle Button */}
@@ -625,9 +633,9 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                 variant="ghost"
                 size="icon"
                 onClick={handleThemeToggle}
-                aria-label={`Toggle theme (current: ${theme})`}
-                title="Toggle theme"
-                className="h-7 w-7 rounded-md text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800">
+                aria-label={`Toggle theme (current: ${THEME_LABELS[theme] ?? theme})`}
+                title={`Theme: ${THEME_LABELS[theme] ?? theme}`}
+                className="h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent">
                 <Icon name={getCurrentThemeIcon()} size="sm" />
                 <span className="sr-only">Toggle theme</span>
               </Button>
@@ -638,7 +646,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                 onClick={handleToggleMinimize}
                 aria-label="Minimize sidebar"
                 title="Minimize sidebar"
-                className="h-7 w-7 rounded-md text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800">
+                className="h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent">
                 <Icon name="chevron-right" className="h-4 w-4" />
               </Button>
             </div>
@@ -652,7 +660,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               onClick={handleToggleMinimize}
               aria-label={`Expand sidebar — server ${serverStatus}`}
               title="Expand sidebar"
-              className="h-7 w-7 rounded-md text-slate-500 hover:text-slate-700 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-800">
+              className="h-7 w-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent">
               <Icon name="chevron-left" className="h-4 w-4" />
             </Button>
             <img src={chrome.runtime.getURL('icon-34.png')} alt="MCP Logo" className="w-5 h-5 rounded" />
@@ -672,7 +680,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
       </div>
 
       {/* Main Content Area - Using sliding panel approach */}
-      <div className="sidebar-inner-content flex-1 relative overflow-hidden bg-white dark:bg-slate-900">
+      <div className="sidebar-inner-content flex-1 relative overflow-hidden bg-background">
         {/* Virtual slide - content always at full width */}
         <div
           ref={contentRef}
@@ -760,7 +768,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                 role="tabpanel"
                 aria-label="Tools"
                 className={cn(
-                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
+                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent',
                   { hidden: activeTab !== 'availableTools' },
                 )}>
                 <AvailableTools
@@ -777,7 +785,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                 role="tabpanel"
                 aria-label="Instructions"
                 className={cn(
-                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
+                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent',
                   { hidden: activeTab !== 'instructions' },
                 )}>
                 <InstructionManager adapter={adapter} tools={formattedTools} />
@@ -789,7 +797,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                 role="tabpanel"
                 aria-label="Settings"
                 className={cn(
-                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
+                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-border scrollbar-track-transparent',
                   { hidden: activeTab !== 'settings' },
                 )}>
                 <Settings />
