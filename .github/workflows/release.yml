@@ -74,6 +74,9 @@ jobs:
 
       - run: pnpm typecheck
 
+      - name: Install ripgrep for search parity tests
+        run: command -v rg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep)
+
       - run: pnpm exec vitest run
 
       - run: pnpm check:bundle
