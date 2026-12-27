@@ -73,3 +73,12 @@ pages/content/src/utils/themeDetector.ts
 /audit-rust/
 /extension/
 /target/
+
+# Local agent tooling & audit notes
+/.agents/plugins/
+/.codex/
+/.github/hooks/
+/.omp/
+/.pi/
+/RTK.md
+/PONTAIL-AUDIT-*.md

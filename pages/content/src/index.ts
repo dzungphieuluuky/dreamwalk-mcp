@@ -102,7 +102,7 @@ function setupSidebarRecovery(): void {
   const schedule = (): void => {
     if (scheduled) return;
     scheduled = true;
-    requestAnimationFrame(check);
+    setTimeout(check, 16);
   };
   subscribeDomHub(
     ({ changedTargets }) => {

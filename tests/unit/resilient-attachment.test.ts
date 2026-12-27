@@ -494,7 +494,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
       expect(insertText.mock.calls[0][0]).toContain('text-file-contents');
       expect(submitForm).toHaveBeenCalledTimes(1);
 
-      // Binary file -> reviewAttachment warning strip, no insertText, no submit
+      // Binary file -> fails cleanly without review strip, no insertText, no submit
       insertText.mockClear();
       submitForm.mockClear();
       const binCard = mountCard('file-bin-1');
@@ -503,11 +503,10 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
       await vi.advanceTimersByTimeAsync(2_000);
       expect(insertText).not.toHaveBeenCalled();
       expect(submitForm).not.toHaveBeenCalled();
-      expect(binCard.querySelector('.dw-action-strip')?.textContent).toContain(
-        'Attachment unconfirmed. Review before sending.',
-      );
+      expect(binCard.querySelector('.dw-action-strip')).toBeNull();
+      expect(service.machine.activeTurn?.outcome).toBe('failed');
 
-      // Text file when insertText returns false -> reviewAttachment warning strip, no submit
+      // Text file when insertText returns false -> fails cleanly without review strip, no submit
       submitForm.mockClear();
       insertText.mockResolvedValueOnce(false);
       const failInsertCard = mountCard('file-text-fail-insert');
@@ -515,18 +514,15 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
       deliver({ callId: 'file-text-fail-insert', isFileAttachment: true, file: textFile2 });
       await vi.advanceTimersByTimeAsync(2_000);
       expect(submitForm).not.toHaveBeenCalled();
-      expect(failInsertCard.querySelector('.dw-action-strip')?.textContent).toContain(
-        'Attachment unconfirmed. Review before sending.',
-      );
+      expect(failInsertCard.querySelector('.dw-action-strip')).toBeNull();
+      expect(service.machine.activeTurn?.outcome).toBe('failed');
     } finally {
       service.cleanup();
     }
   });
 
-  it('shows 4 recovery actions on stuck unknown outcome and supports idempotent Paste as text', async () => {
-    const card = mountCard('unk-paste-1');
-    const textarea = document.querySelector<HTMLTextAreaElement>('#prompt-textarea')!;
-    textarea.value = 'Keep my draft';
+  it('falls back to inline text and auto-submits on unknown attachment outcome without showing a review strip', async () => {
+    const card = mountCard('unk-fallback-1');
 
     const { service, deliver, insertText, submitForm } = await setupService({
       autoSubmit: true,
@@ -537,119 +533,48 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     });
 
     try {
-      deliver({ callId: 'unk-paste-1', result: 'recovered-result-body', nudge: 'edit' });
+      deliver({ callId: 'unk-fallback-1', result: 'recovered-result-body', nudge: 'edit' });
       await vi.advanceTimersByTimeAsync(4_000);
-
-      expect(submitForm).not.toHaveBeenCalled();
-      expect(service.machine.activeTurn?.outcome).toBe('review_needed');
-      expect(service.machine.activeTurn?.reason).toBe('attachment_unconfirmed');
-
-      const strip = card.querySelector('.dw-action-strip')!;
-      expect(strip).not.toBeNull();
-      expect(strip.textContent).toContain('Attachment unconfirmed. Review before sending.');
-      const buttons = Array.from(strip.querySelectorAll('button'));
-      expect(buttons.map(b => b.textContent)).toEqual([
-        'Paste as text',
-        'Send anyway',
-        'Re-check page controls',
-        'Open Trace',
-      ]);
-      expect(buttons[0].className).toContain('primary');
-
-      // Double-click Paste as text -> inserts once, preserves draft, no submit, updates UI
-      buttons[0].click();
-      buttons[0].click();
-      await vi.advanceTimersByTimeAsync(100);
 
       expect(insertText).toHaveBeenCalledTimes(1);
       expect(insertText.mock.calls[0][0]).toContain('recovered-result-body');
       expect(insertText.mock.calls[0][0]).toContain(NUDGES.edit);
-      expect(submitForm).not.toHaveBeenCalled();
-      expect(textarea.value).toBe('Keep my draft');
+      expect(submitForm).toHaveBeenCalledTimes(1);
+      expect(submitForm).toHaveBeenCalledWith({ automatic: true });
       expect(card.querySelector('.dw-action-strip')).toBeNull();
-      expect(card.querySelector('.result-label')?.textContent).toBe('Result pasted');
-      expect(card.querySelector('.dw-lifecycle-pill')?.textContent).toBe('Pasted · Ready to send');
+      expect(service.machine.activeTurn?.outcome).not.toBe('review_needed');
     } finally {
       service.cleanup();
     }
   });
 
-  it('ignores Paste as text and Send anyway when conversation URL changed', async () => {
+  it('skips inline fallback and auto-submit when conversation URL changes during attachment', async () => {
     const startHref = window.location.href;
-    const card = mountCard('unk-nav-1');
+    history.pushState({}, '', '/c/conv-a');
+    mountCard('unk-nav-1');
+    let resolveAttach!: (ok: boolean) => void;
     const { service, deliver, insertText, submitForm } = await setupService({
       autoSubmit: true,
-      attachFile: async file => {
-        recordAttachmentOutcome(file, { status: 'unknown', reason: 'busy_timeout' });
-        return false;
-      },
+      attachFile: async file =>
+        new Promise<boolean>(resolve => {
+          resolveAttach = ok => {
+            recordAttachmentOutcome(file, { status: 'unknown', reason: 'busy_timeout' });
+            resolve(ok);
+          };
+        }),
     });
 
     try {
       deliver({ callId: 'unk-nav-1', result: 'stale-turn-body' });
-      await vi.advanceTimersByTimeAsync(1_000);
-      const buttons = Array.from(card.querySelectorAll<HTMLButtonElement>('.dw-action-strip button'));
-      expect(buttons.length).toBe(4);
-
-      history.pushState({}, '', '/different-conversation');
-      buttons[0].click();
-      buttons[1].click();
       await vi.advanceTimersByTimeAsync(100);
+      history.pushState({}, '', '/c/conv-b');
+      resolveAttach(false);
+      await vi.advanceTimersByTimeAsync(4_000);
 
       expect(insertText).not.toHaveBeenCalled();
       expect(submitForm).not.toHaveBeenCalled();
     } finally {
       history.pushState({}, '', startHref);
-      service.cleanup();
-    }
-  });
-
-  it('handles Send anyway idempotently and keeps strip visible when submitForm returns false', async () => {
-    const card = mountCard('unk-send-1');
-    const { service, deliver, submitForm } = await setupService({
-      autoSubmit: true,
-      attachFile: async file => {
-        recordAttachmentOutcome(file, { status: 'unknown', reason: 'busy_timeout' });
-        return false;
-      },
-    });
-
-    try {
-      deliver({ callId: 'unk-send-1', result: 'manual-send-body' });
-      await vi.advanceTimersByTimeAsync(1_000);
-
-      const getSendBtn = () =>
-        Array.from(card.querySelectorAll<HTMLButtonElement>('.dw-action-strip button')).find(
-          b => b.textContent === 'Send anyway',
-        )!;
-
-      // First attempt returns false -> strip remains visible for retry
-      submitForm.mockResolvedValueOnce(false);
-      getSendBtn().click();
-      await vi.advanceTimersByTimeAsync(100);
-      expect(submitForm).toHaveBeenCalledTimes(1);
-      expect(submitForm).toHaveBeenCalledWith({ automatic: false });
-      expect(card.querySelector('.dw-action-strip')).not.toBeNull();
-
-      // Second attempt: rapid double-click submits only once, clears strip, sets pill
-      let resolveSubmit!: (ok: boolean) => void;
-      submitForm.mockImplementationOnce(
-        () =>
-          new Promise<boolean>(resolve => {
-            resolveSubmit = resolve;
-          }),
-      );
-      const btn = getSendBtn();
-      btn.click();
-      btn.click();
-      await vi.advanceTimersByTimeAsync(50);
-      expect(submitForm).toHaveBeenCalledTimes(2);
-      resolveSubmit(true);
-      await vi.advanceTimersByTimeAsync(100);
-
-      expect(card.querySelector('.dw-action-strip')).toBeNull();
-      expect(card.querySelector('.dw-lifecycle-pill')?.textContent).toBe('Sent manually');
-    } finally {
       service.cleanup();
     }
   });

@@ -275,8 +275,8 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
             />
             <input
               type="text"
-              aria-label="Search tools"
-              placeholder="Search tools or servers..."
+              aria-label="Search tools or servers"
+              placeholder="Search tools..."
               value={searchTerm}
               onChange={handleSearchChange}
               className="w-full h-8 pl-8 pr-2 text-sm rounded-md border border-input bg-card text-foreground placeholder:text-muted-foreground"

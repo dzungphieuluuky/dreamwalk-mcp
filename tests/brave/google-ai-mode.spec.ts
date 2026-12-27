@@ -609,42 +609,23 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toHaveCount(0);
   });
 
-  test('stuck upload progressbar pauses with actionable Paste as text and Send anyway recovery', async ({ lab }) => {
+  test('stuck upload progressbar settles without review strip or attachment unconfirmed warning', async ({ lab }) => {
     test.setTimeout(60000);
     await lab.connect();
     const { page } = lab;
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     await armGoogle(page, true);
-    const input = page.getByPlaceholder('Ask anything');
 
-    // First turn: keep progressbar visible past busyTimeoutMs, then recover via Paste as text
-    await response(page, call('echo', 23, 'stuck-paste-recovery'));
+    await response(page, call('echo', 23, 'stuck-inline-fallback'));
     const card1 = page.locator('main .function-block:visible').last();
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
-    const strip1 = card1.locator('.dw-action-strip');
-    await expect(strip1).toContainText('Attachment unconfirmed. Review before sending.', { timeout: 22000 });
-    await expect(strip1.getByRole('button', { name: 'Paste as text' })).toBeVisible();
-    await expect(strip1.getByRole('button', { name: 'Send anyway' })).toBeVisible();
+    // Wait past Google AI Mode's 13.5s busyTimeoutMs / 15s attach timeout.
+    await page.waitForTimeout(16000);
+    await expect(card1.locator('.dw-action-strip')).toHaveCount(0);
+    await expect(card1.getByText(/Attachment unconfirmed|Review needed/)).toHaveCount(0);
+    // Google AI Mode keeps unconfirmed files reserved in batch.files so insertText blocks duplicate inline resend.
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
-
-    await strip1.getByRole('button', { name: 'Paste as text' }).click();
-    await expect(input).toHaveValue(/stuck-paste-recovery/);
-    await expect(strip1).toHaveCount(0);
-    expect(await page.evaluate(() => window.submissions)).toEqual([]);
-
-    // Second turn: keep progressbar visible past busyTimeoutMs, then recover via Send anyway
-    await input.fill('');
-    await page.locator('.iLxK4c').evaluate(node => node.remove());
-    await response(page, call('echo', 24, 'stuck-send-recovery'));
-    const card2 = page.locator('main .function-block:visible').last();
-    await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
-    const strip2 = card2.locator('.dw-action-strip');
-    await expect(strip2).toContainText('Attachment unconfirmed. Review before sending.', { timeout: 22000 });
-    await strip2.getByRole('button', { name: 'Send anyway' }).click();
-    await expect.poll(() => page.evaluate(() => window.submissions)).toHaveLength(1);
-    attachmentPrompt(await page.evaluate(() => window.submissions[0]));
-    await expect(strip2).toHaveCount(0);
   });
 
   test('a restored complete answer and its quoted copies stay manual on reload', async ({ lab }) => {

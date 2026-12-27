@@ -39,7 +39,7 @@ const stages = {
   attachment: ['File attachment', 'Attempted'],
   attachmentFailed: ['File attachment', 'Failed', 'Inline text fallback'],
   preview: ['Preview verification', 'Confirmed'],
-  unconfirmed: ['Preview verification', 'Unknown', 'Attachment unconfirmed'],
+  unconfirmed: ['Preview verification', 'Unknown', 'Inline text fallback'],
   inserted: ['Insertion', 'Adapter accepted'],
   insertError: ['Insertion', 'Failed'],
   noInsert: ['Insertion', 'Skipped'],

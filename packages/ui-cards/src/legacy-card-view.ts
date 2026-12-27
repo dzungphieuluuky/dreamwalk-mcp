@@ -4,7 +4,7 @@ const css = new Map<string, string>();
 const models = new Map<HTMLElement, { host: HTMLElement; style: HTMLStyleElement; draw: () => void }>();
 const pendingDraws = new Set<HTMLElement>();
 let pendingScan = false;
-let flushRaf: number | ReturnType<typeof setTimeout> | undefined;
+let flushRaf: ReturnType<typeof setTimeout> | undefined;
 let watching: MutationObserver | undefined;
 let delegatedClickBridge: ((el: Element, event: MouseEvent) => boolean) | null = null;
 const SELECTOR = '.function-block';
@@ -83,21 +83,13 @@ function flushMutations() {
 }
 function scheduleFlush() {
   if (flushRaf !== undefined) return;
-  if (typeof requestAnimationFrame === 'function') {
-    flushRaf = requestAnimationFrame(flushMutations);
-  } else {
-    flushRaf = setTimeout(flushMutations, 16);
-  }
+  flushRaf = setTimeout(flushMutations, 16);
 }
 export function stopLegacyViews() {
   watching?.disconnect();
   watching = undefined;
   if (flushRaf !== undefined) {
-    if (typeof cancelAnimationFrame === 'function' && typeof flushRaf === 'number') {
-      cancelAnimationFrame(flushRaf);
-    } else {
-      clearTimeout(flushRaf);
-    }
+    clearTimeout(flushRaf);
     flushRaf = undefined;
   }
   pendingDraws.clear();

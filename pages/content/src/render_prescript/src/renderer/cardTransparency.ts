@@ -102,24 +102,6 @@ function blockedDetail(reason?: string): string {
   }
 }
 
-function reviewDetail(reason?: string): string {
-  switch (reason) {
-    case 'receipt_unconfirmed':
-    case 'composer_not_cleared':
-      return 'Delivery unconfirmed. Check the conversation before sending again.';
-    case 'attachment_unconfirmed':
-      return 'Attachment unconfirmed — verify before sending';
-    case 'host_restricted':
-      return 'Host restricted — verify before sending';
-    case 'selector_broken':
-      return 'Page controls changed — verify before sending';
-    case 'edit_retry_limit':
-      return 'Paused after 3 consecutive failed edits on this file — re-read before retrying';
-    default:
-      return 'Attachment unconfirmed — verify before sending';
-  }
-}
-
 export function formatLifecycleStatus(
   call?: { stage: CallStage; outcome?: TerminalOutcome; reason?: string },
   turn?: Pick<TurnSnapshot, 'deliveryStage' | 'outcome' | 'reason'>,
@@ -133,9 +115,6 @@ export function formatLifecycleStatus(
   }
   if (outcome === 'blocked') {
     return { tone: 'warning', label: 'Blocked', detail: blockedDetail(call?.reason ?? turn?.reason) };
-  }
-  if (outcome === 'review_needed') {
-    return { tone: 'warning', label: 'Review needed', detail: reviewDetail(reason) };
   }
   if (outcome === 'failed') {
     return { tone: 'error', label: 'Failed', detail: call?.reason ?? turn?.reason ?? 'Tool execution failed' };

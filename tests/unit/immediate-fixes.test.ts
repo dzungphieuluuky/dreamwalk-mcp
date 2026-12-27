@@ -196,7 +196,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     }
   });
 
-  it('holds the attachment slot after timeout without resuming on late success', async () => {
+  it('holds the attachment slot after timeout and falls back to inline text + auto-submit without review notifications', async () => {
     const { service, deliver, attachFile, insertText, submitForm, addNotification } = await delivery(true);
     let settle!: (ok: boolean) => void;
     attachFile.mockReturnValueOnce(
@@ -208,27 +208,33 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       '<div class="function-results-panel" data-call-id="302"><span class="result-label">Result</span></div>';
     try {
       deliver('302', 'late body');
-      await vi.advanceTimersByTimeAsync(16000);
-      expect(insertText).not.toHaveBeenCalled();
-      expect(document.querySelector('.result-label')?.textContent).toMatch(/review/i);
+      await vi.advanceTimersByTimeAsync(19000);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      expect(insertText.mock.calls[0][0]).toContain('late body');
+      expect(submitForm).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('.result-label')?.textContent).not.toMatch(/review/i);
+      expect(addNotification).not.toHaveBeenCalled();
       service.cleanup();
       await service.initialize();
       const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
       armAutomationSession();
       deliver('303', 'blocked');
       await vi.advanceTimersByTimeAsync(3000);
+      // Attachment slot is still held by the unsettled promise, so attachFile is not re-entered; inline fallback submits instead
       expect(attachFile).toHaveBeenCalledTimes(1);
-      expect(submitForm).not.toHaveBeenCalled();
-      expect(addNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+      expect(insertText).toHaveBeenCalledTimes(2);
+      expect(insertText.mock.calls[1][0]).toContain('blocked');
+      expect(submitForm).toHaveBeenCalledTimes(2);
+      expect(addNotification).not.toHaveBeenCalled();
       settle(true);
       await vi.advanceTimersByTimeAsync(3000);
-      expect(insertText).not.toHaveBeenCalled();
-      expect(submitForm).not.toHaveBeenCalled();
+      expect(insertText).toHaveBeenCalledTimes(2);
+      expect(submitForm).toHaveBeenCalledTimes(2);
       deliver('304', 'late body');
       await vi.advanceTimersByTimeAsync(500);
       expect(attachFile).toHaveBeenCalledTimes(2);
       expect(await attachFile.mock.calls[1][0].text()).toBe(toResultMarkdown('late body'));
-      expect(insertText).toHaveBeenCalledTimes(1);
+      expect(insertText).toHaveBeenCalledTimes(3);
     } finally {
       settle(true);
       service.cleanup();

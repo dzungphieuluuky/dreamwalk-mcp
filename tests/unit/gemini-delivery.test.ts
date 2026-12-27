@@ -173,7 +173,7 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
     await vi.advanceTimersByTimeAsync(3000);
     expect(insertedTexts.some(t => t.includes('fallback text'))).toBe(true);
     expect(submitCount).toBe(2);
-    expect(previousTurn.outcome).toBe('review_needed');
+    expect(previousTurn.outcome).toBe('completed');
     expect(service.machine.activeTurn).not.toBe(previousTurn);
   } finally {
     service.cleanup();

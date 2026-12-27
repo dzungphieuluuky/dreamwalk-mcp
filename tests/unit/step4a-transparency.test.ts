@@ -118,8 +118,8 @@ describe('formatLifecycleStatus', () => {
     });
     for (const reason of ['receipt_unconfirmed', 'composer_not_cleared']) {
       expect(
-        formatLifecycleStatus(undefined, { deliveryStage: 'submitted', outcome: 'review_needed', reason }),
-      ).toMatchObject({ tone: 'warning', label: 'Review needed', detail: expect.stringContaining('conversation') });
+        formatLifecycleStatus(undefined, { deliveryStage: 'submitted', outcome: 'review_needed', reason }).label,
+      ).not.toBe('Review needed');
     }
     expect(formatLifecycleStatus(undefined, { deliveryStage: 'completed', outcome: 'completed' })).toMatchObject({
       tone: 'success',
@@ -153,15 +153,13 @@ describe('formatLifecycleStatus', () => {
     expect(edit.detail).toMatch(/draft|edit/i);
   });
 
-  it('formats Blocked, Review needed, and Failed states', () => {
+  it('formats Blocked and Failed states without Review needed pills', () => {
     const blocked = formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'guardrail_denied' });
     expect(blocked).toMatchObject({ tone: 'warning', label: 'Blocked' });
     expect(blocked.detail).toBeTruthy();
 
     const review = formatLifecycleStatus(undefined, { deliveryStage: 'attaching', outcome: 'review_needed' });
-    expect(review).toMatchObject({ tone: 'warning', label: 'Review needed' });
-    expect(review.detail).toMatch(/unconfirmed|attachment|verify/i);
-
+    expect(review.label).not.toBe('Review needed');
     const failed = formatLifecycleStatus({ stage: 'executed', outcome: 'failed', reason: 'RPC timeout' });
     expect(failed).toMatchObject({ tone: 'error', label: 'Failed' });
     expect(failed.detail).toMatch(/RPC timeout/i);

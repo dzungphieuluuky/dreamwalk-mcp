@@ -177,7 +177,7 @@ test('Gemini dead drop listener falls back to inline text and auto-submits', asy
   expect(lab.calls().map(c => c.args.message)).toEqual(['dead-drop-fallback']);
 });
 
-test('an unrecognized Gemini tile leaves one execution for review', async ({ lab }, info) => {
+test('an unrecognized Gemini tile falls back to inline text and auto-submits without review UI', async ({ lab }) => {
   test.setTimeout(60000);
   const { page } = lab;
   await lab.connect();
@@ -189,18 +189,9 @@ test('an unrecognized Gemini tile leaves one execution for review', async ({ lab
     tile.textContent = 'Unknown';
   });
   await enable(page);
-  await expect(panel.getByText(/Review needed/)).toBeVisible({ timeout: 35000 });
-  await expect(panel.locator('summary')).toContainText('Execution succeeded');
-  await expect(panel.getByText('Call 1 · Submission · Skipped')).toBeVisible();
-  const strip = page.locator('.function-block:visible .dw-action-strip');
-  await expect(strip.getByRole('button', { name: 'Paste as text' })).toBeVisible();
-  await expect(strip.getByRole('button', { name: 'Send anyway' })).toBeVisible();
-  await panel.screenshot({ path: info.outputPath('review.png') });
+  await expect.poll(() => sent(page), { timeout: 35000 }).toEqual([expect.stringContaining('secret')]);
+  await expect(panel.getByText(/Review needed/)).toHaveCount(0);
+  await expect(page.locator('.function-block:visible .dw-action-strip')).toHaveCount(0);
   expect(lab.calls()).toHaveLength(1);
   expect(await page.evaluate(() => window.uploads.length)).toBe(1);
-  expect(await sent(page)).toEqual([]);
-  await strip.getByRole('button', { name: 'Paste as text' }).click();
-  await expect(page.locator('[contenteditable=true]')).toContainText('secret');
-  await expect(strip).toHaveCount(0);
-  expect(await sent(page)).toEqual([]);
 });

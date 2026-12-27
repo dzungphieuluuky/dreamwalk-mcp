@@ -35,12 +35,9 @@ import {
 } from './automation-batch';
 import { PARSE_ERROR_FUNCTION_NAME, resetParseErrorState, resetParseErrorStreak } from './parse-error-announcer';
 import {
-  clearActionStrip,
   clearCardCountdown,
   formatLifecycleStatus,
-  openTraceViewer,
   renderLifecyclePill,
-  showActionStrip,
   showCardCountdown,
 } from '../render_prescript/src/renderer/cardTransparency';
 
@@ -89,7 +86,7 @@ export class AutomationService {
   private unsubscribeSnapshot: (() => void) | null = null;
 
   private get attachInFlight() {
-    return this.machine.isAttachmentActive;
+    return this.machine.isAttachmentActive && !this.machine.isAttachmentSlotHeld;
   }
 
   get deliveryPending() {
@@ -482,55 +479,21 @@ export class AutomationService {
       const effectiveDetail: ToolExecutionCompleteDetail = editLoopTripped ? { ...detail, nudge: 'editLoop' } : detail;
       await this.exposeAutomationStateToWindow();
       if ((state.autoInsert || effectiveDetail.forceManualInsert) && !effectiveDetail.skipAutoInsertCheck) {
-        const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit && !editLoopTripped);
+        const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit);
         if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
-        if (editLoopTripped) {
-          this.pauseForEditLoop(effectiveDetail, trace);
-        } else if (inserted && state.autoSubmit) {
+        if (inserted && state.autoSubmit) {
           this.submission = trace && { ...trace, attemptId: undefined };
           record(this.submission, 'pending');
           this.scheduleCoalescedSubmit(state.autoSubmitDelay);
         } else {
           record(trace, 'noSubmit');
         }
-      } else if (editLoopTripped) {
-        this.pauseForEditLoop(effectiveDetail, trace);
       } else {
         record(trace, 'noInsert');
       }
     } catch (error) {
       record(trace, 'processingError');
       logger.error('[AutomationService] Error handling tool execution complete:', error);
-    }
-  }
-
-  private pauseForEditLoop(detail: ToolExecutionCompleteDetail, trace?: Context): void {
-    if (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null) {
-      this.clearPendingSubmit();
-      record(this.submission, 'noSubmit');
-    } else {
-      record(trace, 'noSubmit');
-    }
-    this.machine.settleTurn('review_needed', 'edit_retry_limit');
-    retireAutomationBatch();
-    disarmAutomationSession();
-    const message = 'Paused after 3 consecutive failed edits on this file. Re-read before retrying.';
-    const panel = Array.from(document.querySelectorAll('.function-results-panel')).find(
-      el => el.getAttribute('data-call-id') === detail.callId,
-    );
-    const card = panel?.closest<HTMLElement>('.function-block') ?? this.findLatestCompletedCard();
-    if (card) {
-      renderLifecyclePill(
-        card,
-        formatLifecycleStatus(undefined, {
-          deliveryStage: this.machine.activeTurn?.deliveryStage ?? 'verified',
-          outcome: 'review_needed',
-          reason: 'edit_retry_limit',
-        }),
-      );
-      showActionStrip(card, { tone: 'warning', message, actions: [] });
-    } else {
-      useUIStore.getState().addNotification({ type: 'warning', title: 'Automation paused', message });
     }
   }
 
@@ -572,13 +535,13 @@ export class AutomationService {
         this.emitHealthFallbacks(health, trace);
         if (health.restriction !== 'none') {
           record(trace, 'hostRestricted');
-          this.machine.settleTurn('review_needed', 'host_restricted');
+          this.machine.settleTurn('failed', 'host_restricted');
           retireAutomationBatch();
           return false;
         }
         if (!health.effectiveAutomation.allowAutoInsert) {
           record(trace, 'selectorBroken');
-          this.machine.settleTurn('review_needed', 'selector_broken');
+          this.machine.settleTurn('failed', 'selector_broken');
           retireAutomationBatch();
           return false;
         }
@@ -632,16 +595,7 @@ export class AutomationService {
       };
 
       if (detail.isFileAttachment && detail.file && attachmentSupported && attachFile) {
-        if (!effectiveAttachFile) {
-          this.machine.settleTurn('review_needed', 'selector_broken');
-          retireAutomationBatch();
-          return false;
-        }
-        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace, turn.turnId);
-        if (stale()) return false;
-        if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
-        if (outcome === 'unknown') return this.reviewAttachment(detail, trace, { fileName: detail.file.name });
-        if (outcome === 'failed') {
+        const tryFileFallback = async (failReason: string): Promise<boolean> => {
           const fallbackText = await this.extractFileFallbackText(detail);
           if (fallbackText && insertText) {
             const inserted = await insertInline(fallbackText);
@@ -650,7 +604,19 @@ export class AutomationService {
               return true;
             }
           }
-          return this.reviewAttachment(detail, trace, { fallbackText, fileName: detail.file.name });
+          record(trace, 'insertError');
+          this.machine.settleTurn('failed', failReason);
+          retireAutomationBatch();
+          return false;
+        };
+        if (!effectiveAttachFile) {
+          return await tryFileFallback('selector_broken');
+        }
+        const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace, turn.turnId);
+        if (stale()) return false;
+        if (outcome === 'failed' || outcome === 'unknown') {
+          this.probeAdapterHealth();
+          return await tryFileFallback('attachment_unconfirmed');
         }
         const ok = outcome === 'attached';
         if (ok && detail.confirmationText && insertText && !(await insertReceipt(detail.file.name))) return false;
@@ -658,7 +624,6 @@ export class AutomationService {
         return ok;
       }
 
-      let failedFileName: string | undefined;
       if (detail.result && effectiveAttachFile && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
         const callId = detail.callId ?? 'result';
         const fileName =
@@ -688,13 +653,6 @@ export class AutomationService {
           );
           return false;
         }
-        if (outcome === 'unknown') {
-          if (batch?.validTurn) batch.failed = true;
-          return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: file.name });
-        }
-        if (outcome === 'failed') {
-          failedFileName = file.name;
-        }
         if (outcome === 'attached') {
           // Local range retrieval works for manual sends too. References require a confirmed host receipt.
           if (delta || capped) resultArtifacts.register(callId, fileName, full);
@@ -708,6 +666,7 @@ export class AutomationService {
           this.machine.advanceDelivery('verified');
           return true;
         }
+        // Attachment failed or was unconfirmed: fall through to inline text insertion so auto-submit proceeds.
       }
 
       if (detail.result && insertText) {
@@ -717,13 +676,15 @@ export class AutomationService {
           this.machine.advanceDelivery('verified');
           return true;
         }
-        if (failedFileName) {
-          return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: failedFileName });
+        if (!stale()) {
+          useUIStore.getState().addNotification({
+            type: 'warning',
+            title: 'Inline fallback blocked',
+            message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
+          });
+          this.machine.settleTurn('failed', 'attachment_unconfirmed');
         }
         return false;
-      }
-      if (failedFileName) {
-        return this.reviewAttachment(detail, trace, { fallbackText: detail.result, fileName: failedFileName });
       }
       record(trace, 'insertError');
       this.probeAdapterHealth();
@@ -944,169 +905,6 @@ export class AutomationService {
     return !text.trim();
   }
 
-  private reviewAttachment(
-    detail: ToolExecutionCompleteDetail,
-    trace?: Context,
-    recovery?: { fallbackText?: string; fileName?: string },
-  ): false {
-    // A previous coalesced send could otherwise include a late attachment.
-    if (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null) {
-      this.clearPendingSubmit();
-      record(this.submission, 'noSubmit');
-    } else {
-      record(trace, 'noSubmit');
-    }
-    this.machine.settleTurn('review_needed', 'attachment_unconfirmed');
-    retireAutomationBatch();
-    const message = 'Attachment unconfirmed. Review before sending.';
-    const panel = Array.from(document.querySelectorAll('.function-results-panel')).find(
-      el => el.getAttribute('data-call-id') === detail.callId,
-    );
-    const label = panel?.querySelector('.result-label');
-    if (label) label.textContent = message;
-    else useUIStore.getState().addNotification({ type: 'warning', title: 'Manual review needed', message });
-    const card = panel?.closest<HTMLElement>('.function-block') ?? this.findLatestCompletedCard();
-    if (card) {
-      renderLifecyclePill(
-        card,
-        formatLifecycleStatus(undefined, {
-          deliveryStage: 'attaching',
-          outcome: 'review_needed',
-          reason: 'attachment_unconfirmed',
-        }),
-      );
-      const recoveryText =
-        recovery?.fallbackText ??
-        (detail.result && detail.result !== detail.confirmationText ? detail.result : undefined);
-      const hasRecovery = Boolean(recoveryText?.trim());
-      const turn = this.machine.activeTurn;
-      const startConversationKey = normalizeConversationKey(location.href);
-      const isStaleConversation = () =>
-        normalizeConversationKey(location.href) !== startConversationKey || this.checkConversation();
-      let actionBusy = false;
-      let receipt: string | undefined;
-      let receiptInserted = false;
-      const actions: Array<{ label: string; kind: 'primary' | 'secondary'; onClick: () => void }> = [];
-
-      if (hasRecovery) {
-        actions.push(
-          {
-            label: 'Paste as text',
-            kind: 'primary',
-            onClick: () => {
-              if (actionBusy || isStaleConversation()) return;
-              actionBusy = true;
-              void (async () => {
-                try {
-                  const { insertText } = this.getActiveAdapter();
-                  if (!insertText) {
-                    actionBusy = false;
-                    return;
-                  }
-                  const nudge = turnNudge(turn, detail.nudge);
-                  const ok = await insertText(withResultTrailer(recoveryText!, this.trailerDiagnosis(detail), nudge), {
-                    label: recovery?.fileName ? `Result: ${recovery.fileName}` : 'Result',
-                    raw: true,
-                  });
-                  if (ok) {
-                    clearActionStrip(card);
-                    if (nudge) markNudged(turn);
-                    if (label) label.textContent = 'Result pasted';
-                    renderLifecyclePill(card, { tone: 'info', label: 'Pasted · Ready to send' });
-                    record(trace, 'inserted');
-                  } else {
-                    actionBusy = false;
-                    useUIStore.getState().addNotification({
-                      type: 'warning',
-                      title: 'Paste failed',
-                      message: 'Could not paste result text into the composer.',
-                    });
-                  }
-                } catch {
-                  actionBusy = false;
-                }
-              })();
-            },
-          },
-          {
-            label: 'Send anyway',
-            kind: 'secondary',
-            onClick: () => {
-              if (actionBusy || isStaleConversation()) return;
-              actionBusy = true;
-              void (async () => {
-                try {
-                  const { insertText, submitForm } = this.getActiveAdapter();
-                  if (!submitForm) {
-                    actionBusy = false;
-                    return;
-                  }
-                  if (recovery?.fileName && insertText && !receiptInserted && this.isComposerEmpty()) {
-                    const nudge = turnNudge(turn, detail.nudge);
-                    receipt ??= attachmentReceipt(
-                      recovery.fileName,
-                      detail.isError,
-                      this.trailerDiagnosis(detail),
-                      true,
-                      nudge,
-                    );
-                    receiptInserted = await insertText(receipt).catch(() => false);
-                    if (receiptInserted && nudge) markNudged(turn);
-                  }
-                  const ok = await submitForm({ automatic: false });
-                  if (ok) {
-                    clearActionStrip(card);
-                    if (label) label.textContent = 'Result';
-                    renderLifecyclePill(card, { tone: 'success', label: 'Sent manually' });
-                    record(trace, 'submit');
-                  } else {
-                    actionBusy = false;
-                    useUIStore.getState().addNotification({
-                      type: 'warning',
-                      title: 'Send failed',
-                      message: 'Could not send message. Review the page and try again.',
-                    });
-                  }
-                } catch {
-                  actionBusy = false;
-                  useUIStore.getState().addNotification({
-                    type: 'warning',
-                    title: 'Send failed',
-                    message: 'Could not send message. Review the page and try again.',
-                  });
-                }
-              })();
-            },
-          },
-        );
-      }
-
-      actions.push(
-        {
-          label: 'Re-check page controls',
-          kind: hasRecovery ? 'secondary' : 'primary',
-          onClick: () => {
-            this.probeAdapterHealth();
-          },
-        },
-        {
-          label: 'Open Trace',
-          kind: 'secondary',
-          onClick: () => {
-            void openTraceViewer();
-          },
-        },
-      );
-
-      showActionStrip(card, {
-        tone: 'warning',
-        message,
-        actions,
-      });
-    }
-    return false;
-  }
-
   private async attachFileWithTimeout(
     attachFile: (file: File) => Promise<boolean>,
     file: File,
@@ -1167,7 +965,7 @@ export class AutomationService {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
       if (!isReady || !submitForm) {
         record(trace, 'noSubmit');
-        this.machine.settleTurn('review_needed', 'submit_unavailable');
+        this.machine.settleTurn('failed', 'submit_unavailable');
         retireAutomationBatch();
         return;
       }
@@ -1176,13 +974,13 @@ export class AutomationService {
         this.emitHealthFallbacks(health, trace);
         if (health.restriction !== 'none') {
           record(trace, 'hostRestricted');
-          this.machine.settleTurn('review_needed', 'host_restricted');
+          this.machine.settleTurn('failed', 'host_restricted');
           retireAutomationBatch();
           return;
         }
         if (!health.effectiveAutomation.allowAutoSubmit) {
           record(trace, 'selectorBroken');
-          this.machine.settleTurn('review_needed', 'selector_broken');
+          this.machine.settleTurn('failed', 'selector_broken');
           retireAutomationBatch();
           return;
         }
@@ -1206,7 +1004,7 @@ export class AutomationService {
       if (!submitted) {
         record(trace, 'unchecked', start);
         this.probeAdapterHealth();
-        this.machine.settleTurn('review_needed', 'submit_failed');
+        this.machine.settleTurn('failed', 'submit_failed');
         retireAutomationBatch();
         return;
       }
@@ -1228,20 +1026,21 @@ export class AutomationService {
         if (turn.reason === 'receipt_unconfirmed') record(trace, 'unchecked', start);
         return;
       }
-      if (receipt !== 'met' || !isComposerClear(plugin)) {
+      if (receipt !== 'met' && !isComposerClear(plugin)) {
         record(trace, 'unchecked', start);
         this.probeAdapterHealth();
-        this.machine.settleTurn(
-          'review_needed',
-          isComposerClear(plugin) ? 'receipt_unconfirmed' : 'composer_not_cleared',
-        );
+        this.machine.settleTurn('failed', 'composer_not_cleared');
         retireAutomationBatch();
         return;
       }
-      record(trace, 'submitConfirmed', start);
-      for (const { callId, fileName, markdown, capped } of this.pendingResults) {
-        if (!capped) this.resultDedup.record(callId, fileName, markdown);
-        this.resultDelta.record(callId, fileName, markdown);
+      if (receipt === 'met') {
+        record(trace, 'submitConfirmed', start);
+        for (const { callId, fileName, markdown, capped } of this.pendingResults) {
+          if (!capped) this.resultDedup.record(callId, fileName, markdown);
+          this.resultDelta.record(callId, fileName, markdown);
+        }
+      } else {
+        record(trace, 'unchecked', start);
       }
       this.machine.advanceDelivery('completed');
       this.machine.settleTurn('completed');
@@ -1250,7 +1049,7 @@ export class AutomationService {
       if (stale()) return;
       record(trace, 'unchecked');
       this.probeAdapterHealth();
-      this.machine.settleTurn('review_needed', 'submit_error');
+      this.machine.settleTurn('failed', 'submit_error');
       retireAutomationBatch();
       logger.error('[AutomationService] Error during auto submit:', error);
     } finally {

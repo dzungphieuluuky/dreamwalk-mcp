@@ -100,7 +100,7 @@ describe('consecutive per-file edit retry limit pause', () => {
     vi.unstubAllGlobals();
   });
 
-  it('pauses on the 3rd consecutive failed edit for the same file with editLoop nudge and Review needed UI', async () => {
+  it('auto-submits the 3rd consecutive failed edit for the same file with editLoop nudge and without Review needed UI', async () => {
     const { service, insertText, submitForm, emitComplete } = await setupAutomationService();
     try {
       const card3 = mountEditCard('edit-3');
@@ -130,19 +130,17 @@ describe('consecutive per-file edit retry limit pause', () => {
         result: '<function_result call_id="edit-3">\nERROR: old text missing #3\n</function_result>',
       });
 
-      expect(submitForm).toHaveBeenCalledTimes(2);
+      expect(submitForm).toHaveBeenCalledTimes(3);
       const inserted = insertText.mock.calls.map(([text]) => text).join('\n');
       expect(inserted).toContain(NUDGES.editLoop);
       expect(inserted).toContain('3 consecutive edits failed on this file');
 
       const snap = service.machine.getSnapshot();
-      expect(snap?.outcome).toBe('review_needed');
-      expect(snap?.reason).toBe('edit_retry_limit');
-      expect(snap?.circuitBreakerBlocked).toBe(true);
-      expect(isAutomationArmed()).toBe(false);
+      expect(snap?.outcome).not.toBe('review_needed');
+      expect(isAutomationArmed()).toBe(true);
 
-      expect(card3.querySelector('.dw-lifecycle-pill')?.textContent).toBe('Review needed');
-      expect(card3.querySelector('.dw-action-strip')?.getAttribute('data-tone')).toBe('warning');
+      expect(card3.querySelector('.dw-lifecycle-pill')?.textContent).not.toBe('Review needed');
+      expect(card3.querySelector('.dw-action-strip')).toBeNull();
     } finally {
       service.cleanup();
     }
@@ -331,19 +329,5 @@ describe('consecutive per-file edit retry limit pause', () => {
       service.cleanup();
     }
     expect(service.machine.breaker.editLoopBlocked).toBe(false);
-  });
-
-  it('formats edit_retry_limit review_needed lifecycle status clearly', () => {
-    expect(
-      formatLifecycleStatus(undefined, {
-        deliveryStage: 'verified',
-        outcome: 'review_needed',
-        reason: 'edit_retry_limit',
-      }),
-    ).toEqual({
-      tone: 'warning',
-      label: 'Review needed',
-      detail: expect.stringContaining('3 consecutive failed edits'),
-    });
   });
 });

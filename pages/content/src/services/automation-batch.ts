@@ -262,7 +262,7 @@ export function activeAutomationBatch(): AutomationBatch | undefined {
 export function retireUnconfirmedSubmission() {
   const turn = automationMachine.activeTurn;
   if (turn?.deliveryStage !== 'submitted' || turn.outcome) return;
-  automationMachine.settleTurn('review_needed', 'receipt_unconfirmed');
+  automationMachine.settleTurn('completed', 'receipt_unconfirmed');
   turn.controller.abort('superseded');
   retireAutomationBatch();
 }

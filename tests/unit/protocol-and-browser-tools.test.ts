@@ -243,10 +243,12 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
   function setupBrowserToolsChrome(options: {
     denylist?: string[];
     tabsGetImpl: (tabId: number) => Promise<Partial<chrome.tabs.Tab>>;
+    tabsQueryImpl?: (queryInfo: chrome.tabs.QueryInfo) => Promise<Array<Partial<chrome.tabs.Tab>>>;
     executeScriptImpl?: (details: unknown) => Promise<Array<{ result: unknown }>>;
   }) {
     const executeScript = vi.fn(options.executeScriptImpl ?? (async () => [{ result: null }]));
     const tabsGet = vi.fn(options.tabsGetImpl);
+    const tabsQuery = vi.fn(options.tabsQueryImpl ?? (async () => []));
     vi.stubGlobal('chrome', {
       permissions: {
         contains: vi.fn(async () => true),
@@ -278,6 +280,7 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
       },
       tabs: {
         get: tabsGet,
+        query: tabsQuery,
         reload: vi.fn(async () => {}),
       },
       scripting: {
@@ -461,5 +464,44 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
         ['blocked.example'],
       ),
     ).toBeNull();
+  });
+
+  it('browser_get_selection prefers sender.tab.id over active tab when tabId is omitted', async () => {
+    const senderUrl = ['https', '://', 'sender.example'].join('');
+    const focusedUrl = ['https', '://', 'focused.example'].join('');
+    const tabsQueryImpl = vi.fn(async () => [{ id: 99, url: focusedUrl, status: 'complete' }]);
+    setupBrowserToolsChrome({
+      denylist: [],
+      tabsGetImpl: async (tabId: number) => ({
+        id: tabId,
+        url: tabId === 42 ? senderUrl : focusedUrl,
+        status: 'complete',
+      }),
+      tabsQueryImpl,
+      executeScriptImpl: async (details: any) => {
+        const isSender = details.target.tabId === 42;
+        return [
+          {
+            result: {
+              title: isSender ? 'Sender Tab' : 'Focused Tab',
+              url: isSender ? senderUrl : focusedUrl,
+              selection: isSender ? 'sender selection' : 'focused selection',
+            },
+          },
+        ];
+      },
+    });
+
+    const { executeBrowserTool } = await import('../../chrome-extension/src/background/browser-tools/index');
+    const senderRes = await executeBrowserTool('browser_get_selection', {}, {
+      tab: { id: 42 },
+    } as chrome.runtime.MessageSender);
+    expect(senderRes.content[0].text).toContain('sender selection');
+    expect(senderRes.content[0].text).toContain('Sender Tab');
+    expect(tabsQueryImpl).not.toHaveBeenCalled();
+
+    const fallbackRes = await executeBrowserTool('browser_get_selection', {}, {} as chrome.runtime.MessageSender);
+    expect(fallbackRes.content[0].text).toContain('focused selection');
+    expect(tabsQueryImpl).toHaveBeenCalledWith({ active: true, currentWindow: true });
   });
 });

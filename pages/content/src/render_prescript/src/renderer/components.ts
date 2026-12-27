@@ -547,7 +547,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
               },
               onUnknown: () => {
                 if (!fnBlock) return;
-                renderLifecyclePill(fnBlock, formatLifecycleStatus({ stage: 'executed', outcome: 'review_needed' }));
+                renderLifecyclePill(fnBlock, { tone: 'warning', label: 'Unknown outcome' });
                 showActionStrip(fnBlock, {
                   tone: 'warning',
                   message: 'Outcome unknown — inspect trace before rerunning.',

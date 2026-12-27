@@ -333,7 +333,7 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
 test.describe('edit retry limit pause', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 
-  test('3 consecutive failed dreamwalk.edit calls on the same file pause automation and ask to re-read', async ({
+  test('3 consecutive failed dreamwalk.edit calls on the same file auto-submit with retry nudge', async ({
     lab,
   }, info) => {
     const { page } = lab;
@@ -396,30 +396,10 @@ test.describe('edit retry limit pause', () => {
 
       const fail3 = await failEdit(4, 'MISSING_THREE');
       await expect(fail3.getByRole('status')).toHaveText('dreamwalk.edit failed', { timeout: 10000 });
-
-      await page.waitForTimeout(2000);
-      expect(await page.evaluate(() => window.submissions.length)).toBe(2);
-
-      const chip = page.locator('.chip').filter({ hasText: 'Tool result' }).last();
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(page.locator('.preview-body')).toContainText('3 consecutive edits failed on this file');
-
-      await expect(fail3.locator('.dw-lifecycle-pill')).toHaveText('Review needed');
-      await expect(fail3.locator('.dw-action-strip')).toContainText('Paused after 3 consecutive failed edits');
-      await page.screenshot({ path: info.outputPath('edit-retry-paused.png') });
-
-      const afterPause = await turn(
-        page,
-        [
-          '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id: 5, tool: 'dreamwalk.read', path: targetFile })}`,
-          `@@DW_END ${token} 5`,
-          '~~~',
-        ].join('\n'),
-      );
-      await expect(afterPause.locator('.dw-lifecycle-pill')).toHaveText('Paused · Click Run');
-      await expect(afterPause.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 10000 }).toBe(3);
+      expect(await page.evaluate(() => window.submissions[2])).toContain('3 consecutive edits failed on this file');
+      await expect(fail3.locator('.dw-lifecycle-pill')).not.toHaveText('Review needed');
+      await expect(fail3.locator('.dw-action-strip')).not.toContainText('Paused after 3 consecutive failed edits');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

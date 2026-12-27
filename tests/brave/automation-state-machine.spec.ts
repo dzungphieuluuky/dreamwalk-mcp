@@ -74,8 +74,10 @@ test.describe('Phase 3 automation state machine', () => {
       if (mode === 'delayed') {
         await expect.poll(async () => (await readSnapshot())?.outcome).toBe('completed');
         expect(await page.locator('[data-message-author-role="user"]').count()).toBe(1);
+      } else if (mode === 'cleared') {
+        await expect.poll(async () => (await readSnapshot())?.outcome).toBe('completed');
       } else {
-        await expect.poll(async () => (await readSnapshot())?.outcome).toBe('review_needed');
+        await expect.poll(async () => (await readSnapshot())?.outcome).toBe('failed');
         expect((await readSnapshot())?.deliveryStage).not.toBe('completed');
       }
       await page.screenshot({ path: info.outputPath(mode + '.png') });
@@ -270,7 +272,7 @@ test.describe('Phase 3 automation state machine', () => {
     await otherTab.close();
   });
 
-  test('5. disabled or unresponsive Send button transitions to review_needed, preserves draft, and recovers', async ({
+  test('5. disabled or unresponsive Send button transitions to failed, preserves draft, and recovers', async ({
     lab,
   }, info) => {
     await lab.connect();
@@ -279,13 +281,13 @@ test.describe('Phase 3 automation state machine', () => {
     const sendButton = page.locator('[data-testid="send-button"]');
     const draft = page.getByPlaceholder('Message');
 
-    // Case A: disabled Send button -> submitForm fails -> review_needed
+    // Case A: disabled Send button -> submitForm fails -> failed
     await sendButton.evaluate(btn => {
       (btn as HTMLButtonElement).disabled = true;
     });
     await turnAndRun(page, call('echo', 1, 'disabled-send'));
     await expect.poll(() => uploads(page)).toHaveLength(1);
-    await expect.poll(async () => (await readSnapshot())?.outcome, { timeout: 12000 }).toBe('review_needed');
+    await expect.poll(async () => (await readSnapshot())?.outcome, { timeout: 12000 }).toBe('failed');
     expect(await submissions(page)).toEqual([]);
     await expect(draft).not.toHaveValue('');
     await page.screenshot({ path: info.outputPath('review-needed.png') });
@@ -299,7 +301,7 @@ test.describe('Phase 3 automation state machine', () => {
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
 
-    // Case B: unresponsive Send button (form submit leaves composer dirty) -> review_needed
+    // Case B: unresponsive Send button (form submit leaves composer dirty) -> failed
     await page.evaluate(() => {
       const form = document.querySelector('form')!;
       (window as any).__origOnsubmit = form.onsubmit;
@@ -310,7 +312,7 @@ test.describe('Phase 3 automation state machine', () => {
     });
     await turn(page, call('echo', 3, 'dirty-composer'));
     await expect.poll(() => uploads(page)).toHaveLength(3);
-    await expect.poll(async () => (await readSnapshot())?.outcome, { timeout: 12000 }).toBe('review_needed');
+    await expect.poll(async () => (await readSnapshot())?.outcome, { timeout: 12000 }).toBe('failed');
     expect(await submissions(page)).toHaveLength(1);
     await expect(draft).not.toHaveValue('');
 

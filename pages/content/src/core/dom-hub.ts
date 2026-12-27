@@ -5,7 +5,7 @@ export type DomHubEvent = {
 };
 
 export type DomHubOptions = {
-  /** Optional throttle in ms (default: 0 = once per rAF). */
+  /** Optional throttle in ms (default: 0 = once per 16ms flush). */
   throttleMs?: number;
   /** Only fire when at least one mutation matches childList / characterData / attributes. */
   types?: Array<'childList' | 'characterData' | 'attributes'>;
@@ -39,38 +39,19 @@ const HUB_ATTRIBUTE_FILTER = [
 const subscribers = new Set<Subscriber>();
 let observer: MutationObserver | null = null;
 let buffer: MutationRecord[] = [];
-let flushHandle: number | ReturnType<typeof setTimeout> | null = null;
-let flushUsesRaf = false;
+let flushHandle: ReturnType<typeof setTimeout> | null = null;
 
 function scheduleFlush(): void {
   if (flushHandle !== null) return;
-  const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
-  const rafIsMock = typeof requestAnimationFrame === 'function' && 'mock' in requestAnimationFrame;
-  const useRaf =
-    typeof requestAnimationFrame === 'function' &&
-    (typeof document === 'undefined' || !document.hidden) &&
-    (!isJsdom || rafIsMock);
-  flushUsesRaf = useRaf;
-  if (useRaf) {
-    flushHandle = requestAnimationFrame(() => {
-      flushHandle = null;
-      flushBuffer();
-    });
-  } else {
-    flushHandle = setTimeout(() => {
-      flushHandle = null;
-      flushBuffer();
-    }, 16);
-  }
+  flushHandle = setTimeout(() => {
+    flushHandle = null;
+    flushBuffer();
+  }, 16);
 }
 
 function cancelScheduledFlush(): void {
   if (flushHandle === null) return;
-  if (flushUsesRaf && typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(flushHandle as number);
-  } else {
-    clearTimeout(flushHandle as ReturnType<typeof setTimeout>);
-  }
+  clearTimeout(flushHandle);
   flushHandle = null;
 }
 

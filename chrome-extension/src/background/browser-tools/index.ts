@@ -444,7 +444,7 @@ export async function executeBrowserTool(
       case 'browser_snapshot_tab':
         return await snapshotTab(args, denylist, sender);
       case 'browser_get_selection':
-        return await getSelection(args, denylist);
+        return await getSelection(args, denylist, callerTabId);
       case 'browser_wait':
         return await waitTab(args, denylist);
       case 'browser_interact_tab':
@@ -757,8 +757,8 @@ async function waitTab(args: Record<string, unknown>, denylist: string[]) {
   return textResult(`${w.note}\nURL: ${finalUrl}`, !w.matched);
 }
 
-async function getSelection(args: Record<string, unknown>, denylist: string[]) {
-  let tabId = args.tabId != null ? parseTabId(args.tabId) : null;
+async function getSelection(args: Record<string, unknown>, denylist: string[], callerTabId?: number) {
+  let tabId = args.tabId != null ? parseTabId(args.tabId) : (callerTabId ?? null);
   let tab: chrome.tabs.Tab | undefined;
   if (tabId === null) {
     [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

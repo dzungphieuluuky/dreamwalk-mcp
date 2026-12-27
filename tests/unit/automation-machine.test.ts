@@ -406,7 +406,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     expect(machine.getSnapshot()?.attachmentQueueLength).toBe(0);
   });
 
-  it('marks turn review_needed on timeout, holds the attachment slot until the late promise settles, and blocks same-turn follow-ups', async () => {
+  it('leaves turn open for inline fallback on timeout, holds the attachment slot until the late promise settles, and blocks same-turn follow-ups', async () => {
     const machine = new AutomationStateMachine({ budgets: { attachMs: 1000 } });
     const firstTurn = machine.beginTurn('https://chatgpt.com/c/slot-hold');
     machine.registerCall('c1', 'processed');
@@ -438,7 +438,7 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     expect(r1).toEqual({ status: 'timed_out', reason: 'attachment_timeout', effectSettled: false });
     expect(r2.status).not.toBe('ok');
     expect(work2).not.toHaveBeenCalled();
-    expect(firstTurn.outcome).toBe('review_needed');
+    expect(firstTurn.outcome).toBeUndefined();
 
     // Start a fresh turn while work1's DOM promise is STILL unsettled — slot must remain held
     machine.beginTurn('https://chatgpt.com/c/slot-hold');
@@ -447,10 +447,10 @@ describe('enqueueAttachment FIFO serialization and timeout slot-hold invariant',
     await flushMicrotasks();
     expect(work3).not.toHaveBeenCalled();
 
-    // Late resolution must NOT change firstTurn's review_needed outcome
+    // Late resolution must NOT set a review_needed outcome on firstTurn
     settleLate('late_success');
     await flushMicrotasks();
-    expect(firstTurn.outcome).toBe('review_needed');
+    expect(firstTurn.outcome).not.toBe('review_needed');
 
     // Wait for p3 (whether it rejected while held or waited for release)
     await p3;

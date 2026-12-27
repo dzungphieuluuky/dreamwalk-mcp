@@ -203,17 +203,16 @@ describe('Phase 9 · #26 Timeout vs. cancellation', () => {
       effectSettled: false,
     });
     expect(machine.isAttachmentSlotHeld).toBe(true);
-    expect(turn.outcome).toBe('review_needed');
+    expect(turn.outcome).toBeUndefined();
 
-    // Once the underlying work finally settles, the slot releases but the timed-out turn stays settled.
+    // Once the underlying work finally settles, the slot releases without marking review_needed.
     settleWork('late-done');
     await Promise.resolve();
     await Promise.resolve();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(machine.isAttachmentSlotHeld).toBe(false);
-    expect(turn.outcome).toBe('review_needed');
-    expect(turn.reason).toBe('attachment_timeout');
+    expect(turn.outcome).not.toBe('review_needed');
   });
 });
 

@@ -331,7 +331,7 @@ class McpClient {
    */
   private handleConnectionStatusChange(status: ConnectionStatus, error?: string): void {
     const store = useConnectionStore.getState();
-
+    const previousStatus = store.status;
     logMessage(`[McpClient] Connection status changed to: ${status}${error ? ` (${error})` : ''}`);
 
     switch (status) {
@@ -341,16 +341,18 @@ class McpClient {
         eventBus.emit('connection:status-changed', { status, error: undefined });
         logMessage(`[McpClient] Emitted connected status to event bus`);
 
-        // Automatically fetch tools when connected
-        this.getAvailableTools(true)
-          .then(tools => {
-            logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
-          })
-          .catch(error => {
-            logMessage(
-              `[McpClient] Failed to auto-fetch tools after connection: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          });
+        // Automatically fetch tools only on transition into connected
+        if (previousStatus !== 'connected') {
+          this.getAvailableTools(true)
+            .then(tools => {
+              logMessage(`[McpClient] Auto-fetched ${tools.length} tools after connection`);
+            })
+            .catch(error => {
+              logMessage(
+                `[McpClient] Failed to auto-fetch tools after connection: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            });
+        }
         break;
       case 'reconnecting':
         store.startReconnecting();

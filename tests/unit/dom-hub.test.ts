@@ -30,7 +30,6 @@ describe('DomMutationHub', () => {
     observe: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
   }>;
-  let rafQueue: FrameRequestCallback[];
   let originalMutationObserver: typeof MutationObserver;
   let originalRaf: typeof requestAnimationFrame;
   let originalCancelRaf: typeof cancelAnimationFrame;
@@ -38,7 +37,6 @@ describe('DomMutationHub', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     createdObservers = [];
-    rafQueue = [];
     originalMutationObserver = globalThis.MutationObserver;
     originalRaf = globalThis.requestAnimationFrame;
     originalCancelRaf = globalThis.cancelAnimationFrame;
@@ -55,10 +53,8 @@ describe('DomMutationHub', () => {
     }
 
     globalThis.MutationObserver = MockMutationObserver as unknown as typeof MutationObserver;
-    globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
-    });
+    // Simulate a frozen requestAnimationFrame that never fires its callback
+    globalThis.requestAnimationFrame = vi.fn(() => 1);
     globalThis.cancelAnimationFrame = vi.fn();
   });
 
@@ -70,9 +66,8 @@ describe('DomMutationHub', () => {
     vi.useRealTimers();
   });
 
-  const flushRaf = () => {
-    const callbacks = rafQueue.splice(0, rafQueue.length);
-    for (const cb of callbacks) cb(performance.now());
+  const flushPending = () => {
+    vi.advanceTimersByTime(16);
   };
 
   it('shares a single MutationObserver across subscribers and disconnects when the last unsubscribes', () => {
@@ -92,7 +87,7 @@ describe('DomMutationHub', () => {
     expect(createdObservers[0]!.disconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('coalesces 20 synchronous mutations into one rAF invocation with batched nodes and targets', () => {
+  it('coalesces 20 synchronous mutations into one timer flush with batched nodes and targets', () => {
     const received: DomHubEvent[] = [];
     subscribeDomHub(event => received.push(event));
 
@@ -113,7 +108,7 @@ describe('DomMutationHub', () => {
     }
 
     expect(received).toHaveLength(0);
-    flushRaf();
+    flushPending();
 
     expect(received).toHaveLength(1);
     expect(received[0]!.records).toHaveLength(20);
@@ -139,7 +134,7 @@ describe('DomMutationHub', () => {
 
     // childList mutation should be ignored by attribute subscriber, received by throttled subscriber
     obs.callback([makeRecord({ type: 'childList', target: div })], obs as unknown as MutationObserver);
-    flushRaf();
+    flushPending();
     expect(attrCalls).toHaveLength(0);
     expect(throttledCalls).toHaveLength(1);
 
@@ -149,18 +144,18 @@ describe('DomMutationHub', () => {
       [makeRecord({ type: 'attributes', target: div, attributeName: 'class' })],
       obs as unknown as MutationObserver,
     );
-    flushRaf();
+    flushPending();
     expect(attrCalls).toHaveLength(0);
     // Still inside 100ms throttle window
     expect(throttledCalls).toHaveLength(1);
 
-    // Matching attribute fires attribute subscriber immediately after rAF
+    // Matching attribute fires attribute subscriber immediately after flush
     vi.advanceTimersByTime(20);
     obs.callback(
       [makeRecord({ type: 'attributes', target: div, attributeName: 'data-theme' })],
       obs as unknown as MutationObserver,
     );
-    flushRaf();
+    flushPending();
     expect(attrCalls).toHaveLength(1);
     expect(throttledCalls).toHaveLength(1);
 
@@ -180,8 +175,47 @@ describe('DomMutationHub', () => {
     const obs = createdObservers[0]!;
     const div = document.createElement('div');
     obs.callback([makeRecord({ type: 'childList', target: div })], obs as unknown as MutationObserver);
-    flushRaf();
+    flushPending();
 
     expect(goodListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes within 30ms when tab becomes hidden mid-flush with frozen requestAnimationFrame', () => {
+    let hidden = false;
+    const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+
+    try {
+      const received: DomHubEvent[] = [];
+      subscribeDomHub(event => received.push(event));
+
+      const obs = createdObservers[0]!;
+      const firstTarget = document.createElement('div');
+      const secondTarget = document.createElement('div');
+
+      // Tab starts visible -> first mutation schedules flush
+      obs.callback([makeRecord({ type: 'childList', target: firstTarget })], obs as unknown as MutationObserver);
+
+      // Tab switches to hidden before paint while rAF is frozen -> second mutation arrives
+      hidden = true;
+      obs.callback([makeRecord({ type: 'childList', target: secondTarget })], obs as unknown as MutationObserver);
+
+      vi.advanceTimersByTime(30);
+
+      expect(received).toHaveLength(1);
+      expect(received[0]!.records).toHaveLength(2);
+      expect(received[0]!.changedTargets.has(firstTarget)).toBe(true);
+      expect(received[0]!.changedTargets.has(secondTarget)).toBe(true);
+      expect(globalThis.requestAnimationFrame).not.toHaveBeenCalled();
+    } finally {
+      if (originalHidden) {
+        Object.defineProperty(document, 'hidden', originalHidden);
+      } else {
+        delete (document as unknown as { hidden?: boolean }).hidden;
+      }
+    }
   });
 });

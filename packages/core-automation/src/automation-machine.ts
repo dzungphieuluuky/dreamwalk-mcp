@@ -589,9 +589,6 @@ export class AutomationStateMachine {
       this.blockedAttachmentTurns.add(turn);
       child.abort('attachment_timeout');
       this.abortQueuedAttachmentsForTurn(turn, 'attachment_timeout');
-      if (!turn.outcome && this.currentTurn === turn) {
-        this.settleTurn('review_needed', 'attachment_timeout');
-      }
       finish({ status: 'timed_out', reason: 'attachment_timeout', effectSettled: false });
     }, timeoutMs);
 
@@ -680,7 +677,7 @@ export class AutomationStateMachine {
         wasHidden = hiddenNow;
         if (remaining <= 0 && !hiddenNow) {
           child.abort('stage_timeout');
-          this.emitTransition(turn.turnId, opts?.callKey, stage, 'review_needed', 'stage_timeout');
+          this.emitTransition(turn.turnId, opts?.callKey, stage, 'failed', 'stage_timeout');
           finish({ status: 'timed_out', reason: 'stage_timeout' });
           return;
         }
