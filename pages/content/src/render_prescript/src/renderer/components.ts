@@ -31,7 +31,7 @@ import {
   showLedgerBanner,
   updateHistoryPanel,
 } from './functionHistory';
-import { hasLiteralCommand } from '../parser/literalCommand';
+import { hasLiteralCommand, reassembleSplitEnvelopeBlock } from '../parser/literalCommand';
 import {
   jsonBlockText,
   normalizeJSONLines,
@@ -61,6 +61,35 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('AdapterAccess');
 export const executeActions = new WeakMap<HTMLButtonElement, () => Promise<void>>();
+
+const SHOW_ELEMENT = 1;
+const SHOW_TEXT = 4;
+const FILTER_ACCEPT = 1;
+const FILTER_REJECT = 2;
+const FILTER_SKIP = 3;
+
+function extractTurnTextWithoutCards(turnElement: Element): string {
+  if (typeof document.createTreeWalker !== 'function') {
+    const clone = turnElement.cloneNode(true) as Element;
+    clone.querySelectorAll('.function-block').forEach(b => b.remove());
+    return clone.textContent ?? '';
+  }
+  const walker = document.createTreeWalker(turnElement, SHOW_ELEMENT | SHOW_TEXT, {
+    acceptNode(node: Node): number {
+      if (node.nodeType === 1) {
+        return (node as Element).classList.contains('function-block') ? FILTER_REJECT : FILTER_SKIP;
+      }
+      return node.nodeType === 3 ? FILTER_ACCEPT : FILTER_SKIP;
+    },
+  });
+  const parts: string[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    if (current.nodeValue) parts.push(current.nodeValue);
+    current = walker.nextNode();
+  }
+  return parts.join('');
+}
 
 declare global {
   interface Window {
@@ -383,7 +412,14 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           isStale: () => {
             if (hasLiteralCommand(rawContent)) {
               const source = fnBlock?._mcpSource;
-              const current = source?.isConnected ? jsonBlockText(source) : '';
+              const blockId = fnBlock?.dataset.blockId;
+              const base = source?.isConnected ? jsonBlockText(source) : '';
+              const siblingsAlive =
+                !fnBlock?._mcpMergedSiblings || fnBlock._mcpMergedSiblings.every(el => el.isConnected);
+              const current =
+                source?.isConnected && fnBlock?.dataset.splitReassembled === 'true' && blockId && siblingsAlive
+                  ? (reassembleSplitEnvelopeBlock(source, base, blockId)?.stitched ?? '')
+                  : base;
               if (
                 !hasLiteralCommand(current) ||
                 literalError(current) ||
@@ -984,9 +1020,7 @@ export const displayResult = (
   );
   let diagnosis: string | undefined;
   if (turnElement) {
-    const clone = turnElement.cloneNode(true) as Element;
-    clone.querySelectorAll('.function-block').forEach(b => b.remove());
-    diagnosis = diagnoseDrift(clone.textContent ?? '') ?? undefined;
+    diagnosis = diagnoseDrift(extractTurnTextWithoutCards(turnElement)) ?? undefined;
   }
   completion(
     {

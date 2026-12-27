@@ -55,6 +55,7 @@ export class SseTransport implements Transport {
   private abortController: AbortController | null = null;
   private reader: ReadableStreamDefaultReader<string> | null = null;
   private readonly pending = new Map<number, PendingCall>();
+  private readonly inFlightPosts = new Set<AbortController>();
   private readonly streamLossListeners = new Set<() => void>();
   private readonly closeListeners = new Set<() => void>();
 
@@ -165,18 +166,27 @@ export class SseTransport implements Transport {
         const chunk = await reader.read();
         if (chunk.done) break;
         buffer += chunk.value;
+        const sep = /\r?\n\r?\n/g;
+        let cursor = 0;
+        sep.lastIndex = 0;
+        let shouldReturn = false;
         for (;;) {
-          const separator = /\r?\n\r?\n/.exec(buffer);
+          const separator = sep.exec(buffer);
           if (!separator) break;
-          const frame = buffer.slice(0, separator.index);
-          buffer = buffer.slice(separator.index + separator[0].length);
+          const frame = buffer.slice(cursor, separator.index);
+          cursor = separator.index + separator[0].length;
           if (!this.handleFrame(frame, onEndpoint, onConnectFail, isResume)) {
-            await reader.cancel().catch(() => {});
-            if (isResume && this.connected && !this.closing) {
-              this.handleUnexpectedStreamLoss(new ProtocolError('SSE session endpoint changed during resume'));
-            }
-            return;
+            shouldReturn = true;
+            break;
           }
+        }
+        if (cursor > 0) buffer = buffer.slice(cursor);
+        if (shouldReturn) {
+          await reader.cancel().catch(() => {});
+          if (isResume && this.connected && !this.closing) {
+            this.handleUnexpectedStreamLoss(new ProtocolError('SSE session endpoint changed during resume'));
+          }
+          return;
         }
       }
       // Stream ended cleanly from server side.
@@ -427,6 +437,10 @@ export class SseTransport implements Transport {
     this.connected = false;
     this.postEndpoint = null;
     this.abortController = null;
+    for (const controller of this.inFlightPosts) {
+      controller.abort();
+    }
+    this.inFlightPosts.clear();
     this.rejectAllPending(error);
     this.streamLossListeners.forEach(listener => listener());
     this.closeListeners.forEach(listener => listener());
@@ -447,11 +461,17 @@ export class SseTransport implements Transport {
 
     const endpoint = this.postEndpoint;
     const requestId = request.id;
+    const postController = new AbortController();
+    this.inFlightPosts.add(postController);
+    let postTimedOut = false;
+    let notificationTimer: ReturnType<typeof setTimeout> | null = null;
 
     let responsePromise: Promise<unknown> | undefined;
     if (typeof requestId === 'number') {
       responsePromise = new Promise<unknown>((resolve, reject) => {
         const timer = setTimeout(() => {
+          postTimedOut = true;
+          postController.abort();
           this.pending.delete(requestId);
           reject(new ProtocolError(`MCP request timed out after ${this.requestTimeoutMs}ms`, -32001));
         }, this.requestTimeoutMs);
@@ -459,61 +479,89 @@ export class SseTransport implements Transport {
       });
       // Prevent unhandled rejection if POST itself fails before awaiting responsePromise.
       responsePromise.catch(() => {});
+    } else {
+      notificationTimer = setTimeout(() => {
+        postTimedOut = true;
+        postController.abort();
+      }, this.requestTimeoutMs);
     }
+
+    const clearPending = () => {
+      if (typeof requestId === 'number') {
+        const entry = this.pending.get(requestId);
+        if (entry) {
+          this.pending.delete(requestId);
+          clearTimeout(entry.timer);
+        }
+      }
+    };
+
+    const normalizePostError = (error: unknown): unknown => {
+      clearPending();
+      if (postTimedOut) {
+        return new ProtocolError(`MCP request timed out after ${this.requestTimeoutMs}ms`, -32001);
+      }
+      if (this.closing || !this.connected) {
+        return new ProtocolError('Connection closed');
+      }
+      return error;
+    };
 
     let response: Response;
+    let jsonResult: { value: unknown } | undefined;
     try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          ...this.auth,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify(request),
-        redirect: 'error',
-        credentials: 'omit',
-        cache: 'no-store',
-      });
-    } catch (error) {
-      if (typeof requestId === 'number') {
-        const entry = this.pending.get(requestId);
-        if (entry) {
-          this.pending.delete(requestId);
-          clearTimeout(entry.timer);
+      try {
+        response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            ...this.auth,
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify(request),
+          redirect: 'error',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: postController.signal,
+        });
+      } catch (error) {
+        throw normalizePostError(error);
+      }
+
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        clearPending();
+        throw new ProtocolError(`HTTP ${response.status}`);
+      }
+
+      if (requestId === undefined) {
+        await response.body?.cancel().catch(() => {});
+        return undefined;
+      }
+
+      const contentType = response.headers.get('Content-Type') ?? '';
+      if (response.status === 200 && contentType.includes('application/json')) {
+        try {
+          const data = await response.json();
+          clearPending();
+          jsonResult = { value: data };
+        } catch (error) {
+          throw normalizePostError(error);
         }
+      } else {
+        await response.body?.cancel().catch(() => {});
       }
-      throw error;
-    }
-
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      if (typeof requestId === 'number') {
-        const entry = this.pending.get(requestId);
-        if (entry) {
-          this.pending.delete(requestId);
-          clearTimeout(entry.timer);
-        }
+    } finally {
+      if (notificationTimer !== null) {
+        clearTimeout(notificationTimer);
       }
-      throw new ProtocolError(`HTTP ${response.status}`);
+      this.inFlightPosts.delete(postController);
     }
 
-    if (requestId === undefined) {
-      await response.body?.cancel().catch(() => {});
-      return undefined;
+    if (jsonResult) {
+      return jsonResult.value;
     }
 
-    const contentType = response.headers.get('Content-Type') ?? '';
-    if (response.status === 200 && contentType.includes('application/json')) {
-      const entry = this.pending.get(requestId);
-      if (entry) {
-        this.pending.delete(requestId);
-        clearTimeout(entry.timer);
-      }
-      return response.json();
-    }
-
-    await response.body?.cancel().catch(() => {});
     return responsePromise;
   }
 
@@ -542,7 +590,8 @@ export class SseTransport implements Transport {
       !this.abortController &&
       !this.reader &&
       this.resumeTimer === null &&
-      this.cancelResumeSleep === null
+      this.cancelResumeSleep === null &&
+      this.inFlightPosts.size === 0
     ) {
       return;
     }
@@ -570,6 +619,11 @@ export class SseTransport implements Transport {
       this.abortController.abort();
       this.abortController = null;
     }
+
+    for (const controller of this.inFlightPosts) {
+      controller.abort();
+    }
+    this.inFlightPosts.clear();
 
     if (this.reader) {
       const reader = this.reader;

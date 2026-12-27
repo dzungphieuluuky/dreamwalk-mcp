@@ -115,6 +115,10 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
   }
 
   // Optional capabilities - to be implemented by specific adapters
+  extractCodeBlockText(_pre: HTMLElement): string | null {
+    return null;
+  }
+
   async captureScreenshot(): Promise<string> {
     this.context.logger.warn('captureScreenshot not implemented by this adapter.');
     throw new Error('Not implemented');

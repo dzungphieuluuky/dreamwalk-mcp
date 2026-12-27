@@ -236,6 +236,98 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('supports Tier 3 indentation-preserving replace and renders actionable edit error diagnostics', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    await page
+      .getByRole('radio', { name: 'Instructions' })
+      .or(page.getByRole('tab', { name: 'Instructions' }))
+      .click();
+    const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+    await expect(pre).toContainText('dreamwalk.edit');
+    const text = (await pre.textContent()) ?? '';
+    const token = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
+
+    const dir = mkdtempSync(join(tmpdir(), 'dreamwalk-e2e-edit-harness-'));
+    const targetFile = join(dir, 'service.ts');
+    writeFileSync(
+      targetFile,
+      [
+        'class Service {',
+        '    run() {',
+        '        if (ready) {',
+        '            return computeValue(input);',
+        '        }',
+        '    }',
+        '}',
+        'const marker = 1;',
+        'const marker = 1;',
+      ].join('\n') + '\n',
+    );
+
+    const draft = page.getByPlaceholder('Message');
+    await draft.fill('Keep harness draft');
+
+    const replaceCall = (id: number, oldText: string, newText: string) =>
+      turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path: targetFile })}`,
+          `@@DW_PART ${token} old`,
+          oldText,
+          `@@DW_PART ${token} new`,
+          newText,
+          `@@DW_END ${token} ${id}`,
+          '~~~',
+        ].join('\n'),
+      );
+
+    try {
+      // 1. Tier 3 indentation-preserving replace.
+      const tier3 = await replaceCall(
+        1,
+        'if (ready) {\n  return computeValue(input);\n}',
+        'if (ready) {\n  return computeValue(input) + 1;\n}',
+      );
+      await tier3.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(tier3.getByRole('status')).toHaveText('dreamwalk.edit finished');
+      await tier3.getByRole('button', { name: 'Show details', exact: true }).click();
+      await expect(tier3.locator('.result-pre')).toContainText('indentation-preserving');
+      expect(readFileSync(targetFile, 'utf8')).toContain('            return computeValue(input) + 1;');
+
+      // 2. EDIT_AMBIGUOUS_TARGET lists line numbers without schema hint.
+      const ambiguous = await replaceCall(2, 'const marker = 1;', 'const marker = 2;');
+      await ambiguous.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(ambiguous.getByRole('status')).toHaveText('dreamwalk.edit failed');
+      await expect(ambiguous).toContainText('EDIT_AMBIGUOUS_TARGET');
+      await expect(ambiguous).toContainText('8:');
+      await expect(ambiguous).toContainText('9:');
+      await expect(ambiguous).not.toContainText('Expected input_schema');
+
+      // 3. EDIT_TARGET_NOT_FOUND shows closest match preview without schema hint.
+      const notFound = await replaceCall(
+        3,
+        'if (ready) {\n  return computeOther(payload);\n}',
+        'if (ready) {\n  return 0;\n}',
+      );
+      await notFound.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(notFound.getByRole('status')).toHaveText('dreamwalk.edit failed');
+      await expect(notFound).toContainText('EDIT_TARGET_NOT_FOUND');
+      await expect(notFound).toContainText('Closest match around lines');
+      await expect(notFound).not.toContainText('Expected input_schema');
+
+      await expect(draft).toHaveValue('Keep harness draft');
+      expect(await page.evaluate(() => window.submissions)).toEqual([]);
+      await page.screenshot({ path: info.outputPath('edit-harness-diagnostics.png') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 test.describe('edit retry limit pause', () => {
@@ -328,6 +420,149 @@ test.describe('edit retry limit pause', () => {
       );
       await expect(afterPause.locator('.dw-lifecycle-pill')).toHaveText('Paused · Click Run');
       await expect(afterPause.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test.describe('built-in search workflow', () => {
+  test.use({ automation: { autoExecute: false } });
+
+  test('displays dreamwalk.search in instructions and executes bounded search with overflow truncation and draft preservation', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    await page
+      .getByRole('radio', { name: 'Instructions' })
+      .or(page.getByRole('tab', { name: 'Instructions' }))
+      .click();
+    const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+    await expect(pre).toBeVisible();
+    await expect(pre).toContainText('dreamwalk.read');
+    await expect(pre).toContainText('dreamwalk.edit');
+    await expect(pre).toContainText('dreamwalk.sh');
+    await expect(pre).toContainText('dreamwalk.search');
+
+    const text = (await pre.textContent()) ?? '';
+    const token = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
+    expect(token).toBeTruthy();
+
+    const dir = mkdtempSync(join(tmpdir(), 'dreamwalk-e2e-search-'));
+    const tsFile = join(dir, 'matches.ts');
+    const jsFile = join(dir, 'ignored.js');
+    writeFileSync(
+      tsFile,
+      Array.from({ length: 65 }, (_, i) => `export const m${i + 1} = 'needle$value "q"';`).join('\n') + '\n',
+    );
+    writeFileSync(jsFile, `export const ignored = 'needle$value "q"';\n`);
+
+    const draft = page.getByPlaceholder('Message');
+    await draft.fill('Keep search draft');
+
+    try {
+      const searchCard = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({
+            id: 1,
+            tool: 'dreamwalk.search',
+            query: 'needle$value "q"',
+            path: dir,
+            glob: '*.ts',
+            fixed_strings: true,
+          })}`,
+          `@@DW_END ${token} 1`,
+          '~~~',
+        ].join('\n'),
+      );
+      await expect(searchCard).toBeVisible();
+      await expect(searchCard).toContainText('Read-only');
+      await searchCard.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(searchCard.getByRole('status')).toHaveText('dreamwalk.search finished');
+      await searchCard.getByRole('button', { name: 'Show details', exact: true }).click();
+      const resultPre = searchCard.locator('.result-pre');
+      await expect(resultPre).toContainText('50 of 65');
+      await expect(resultPre).toContainText('truncated at 50 of 65');
+      await expect(resultPre).toContainText('narrow query, path, or glob');
+      await expect(resultPre).toContainText('matches.ts:1:');
+      await expect(resultPre).not.toContainText('ignored.js:');
+
+      await expect(draft).toHaveValue('Keep search draft');
+      expect(await page.evaluate(() => window.submissions)).toEqual([]);
+      await page.screenshot({ path: info.outputPath('search-bounded-results.png') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test.describe('built-in search with Command Guardrail', () => {
+  test.use({ automation: { autoExecute: true } });
+
+  test('auto-runs dreamwalk.search containing $ and * while Command Guardrail is active', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    await page
+      .getByRole('radio', { name: 'Instructions' })
+      .or(page.getByRole('tab', { name: 'Instructions' }))
+      .click();
+    const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+    await expect(pre).toContainText('dreamwalk.search');
+    const text = (await pre.textContent()) ?? '';
+    const token = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
+
+    await page.getByRole('button', { name: /MCP Settings -/ }).click();
+    const guardrail = page.locator('#command-guardrail-toggle');
+    if (!(await guardrail.isChecked())) {
+      await page.getByText('Command Guardrail', { exact: true }).click();
+    }
+    await expect(guardrail).toBeChecked();
+    await page.locator('.mcp-close-button').click();
+
+    const dir = mkdtempSync(join(tmpdir(), 'dreamwalk-e2e-search-guard-'));
+    const targetFile = join(dir, 'calc.ts');
+    writeFileSync(targetFile, 'export const expr = "price$*total";\n');
+
+    try {
+      // Arm automation via an initial manual Run on dreamwalk.read.
+      const armCard = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 1, tool: 'dreamwalk.read', path: targetFile })}`,
+          `@@DW_END ${token} 1`,
+          '~~~',
+        ].join('\n'),
+      );
+      await armCard.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(armCard.getByRole('status')).toHaveText('dreamwalk.read finished');
+
+      const searchCard = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({
+            id: 2,
+            tool: 'dreamwalk.search',
+            query: 'price$*total',
+            path: dir,
+            glob: '*.ts',
+            fixed_strings: true,
+          })}`,
+          `@@DW_END ${token} 2`,
+          '~~~',
+        ].join('\n'),
+      );
+      await expect(searchCard.getByRole('status')).toHaveText('dreamwalk.search finished', { timeout: 10000 });
+      await expect(searchCard).toContainText('Read-only');
+      await searchCard.getByRole('button', { name: 'Show details', exact: true }).click();
+      await expect(searchCard.locator('.result-pre')).toContainText('price$*total');
+      await page.screenshot({ path: info.outputPath('search-guardrail-autorun.png') });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

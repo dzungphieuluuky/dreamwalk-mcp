@@ -132,6 +132,7 @@ export class AutomationService {
   private userEditListener: ((event: Event) => void) | null = null;
   private navListener: (() => void) | null = null;
   private navApiListener: (() => void) | null = null;
+  private navApiTimer: ReturnType<typeof setTimeout> | null = null;
   private navPollListener: (() => void) | null = null;
   private navPollTimer: number | null = null;
   private pendingSubmitTimer: number | null = null;
@@ -349,6 +350,10 @@ export class AutomationService {
     this.unsubscribeSnapshot = null;
     this.stopNavPoll();
     this.clearPendingSubmit();
+    if (this.navApiTimer !== null) {
+      clearTimeout(this.navApiTimer);
+      this.navApiTimer = null;
+    }
     this.submitInFlight = false;
     this.pendingCompletions = 0;
     this.submission = undefined;
@@ -452,7 +457,11 @@ export class AutomationService {
         nav.removeEventListener?.('navigatesuccess', this.navApiListener);
       }
       this.navApiListener = () => {
-        setTimeout(() => {
+        if (this.navApiTimer !== null) {
+          clearTimeout(this.navApiTimer);
+        }
+        this.navApiTimer = setTimeout(() => {
+          this.navApiTimer = null;
           syncAutomationArmingForUrl();
           this.checkConversation();
         }, 0);

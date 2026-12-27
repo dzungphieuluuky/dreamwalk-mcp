@@ -4,6 +4,7 @@ import {
 } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import {
   hasCommandInput,
+  hasQueryInput,
   isLocalBrowserTool,
   toolCapability,
   type ToolIdentity,
@@ -33,11 +34,14 @@ function promptRole(tool: PromptTool) {
   if (role === 'sh' || role === 'start_process') {
     if (hasCommandInput(resolveToolInputSchema(tool)) === false) return undefined;
   }
+  if (role === 'search') {
+    if (hasQueryInput(resolveToolInputSchema(tool)) === false) return undefined;
+  }
   return role;
 }
 
-export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; edit: T; sh: T } | null {
-  const groups = new Map<string, { read?: T; edit?: T; sh?: T }>();
+export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; edit: T; sh: T; search?: T } | null {
+  const groups = new Map<string, { read?: T; edit?: T; sh?: T; search?: T }>();
   for (const tool of tools) {
     const role = promptRole(tool);
     if (!role || role === 'start_process') continue;
@@ -47,14 +51,19 @@ export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; e
     groups.set(provider, group);
   }
   for (const group of [groups.get('dreamwalk'), ...groups.values()]) {
-    if (group?.read && group.edit && group.sh) return { read: group.read, edit: group.edit, sh: group.sh };
+    if (group?.read && group.edit && group.sh) {
+      return group.search
+        ? { read: group.read, edit: group.edit, sh: group.sh, search: group.search }
+        : { read: group.read, edit: group.edit, sh: group.sh };
+    }
   }
   return null;
 }
 
 export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
   const suite = resolveCoreSuite(tools);
-  if (suite) return [suite.read, suite.edit, suite.sh];
+  if (suite)
+    return suite.search ? [suite.read, suite.edit, suite.sh, suite.search] : [suite.read, suite.edit, suite.sh];
   const shells = tools.filter(t => promptRole(t) === 'sh');
   return shells.length ? shells : tools.filter(t => promptRole(t) === 'start_process');
 }
@@ -63,7 +72,7 @@ const RTK_INSTRUCTION_LINE =
   "- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Don't wrap `>` redirects; use `rtk bypass <cmd>` if output is empty/garbled.";
 
 export const coreSuiteFormat = (
-  suite: { read: string; edit: string; sh: string; hashline?: boolean; rtkAvailable?: boolean },
+  suite: { read: string; edit: string; sh: string; search?: string; hashline?: boolean; rtkAvailable?: boolean },
   delimiter: string = getSessionDelimiter(),
   hostOs: HostOs = detectHostOs(),
 ): string => {
@@ -92,28 +101,32 @@ const value = 1;
 @@DW_PART ${token} new
 const value = 2;`;
 
-  return `Token ${token}, integer "id" (1,2,...), ~~~text (4+ if ~~~), @@DW_END ${token} <id> alone on its line, stop. Do not append commentary or repeat the call.
+  return `Token ${token}, int "id", ~~~text (4+ if ~~~; "encoding":"base64" for backticks/~~~/[N]), @@DW_END ${token} <id> alone. Do not append commentary or repeat the call.
 
 1) Read:
 ~~~text
 @@DW_CALL ${token} ${JSON.stringify(read)}
 @@DW_END ${token} 1
 ~~~
-2) Edit (@@DW_PART ${suite.hashline ? 'patch, ' : ''}old/new or write/append):${
+2) Edit (@@DW_PART ${suite.hashline ? 'patch,' : ''}old/new/write/append):${
     suite.hashline
-      ? '\nCopy snapshot; never invent. Ops: PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (keep indent); reread if stale.'
+      ? '\nCopy snapshot (never invent): PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (keep indent); reread if stale.'
       : ''
   }
 ~~~text
 @@DW_CALL ${token} ${example}
 @@DW_END ${token} 2
 ~~~
-3) ${shellLabel} (optional "cwd","shell"):
+3) ${shellLabel} (opt "cwd","shell"):
 ~~~text
 @@DW_CALL ${token} {"id":3,"tool":${JSON.stringify(suite.sh)},"timeout_ms":30000}
 ${shExample}
 @@DW_END ${token} 3
-~~~`;
+~~~${
+    suite.search
+      ? `\n4) Search (opt "path","glob","fixed_strings","max_results"):\n~~~text\n@@DW_CALL ${token} ${JSON.stringify({ id: 4, tool: suite.search, query: 'foo', path: 'src' })}\n@@DW_END ${token} 4\n~~~`
+      : ''
+  }`;
 };
 
 const SENTINEL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -181,7 +194,7 @@ export const commandFormat = (
       ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
       : "cd /repo && grep -rn 'foo' src/ && npm test";
   return `Always use the exact function name "${tool}".${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
-Use token ${token}, integer "id" (1,2,...), "timeout_ms" (optional "shell"). Write raw ${shellLabel} (no JSON escaping), ~~~text fences (4+ if body has ~~~), @@DW_END ${token} <id> on its own line, then stop. Do not append commentary or repeat the call.
+Use token ${token}, integer "id" (1,2,...), "timeout_ms" (optional "shell"). Write raw ${shellLabel} (no JSON escaping), ~~~text fences (4+ if body has ~~~), @@DW_END ${token} <id> on its own line, then stop. If body has backticks/~~~ or [N], set "encoding":"base64" and base64-encode body. Do not append commentary or repeat the call.
 
 ~~~text
 @@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(tool)},"timeout_ms":30000}
@@ -317,13 +330,15 @@ export const generateInstructionsCompact = (
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one @@DW_CALL, stop, wait for <function_result>. Never invent results.
-- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}).${rtkLine}
+- Edits: ${suite.edit.name} only (1 file/call; no sh heredocs).
+- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}, <40 lines).${rtkLine}
 
 ${coreSuiteFormat(
   {
     read: suite.read.name,
     edit: suite.edit.name,
     sh: suite.sh.name,
+    search: suite.search?.name,
     hashline: supportsHashline(suite.read) && supportsHashline(suite.edit),
     rtkAvailable,
   },
@@ -333,13 +348,13 @@ ${coreSuiteFormat(
     : `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
 - ${primaryName} — ${oneLiner(kept[0]!.description)}
-- Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}).${rtkLine}
+- Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}). File writes: <=1 file/call (<120 lines), ~~~~text for Markdown/HTML/JS.${rtkLine}
 
 ${commandFormat(primaryName, undefined, hostOs, hostname, rtkAvailable)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
-  return `${header}\n\n${mechanics}\nFor code changes, prefer the smallest complete fix that preserves behavior, validation and tests.\n${custom}\n${catalogFooter}\n`;
+  return `${header}\n\n${mechanics}\nSmallest complete fix; keep behavior & tests.\n${custom}\n${catalogFooter}\n`;
 };
 
 export const generateInstructionsJson = (

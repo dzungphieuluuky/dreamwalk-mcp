@@ -1,10 +1,29 @@
 import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
-import { applyHashline, HashlineError, snapshotDigest, snapshots } from './hashline.mjs';
+import {
+  alignHunkToFile,
+  buildContextDiff,
+  buildLineStartOffsets,
+  buildStaleSnapshotPreview,
+  formatAmbiguousTarget,
+  formatTargetNotFound,
+  formatTierNote,
+  isDominantCrlf,
+  lineIndexAtOffset,
+  opsToDiffHunks,
+  replaceSpansToDiffHunks,
+  splitLinesPreserveCount,
+  TIER_RANK,
+} from './edit-match.mjs';
+import { applyHashline, computeChainedIntervals, HashlineError, snapshotDigest, snapshots } from './hashline.mjs';
+import { createBoundedCollector, DEFAULT_SEARCH_MAX_RESULTS, MAX_SEARCH_RESULTS, runSearch } from './search.mjs';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
+
+export { DEFAULT_SEARCH_MAX_RESULTS, MAX_SEARCH_RESULTS };
 
 const MAX_READ_FILE_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_READ_MAX_LINES = 250;
@@ -14,7 +33,6 @@ const MAX_SH_STREAM_BYTES = 128 * 1024;
 const DEFAULT_SH_TIMEOUT_MS = 30_000;
 const MIN_SH_TIMEOUT_MS = 100;
 const MAX_SH_TIMEOUT_MS = 300_000;
-const MAX_DIFF_LINES = 80;
 
 export const BUILTIN_TOOLS = [
   {
@@ -100,6 +118,28 @@ export const BUILTIN_TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true },
   },
+  {
+    name: 'search',
+    description: 'Search text files by regex or literal query, returning bounded path:line:snippet hits (default 50, max 200).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Regex pattern (or literal string when fixed_strings is true).' },
+        path: { type: 'string', description: 'File or directory to search (default: current working directory).' },
+        glob: { type: 'string', description: 'Optional glob filter (supports braces and leading ! negation).' },
+        case_sensitive: { type: 'boolean', description: 'Case-sensitive matching (default: true).' },
+        fixed_strings: { type: 'boolean', description: 'Treat query as a literal string (default: false).' },
+        max_results: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_SEARCH_RESULTS,
+          description: `Maximum matching lines returned (default ${DEFAULT_SEARCH_MAX_RESULTS}, max ${MAX_SEARCH_RESULTS}).`,
+        },
+      },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
 ];
 
 function textResult(text, isError = false) {
@@ -117,15 +157,6 @@ function isPositiveInt(value) {
   return Number.isSafeInteger(value) && value >= 1;
 }
 
-function splitLinesPreserveCount(text) {
-  if (text.length === 0) return [];
-  const lines = text.split(/\r?\n/);
-  if (lines.length > 1 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  return lines;
-}
-
 function fileChanged(reason) {
   return new HashlineError('EDIT_FILE_CHANGED', `${reason} Read the file again and rebuild the patch.`);
 }
@@ -138,7 +169,11 @@ async function atomicWriteFile(filePath, content, expected) {
   } else {
     try {
       targetPath = await realpath(filePath);
-      existingMode = (await stat(targetPath)).mode & 0o7777;
+      const targetStat = await stat(targetPath);
+      if (!targetStat.isFile()) {
+        throw new Error(`Cannot write non-regular file: ${targetPath}`);
+      }
+      existingMode = targetStat.mode & 0o7777;
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
@@ -184,66 +219,6 @@ function joinTempPath(dir) {
   return resolve(dir, `.dw-tmp-${randomUUID()}`);
 }
 
-function findAllOccurrences(haystack, needle) {
-  const positions = [];
-  if (!needle) return positions;
-  let idx = haystack.indexOf(needle, 0);
-  while (idx !== -1) {
-    positions.push(idx);
-    idx = haystack.indexOf(needle, idx + needle.length);
-  }
-  return positions;
-}
-
-function isDominantCrlf(text) {
-  const crlfCount = (text.match(/\r\n/g) ?? []).length;
-  if (crlfCount === 0) return false;
-  const lfOnlyCount = (text.match(/(?<!\r)\n/g) ?? []).length;
-  return crlfCount >= lfOnlyCount;
-}
-
-function alignHunkToFile(haystack, oldText, newText, dominantCrlf) {
-  const exactPositions = findAllOccurrences(haystack, oldText);
-  if (exactPositions.length > 0) {
-    return { needle: oldText, replacement: newText, positions: exactPositions };
-  }
-  if (dominantCrlf && oldText.includes('\n') && !oldText.includes('\r\n')) {
-    const crlfOld = oldText.replace(/\n/g, '\r\n');
-    const crlfPositions = findAllOccurrences(haystack, crlfOld);
-    if (crlfPositions.length > 0) {
-      const crlfNew = newText.includes('\r\n') ? newText : newText.replace(/\n/g, '\r\n');
-      return { needle: crlfOld, replacement: crlfNew, positions: crlfPositions };
-    }
-  }
-  return { needle: oldText, replacement: newText, positions: [] };
-}
-
-function buildCompactDiff(appliedHunks) {
-  const lines = [];
-  let truncated = false;
-  for (const hunk of appliedHunks) {
-    const oldLines = hunk.oldText || hunk.end > hunk.start ? hunk.oldText.split(/\r?\n/) : [];
-    const newLines = hunk.payload ?? (hunk.newText ? hunk.newText.split(/\r?\n/) : []);
-    for (const line of oldLines) {
-      if (lines.length >= MAX_DIFF_LINES) {
-        truncated = true;
-        break;
-      }
-      lines.push(`-${line}`);
-    }
-    for (const line of newLines) {
-      if (lines.length >= MAX_DIFF_LINES) {
-        truncated = true;
-        break;
-      }
-      lines.push(`+${line}`);
-    }
-    if (truncated) break;
-  }
-  if (truncated) lines.push('... (diff truncated)');
-  return lines.join('\n');
-}
-
 async function loadTextFile(resolved, mode) {
   let info;
   try {
@@ -263,17 +238,24 @@ async function loadTextFile(resolved, mode) {
 
   let handle;
   try {
-    handle = await open(resolved, 'r');
+    handle = await open(resolved, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      return textResult(`Cannot read non-regular file: ${resolved}`, true);
+    }
+    if (fdStat.size > MAX_READ_FILE_BYTES) {
+      return textResult(`File too large (${fdStat.size} bytes; max ${MAX_READ_FILE_BYTES}): ${resolved}`, true);
+    }
 
     // Bound the read even if the file grows after stat.
-    const bytes = Buffer.alloc(info.size + 1);
+    const bytes = Buffer.alloc(fdStat.size + 1);
     let length = 0;
     while (length < bytes.length) {
       const { bytesRead } = await handle.read(bytes, length, bytes.length - length);
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (length !== info.size) return textResult(`File changed while reading: ${resolved}`, true);
+    if (length !== fdStat.size) return textResult(`File changed while reading: ${resolved}`, true);
     const data = bytes.subarray(0, length);
     if (data.includes(0)) {
       return textResult(`Cannot read binary file: ${resolved}`, true);
@@ -411,20 +393,43 @@ async function editFile(resolved, target, args) {
       const digest = snapshotDigest(target, original);
       if (digest !== entry.digest) {
         const currentSnapshot = digest.slice(0, 12);
-        throw new HashlineError(
+        const err = new HashlineError(
           'EDIT_STALE_SNAPSHOT',
           `File changed from ${args.snapshot} to ${currentSnapshot}. Read the affected lines again and rebuild the patch.`,
           { expectedSnapshot: args.snapshot, currentSnapshot },
         );
+        err.message += `\n${buildStaleSnapshotPreview(original, args.patch)}`;
+        throw err;
       }
       const { content, ops } = applyHashline(original, args.patch, entry.intervals);
       if (Buffer.byteLength(content) > MAX_READ_FILE_BYTES) {
         throw new HashlineError('EDIT_INVALID_PATCH', 'Result exceeds the 10 MiB file limit.');
       }
-      const diff = buildCompactDiff(ops);
-      const tag = snapshotDigest(target, content).slice(0, 12);
+      const { diff, added, removed, totalLines, shownIntervals } = buildContextDiff(
+        original,
+        content,
+        opsToDiffHunks(ops),
+      );
+      const newDigest = snapshotDigest(target, content);
+      const tag = newDigest.slice(0, 12);
       await atomicWriteFile(resolved, content, { original, target, version });
-      return textResult(`Edited ${resolved}#${tag}. Read again before editing.\n${diff}`);
+      const nextIntervals = computeChainedIntervals(entry.intervals, ops, totalLines, shownIntervals);
+      if (nextIntervals.length > 0) {
+        for (const [a, b] of nextIntervals) {
+          snapshots.issue(target, newDigest, a, b);
+        }
+      } else if (totalLines === 0 || !snapshots.get(tag)) {
+        snapshots.issue(target, newDigest, 1, 0);
+      }
+      const firstShiftOp = ops.find(op => op.payload.length !== op.end - op.start);
+      const totalDelta = ops.reduce((sum, op) => sum + (op.payload.length - (op.end - op.start)), 0);
+      const hunkWord = ops.length === 1 ? 'hunk' : 'hunks';
+      const chainNote = firstShiftOp
+        ? `Snapshot #${tag} active for shown context and unshifted lines above line ${firstShiftOp.start + 1}; lines below shifted by ${totalDelta >= 0 ? '+' : ''}${totalDelta} — reread before editing unseen lines below.`
+        : `Snapshot #${tag} active for follow-up edits.`;
+      return textResult(
+        `Edited ${resolved}#${tag} (${ops.length} ${hunkWord}, +${added}/-${removed}, ${totalLines} lines). ${chainNote}\n${diff}`,
+      );
     } catch (err) {
       if (err instanceof HashlineError) return editFailure(err);
       return editFailure(new HashlineError('EDIT_WRITE_FAILED', `Atomic edit failed. ${err.message}`));
@@ -442,13 +447,16 @@ async function editFile(resolved, target, args) {
     if (typeof args.content !== 'string') {
       return textResult('content must be a string in write mode.', true);
     }
+    const byteLen = Buffer.byteLength(args.content, 'utf8');
+    if (byteLen > MAX_READ_FILE_BYTES) {
+      return textResult('Result exceeds the 10 MiB file limit.', true);
+    }
     try {
       await mkdir(dirname(resolved), { recursive: true });
       await atomicWriteFile(resolved, args.content);
     } catch (err) {
       return textResult(`Failed to write ${resolved}: ${err?.message ?? String(err)}`, true);
     }
-    const byteLen = Buffer.byteLength(args.content, 'utf8');
     const lineCount = splitLinesPreserveCount(args.content).length;
     return textResult(`Wrote ${resolved} (${byteLen} bytes, ${lineCount} lines).`);
   }
@@ -457,15 +465,54 @@ async function editFile(resolved, target, args) {
     if (typeof args.content !== 'string') {
       return textResult('content must be a string in append mode.', true);
     }
+    const addBytes = Buffer.byteLength(args.content, 'utf8');
+    if (addBytes > MAX_READ_FILE_BYTES) {
+      return textResult('Result exceeds the 10 MiB file limit.', true);
+    }
+    let targetPath = resolved;
+    let existingInfo = null;
+    try {
+      targetPath = await realpath(resolved);
+      existingInfo = await stat(targetPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        return textResult(`Failed to append to ${resolved}: ${err?.message ?? String(err)}`, true);
+      }
+    }
+    if (existingInfo) {
+      if (!existingInfo.isFile()) {
+        return textResult(`Cannot append to non-regular file: ${resolved}`, true);
+      }
+      if (existingInfo.size + addBytes > MAX_READ_FILE_BYTES) {
+        return textResult('Result exceeds the 10 MiB file limit.', true);
+      }
+    }
+    let handle;
     try {
       await mkdir(dirname(resolved), { recursive: true });
-      await appendFile(resolved, args.content, 'utf8');
+      handle = await open(
+        targetPath,
+        fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | (fsConstants.O_NONBLOCK ?? 0),
+        0o666,
+      );
+      const fdStat = await handle.stat();
+      if (!fdStat.isFile()) {
+        return textResult(`Cannot append to non-regular file: ${resolved}`, true);
+      }
+      if (fdStat.size + addBytes > MAX_READ_FILE_BYTES) {
+        return textResult('Result exceeds the 10 MiB file limit.', true);
+      }
+      await handle.writeFile(args.content, 'utf8');
     } catch (err) {
+      if (err?.code === 'ENXIO') {
+        return textResult(`Cannot append to non-regular file: ${resolved}`, true);
+      }
       return textResult(`Failed to append to ${resolved}: ${err?.message ?? String(err)}`, true);
+    } finally {
+      await handle?.close().catch(() => {});
     }
-    const byteLen = Buffer.byteLength(args.content, 'utf8');
     const lineCount = splitLinesPreserveCount(args.content).length;
-    return textResult(`Appended ${byteLen} bytes (${lineCount} lines) to ${resolved}.`);
+    return textResult(`Appended ${addBytes} bytes (${lineCount} lines) to ${resolved}.`);
   }
 
   const original = await loadTextFile(resolved, 'edit');
@@ -478,40 +525,53 @@ async function editFile(resolved, target, args) {
       return textResult('edits must be a non-empty array of { old, new } objects.', true);
     }
     const planned = [];
+    let worstTier = 'exact';
+    let worstScore = 1;
     for (let i = 0; i < args.edits.length; i++) {
       const hunk = args.edits[i];
       if (!hunk || typeof hunk !== 'object' || typeof hunk.old !== 'string' || hunk.old.length === 0 || typeof hunk.new !== 'string') {
         return textResult(`Invalid edit hunk at index ${i}: old must be non-empty string and new must be string.`, true);
       }
-      const aligned = alignHunkToFile(original, hunk.old, hunk.new, dominantCrlf);
-      if (aligned.positions.length === 0) {
-        return textResult(`Target text (old) not found for hunk ${i}.`, true);
+      const aligned = alignHunkToFile(original, hunk.old, hunk.new, dominantCrlf, { allowFuzzy: true });
+      if (aligned.ambiguousCandidates?.length || aligned.matches.length > 1) {
+        return formatAmbiguousTarget(original, aligned, i);
       }
-      if (aligned.positions.length > 1) {
-        return textResult(
-          `Target text (old) for hunk ${i} matched ${aligned.positions.length} times; provide more context.`,
-          true,
-        );
+      if (aligned.matches.length === 0) {
+        return formatTargetNotFound(original, hunk.old, i);
       }
-      const start = aligned.positions[0];
+      const m = aligned.matches[0];
+      if (TIER_RANK[aligned.tier] > TIER_RANK[worstTier]) {
+        worstTier = aligned.tier;
+        worstScore = aligned.score ?? 1;
+      } else if (aligned.tier === 'fuzzy' && (aligned.score ?? 1) < worstScore) {
+        worstScore = aligned.score ?? 1;
+      }
       planned.push({
         index: i,
-        start,
-        end: start + aligned.needle.length,
-        needle: aligned.needle,
-        replacement: aligned.replacement,
-        oldText: hunk.old,
-        newText: hunk.new,
+        start: m.start,
+        end: m.end,
+        replacement: m.replacement,
       });
     }
 
     const sortedAsc = [...planned].sort((a, b) => a.start - b.start);
+    const totalLinesBefore = splitLinesPreserveCount(original).length;
+    const beforeOffsets = buildLineStartOffsets(original);
     for (let i = 1; i < sortedAsc.length; i++) {
-      if (sortedAsc[i].start < sortedAsc[i - 1].end) {
-        return textResult(
-          `Overlapping edit hunks (${sortedAsc[i - 1].index} and ${sortedAsc[i].index}); no changes written.`,
-          true,
-        );
+      const prev = sortedAsc[i - 1];
+      const curr = sortedAsc[i];
+      if (curr.start < prev.end) {
+        const pStart = lineIndexAtOffset(beforeOffsets, totalLinesBefore, prev.start) + 1;
+        const pEnd = lineIndexAtOffset(beforeOffsets, totalLinesBefore, Math.max(prev.start, prev.end - 1)) + 1;
+        const cStart = lineIndexAtOffset(beforeOffsets, totalLinesBefore, curr.start) + 1;
+        const cEnd = lineIndexAtOffset(beforeOffsets, totalLinesBefore, Math.max(curr.start, curr.end - 1)) + 1;
+        return {
+          ...textResult(
+            `EDIT_OVERLAP: Overlapping edit hunks (${prev.index} at lines ${pStart}-${pEnd} and ${curr.index} at lines ${cStart}-${cEnd}). No changes were written.`,
+            true,
+          ),
+          structuredContent: { code: 'EDIT_OVERLAP' },
+        };
       }
     }
 
@@ -527,29 +587,34 @@ async function editFile(resolved, target, args) {
       return textResult(`Failed to write ${resolved}: ${err?.message ?? String(err)}`, true);
     }
 
-    const diff = buildCompactDiff(sortedAsc);
-    return textResult(`Edited ${resolved} (${sortedAsc.length} hunks applied).\n${diff}`);
+    const { diff, added, removed, totalLines } = buildContextDiff(
+      original,
+      nextContent,
+      replaceSpansToDiffHunks(original, nextContent, sortedAsc),
+    );
+    const hunkWord = sortedAsc.length === 1 ? 'hunk' : 'hunks';
+    const tierNote = formatTierNote(worstTier, worstScore);
+    return textResult(
+      `Edited ${resolved} (${sortedAsc.length} ${hunkWord}, +${added}/-${removed}, ${totalLines} lines${tierNote}).\n${diff}`,
+    );
   }
 
   if (typeof args.old !== 'string' || args.old.length === 0 || typeof args.new !== 'string') {
     return textResult('Replace mode requires non-empty string old and string new (or edits array).', true);
   }
 
-  const aligned = alignHunkToFile(original, args.old, args.new, dominantCrlf);
-  if (aligned.positions.length === 0) {
-    return textResult('Target text (old) not found.', true);
+  const aligned = alignHunkToFile(original, args.old, args.new, dominantCrlf, { allowFuzzy: !args.replace_all });
+  if (aligned.ambiguousCandidates?.length || (aligned.matches.length > 1 && !args.replace_all)) {
+    return formatAmbiguousTarget(original, aligned, null);
   }
-  if (aligned.positions.length > 1 && !args.replace_all) {
-    return textResult(
-      `Target text (old) matched ${aligned.positions.length} times; provide more context or set replace_all: true.`,
-      true,
-    );
+  if (aligned.matches.length === 0) {
+    return formatTargetNotFound(original, args.old, null);
   }
 
   let nextContent = original;
-  for (let i = aligned.positions.length - 1; i >= 0; i--) {
-    const start = aligned.positions[i];
-    nextContent = nextContent.slice(0, start) + aligned.replacement + nextContent.slice(start + aligned.needle.length);
+  for (let i = aligned.matches.length - 1; i >= 0; i--) {
+    const m = aligned.matches[i];
+    nextContent = nextContent.slice(0, m.start) + m.replacement + nextContent.slice(m.end);
   }
 
   try {
@@ -558,9 +623,16 @@ async function editFile(resolved, target, args) {
     return textResult(`Failed to write ${resolved}: ${err?.message ?? String(err)}`, true);
   }
 
-  const diff = buildCompactDiff([{ oldText: args.old, newText: args.new }]);
-  const count = aligned.positions.length;
-  return textResult(`Edited ${resolved} (${count} replacement${count === 1 ? '' : 's'}).\n${diff}`);
+  const { diff, added, removed, totalLines } = buildContextDiff(
+    original,
+    nextContent,
+    replaceSpansToDiffHunks(original, nextContent, aligned.matches),
+  );
+  const count = aligned.matches.length;
+  const tierNote = formatTierNote(aligned.tier, aligned.score);
+  return textResult(
+    `Edited ${resolved} (${count} replacement${count === 1 ? '' : 's'}, +${added}/-${removed}, ${totalLines} lines${tierNote}).\n${diff}`,
+  );
 }
 
 function chooseShell(command, customShell) {
@@ -581,37 +653,8 @@ function chooseShell(command, customShell) {
   return ['/bin/sh', ['-c', command]];
 }
 
-function createBoundedCollector(capBytes) {
-  const chunks = [];
-  let collectedBytes = 0;
-  let truncated = false;
-  return {
-    push(chunk) {
-      if (!chunk || chunk.length === 0) return;
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (collectedBytes >= capBytes) {
-        truncated = true;
-        return;
-      }
-      const remaining = capBytes - collectedBytes;
-      if (buf.length <= remaining) {
-        chunks.push(buf);
-        collectedBytes += buf.length;
-      } else {
-        chunks.push(buf.subarray(0, remaining));
-        collectedBytes += remaining;
-        truncated = true;
-      }
-    },
-    text() {
-      const base = Buffer.concat(chunks).toString('utf8');
-      return truncated ? `${base}\n[output truncated at ${capBytes} bytes]` : base;
-    },
-  };
-}
-
 const SENSITIVE_ENV_KEY_RE =
-  /(?:^|_)(?:SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|AUTHTOKEN|CREDENTIAL|CREDENTIALS|COOKIE|COOKIES|AUTHORIZATION|AUTH_?HEADER|AUTH_?KEY|AUTH_?SECRET|BASIC_AUTH|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|SERVICE_ROLE_KEY|CLIENT_KEY|APP_KEY|SSH_KEY|PAT)(?:$|_)|__AUTH$/i;
+  /(?:^|_)(?:SECRET|PASSWORD|PASSWD|PASSPHRASE|TOKEN|AUTHTOKEN|CREDENTIAL|CREDENTIALS|COOKIE|COOKIES|AUTHORIZATION|AUTH_?HEADER|AUTH_?KEY|AUTH_?SECRET|BASIC_AUTH|API_?KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|MASTER_KEY|SERVICE_ROLE_KEY|CLIENT_KEY|APP_KEY|SSH_KEY|PAT)(?:$|_)|(?:^|_)(?:OPENAI|ANTHROPIC|STRIPE|GITHUB|GITLAB|JWT|WEBHOOK|OAUTH)_KEY$|(?:^|_)WEBHOOK_URL$|(?:^|_)DSN$|__AUTH$/i;
 
 const SENSITIVE_ENV_VALUE_RE =
   /(?:^[a-z][a-z0-9+.-]*:\/\/[^/\s@]*:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|^(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-(?:proj-|ant-|[A-Za-z0-9]{20,})))/i;
@@ -731,7 +774,7 @@ async function runSh(args = {}) {
   });
 }
 
-export async function executeBuiltinTool(name, args = {}) {
+export async function executeBuiltinTool(name, args = {}, options = {}) {
   switch (name) {
     case 'read':
       return runRead(args);
@@ -739,6 +782,8 @@ export async function executeBuiltinTool(name, args = {}) {
       return runEdit(args);
     case 'sh':
       return runSh(args);
+    case 'search':
+      return runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
     default:
       return textResult(`Unknown built-in tool: ${name}`, true);
   }

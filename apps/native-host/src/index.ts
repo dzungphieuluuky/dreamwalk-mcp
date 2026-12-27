@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir, endianness } from 'node:os';
-import { createInterface } from 'node:readline';
 import { authenticatedProxy } from './proxy';
 import { buildNativeErrorReply, extractRequestId, formatNativeReply } from './framing';
 import { isRecord } from '../../../packages/core-protocol/src/schema-sanitizer';
@@ -25,7 +24,10 @@ const child = spawn(spec.command, spec.args, {
   ...spec.options,
   stdio: ['pipe', 'pipe', 'inherit'],
 });
+child.stdin.on('error', () => {});
 const REQUEST_TIMEOUT_MS = 300_000;
+const MAX_PENDING_REQUESTS = 256;
+const MAX_CHILD_LINE_BYTES = 4 * 1024 * 1024;
 const pending = new Map<
   number,
   { resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
@@ -37,6 +39,9 @@ async function exchange(message: unknown) {
   if (message.id === undefined) {
     child.stdin.write(JSON.stringify(message) + '\n');
     return undefined;
+  }
+  if (pending.size >= MAX_PENDING_REQUESTS) {
+    throw Object.assign(new Error('Too many pending native requests'), { code: -32002 });
   }
   const id = ++sequence;
   return new Promise((resolve, reject) => {
@@ -54,7 +59,9 @@ async function exchange(message: unknown) {
     child.stdin.write(JSON.stringify({ ...message, id }) + '\n');
   });
 }
-createInterface({ input: child.stdout }).on('line', line => {
+let childBuf = Buffer.alloc(0);
+let droppingChildLine = false;
+function handleChildLine(line: string) {
   let reply: unknown;
   try {
     reply = JSON.parse(line);
@@ -68,6 +75,40 @@ createInterface({ input: child.stdout }).on('line', line => {
   clearTimeout(entry.timer);
   entry.resolve(reply);
   pending.delete(reply.id);
+}
+child.stdout.on('data', (chunk: Buffer) => {
+  let data = chunk;
+  while (data.length > 0) {
+    if (droppingChildLine) {
+      const nl = data.indexOf(0x0a);
+      if (nl === -1) return;
+      droppingChildLine = false;
+      data = data.subarray(nl + 1);
+      continue;
+    }
+    const nl = data.indexOf(0x0a);
+    if (nl === -1) {
+      if (childBuf.length + data.length > MAX_CHILD_LINE_BYTES) {
+        console.error('[native-host] Dropping oversized child output line');
+        childBuf = Buffer.alloc(0);
+        droppingChildLine = true;
+        return;
+      }
+      childBuf = childBuf.length === 0 ? Buffer.from(data) : Buffer.concat([childBuf, data]);
+      return;
+    }
+    const part = data.subarray(0, nl);
+    data = data.subarray(nl + 1);
+    if (childBuf.length + part.length > MAX_CHILD_LINE_BYTES) {
+      console.error('[native-host] Dropping oversized child output line');
+      childBuf = Buffer.alloc(0);
+      continue;
+    }
+    const lineBuf = childBuf.length === 0 ? part : Buffer.concat([childBuf, part]);
+    childBuf = Buffer.alloc(0);
+    const trimmedLen = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length;
+    handleChildLine(lineBuf.subarray(0, trimmedLen).toString('utf8'));
+  }
 });
 process.on('exit', () => terminateChildProcess(child));
 child.once('exit', code => process.exit(code ?? 1));
@@ -79,7 +120,12 @@ if (process.argv.includes('--http')) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`Invalid native-host port: ${String(config.port)}`);
   }
-  authenticatedProxy(config.token, exchange).listen(port, '127.0.0.1');
+  const server = authenticatedProxy(config.token, exchange);
+  server.on('error', err => {
+    console.error('[native-host] HTTP proxy error:', err.message);
+    process.exit(1);
+  });
+  server.listen(port, '127.0.0.1');
 } else {
   const MAX_NATIVE_MESSAGE_BYTES = 4 * 1024 * 1024;
   const writeNativeReply = (reply: unknown, messageId?: unknown) => {
@@ -95,7 +141,14 @@ if (process.argv.includes('--http')) {
   let discardRemaining = 0;
   process.stdin.on('end', () => process.exit(0));
   process.stdin.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk]);
+    let incoming = chunk;
+    if (discardRemaining > 0) {
+      const drop = Math.min(discardRemaining, incoming.length);
+      discardRemaining -= drop;
+      if (drop === incoming.length) return;
+      incoming = incoming.subarray(drop);
+    }
+    buffer = buffer.length === 0 ? incoming : Buffer.concat([buffer, incoming]);
     while (buffer.length > 0) {
       if (discardRemaining > 0) {
         const drop = Math.min(discardRemaining, buffer.length);

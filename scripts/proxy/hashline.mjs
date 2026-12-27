@@ -56,6 +56,52 @@ export class HashlineError extends Error {
   }
 }
 
+export function formatIntervals(intervals) {
+  if (!intervals?.length) return 'none';
+  return intervals.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(', ');
+}
+
+function mergeIntervals(intervals, maxLine) {
+  if (maxLine < 1 || !intervals?.length) return [];
+  const valid = [];
+  for (const [rawA, rawB] of intervals) {
+    const a = Math.max(1, rawA);
+    const b = Math.min(maxLine, rawB);
+    if (a <= b) valid.push([a, b]);
+  }
+  if (!valid.length) return [];
+  valid.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const merged = [valid[0]];
+  for (let i = 1; i < valid.length; i++) {
+    const prev = merged[merged.length - 1];
+    const cur = valid[i];
+    if (cur[0] <= prev[1] + 1) {
+      prev[1] = Math.max(prev[1], cur[1]);
+    } else {
+      merged.push([cur[0], cur[1]]);
+    }
+  }
+  return merged;
+}
+
+export function computeChainedIntervals(prevIntervals, ops, afterLineCount, shownIntervals = []) {
+  if (afterLineCount <= 0) return [];
+  const sorted = [...ops].sort((a, b) => a.start - b.start || a.end - b.end);
+  const firstShiftOp = sorted.find(op => op.payload.length !== op.end - op.start);
+  if (!firstShiftOp) {
+    return mergeIntervals([...(prevIntervals ?? []), ...(shownIntervals ?? [])], afterLineCount);
+  }
+  const unshiftedLimit = firstShiftOp.start;
+  const kept = [];
+  for (const [a, b] of prevIntervals ?? []) {
+    if (a <= unshiftedLimit) {
+      const clippedEnd = Math.min(b, unshiftedLimit);
+      if (clippedEnd >= a) kept.push([a, clippedEnd]);
+    }
+  }
+  return mergeIntervals([...kept, ...(shownIntervals ?? [])], afterLineCount);
+}
+
 function parsePatch(patch, count, intervals) {
   const invalid = () => new HashlineError('EDIT_INVALID_PATCH', 'Use PUT with + lines or CUT N.=M.');
   if (typeof patch !== 'string' || !patch.isWellFormed() || /\0|\r(?!\n)/.test(patch)) throw invalid();
@@ -83,10 +129,16 @@ function parsePatch(patch, count, intervals) {
     }
     if (count || header !== 'PUT >$:') {
       if (first < 1 || last < first || last > count) {
-        throw new HashlineError('EDIT_INVALID_RANGE', 'Use original line numbers within the file.');
+        const rangeMsg = count === 0
+          ? `Requested lines ${first}-${last}, but file is empty (0 lines). Use PUT >$: to insert into an empty file.`
+          : `Requested lines ${first}-${last}, but file has ${count} lines. Use original line numbers within 1-${count}.`;
+        throw new HashlineError('EDIT_INVALID_RANGE', rangeMsg);
       }
       if (!intervals.some(([a, b]) => a <= first && b >= last)) {
-        throw new HashlineError('EDIT_UNSEEN_RANGE', 'Read the entire affected range with hashline first.');
+        throw new HashlineError(
+          'EDIT_UNSEEN_RANGE',
+          `Requested lines ${first}-${last}; seen ranges: ${formatIntervals(intervals)} (file has ${count} lines). Read the entire affected range with hashline first (reread lines if an earlier edit shifted line numbers).`,
+        );
       }
     }
     const payload = [];
@@ -103,7 +155,10 @@ function parsePatch(patch, count, intervals) {
     const prev = ops[i - 1];
     const next = ops[i];
     if (prev.end > next.start || (prev.start === next.start && next.start === next.end)) {
-      throw new HashlineError('EDIT_OVERLAP', 'Combine conflicting ranges or insertions.');
+      throw new HashlineError(
+        'EDIT_OVERLAP',
+        `Conflicting operations near lines ${prev.start + 1}-${Math.max(prev.start + 1, prev.end)} and ${next.start + 1}-${Math.max(next.start + 1, next.end)}. Combine conflicting ranges or insertions.`,
+      );
     }
   }
   return ops;

@@ -235,41 +235,6 @@ export function abortMcpConnection(): void {
   }
 }
 
-// Legacy aliases
-export const callToolWithSSE = callToolWithBackwardsCompatibility;
-export const getPrimitivesWithSSE = getPrimitivesWithBackwardsCompatibility;
-export const runWithSSE = runWithBackwardsCompatibility;
-
-// WebSocket-specific functions
-export async function connectWithWebSocket(uri: string, config?: Partial<ClientConfig>): Promise<McpClient> {
-  const client = new McpClient(config);
-  await client.initialize();
-  await client.connect({ uri, type: 'websocket' });
-  return client;
-}
-
-export async function callToolWithWebSocket(
-  uri: string,
-  toolName: string,
-  args: { [key: string]: unknown },
-): Promise<any> {
-  const client = await getGlobalClient();
-  await client.connect({ uri, type: 'websocket' });
-  return await client.callTool(toolName, args);
-}
-
-export async function getPrimitivesWithWebSocket(uri: string, forceRefresh = false): Promise<any[]> {
-  const client = await getGlobalClient();
-  await client.connect({ uri, type: 'websocket' });
-
-  const response = await client.getPrimitives(forceRefresh);
-  const primitives: any[] = [];
-  response.tools.forEach(tool => primitives.push({ type: 'tool', value: tool }));
-  response.resources.forEach(resource => primitives.push({ type: 'resource', value: resource }));
-  response.prompts.forEach(prompt => primitives.push({ type: 'prompt', value: prompt }));
-  return primitives;
-}
-
 // Utility function for normalizing tools (sanitizes hidden Unicode and blocks reserved local spoofs)
 export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
   const rawTools = primitives.filter(p => p.type === 'tool' && isRecord(p.value)).map(p => p.value);

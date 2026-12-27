@@ -768,7 +768,7 @@ async function getSelection(args: Record<string, unknown>, denylist: string[]) {
   }
   if (!tab || tabId === null) return errorResult('No tab found to read a selection from.');
 
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return errorResult(reason);
   if (!(await hasAllUrls())) return errorResult(NEED_PERMISSION_MSG);
 
@@ -802,7 +802,7 @@ async function navigate(args: Record<string, unknown>, denylist: string[], calle
   if (callerTabId != null && tabId === callerTabId) return errorResult('Refusing to navigate the AI chat tab.');
 
   const tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return errorResult(reason);
 
   const navAction = args.action != null ? String(args.action) : '';
@@ -845,7 +845,7 @@ async function focusTab(args: Record<string, unknown>, denylist: string[]) {
   const tabId = parseTabId(args.tabId);
   if (tabId === null) return errorResult('browser_focus_tab requires a numeric tabId.');
   const tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return errorResult(reason);
   await chrome.tabs.update(tabId, { active: true });
   if (tab.windowId != null) await chrome.windows.update(tab.windowId, { focused: true });
@@ -857,7 +857,7 @@ async function closeTab(args: Record<string, unknown>, denylist: string[], calle
   if (tabId === null) return errorResult('browser_close_tab requires a numeric tabId.');
   if (callerTabId != null && tabId === callerTabId) return errorResult('Refusing to close the AI chat tab.');
   const tab = await chrome.tabs.get(tabId);
-  const reason = tabExclusionReason(tab, denylist);
+  const reason = tabBlockedReason(tab, denylist);
   if (reason) return errorResult(reason);
   await chrome.tabs.remove(tabId);
   return textResult(`Closed tab ${tabId}.`);

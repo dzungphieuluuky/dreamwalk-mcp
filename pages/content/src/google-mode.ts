@@ -8,6 +8,11 @@ import { startThemeMonitoring, stopThemeMonitoring } from './render_prescript/sr
 import { GoogleRequest } from './google-request';
 import { jsonBlockText } from './render_prescript/src/parser/jsonFunctionParser';
 import {
+  INJECTED_UI_SELECTOR,
+  hasEnvelopeCall,
+  reassembleSplitEnvelopeBlock,
+} from './render_prescript/src/parser/literalCommand';
+import {
   getExecutedFunctionsForCurrentUrl,
   isExecutionHistoryHydrated,
   waitForExecutionHistory,
@@ -28,6 +33,59 @@ import { automationService } from './services/automation.service';
 import { initializeAllServices, cleanupAllServices } from './services';
 
 const excluded = 'aside, .AdmSkc, .sUKAcb, .function-block, [role="complementary"], [data-message-author-role="user"]';
+const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'ARTICLE', 'TR']);
+const UNFENCED_HEADER_RE = /^[ \t]*@@DW_CALL[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\{.*\})[ \t]*$/;
+
+export function extractUnfencedEnvelope(turn?: Element): string | null {
+  if (!turn || !turn.textContent?.includes('@@DW_CALL')) return null;
+  const unfencedExcluded = `${excluded}, blockquote, .aiModeUiCodeBlock__Container, pre, code`;
+  let buf = '';
+  const breakLine = () => {
+    if (buf.length > 0 && !buf.endsWith('\n')) buf += '\n';
+  };
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      buf += (node.textContent ?? '').replace(/\u200B/g, '');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as Element;
+    if (el !== turn && (el.matches(unfencedExcluded) || el.matches(INJECTED_UI_SELECTOR))) return;
+    if (el.tagName === 'BR') {
+      buf += '\n';
+      return;
+    }
+    const isBlock = el !== turn && BLOCK_TAGS.has(el.tagName);
+    if (isBlock) breakLine();
+    for (const child of Array.from(el.childNodes)) walk(child);
+    if (isBlock) breakLine();
+  };
+  walk(turn);
+  const lines = buf.split(/\r?\n/).map(line => line.replace(/\u200B/g, ''));
+  const startIdx = lines.findIndex(line => hasEnvelopeCall(line));
+  if (startIdx < 0) return null;
+
+  let endIdx = -1;
+  const headerMatch = UNFENCED_HEADER_RE.exec(lines[startIdx]!);
+  if (headerMatch) {
+    try {
+      const header = JSON.parse(headerMatch[2]!) as { id?: unknown };
+      if (Number.isSafeInteger(header.id) && (header.id as number) >= 1) {
+        const endRe = new RegExp(`^[ \\t]*@@DW_END[ \\t]+${headerMatch[1]}[ \\t]+${header.id}[.,;:\`~\\s]*$`);
+        for (let i = startIdx + 1; i < lines.length; i++) {
+          if (endRe.test(lines[i]!)) {
+            endIdx = i;
+            break;
+          }
+        }
+      }
+    } catch {
+      // Truncated header — keep through end of extracted lines.
+    }
+  }
+  const sliced = (endIdx >= 0 ? lines.slice(startIdx, endIdx + 1) : lines.slice(startIdx)).join('\n').trim();
+  return sliced.length > 0 ? sliced : null;
+}
 
 function latestTurn() {
   return Array.from(document.querySelectorAll('[data-container-id="main-col"]'))
@@ -40,7 +98,10 @@ function sources(turn?: Element) {
     turn?.querySelectorAll<HTMLPreElement>('.aiModeUiCodeBlock__Container pre:has(> code)') ?? [],
   ).filter(
     pre =>
-      !pre.closest(excluded) && pre.parentElement?.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+      !pre.closest(excluded) &&
+      !pre.closest('[data-dw-merged-into]') &&
+      !pre.closest('[data-dw-virtual="true"]') &&
+      pre.parentElement?.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
   );
 }
 
@@ -49,6 +110,13 @@ const complete = (pre: Element) =>
 
 function clearCards() {
   automationService.cancelTurn('turn_invalidated');
+  for (const el of document.querySelectorAll<HTMLElement>('[data-dw-merged-into]')) {
+    el.removeAttribute('data-dw-merged-into');
+    el.style.removeProperty('display');
+  }
+  for (const el of document.querySelectorAll('[data-dw-virtual="true"]')) {
+    el.remove();
+  }
   for (const card of renderedFunctionBlocks.values()) {
     const source = card._mcpSource;
     if (source) {
@@ -132,27 +200,77 @@ function observeAnswers(
     const blocks = sources(turn);
     const texts = blocks.map(pre => pre.textContent);
     const completed = blocks.map(complete);
+    const unfenced = !blocks.length ? extractUnfencedEnvelope(turn) : null;
+    const mergedPres = new Set<HTMLPreElement>();
     const valid = () => {
       if (!inScope() || input !== googleInput() || latestTurn() !== turn) return false;
+      if (!blocks.length && unfenced) return extractUnfencedEnvelope(turn) === unfenced;
       const now = sources(turn);
+      const expected = blocks.filter(pre => !mergedPres.has(pre));
       return (
-        now.length === blocks.length &&
-        now.every((pre, i) => pre === blocks[i] && pre.textContent === texts[i] && complete(pre) === completed[i])
+        now.length === expected.length &&
+        now.every((pre, i) => {
+          const idx = blocks.indexOf(expected[i]!);
+          return pre === expected[i] && pre.textContent === texts[idx] && complete(pre) === completed[idx];
+        })
       );
     };
     current = valid;
     const batch = automationBatch();
     batch.validTurn = valid;
-    if (!blocks.length || !completed.every(Boolean)) return;
+    if (!blocks.length && !unfenced) return;
+    if (blocks.length && !completed.every(Boolean)) return;
     timer = window.setTimeout(() => {
       if (!batch.current || !turn) return;
       const request = session.request;
       batch.googleRequest = request;
       const hydrated = !request.restored && isExecutionHistoryHydrated();
-      const fresh = hydrated && !request.navigated && texts.every(text => !history.has(text));
-      const pre = blocks[0]!;
-      const { allow, trailing } = request.inspect(blocks.map(jsonBlockText), fresh);
-      for (const source of blocks) {
+      if (!blocks.length && unfenced) {
+        const fresh = hydrated && !request.navigated && !history.has(unfenced);
+        const virtualPre = document.createElement('pre');
+        virtualPre.dataset.dwVirtual = 'true';
+        virtualPre.style.display = 'none';
+        const code = document.createElement('code');
+        code.textContent = unfenced;
+        virtualPre.append(code);
+        turn.append(virtualPre);
+        const { allow } = request.inspect([unfenced], fresh);
+        renderFunctionCall(virtualPre, { current: false }, hydrated && allow && !history.has(unfenced));
+        renderedSources.add(virtualPre);
+        if (batch.pending) {
+          request.reviewed.add(turn);
+          request.queued = true;
+          void batch.executions.finally(() => {
+            if (batch.current) request.queued = false;
+          });
+        }
+        return;
+      }
+      const inspectedTexts: string[] = [];
+      const blocksToRender: HTMLPreElement[] = [];
+      for (const candidate of blocks) {
+        if (mergedPres.has(candidate)) continue;
+        const text = jsonBlockText(candidate);
+        if (hasEnvelopeCall(text)) {
+          const reassembled = reassembleSplitEnvelopeBlock(candidate, text);
+          if (reassembled) {
+            for (const el of reassembled.consumed) {
+              for (const p of blocks) {
+                if (el === p || el.contains(p)) mergedPres.add(p);
+              }
+            }
+            inspectedTexts.push(reassembled.stitched);
+            blocksToRender.push(candidate);
+            continue;
+          }
+        }
+        inspectedTexts.push(text);
+        blocksToRender.push(candidate);
+      }
+      const fresh = hydrated && !request.navigated && blocksToRender.every(b => !history.has(b.textContent));
+      const pre = blocksToRender[0]!;
+      const { allow, trailing } = request.inspect(inspectedTexts, fresh);
+      for (const source of blocksToRender) {
         renderFunctionCall(source, { current: false }, hydrated && allow && !history.has(source.textContent));
         renderedSources.add(source);
       }
@@ -344,6 +462,13 @@ export function watchGoogleMode() {
               .map(pre => pre.textContent)
           : [],
       );
+      if (next) {
+        for (const turn of document.querySelectorAll('[data-container-id="main-col"]')) {
+          if (turn.closest(excluded) || !turn.checkVisibility()) continue;
+          const unfenced = extractUnfencedEnvelope(turn);
+          if (unfenced) history.add(unfenced);
+        }
+      }
       currentHistory = history;
     }
     input = next;

@@ -17,6 +17,7 @@ import {
 } from '../stores';
 import { contextBridge } from '../core';
 import { pluginRegistry, cleanupPluginSystem, createPluginContext } from '../plugins';
+import { setCodeBlockTextExtractor } from '../render_prescript/src/parser/jsonFunctionParser';
 import { initializeGlobalEventHandlers, cleanupGlobalEventHandlers } from '../events/event-handlers';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -153,6 +154,7 @@ export async function applicationInit(): Promise<void> {
   try {
     await initializeCoreServices();
     await initializePluginSystem();
+    setCodeBlockTextExtractor(pre => pluginRegistry.getActivePlugin()?.extractCodeBlockText?.(pre) ?? null);
     await activateSidebarPlugin();
     await initializeApplicationState();
 
@@ -191,6 +193,7 @@ export async function applicationCleanup(): Promise<void> {
   logger.debug('Application cleanup started...');
 
   try {
+    setCodeBlockTextExtractor(null);
     await cleanupPluginSystem();
     logger.debug('Plugin system cleaned up.');
 

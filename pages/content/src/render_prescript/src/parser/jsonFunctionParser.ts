@@ -1,5 +1,10 @@
-import { hasEnvelopeCall, hasLiteralCommand, literalRows } from './literalCommand';
-export { detectSplitLiteralBlock, hasEnvelopeCall, isSessionSentinel } from './literalCommand';
+import { hasEnvelopeCall, hasLiteralCommand, literalRows, stripInjectedNoise } from './literalCommand';
+export {
+  detectSplitLiteralBlock,
+  hasEnvelopeCall,
+  isSessionSentinel,
+  reassembleSplitEnvelopeBlock,
+} from './literalCommand';
 import { callGroups, jsonObjects } from '../../../../../../packages/core-rust/src';
 import type { FunctionInfo } from '../core/types';
 import { CONFIG } from '../core/config';
@@ -196,13 +201,52 @@ export const analyzeJSONSegment = (
   return { functionName: info.functionName, callId: info.callId, description: info.description, isComplete };
 };
 
+let codeBlockTextExtractor: ((pre: HTMLElement) => string | null) | null = null;
+
+export function setCodeBlockTextExtractor(fn: ((pre: HTMLElement) => string | null) | null): void {
+  codeBlockTextExtractor = fn;
+}
+
+// ECMAScript String.prototype.trim() strips U+FEFF (BOM); preserve BOM when trimming block edges.
+const trimEdges = (s: string): string => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+
+export function extractSanitizedBlockText(block: HTMLElement): string {
+  if (codeBlockTextExtractor) {
+    const extracted = codeBlockTextExtractor(block);
+    if (extracted !== null && extracted !== undefined) {
+      return trimEdges(extracted.replace(/\u200B/g, ''));
+    }
+  }
+
+  const wrapper = block.closest('.aiModeUiCodeBlock__Container, code-block, div[data-code-block="true"]');
+  const rawAttr =
+    block.getAttribute('data-raw-code') ||
+    block.getAttribute('data-code') ||
+    wrapper?.getAttribute('data-raw-code') ||
+    wrapper?.getAttribute('data-code');
+  if (rawAttr) {
+    return trimEdges(rawAttr.replace(/\u200B/g, ''));
+  }
+
+  const code = block.querySelector('code:not(.function-block code)');
+  const container = code ?? block;
+  const text = stripInjectedNoise(container);
+  if (!text.includes('\n')) {
+    const lines = block.querySelectorAll('code > span.block');
+    if (lines.length > 1) {
+      return trimEdges(Array.from(lines, line => stripInjectedNoise(line)).join('\n'));
+    }
+  }
+  return trimEdges(text);
+}
+
 export function jsonBlockText(block: HTMLElement): string {
   let content = '';
   // Priority 1: Check if this element IS the hidden pre from codemirror-accessor
   // Hidden pre elements have id="cm-hidden-pre-*" or data-cm-source attribute
   const isHiddenPre = block.id?.startsWith('cm-hidden-pre-') || block.hasAttribute('data-cm-source');
   if (isHiddenPre && block.textContent) {
-    content = block.textContent.trim();
+    content = trimEdges(block.textContent.replace(/\u200B/g, ''));
     if (CONFIG.debug) {
       logger.debug('[JSON Parser] Using content from hidden pre element directly');
     }
@@ -221,7 +265,7 @@ export function jsonBlockText(block: HTMLElement): string {
         document.getElementById(`cm-hidden-pre-${sourceId}`) ||
         document.querySelector(`pre[data-cm-source="${sourceId}"]`);
       if (hiddenPre?.textContent) {
-        content = hiddenPre.textContent.trim();
+        content = trimEdges(hiddenPre.textContent.replace(/\u200B/g, ''));
         if (CONFIG.debug) {
           logger.debug('[JSON Parser] Using clean content from hidden pre:', sourceId);
         }
@@ -230,24 +274,7 @@ export function jsonBlockText(block: HTMLElement): string {
   }
 
   if (content) return content;
-  const code = block.querySelector('code:not(.function-block code)');
-  const container = code ?? block;
-  let text = '';
-  if (container.querySelector('button, [role="button"], [role="toolbar"]')) {
-    const clone = container.cloneNode(true) as Element;
-    for (const ui of clone.querySelectorAll('button, [role="button"], [role="toolbar"]')) ui.remove();
-    text = clone.textContent ?? '';
-  } else {
-    text = container.textContent ?? '';
-  }
-  if (!text.includes('\n')) {
-    const lines = block.querySelectorAll('code > span.block');
-    if (lines.length > 1)
-      return Array.from(lines, line => line.textContent)
-        .join('\n')
-        .trim();
-  }
-  return text.trim();
+  return extractSanitizedBlockText(block);
 }
 
 /**

@@ -9,7 +9,6 @@ import {
   resolveServerConfig,
   validateProxyTokenUpdate,
 } from '../../chrome-extension/src/background/connectionLifecycle';
-import { DEFAULT_STREAMABLE_HTTP_URI } from '../../chrome-extension/src/mcpclient/config/defaults';
 
 interface ProxyHandle {
   start(): Promise<{ host: string; port: number; endpoint: string }>;
@@ -25,7 +24,7 @@ describe('server config resolution', () => {
     expect(defaultServerUrlFor('sse')).toBe('http://localhost:3006/sse');
     expect(defaultServerUrlFor('websocket')).toBe('ws://localhost:3006/message');
     expect(defaultServerUrlFor('streamable-http')).toBe('http://localhost:3006/mcp');
-    expect(DEFAULT_STREAMABLE_HTTP_URI).toBe('http://localhost:3006/mcp');
+    expect(DEFAULT_STREAMABLE_HTTP_URL).toBe('http://localhost:3006/mcp');
 
     // Stored connectionType overrides fallbackType AND drives the default URL when uri is unset.
     expect(resolveServerConfig({ mcpConnectionType: 'streamable-http' }, 'sse')).toEqual({

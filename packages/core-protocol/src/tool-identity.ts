@@ -31,6 +31,7 @@ export function toolCapability(name: string, providerId?: string) {
   switch (member) {
     case 'read':
     case 'edit':
+    case 'search':
     case 'sh':
     case 'start_process':
       return member;
@@ -63,4 +64,21 @@ export function hasCommandInput(schema: unknown): boolean | undefined {
   if (!props || typeof props !== 'object' || !('command' in props)) return false;
   const command = props.command;
   return Boolean(command && typeof command === 'object' && (!('type' in command) || command.type === 'string'));
+}
+
+export function hasQueryInput(schema: unknown): boolean | undefined {
+  if (schema === undefined) return undefined;
+  if (typeof schema === 'string') {
+    try {
+      schema = JSON.parse(schema);
+    } catch {
+      return false;
+    }
+  }
+  if (!schema || typeof schema !== 'object' || ('type' in schema && schema.type !== 'object')) return false;
+  if (!('properties' in schema)) return undefined;
+  const props = schema.properties;
+  if (!props || typeof props !== 'object' || !('query' in props)) return false;
+  const query = props.query;
+  return Boolean(query && typeof query === 'object' && (!('type' in query) || query.type === 'string'));
 }

@@ -83,6 +83,10 @@ export const clearAllStreamTimers = (): void => {
     clearInterval(sharedWatchdogTimer);
     sharedWatchdogTimer = null;
   }
+  if (progressiveUpdateTimer !== null) {
+    clearInterval(progressiveUpdateTimer);
+    progressiveUpdateTimer = null;
+  }
 };
 
 // A flag to indicate if updates are currently being processed
@@ -162,6 +166,27 @@ const scheduleOptimizedRender = (blockId: string, target: HTMLElement): void => 
   }
 };
 
+const hasUnclosedParameterTag = (text: string): boolean => {
+  let openCount = 0;
+  let idx = text.indexOf('<parameter');
+  while (idx !== -1) {
+    const next = text.charCodeAt(idx + 10);
+    if (next === 32 || next === 9 || next === 10 || next === 13 || next === 47 || next === 62) {
+      openCount++;
+    }
+    idx = text.indexOf('<parameter', idx + 10);
+  }
+  if (openCount === 0) return false;
+  let closeCount = 0;
+  idx = text.indexOf('</parameter>');
+  while (idx !== -1) {
+    closeCount++;
+    if (closeCount >= openCount) return false;
+    idx = text.indexOf('</parameter>', idx + 12);
+  }
+  return openCount > closeCount;
+};
+
 /**
  * Monitors a node for changes to detect streaming content updates
  *
@@ -190,6 +215,15 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   // Track consecutive inactive periods (no content changes)
   let inactivePeriods = 0;
   let lastContentLength = node.textContent?.length || 0;
+  let lastEvaluatedLength = -1;
+  let lastDetectedIncomplete = false;
+  let cachedBlockEl: Element | null = null;
+  const getFunctionBlock = (): Element | null => {
+    if (!cachedBlockEl?.isConnected) {
+      cachedBlockEl = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
+    }
+    return cachedBlockEl;
+  };
 
   // Clear any stale timer before registering a new periodic checker
   clearStreamTimer(blockId);
@@ -227,29 +261,30 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     }
     const currentLength = currentContent.length;
 
-    // Check if content has incomplete tags (XML or JSON)
-    const hasOpenFunctionCallsTag =
-      currentContent.includes('<function_calls>') && !currentContent.includes('</function_calls>');
-    const hasOpenInvokeTag = currentContent.includes('<invoke') && !currentContent.includes('</invoke>');
-    const hasOpenParameterTags =
-      (currentContent.match(/<parameter[^>]*>/g) || []).length > (currentContent.match(/<\/parameter>/g) || []).length;
+    if (currentLength !== lastContentLength || currentLength !== lastEvaluatedLength) {
+      // Check if content has incomplete tags (XML or JSON)
+      const hasOpenFunctionCallsTag =
+        currentContent.includes('<function_calls>') && !currentContent.includes('</function_calls>');
+      const hasOpenInvokeTag = currentContent.includes('<invoke') && !currentContent.includes('</invoke>');
+      const hasOpenParameterTags = hasUnclosedParameterTag(currentContent);
 
-    const hasIncompleteJSON =
-      (currentContent.includes('function_call_start') || currentContent.includes('@@DW_CALL')) &&
-      isJSONFunctionStreaming(currentContent);
+      const hasIncompleteJSON =
+        (currentContent.includes('function_call_start') || currentContent.includes('@@DW_CALL')) &&
+        isJSONFunctionStreaming(currentContent);
 
-    // Check the current snapshot; a previously partial call can now be complete or invalid.
-    const detectedIncompleteTags =
-      hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
+      // Check the current snapshot; a previously partial call can now be complete or invalid.
+      lastDetectedIncomplete = hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
+      lastEvaluatedLength = currentLength;
+    }
 
     // If the current incomplete content hasn't changed in 8 checks,
     // this might be an abruptly ended stream
-    if (detectedIncompleteTags && currentLength === lastContentLength) {
+    if (lastDetectedIncomplete && currentLength === lastContentLength) {
       inactivePeriods++;
 
       if (inactivePeriods >= 8) {
         // Signal this as stalled right away instead of waiting for timeout
-        const functionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
+        const functionBlock = getFunctionBlock();
         if (
           functionBlock &&
           !functionBlock.hasAttribute('data-split-fence') &&
@@ -294,7 +329,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     if (completedStreams.has(blockId)) return;
 
     // Skip if block is currently transitioning to prevent conflicts
-    const functionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
+    const functionBlock = getFunctionBlock();
     if (functionBlock?.hasAttribute('data-completing')) return;
 
     let contentChanged = !mutations;
@@ -339,6 +374,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
       // Reset the inactive periods counter since we've seen new content
       inactivePeriods = 0;
       lastContentLength = node.textContent?.length || 0;
+      lastEvaluatedLength = -1;
 
       // Update the last updated timestamp when content changes
       touchStreamUpdated(blockId);

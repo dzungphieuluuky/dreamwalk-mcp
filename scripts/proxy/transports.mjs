@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { acceptKey, createFrameDecoder, encodeFrame } from './ws-frame.mjs';
 
@@ -39,13 +39,16 @@ function isAllowedHost(hostHeader, configuredHost) {
 }
 
 function compileCorsPattern(item) {
-  if (item instanceof RegExp) return origin => item.test(origin);
+  if (item instanceof RegExp) {
+    const safe = item.global || item.sticky ? new RegExp(item.source, item.flags.replace(/[gy]/g, '')) : item;
+    return origin => safe.test(origin);
+  }
   if (typeof item === 'string') {
     const match = /^\/(.+)\/([a-z]*)$/.exec(item);
     if (match) {
       let regex;
       try {
-        regex = new RegExp(match[1], match[2]);
+        regex = new RegExp(match[1], match[2].replace(/[gy]/g, ''));
       } catch (err) {
         throw new Error(`Invalid --cors regex pattern "${item}": ${err.message}`);
       }
@@ -67,10 +70,9 @@ function createOriginValidator(cors) {
 
 function constantTimeEquals(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const aBuf = Buffer.from(a, 'utf8');
-  const bBuf = Buffer.from(b, 'utf8');
-  if (aBuf.length !== bBuf.length) return false;
-  return timingSafeEqual(aBuf, bBuf);
+  const aDigest = createHash('sha256').update(a, 'utf8').digest();
+  const bDigest = createHash('sha256').update(b, 'utf8').digest();
+  return timingSafeEqual(aDigest, bDigest);
 }
 
 function isAuthorized(req, url, authToken, allowQueryToken = false) {
@@ -105,12 +107,14 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body),
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
     ...extraHeaders,
   });
   res.end(body);
 }
 
-function readJsonBody(req, res) {
+function readJsonBody(req, res, bodyTimeoutMs = 30_000) {
   return new Promise(resolve => {
     const declaredLength = req.headers['content-length'];
     if (declaredLength !== undefined) {
@@ -126,6 +130,27 @@ function readJsonBody(req, res) {
     const chunks = [];
     let totalBytes = 0;
     let settled = false;
+    let timer;
+    const clearBodyTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+
+    if (bodyTimeoutMs > 0 && Number.isFinite(bodyTimeoutMs)) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        chunks.length = 0;
+        if (!res.headersSent && !res.destroyed) {
+          sendJson(res, 408, { error: 'Request Timeout' }, { Connection: 'close' });
+        }
+        req.resume();
+        resolve({ handled: true });
+      }, bodyTimeoutMs);
+      timer.unref?.();
+    }
 
     req.on('data', chunk => {
       if (settled) return;
@@ -133,6 +158,7 @@ function readJsonBody(req, res) {
       totalBytes += buf.length;
       if (totalBytes > MAX_BODY_BYTES) {
         settled = true;
+        clearBodyTimer();
         chunks.length = 0;
         sendJson(res, 413, { error: 'Payload Too Large' }, { Connection: 'close' });
         req.resume();
@@ -145,6 +171,7 @@ function readJsonBody(req, res) {
     req.on('end', () => {
       if (settled) return;
       settled = true;
+      clearBodyTimer();
       const text = Buffer.concat(chunks, totalBytes).toString('utf8');
       try {
         resolve({ value: JSON.parse(text) });
@@ -161,7 +188,16 @@ function readJsonBody(req, res) {
     req.on('error', () => {
       if (settled) return;
       settled = true;
+      clearBodyTimer();
       resolve({ handled: true });
+    });
+
+    req.on('close', () => {
+      clearBodyTimer();
+      if (!settled) {
+        settled = true;
+        resolve({ handled: true });
+      }
     });
   });
 }
@@ -245,6 +281,8 @@ export function createProxyServer({
   authToken,
   maxHttpSessions = 1024,
   maxSseStreams = 64,
+  maxWsConnections = 64,
+  bodyTimeoutMs = 30_000,
   httpSessionTtlMs = 24 * 60 * 60 * 1000,
   sseRetryMs = DEFAULT_SSE_RETRY_MS,
   sseSessionGraceMs = DEFAULT_SSE_SESSION_GRACE_MS,
@@ -344,6 +382,7 @@ export function createProxyServer({
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
+      'X-Content-Type-Options': 'nosniff',
       Connection: 'keep-alive',
       ...extraHeaders,
     });
@@ -492,7 +531,7 @@ export function createProxyServer({
           sendJson(res, 404, { error: 'Session not found' });
           return;
         }
-        const parsed = await readJsonBody(req, res);
+        const parsed = await readJsonBody(req, res, bodyTimeoutMs);
         if (parsed.handled) return;
 
         res.writeHead(202, { 'Content-Type': 'text/plain' });
@@ -620,7 +659,7 @@ export function createProxyServer({
       }
 
       if (req.method === 'POST') {
-        const parsed = await readJsonBody(req, res);
+        const parsed = await readJsonBody(req, res, bodyTimeoutMs);
         if (parsed.handled) return;
         const message = parsed.value;
 
@@ -666,6 +705,9 @@ export function createProxyServer({
     sendJson(res, 404, { error: 'Not found' });
   });
 
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 5_000;
+
   server.on('upgrade', (req, socket, head) => {
     if (transport !== 'ws') {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
@@ -710,6 +752,14 @@ export function createProxyServer({
     const wsKey = req.headers['sec-websocket-key'];
     if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || typeof wsKey !== 'string' || !wsKey) {
       socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (wsSockets.size >= maxWsConnections) {
+      socket.write(
+        'HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nToo many active WebSocket connections',
+      );
       socket.destroy();
       return;
     }
@@ -796,6 +846,10 @@ export function createProxyServer({
         logger?.info?.('WebSocket connection closed');
       }
     };
+    socket.on('end', () => {
+      cleanup();
+      socket.end();
+    });
     socket.on('close', cleanup);
     socket.on('error', cleanup);
   });

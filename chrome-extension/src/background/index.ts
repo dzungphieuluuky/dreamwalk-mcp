@@ -599,9 +599,6 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
     } catch (error) {
       logger.warn('[Background] Error broadcasting tools after status change:', error);
     }
-  } else if (wasConnected === isConnected) {
-    // Keep content scripts in sync even when nothing changed.
-    broadcastConnectionStatusToContentScripts(isConnected);
   }
 
   // ENHANCED: If not connected and we're not in the middle of connecting, try to connect
@@ -900,6 +897,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // Browser Bridge: gated on browserToolsEnabled master switch, plus denylist / excluded hosts / <all_urls>.
   if (message.type === 'browser-bridge:list-tabs') {
+    if (sender.id !== chrome.runtime.id || (sender.frameId !== undefined && sender.frameId !== 0)) return false;
     (async () => {
       const { browserToolsEnabled, domainDenylist } = await browserBridgeStorage.get();
       if (!browserToolsEnabled) {
@@ -916,6 +914,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'browser-bridge:get-tab-content') {
+    if (sender.id !== chrome.runtime.id || (sender.frameId !== undefined && sender.frameId !== 0)) return false;
     const { tabId, maxChars } = message.payload ?? {};
     readTabRaw(Number(tabId), { maxChars })
       .then(r => {

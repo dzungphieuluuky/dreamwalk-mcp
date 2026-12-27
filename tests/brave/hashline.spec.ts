@@ -531,3 +531,95 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
     await page.screenshot({ path: info.outputPath('hashline-phase6-workflow.png') });
   });
 });
+
+test.describe('edit harness chained snapshots', () => {
+  test.use({ automation: { autoExecute: false } });
+
+  test('chains #tag from edit diff without re-reading and rejects unseen lines below after shift', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    const token = await instructions(page, true);
+    const filePath = info.outputPath('chained.txt');
+    writeFileSync(filePath, Array.from({ length: 40 }, (_, i) => `line-${i + 1}`).join('\n') + '\n');
+
+    const draft = page.getByPlaceholder('Message');
+    await draft.fill('Keep chained draft');
+
+    let id = 0;
+    const run = (
+      tool: 'read' | 'edit',
+      { patch, ...args }: { patch?: string; hashline?: boolean; mode?: string; snapshot?: string },
+    ) => {
+      id++;
+      return turnAndRun(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.' + tool, path: filePath, ...args })}`,
+          ...(patch ? [`@@DW_PART ${token} patch`, patch] : []),
+          `@@DW_END ${token} ${id}`,
+          '~~~',
+        ].join('\n'),
+      );
+    };
+
+    const readCard = await run('read', { hashline: true });
+    await expect(readCard.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await readCard.getByRole('button', { name: 'Show details', exact: true }).click();
+    const initialTag = (await readCard.locator('.result-pre').innerText()).match(/#([A-F0-9]{12}) /)![1];
+
+    // 1. 0-delta edit -> extract chained #tag directly from diff header.
+    const edit1 = await run('edit', { mode: 'hashline', snapshot: initialTag, patch: 'PUT 5.=5:\n+line-5-updated' });
+    await expect(edit1.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await edit1.getByRole('button', { name: 'Show details', exact: true }).click();
+    const edit1Text = await edit1.locator('.result-pre').innerText();
+    const tagAfterZero = edit1Text.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
+    expect(tagAfterZero).toMatch(/^[A-F0-9]{12}$/);
+
+    // 2. Shifted edit (+2 lines at line 10) using chained #tag without an intermediate read.
+    const edit2 = await run('edit', {
+      mode: 'hashline',
+      snapshot: tagAfterZero!,
+      patch: 'PUT 10.=10:\n+ten-a\n+ten-b\n+ten-c',
+    });
+    await expect(edit2.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await edit2.getByRole('button', { name: 'Show details', exact: true }).click();
+    const edit2Text = await edit2.locator('.result-pre').innerText();
+    const tagAfterShift = edit2Text.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
+    expect(tagAfterShift).toMatch(/^[A-F0-9]{12}$/);
+    expect(edit2Text).toContain('shifted by +2');
+
+    // 3. Editing unseen line 30 below shifted hunk MUST fail with EDIT_UNSEEN_RANGE and no schema hint.
+    const rejected = await run('edit', {
+      mode: 'hashline',
+      snapshot: tagAfterShift!,
+      patch: 'PUT 30.=30:\n+should-fail',
+    });
+    await expect(rejected.getByRole('status')).toHaveText('dreamwalk.edit failed');
+    await expect(rejected).toContainText('EDIT_UNSEEN_RANGE');
+    await expect(rejected).not.toContainText('Expected input_schema');
+
+    // 4. Editing unshifted line 2 above the shifted hunk MUST still succeed with the same tag.
+    const above = await run('edit', {
+      mode: 'hashline',
+      snapshot: tagAfterShift!,
+      patch: 'PUT 2.=2:\n+line-2-updated',
+    });
+    await expect(above.getByRole('status')).toHaveText('dreamwalk.edit finished');
+
+    const finalContent = readFileSync(filePath, 'utf8');
+    expect(finalContent).toContain('line-2-updated');
+    expect(finalContent).toContain('line-5-updated');
+    expect(finalContent).toContain('ten-a\nten-b\nten-c');
+    expect(finalContent).not.toContain('should-fail');
+
+    await expect(draft).toHaveValue('Keep chained draft');
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+    const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
+    expect(log.match(/RUN\s+dreamwalk\.read/g)).toHaveLength(1);
+    expect(log.match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(4);
+    await page.screenshot({ path: info.outputPath('hashline-chained-snapshots.png') });
+  });
+});

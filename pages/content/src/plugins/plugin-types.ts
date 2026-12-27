@@ -105,6 +105,7 @@ export interface AdapterPlugin {
   attachFile?(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean>;
 
   // Optional capabilities
+  extractCodeBlockText?(pre: HTMLElement): string | null;
   captureScreenshot?(): Promise<string>;
   selectElement?(selector: string): Promise<HTMLElement | null>;
   navigateToUrl?(url: string): Promise<boolean>;

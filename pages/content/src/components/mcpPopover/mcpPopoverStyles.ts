@@ -155,7 +155,7 @@ button.dw-context { font: 13px/1.45 var(--ma-font-sans); }
   background-color: var(--ma-info-subtle, #e8f0fe);
   border: 1px solid var(--ma-border-strong, #dadce0);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   color: var(--ma-foreground, #202124);
   font-family: var(--ma-font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, sans-serif);
   font-size: 14px;
@@ -212,7 +212,7 @@ button.dw-context { font: 13px/1.45 var(--ma-font-sans); }
   font-size: 18px;
   font-weight: 500;
   z-index: 1002;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .mcp-close-button:hover {
@@ -362,7 +362,7 @@ input:checked + .mcp-toggle-slider:before {
   align-items: center;
   border-radius: 8px;
   font-weight: 500;
-  transition: all 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   box-shadow: 0 1px 2px rgba(28, 28, 26, 0.05);
 }
 
@@ -580,7 +580,7 @@ input:checked + .mcp-toggle-slider:before {
   font-size: 13px !important;
   font-weight: 500 !important;
   cursor: pointer !important;
-  transition: all 0.2s ease !important;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease !important;
   width: 100% !important;
   min-width: 110px !important;
   max-width: none !important;

@@ -267,6 +267,39 @@ test('external Send starts a fresh turn after a delayed prompt clear on reload',
   ).toEqual(['fresh answer']);
 });
 
+test('unfenced @@DW_CALL rendered in <p> elements mounts a runnable card and executes when clicked', async ({
+  lab,
+}, info) => {
+  await lab.connect();
+  const { page } = lab;
+  await openGoogle(page);
+  await expect(settings(page)).toBeVisible();
+
+  const token = '5F7H9K';
+  await page.locator('main').evaluate((main, token) => {
+    const turn = document.createElement('div');
+    turn.dataset.containerId = 'main-col';
+    turn.innerHTML = [
+      `<p>@@DW_CALL ${token} {"id":41,"tool":"sample.start_process","timeout_ms":30000}\u200B<sup data-turn-source-index="1">1</sup></p>`,
+      `<p>echo "unfenced-ok"</p>`,
+      `<p>@@DW_END ${token} 41</p>`,
+    ].join('');
+    main.append(turn);
+  }, token);
+
+  const card = page.locator('main .function-block:visible').last();
+  await expect(card).toBeVisible();
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect.poll(() => lab.calls().length).toBe(1);
+  expect(lab.calls()[0]).toMatchObject({
+    name: 'start_process',
+    args: { command: 'echo "unfenced-ok"', timeout_ms: 30000 },
+  });
+
+  await page.screenshot({ path: info.outputPath('google-unfenced-envelope.png') });
+});
+
 test.describe('automatic AI Mode delivery', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 

@@ -80,7 +80,10 @@ export function computeInstructionsInputSignature(): string {
   const { availableTools, isToolEnabled } = useToolStore.getState();
   const { preferences } = useUIStore.getState();
   const allSig = availableTools
-    .map(tool => `${tool.providerId || ''}:${tool.name}:${tool.description || ''}:${supportsHashline(tool)}`)
+    .map(
+      tool =>
+        `${tool.providerId || ''}:${tool.name}:${tool.description || ''}:${supportsHashline(tool)}:${JSON.stringify(resolveToolInputSchema(tool) ?? {})}`,
+    )
     .sort()
     .join('|');
   const enabledSig = availableTools

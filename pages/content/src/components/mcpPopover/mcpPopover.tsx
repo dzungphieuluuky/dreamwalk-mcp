@@ -506,16 +506,18 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
         document.getElementById('mcp-tab-flyout')?.contains(target);
       if (!inside) setIsPopoverOpen(false);
     };
+    let listenerTimer: ReturnType<typeof setTimeout> | undefined;
     if (isPopoverOpen) {
       setIsHoverOverlayVisible(false);
       if (buttonRef.current?.matches(':focus-visible')) {
         popoverRef.current?.querySelector<HTMLButtonElement>('.mcp-close-button')?.focus({ preventScroll: true });
       }
-      setTimeout(() => document.addEventListener('mousedown', handleClickOutside), 10);
-    } else {
-      document.removeEventListener('mousedown', handleClickOutside);
+      listenerTimer = setTimeout(() => document.addEventListener('mousedown', handleClickOutside), 10);
     }
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      clearTimeout(listenerTimer);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
   }, [isPopoverOpen]);
 
   useLayoutEffect(() => {

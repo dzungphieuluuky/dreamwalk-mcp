@@ -17,12 +17,13 @@ afterEach(() => {
 });
 
 describe('BUILTIN_TOOLS metadata', () => {
-  it('defines read, edit, and sh with expected annotations', () => {
-    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh']);
+  it('defines read, edit, sh, and search with expected annotations', () => {
+    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search']);
     const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
     expect(byName.read.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName.edit.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName.sh.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(byName.search.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   });
 });
 
@@ -660,13 +661,14 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     await manager.close();
   });
 
-  it('registers dreamwalk.read, dreamwalk.edit, dreamwalk.sh and supports prefixed and unprefixed calls', async () => {
+  it('registers dreamwalk.read, dreamwalk.edit, dreamwalk.sh, dreamwalk.search and supports prefixed and unprefixed calls', async () => {
     const manager = new DreamwalkServerManager({ builtinTools: true });
     const list = (await manager.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))!;
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([
       'dreamwalk.read',
       'dreamwalk.edit',
       'dreamwalk.sh',
+      'dreamwalk.search',
     ]);
     const byName = Object.fromEntries(
       list.result.tools.map((t: { name: string; annotations?: unknown }) => [t.name, t]),
@@ -680,6 +682,8 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     });
     expect(byName['dreamwalk.edit'].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName['dreamwalk.sh'].annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(byName['dreamwalk.search'].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(byName['dreamwalk.search'].inputSchema.properties.query.type).toBe('string');
 
     const file = join(workDir, 'mgr.txt');
     const writeRes = (await manager.handleRequest({
@@ -732,6 +736,7 @@ describe('DreamwalkServerManager builtinTools integration', () => {
       expect(byName['dreamwalk.read']?.description).toBe('Brave test read');
       expect(byName['dreamwalk.edit']).toBeUndefined();
       expect(byName['dreamwalk.sh']).toBeUndefined();
+      expect(byName['dreamwalk.search']).toBeUndefined();
     } finally {
       await manager.close();
     }

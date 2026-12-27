@@ -1,9 +1,10 @@
 const TEMPLATE =
   '{"type":"function_call_start","name":"NAME","call_id":1} {"type":"parameter","key":"k","value":"v"} {"type":"function_call_end","call_id":1}';
 
-// Complete v2 @@DW_CALL envelopes inside 3+ tilde fences carry literal JSON payloads
+// Complete v2 @@DW_CALL envelopes inside 3+ tilde or backtick fences carry literal JSON payloads
 // (which may legitimately mention <mcp_call> or "function_call_start").
-const V2_ENVELOPE_RE = /^(`{0})(~{3,})[^\n]*\n@@DW_CALL\b[\s\S]*?\n@@END_DW_CALL[ \t]*\n\2[ \t]*$/gm;
+const V2_ENVELOPE_RE =
+  /^(~{3,}|`{3,})[^\n]*\n[ \t]*@@DW_CALL\b[\s\S]*?\n[ \t]*(?:@@DW_END[ \t]+[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?[ \t]+\d+[.,;:`~\s]*|@@END_DW_CALL[ \t]*)\n\1[ \t]*$/gm;
 const INLINE_CODE_SPAN_RE = /`[^`\n]+`/g;
 
 function stripLiteralZones(text: string): string {
@@ -18,6 +19,12 @@ function stripLiteralZones(text: string): string {
  */
 export function diagnoseDrift(text: string): string | null {
   const sanitized = stripLiteralZones(text);
+  if (/^[ \t]*@@DW_CALL\b/m.test(sanitized)) {
+    if (/^[ \t]*@@DW_END\b/m.test(sanitized)) {
+      return 'Format fix: @@DW_CALL must be wrapped inside a ~~~text ... ~~~ code fence (not plain text) — resend fenced: ~~~text\n@@DW_CALL ...\n@@DW_END <token> <id>\n~~~';
+    }
+    return 'Format fix: @@DW_CALL looks truncated (missing @@DW_END <token> <id>) — resend complete inside ~~~text ... ~~~ (or use "encoding":"base64").';
+  }
   if (/<mcp_call\b/.test(sanitized)) {
     return `Format fix: <mcp_call> is not read here — send one fenced jsonl block instead: ${TEMPLATE}`;
   }

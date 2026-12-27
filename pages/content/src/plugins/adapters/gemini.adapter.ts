@@ -83,6 +83,8 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   private mutationObserver: MutationObserver | null = null;
   private uiSetupTimer: ReturnType<typeof setTimeout> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
+  private mcpPopoverRoot: { unmount: () => void } | null = null;
+  private remountScheduled = false;
   private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
 
   async initialize(context: PluginContext): Promise<void> {
@@ -475,10 +477,39 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     if (this.mutationObserver) return;
     this.mutationObserver = new MutationObserver(() => {
       if (!this.isMCPPopoverInjected() && this.findButtonInsertionPoint()) {
-        this.setupUIIntegration();
+        this.scheduleRemount();
       }
     });
     this.mutationObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  private scheduleRemount(): void {
+    if (this.remountScheduled) return;
+    this.remountScheduled = true;
+    queueMicrotask(() => {
+      this.remountScheduled = false;
+      if (this.currentStatus !== 'active' || this.isMCPPopoverInjected()) return;
+      if (this.mcpPopoverContainer && !this.mcpPopoverContainer.isConnected) {
+        this.unmountPopover();
+      }
+      this.setupUIIntegration();
+    });
+  }
+
+  private unmountPopover(): void {
+    if (this.mcpPopoverRoot) {
+      try {
+        this.mcpPopoverRoot.unmount();
+      } catch {
+        // Container may already have been detached by host SPA re-render.
+      }
+      this.mcpPopoverRoot = null;
+    }
+    if (this.mcpPopoverContainer) {
+      this.mcpPopoverContainer.remove();
+      this.mcpPopoverContainer = null;
+    }
+    document.getElementById('mcp-popover-container')?.remove();
   }
 
   private cleanupUI(): void {
@@ -488,8 +519,8 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     }
     this.mutationObserver?.disconnect();
     this.mutationObserver = null;
-    document.getElementById('mcp-popover-container')?.remove();
-    this.mcpPopoverContainer = null;
+    this.remountScheduled = false;
+    this.unmountPopover();
   }
 
   private setupUIIntegration(): void {
@@ -531,6 +562,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       }
       return;
     }
+    this.unmountPopover();
     const container = document.createElement('div');
     container.id = 'mcp-popover-container';
     container.style.display = 'inline-block';
@@ -543,7 +575,12 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     this.mcpPopoverContainer = container;
     void Promise.all([import('react'), import('react-dom/client'), import('../../components/mcpPopover/mcpPopover')])
       .then(([React, ReactDOM, { MCPPopover }]) => {
-        ReactDOM.createRoot(container).render(
+        if (this.currentStatus === 'disabled' || this.mcpPopoverContainer !== container || !container.isConnected) {
+          return;
+        }
+        const root = ReactDOM.createRoot(container);
+        this.mcpPopoverRoot = root;
+        root.render(
           React.createElement(MCPPopover, {
             toggleStateManager: this.createToggleStateManager(),
             adapterButtonConfig: {

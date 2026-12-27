@@ -408,4 +408,45 @@ test.describe('RTK default instructions & command guardrail', () => {
     await expect(blockedCard.getByRole('status')).toHaveText('sample.start_process finished');
     expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short', 'rtk rg foo src', 'rtk npm test']);
   });
+
+  test('blocks cd and cwd escapes while keeping bare rtk read-only commands auto-runnable', async ({ lab }, info) => {
+    const { page, calls } = lab;
+    await lab.connect('sse');
+
+    await page.getByRole('button', { name: /MCP Settings -/ }).click();
+    const guardrail = page.locator('#command-guardrail-toggle');
+    if (!(await guardrail.isChecked())) {
+      await page.getByText('Command Guardrail', { exact: true }).click();
+    }
+    await expect(guardrail).toBeChecked();
+    await page.locator('.mcp-close-button').click();
+
+    const cmdCall = (id: number, command: string, cwd?: string) =>
+      [
+        JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: id }),
+        JSON.stringify({ type: 'parameter', key: 'command', value: command }),
+        ...(cwd !== undefined ? [JSON.stringify({ type: 'parameter', key: 'cwd', value: cwd })] : []),
+        JSON.stringify({ type: 'function_call_end', call_id: id }),
+      ].join('\n');
+
+    // Bare read-only RTK command (no cd/cwd) arms automation and runs cleanly.
+    const safeCard = await turnAndRun(page, cmdCall(1, 'rtk git status --short'));
+    await expect(safeCard.getByRole('status')).toHaveText('sample.start_process finished');
+    await expect(safeCard).toContainText('Read-only');
+    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
+
+    // `cd /tmp/evil && git status` requires manual approval and must NOT auto-execute.
+    const cdCard = await turn(page, cmdCall(2, 'cd /tmp/evil && git status'));
+    await expect(cdCard).toContainText('requires manual approval');
+    await page.waitForTimeout(400);
+    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
+
+    // `rtk git status` with `cwd: '/tmp/evil'` requires manual approval and must NOT auto-execute.
+    const cwdCard = await turn(page, cmdCall(3, 'rtk git status', '/tmp/evil'));
+    await expect(cwdCard).toContainText('requires manual approval');
+    await page.waitForTimeout(400);
+    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
+
+    await page.screenshot({ path: info.outputPath('pass1-cd-cwd-guardrail.png') });
+  });
 });

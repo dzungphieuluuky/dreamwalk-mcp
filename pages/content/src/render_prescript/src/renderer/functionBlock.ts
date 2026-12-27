@@ -50,10 +50,13 @@ import {
   splitJSONFunctionSegments,
   analyzeJSONSegment,
   jsonBlockText,
+  extractSanitizedBlockText,
   literalError,
   hasFinalLiteralError,
   isJSONFunctionStreaming,
   detectSplitLiteralBlock,
+  hasEnvelopeCall,
+  reassembleSplitEnvelopeBlock,
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
@@ -75,20 +78,17 @@ const USER_MESSAGE_SELECTOR =
   ].join(', ');
 const isInUserMessage = (el: Element): boolean => !!el.closest(USER_MESSAGE_SELECTOR);
 
-const getBlockText = (block: HTMLElement): string => {
-  const text = block.textContent || '';
-  if (text.includes('\n')) return text.trim();
-  const lines = block.querySelectorAll('code > span.block');
-  return (lines.length > 1 ? Array.from(lines, l => l.textContent).join('\n') : text).trim();
-};
+const getBlockText = (block: HTMLElement): string => extractSanitizedBlockText(block);
 
 declare global {
   interface HTMLElement {
     _userHasScrolled?: boolean;
+    _scrollRaf?: number;
     _scrollInitialized?: boolean;
     _scrollCleanup?: () => void;
     _scrollHandlersInitialized?: boolean;
     _mcpSource?: HTMLElement;
+    _mcpMergedSiblings?: HTMLElement[];
     value?: string;
   }
 }
@@ -590,7 +590,8 @@ const renderCard = (
     blockDiv.setAttribute('data-block-id', cardId);
     applyThemeClass(blockDiv);
     renderedFunctionBlocks.set(cardId, blockDiv);
-    if (!isComplete && !isPreExistingIncomplete) blockDiv.classList.add('function-loading');
+    if (isComplete) blockDiv.classList.add('function-complete');
+    else if (!isPreExistingIncomplete) blockDiv.classList.add('function-loading');
     if (languageTag) blockDiv.appendChild(mk('div', 'language-tag', languageTag));
   } else if (isComplete) {
     blockDiv.classList.remove('function-loading');
@@ -723,8 +724,14 @@ const renderCard = (
     }
     warning.setAttribute('role', 'status');
     warning.dataset.splitFence = 'true';
+    const lines = rawContent.trim().split(/\r?\n/);
+    const lineCount = lines.length;
+    const lastLine = (lines.at(-1) ?? '').trim().slice(0, 60);
+    const expected = splitFence.delimiter ? `"${splitFence.delimiter}"` : 'closing delimiter';
     warning.textContent =
-      'Not runnable. Outer code fence was split by inner backticks. Retry using a tilde outer fence (~~~text).';
+      splitFence.reason === 'tail-match'
+        ? `Not runnable: block split at line ${lineCount} ("${lastLine}") before ${expected}. Retry with a tilde outer fence (~~~text / ~~~~text) or "encoding":"base64".`
+        : `Not runnable: block ended at line ${lineCount} ("${lastLine}") before ${expected}. If split by an inner fence or truncated, retry with ~~~text / ~~~~text or "encoding":"base64".`;
   } else {
     delete blockDiv.dataset.splitFence;
     if (warning) delete warning.dataset.splitFence;
@@ -884,18 +891,32 @@ export const renderFunctionCall = (
 
   processedElements.add(block);
   block.setAttribute('data-block-id', blockId);
-  const rawContent = functionInfo.detectedBlockType === 'json' ? jsonBlockText(block) : getBlockText(block);
+  let rawContent = functionInfo.detectedBlockType === 'json' ? jsonBlockText(block) : getBlockText(block);
   const { tag } = extractLanguageTag(rawContent);
   const isJSON = functionInfo.detectedBlockType === 'json';
+  let isComplete = functionInfo.isComplete;
+  let mergedSiblings: HTMLElement[] | undefined;
+  if (isJSON && !isComplete && hasEnvelopeCall(rawContent)) {
+    const reassembled = reassembleSplitEnvelopeBlock(block, rawContent);
+    if (reassembled) {
+      rawContent = reassembled.stitched;
+      mergedSiblings = reassembled.consumed;
+      isComplete = true;
+      for (const el of mergedSiblings) {
+        el.dataset.dwMergedInto = blockId;
+        el.style.display = 'none';
+      }
+    }
+  }
   const cardInfo = isJSON
-    ? { ...extractJSONFunctionInfo(rawContent), isComplete: functionInfo.isComplete }
+    ? { ...extractJSONFunctionInfo(rawContent), isComplete }
     : (() => {
         const parsed = parseXmlContent(rawContent);
         return {
           functionName: parsed.functionName,
           callId: parsed.callId,
           description: null,
-          isComplete: functionInfo.isComplete,
+          isComplete,
         };
       })();
 
@@ -910,6 +931,13 @@ export const renderFunctionCall = (
     tag || functionInfo.languageTag || undefined,
     allowAuto,
   );
+  if (rendered && mergedSiblings) {
+    const card = document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
+    if (card) {
+      card._mcpMergedSiblings = mergedSiblings;
+      card.dataset.splitReassembled = 'true';
+    }
+  }
   if (rendered && cardInfo.isComplete) {
     recordCompletedStream(blockId);
   }
@@ -961,7 +989,21 @@ export const createOrUpdateParamElement = (
     if (pre.textContent !== displayValue) pre.textContent = displayValue;
     if (isStreaming) {
       paramValueEl.setAttribute('data-streaming', 'true');
-      if (!paramValueEl._userHasScrolled) paramValueEl.scrollTop = paramValueEl.scrollHeight;
+      if (!paramValueEl._userHasScrolled) {
+        if (typeof requestAnimationFrame === 'function') {
+          if (!paramValueEl._scrollRaf) {
+            const targetEl = paramValueEl;
+            targetEl._scrollRaf = requestAnimationFrame(() => {
+              targetEl._scrollRaf = 0;
+              if (!targetEl._userHasScrolled && targetEl.isConnected) {
+                targetEl.scrollTop = targetEl.scrollHeight;
+              }
+            });
+          }
+        } else {
+          paramValueEl.scrollTop = paramValueEl.scrollHeight;
+        }
+      }
       const blockDiv = container.closest<HTMLDivElement>('.function-block');
       if (blockDiv && !blockDiv.classList.contains('expanded')) setExpanded(blockDiv, true, true);
     } else {

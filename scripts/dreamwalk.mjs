@@ -28,7 +28,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --outputTransport <type>   sse | streamableHttp | ws (default: sse)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
-      '  --no-builtin               Disable built-in read, edit, and sh tools\n' +
+      '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
       '  --quiet                    Only warnings and errors\n' +
@@ -73,7 +73,7 @@ if (!configPath) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     writeFileSync(configPath, JSON.stringify(defaults, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    if (!quiet) console.error(`Created ${configPath} with built-in read, edit, and sh tools enabled.`);
+    if (!quiet) console.error(`Created ${configPath} with built-in read, edit, search, and sh tools enabled.`);
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
   }

@@ -32,19 +32,20 @@ function allowRtkRead(args: string[]): boolean {
   return hasFile;
 }
 
-function allowRtkStage(args: string[]): boolean {
+function allowRtkStage(args: string[], changedDir = false): boolean {
   if (!args.length || args[0].startsWith('-')) return false;
   if (args.some(arg => arg === '--skip-env' || arg.startsWith('--skip-env='))) return false;
   const [sub, ...subArgs] = args;
   if (sub === 'bypass') {
     if (!subArgs.length || subArgs[0].startsWith('-')) return false;
     if (subArgs[0].replace(/^\/(?:usr\/)?bin\//, '') === 'rtk') return false;
-    return automaticStage(subArgs);
+    return automaticStage(subArgs, changedDir);
   }
   if (RTK_PASSTHROUGH_COMMANDS.has(sub)) {
-    return automaticStage([sub, ...subArgs]);
+    return automaticStage([sub, ...subArgs], changedDir);
   }
   if (sub === 'diff') {
+    if (changedDir) return false;
     return subArgs.length >= 1 && subArgs.every(arg => !arg.startsWith('-') || arg === '-');
   }
   if (sub === 'read') {
@@ -53,12 +54,13 @@ function allowRtkStage(args: string[]): boolean {
   return false;
 }
 
-function automaticStage([program, ...args]: string[]): boolean {
+function automaticStage([program, ...args]: string[], changedDir = false): boolean {
   const name = program.replace(/^\/(?:usr\/)?bin\//, '');
   switch (name) {
     case 'rtk':
-      return allowRtkStage(args);
+      return allowRtkStage(args, changedDir);
     case 'git':
+      if (changedDir) return false;
       return (
         /^(status|diff|log|show|ls-files|rev-parse|blame|shortlog)$/.test(args[0]) &&
         args.every(
@@ -93,11 +95,12 @@ function automaticStage([program, ...args]: string[]): boolean {
   }
 }
 
-type ProcessArgs = { command?: unknown; shell?: unknown } | undefined;
+type ProcessArgs = { command?: unknown; shell?: unknown; cwd?: unknown } | undefined;
 
 function inspectProcess(args: ProcessArgs, guardrail = true): boolean {
   const command = args?.command;
   if (typeof command !== 'string' || !command.trim() || command.includes('\0')) return false;
+  if (args?.cwd !== undefined && (typeof args.cwd !== 'string' || args.cwd.includes('\0'))) return false;
   if (
     args?.shell !== undefined &&
     (typeof args.shell !== 'string' ||
@@ -115,9 +118,14 @@ function inspectProcess(args: ProcessArgs, guardrail = true): boolean {
     /[ \t]+|#[^\n]*|&&|\|\|?|[;\n]|2>&1(?=[ \t;|&\n]|$)|'[^']*'|"(?:[^"\\$`]|\\[^"$`]|\$(?:HOME|PWD)\b)*"|[^ \t\n\r;&|<>(){}'"\\$`]+/y;
   let words: string[] = [];
   let seen = false;
+  let changedDir = typeof args?.cwd === 'string' && args.cwd.trim().length > 0;
   function finishStage() {
     if (!words.length) return true;
-    const stage = automaticStage(words);
+    const stage = automaticStage(words, changedDir);
+    const prog = words[0].replace(/^.*[/\\]/, '').toLowerCase();
+    if (prog === 'cd' || prog === 'chdir' || prog === 'set-location' || prog === 'sl') {
+      changedDir = true;
+    }
     words = [];
     return stage;
   }
