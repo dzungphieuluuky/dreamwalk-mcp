@@ -69,7 +69,7 @@ export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
 }
 
 const RTK_INSTRUCTION_LINE =
-  "- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Don't wrap `>` redirects; use `rtk bypass <cmd>` if output is empty/garbled.";
+  '- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Skip on `>` redirects; `rtk bypass <cmd>` if empty/garbled.';
 
 export const coreSuiteFormat = (
   suite: { read: string; edit: string; sh: string; search?: string; hashline?: boolean; rtkAvailable?: boolean },
@@ -194,7 +194,7 @@ export const commandFormat = (
       ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
       : "cd /repo && grep -rn 'foo' src/ && npm test";
   return `Always use the exact function name "${tool}".${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
-Use token ${token}, integer "id" (1,2,...), "timeout_ms" (optional "shell"). Write raw ${shellLabel} (no JSON escaping), ~~~text fences (4+ if body has ~~~), @@DW_END ${token} <id> on its own line, then stop. If body has backticks/~~~ or [N], set "encoding":"base64" and base64-encode body. Do not append commentary or repeat the call.
+Token ${token}, int "id", "timeout_ms" (opt "shell"). Raw ${shellLabel} (no JSON escape), ~~~text (4+ if ~~~), @@DW_END ${token} <id> alone, stop. Backticks/~~~/[N]: "encoding":"base64" + base64 body. Do not append commentary or repeat the call.
 
 ~~~text
 @@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(tool)},"timeout_ms":30000}
@@ -228,8 +228,51 @@ ${index}
 `;
 };
 
-export const INDEX_NAMES_ONLY_THRESHOLD = 50;
+export const INDEX_NAMES_ONLY_THRESHOLD = 12;
 
+const HARD_PROMPT_TOKEN_BUDGET = 950;
+
+/** Rough token estimate (~4 chars/token) used for CI and runtime prompt-budget guards. */
+export function estimatePromptTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
+
+function splitProviderTool(tool: PromptTool): { provider: string; shortName: string } {
+  if (tool.providerId) {
+    const prefix = `${tool.providerId}.`;
+    const shortName = tool.name.startsWith(prefix) ? tool.name.slice(prefix.length) : tool.name;
+    return { provider: tool.providerId, shortName };
+  }
+  const dotIdx = tool.name.indexOf('.');
+  if (dotIdx > 0 && dotIdx < tool.name.length - 1) {
+    return { provider: tool.name.slice(0, dotIdx), shortName: tool.name.slice(dotIdx + 1) };
+  }
+  return { provider: 'general', shortName: tool.name };
+}
+
+function formatOtherToolsGrouped(tools: PromptTool[], maxPerProvider: number | null): string {
+  if (!tools.length) return '';
+  const groups = new Map<string, string[]>();
+  for (const tool of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
+    const { provider, shortName } = splitProviderTool(tool);
+    const list = groups.get(provider);
+    if (list) list.push(shortName);
+    else groups.set(provider, [shortName]);
+  }
+  const lines = ['\nOther tools (use schema/describe if needed):'];
+  for (const [provider, names] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (maxPerProvider === null || names.length <= maxPerProvider) {
+      lines.push(`${provider}: ${names.join(', ')}`);
+    } else if (maxPerProvider <= 0) {
+      lines.push(`${provider} (${names.length} tools)`);
+    } else {
+      const shown = names.slice(0, maxPerProvider).join(', ');
+      const extra = names.length - maxPerProvider;
+      lines.push(`${provider} (${names.length} tools): ${shown}, ... +${extra} more`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
 function fnv1aHex(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -354,7 +397,21 @@ ${commandFormat(primaryName, undefined, hostOs, hostname, rtkAvailable)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
-  return `${header}\n\n${mechanics}\nSmallest complete fix; keep behavior & tests.\n${custom}\n${catalogFooter}\n`;
+  const keptNames = new Set(kept.map(t => t.name));
+  const otherTools = tools.filter(t => !keptNames.has(t.name));
+  const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
+  const assemble = (otherBlock: string) =>
+    `${header}\n\n${mechanics}\n${otherBlock}Smallest complete fix; keep behavior & tests.\n${custom}\n${catalogFooter}\n`;
+
+  if (!showOtherTools) return assemble('');
+  const fullGrouped = assemble(formatOtherToolsGrouped(otherTools, null));
+  if (estimatePromptTokens(fullGrouped) <= HARD_PROMPT_TOKEN_BUDGET) return fullGrouped;
+
+  for (const limit of [3, 2, 1, 0]) {
+    const compacted = assemble(formatOtherToolsGrouped(otherTools, limit));
+    if (estimatePromptTokens(compacted) <= HARD_PROMPT_TOKEN_BUDGET) return compacted;
+  }
+  return assemble(formatOtherToolsGrouped(otherTools, 0));
 };
 
 export const generateInstructionsJson = (

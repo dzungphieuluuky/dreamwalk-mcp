@@ -1,9 +1,14 @@
 // Legacy renderers locate their data and controls through document selectors.
 // Keep their source connected and project the visible, interactive view into a shadow root.
 const css = new Map<string, string>();
-const models = new Map<HTMLElement, { host: HTMLElement; observer: MutationObserver; style: HTMLStyleElement }>();
+const models = new Map<HTMLElement, { host: HTMLElement; style: HTMLStyleElement; draw: () => void }>();
+const pendingDraws = new Set<HTMLElement>();
+let pendingScan = false;
+let flushRaf: number | ReturnType<typeof setTimeout> | undefined;
 let watching: MutationObserver | undefined;
 let delegatedClickBridge: ((el: Element, event: MouseEvent) => boolean) | null = null;
+const SELECTOR = '.function-block';
+
 export function setDelegatedClickBridge(fn: ((el: Element, event: MouseEvent) => boolean) | null) {
   delegatedClickBridge = fn;
 }
@@ -26,6 +31,7 @@ function mount(model: HTMLElement) {
   model.style.setProperty('display', 'none', 'important');
   let original = new WeakMap<Node, HTMLElement>();
   function draw() {
+    if (!model.isConnected) return;
     const active = shadow.activeElement instanceof HTMLElement ? original.get(shadow.activeElement) : undefined;
     const copy = model.cloneNode(true) as HTMLElement;
     copy.style.removeProperty('display');
@@ -52,38 +58,83 @@ function mount(model: HTMLElement) {
       if (!el.disabled && !delegatedClickBridge?.(el, e)) el.onclick?.(e);
     } else el.click();
   });
-  const observer = new MutationObserver(draw);
-  observer.observe(model, { attributes: true, subtree: true, childList: true, characterData: true });
-  models.set(model, { host, observer, style });
+  models.set(model, { host, style, draw });
   draw();
+}
+function flushMutations() {
+  flushRaf = undefined;
+  if (pendingScan) {
+    pendingScan = false;
+    for (const [model, view] of models) {
+      if (!model.isConnected) {
+        pendingDraws.delete(model);
+        view.host.remove();
+        models.delete(model);
+      } else if (view.host.nextSibling !== model) {
+        model.before(view.host);
+      }
+    }
+  }
+  if (pendingDraws.size > 0) {
+    const dirty = Array.from(pendingDraws);
+    pendingDraws.clear();
+    for (const model of dirty) models.get(model)?.draw();
+  }
+}
+function scheduleFlush() {
+  if (flushRaf !== undefined) return;
+  if (typeof requestAnimationFrame === 'function') {
+    flushRaf = requestAnimationFrame(flushMutations);
+  } else {
+    flushRaf = setTimeout(flushMutations, 16);
+  }
 }
 export function stopLegacyViews() {
   watching?.disconnect();
   watching = undefined;
-  for (const view of models.values()) {
-    view.observer.disconnect();
-    view.host.remove();
+  if (flushRaf !== undefined) {
+    if (typeof cancelAnimationFrame === 'function' && typeof flushRaf === 'number') {
+      cancelAnimationFrame(flushRaf);
+    } else {
+      clearTimeout(flushRaf);
+    }
+    flushRaf = undefined;
   }
+  pendingDraws.clear();
+  pendingScan = false;
+  for (const view of models.values()) view.host.remove();
   models.clear();
 }
 export function startLegacyViews() {
   if (watching) return;
-  const selector = '.function-block';
-  document.querySelectorAll<HTMLElement>(selector).forEach(mount);
+  document.querySelectorAll<HTMLElement>(SELECTOR).forEach(mount);
   watching = new MutationObserver(records => {
-    for (const rec of records)
-      for (const node of rec.addedNodes) {
-        if (!(node instanceof HTMLElement)) continue;
-        if (node.matches(selector)) mount(node);
-        node.querySelectorAll<HTMLElement>(selector).forEach(mount);
+    let changed = false;
+    for (const rec of records) {
+      if (rec.type === 'childList') {
+        for (const node of rec.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.matches(SELECTOR)) mount(node);
+          node.querySelectorAll<HTMLElement>(SELECTOR).forEach(mount);
+        }
+        if (rec.removedNodes.length > 0 || rec.addedNodes.length > 0) {
+          pendingScan = true;
+          changed = true;
+        }
       }
-    for (const [model, view] of models) {
-      if (!model.isConnected) {
-        view.observer.disconnect();
-        view.host.remove();
-        models.delete(model);
-      } else if (view.host.nextSibling !== model) model.before(view.host);
+      const targetEl = rec.target instanceof HTMLElement ? rec.target : rec.target.parentElement;
+      const card = targetEl?.closest<HTMLElement>(SELECTOR);
+      if (card && models.has(card)) {
+        pendingDraws.add(card);
+        changed = true;
+      }
     }
+    if (changed) scheduleFlush();
   });
-  watching.observe(document.documentElement, { subtree: true, childList: true });
+  watching.observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+  });
 }

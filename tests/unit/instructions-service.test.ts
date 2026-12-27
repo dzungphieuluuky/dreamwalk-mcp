@@ -8,6 +8,11 @@ import {
   resetInstructionsSyncForTests,
   resolveInstructionsForAction,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionsService';
+import {
+  INDEX_NAMES_ONLY_THRESHOLD,
+  estimatePromptTokens,
+  generateInstructionsCompact,
+} from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { useConnectionStore } from '../../pages/content/src/stores/connection.store';
 import { useToolStore } from '../../pages/content/src/stores/tool.store';
 import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
@@ -338,5 +343,70 @@ describe('instructionsService (sidebar-independent instructions)', () => {
         expect(fullRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
       }
     }
+  });
+
+  it('keeps compact prompt under 1000 estimated tokens across single-tool, core suite, and 60-tool catalogs', () => {
+    expect(INDEX_NAMES_ONLY_THRESHOLD).toBe(12);
+    const schema = JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } });
+    const singleShell = generateInstructionsCompact(
+      [{ name: 'dreamwalk.sh', description: 'Run a shell command.', schema }],
+      undefined,
+      false,
+      'unix',
+      'chatgpt.com',
+      true,
+    );
+    expect(estimatePromptTokens(singleShell)).toBeLessThan(1000);
+
+    const coreSuite = [
+      {
+        name: 'dreamwalk.read',
+        description: 'Read a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { path: { type: 'string' }, hashline: { type: 'boolean' } },
+        }),
+      },
+      {
+        name: 'dreamwalk.edit',
+        description: 'Edit a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            mode: { type: 'string', enum: ['replace', 'hashline'] },
+            snapshot: { type: 'string' },
+            patch: { type: 'string' },
+          },
+        }),
+      },
+      { name: 'dreamwalk.sh', description: 'Run a shell command.', schema },
+      {
+        name: 'dreamwalk.search',
+        description: 'Search files.',
+        schema: JSON.stringify({ type: 'object', properties: { query: { type: 'string' } } }),
+      },
+    ];
+    const corePrompt = generateInstructionsCompact(coreSuite, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(estimatePromptTokens(corePrompt)).toBeLessThan(1000);
+    expect(corePrompt).toContain('PUT N.=M:');
+    expect(corePrompt).toContain('use `rtk` by default');
+
+    const providers = ['browser', 'github', 'slack', 'linear', 'postgres'];
+    const largeCatalog = [...coreSuite];
+    for (let i = 0; i < 56; i++) {
+      const p = providers[i % providers.length];
+      largeCatalog.push({
+        name: `${p}.action_${i}_with_long_name`,
+        description: `Perform ${p} action ${i} with extra verbose description text.`,
+        schema: JSON.stringify({ type: 'object', properties: { id: { type: 'string' } } }),
+      });
+    }
+    expect(largeCatalog.length).toBe(60);
+    const largePrompt = generateInstructionsCompact(largeCatalog, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(estimatePromptTokens(largePrompt)).toBeLessThan(1000);
+    expect(largePrompt).toContain('Other tools (use schema/describe if needed):');
+    expect(largePrompt).toContain('browser');
+    expect(largePrompt).toContain('github');
   });
 });

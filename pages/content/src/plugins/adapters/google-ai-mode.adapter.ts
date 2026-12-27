@@ -12,7 +12,7 @@ import {
   waitForAttachmentResult,
   type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
-import { activeAutomationBatch, clickWhenReady } from '../../services/automation-batch';
+import { activeAutomationBatch, clickWhenReady, hostBusy } from '../../services/automation-batch';
 import { useUIStore } from '../../stores/ui.store';
 import { MCPPopover } from '../../components/mcpPopover/mcpPopover';
 import type { AdapterCapability } from '../plugin-types';
@@ -292,6 +292,20 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     return sent && !input.value && batch.current && !batch.interrupted;
   }
 
+  async resendPrompt(prompt: string): Promise<boolean> {
+    const input = googleInput();
+    if (!input || input.value.trim() !== '' || hostBusy()) return false;
+    const { mcpEnabled, preferences } = useUIStore.getState();
+    if (!mcpEnabled || !preferences.autoSubmit) return false;
+    if (!(await this.insertText(prompt))) return false;
+    const sent = await clickWhenReady(
+      () => this.findSendButton(input),
+      input,
+      5000,
+      () => !hostBusy() && input.value === prompt && useUIStore.getState().preferences.autoSubmit,
+    );
+    return sent && !input.value;
+  }
   async submitForm(options?: { formElement?: HTMLFormElement; automatic?: boolean }) {
     const input = googleInput();
     if (!input) return false;

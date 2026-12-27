@@ -133,7 +133,11 @@ describe('withResultTrailer', () => {
 
   it('preserves inline results with only a short next-step reminder', () => {
     const result = '<function_result call_id="7">\nhello\n</function_result>';
-    expect(withResultTrailer(result)).toBe(`${result}\nAnswer from the result or make the next tool call.`);
+    expect(withResultTrailer(result)).toBe(`${result}\nDone—answer directly or emit your next @@DW_CALL.`);
+  });
+
+  it('uses an encouraging empty-output trailer when confirmation is blank', () => {
+    expect(withResultTrailer('')).toBe('Ran cleanly (no output). Confirm or move to the next step.');
   });
 });
 

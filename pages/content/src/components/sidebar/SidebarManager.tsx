@@ -78,6 +78,8 @@ export class SidebarManager {
   protected refreshInterval: NodeJS.Timeout | null = null;
 
   private _initializationPromise: Promise<void> | null = null;
+  private _mountPromise: Promise<void> | null = null;
+  private _isMounted = false;
   private _isInitialized = false;
   private isFirstLoad = true;
   private isRendering = false;
@@ -239,9 +241,23 @@ export class SidebarManager {
 
   public async initialize(): Promise<void> {
     if (this._isInitialized) return;
-    if (this._initializationPromise) return this._initializationPromise;
+    this._isInitialized = true;
+    if (!this._isVisible) return;
+    try {
+      await this.ensureMounted();
+    } catch (error) {
+      logMessage(`[SidebarManager] Initialization failed: ${error instanceof Error ? error.message : String(error)}`);
+      this._isInitialized = false;
+      this.destroy();
+      throw error;
+    }
+  }
 
-    this._initializationPromise = (async () => {
+  private async ensureMounted(): Promise<void> {
+    if (this._isMounted && this.shadowHost?.isConnected) return;
+    if (this._mountPromise) return this._mountPromise;
+
+    this._mountPromise = (async () => {
       try {
         await this.waitForBody();
         const host = document.createElement('div');
@@ -277,18 +293,17 @@ export class SidebarManager {
         } catch (err) {
           logMessage(`[SidebarManager] Theme application failed: ${err instanceof Error ? err.message : String(err)}`);
         }
-        this._isInitialized = true;
+        this._isMounted = true;
       } catch (error) {
-        logMessage(`[SidebarManager] Initialization failed: ${error instanceof Error ? error.message : String(error)}`);
-        this._isInitialized = false;
+        this._isMounted = false;
         this.destroy();
         throw error;
       } finally {
-        this._initializationPromise = null;
+        this._mountPromise = null;
       }
     })();
 
-    return this._initializationPromise;
+    return this._mountPromise;
   }
 
   public async show(syncState = true): Promise<void> {
@@ -299,6 +314,7 @@ export class SidebarManager {
     try {
       const userPreferences = getZustandPreferences();
       await this.initialize();
+      await this.ensureMounted();
       if (this.shadowHost) {
         this.shadowHost.setAttribute('data-initial-minimized', userPreferences.isMinimized ? 'true' : 'false');
       }
@@ -309,6 +325,7 @@ export class SidebarManager {
       );
       try {
         await this.initialize();
+        await this.ensureMounted();
       } catch {
         this._isVisible = false;
         return;
@@ -417,6 +434,11 @@ export class SidebarManager {
     this.isFirstLoad = false;
     this.ensureActiveWindowRef();
     await this.initialize();
+    if (!visible) {
+      this._isVisible = false;
+      return;
+    }
+    await this.ensureMounted();
     try {
       const preferences = getZustandPreferences();
       const wasMinimized = preferences.isMinimized ?? false;
@@ -425,11 +447,11 @@ export class SidebarManager {
       if (this.shadowHost) {
         this.shadowHost.setAttribute('data-initial-minimized', wasMinimized ? 'true' : 'false');
         if (wasMinimized) this.shadowHost.style.width = '56px';
-        Object.assign(this.shadowHost.style, { display: visible ? 'block' : 'none', opacity: visible ? '1' : '0' });
+        Object.assign(this.shadowHost.style, { display: 'block', opacity: '1' });
         this.shadowHost.classList.add('initialized');
       }
-      this._isVisible = visible;
-      if (visible && isPushMode) this.setPushContentMode(true, wasMinimized ? 56 : sidebarWidth, wasMinimized);
+      this._isVisible = true;
+      if (isPushMode) this.setPushContentMode(true, wasMinimized ? 56 : sidebarWidth, wasMinimized);
       setTimeout(() => {
         this.ensureActiveWindowRef();
         this.render();
@@ -522,6 +544,8 @@ export class SidebarManager {
     this.container = null;
     this._isVisible = false;
     this._isInitialized = false;
+    this._isMounted = false;
+    this._mountPromise = null;
   }
 
   public safeDestroy(): void {

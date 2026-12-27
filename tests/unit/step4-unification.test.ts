@@ -31,6 +31,7 @@ import {
   startDirectMonitoring,
   stopDirectMonitoring,
 } from '../../pages/content/src/render_prescript/src/observer/mutationObserver';
+import { resetDomHubForTests } from '../../pages/content/src/core/dom-hub';
 import { CONFIG } from '../../pages/content/src/render_prescript/src/core/config';
 import {
   armManualInteraction,
@@ -149,6 +150,7 @@ describe('Step 4B: consolidated streaming watchdog and MutationObserver', () => 
 
   it('creates 0 extra MutationObservers when direct monitoring is active and routes mutations via notifyMonitoredMutation', async () => {
     vi.useFakeTimers();
+    resetDomHubForTests();
     const OriginalMutationObserver = globalThis.MutationObserver;
     let observerCount = 0;
 
@@ -194,6 +196,7 @@ describe('Step 4B: consolidated streaming watchdog and MutationObserver', () => 
       streamingObservers.get('consolidated-block-1')!.disconnect();
     } finally {
       stopDirectMonitoring();
+      resetDomHubForTests();
       CONFIG.enableDirectMonitoring = prevEnable;
       globalThis.MutationObserver = OriginalMutationObserver;
       window._processUpdateQueue = prevProcess;

@@ -980,6 +980,7 @@ describe('DeclarativeHostAdapter core contract', () => {
     // Trigger MutationObserver callback by mutating the toolbar
     const rerenderMarker = document.createElement('span');
     document.getElementById('toolbar')!.appendChild(rerenderMarker);
+    await new Promise(resolve => setTimeout(resolve, 130));
     await flushMicrotasks(12);
 
     expect(adapter.isMCPPopoverInjected()).toBe(true);

@@ -18,10 +18,32 @@ function emitStorageChange(changes: Record<string, { oldValue?: unknown; newValu
   for (const listener of changeListeners) listener(changes, area);
 }
 
+function ensureLocalStorage(): Storage {
+  const existing = (globalThis as { localStorage?: Storage }).localStorage;
+  if (existing && typeof existing.clear === 'function') return existing;
+  const store = new Map<string, string>();
+  const mem: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (i: number) => Array.from(store.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      store.set(k, String(v));
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: mem, configurable: true });
+  return mem;
+}
+
 beforeEach(() => {
   backing.clear();
   changeListeners = [];
-  localStorage.clear();
+  ensureLocalStorage().clear();
   (globalThis as any).chrome = {
     storage: {
       local: {

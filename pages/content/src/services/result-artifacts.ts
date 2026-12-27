@@ -11,7 +11,7 @@ import { isHashlineReadContent, stripHashlineSnapshot } from './result-markdown'
  * In-memory per conversation (same lifetime as the duplicate-stub registry).
  */
 
-const MAX_ARTIFACTS = 32;
+const MAX_ARTIFACTS = 10;
 const MAX_RANGE_LINES = 200;
 
 export interface ResultRange {

@@ -29,7 +29,7 @@ describe('parse-error-announcer', () => {
     vi.restoreAllMocks();
   });
 
-  it('dispatches mcp:tool-execution-complete with isError: true on Invalid @@DW_CALL header fields', () => {
+  it('dispatches mcp:tool-execution-complete with golden skeleton on Invalid @@DW_CALL header fields', () => {
     const res = announceUnrunnableBlock({
       cardId: 'card-header-1',
       message: 'Not runnable. Invalid @@DW_CALL header fields. Resend the corrected block.',
@@ -45,12 +45,13 @@ describe('parse-error-announcer', () => {
     expect(detail.functionName).toBe(PARSE_ERROR_FUNCTION_NAME);
     expect(detail.callId).toBe('42');
     expect(detail.diagnosis).toBe('invalid_header');
-    expect(detail.result).toContain('[Dreamwalk MCP — Tool Call Error]');
-    expect(detail.result).toContain('Invalid @@DW_CALL header fields');
-    expect(detail.result).toContain('Fix the @@DW_CALL / @@DW_END format');
+    expect(detail.result).toContain('Almost! Fix the @@DW_CALL header JSON');
+    expect(detail.result).toContain('Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}');
+    expect(detail.result).toMatch(/skip apologies/i);
+    expect(detail.result).toContain('Detail: Not runnable. Invalid @@DW_CALL header fields.');
   });
 
-  it('dispatches on split_fence and includes fence/base64 recovery hint', () => {
+  it('dispatches on split_fence with fence/base64 recovery hint', () => {
     const res = announceUnrunnableBlock({
       cardId: 'card-split-1',
       message: 'Not runnable: block split at line 4 before closing delimiter.',
@@ -61,8 +62,44 @@ describe('parse-error-announcer', () => {
     expect(res.status).toBe('dispatched');
     expect(received).toHaveLength(1);
     expect(received[0].detail.diagnosis).toBe('split_fence');
-    expect(received[0].detail.result).toMatch(/~~~text/);
-    expect(received[0].detail.result).toMatch(/base64/);
+    expect(received[0].detail.result).toContain('~~~~text');
+    expect(received[0].detail.result).toContain('base64');
+    expect(received[0].detail.result).toMatch(/skip apologies/i);
+  });
+
+  it('escalates copy from Attempt 1 to Attempt 2 and caps at 2 consecutive announcements', () => {
+    expect(MAX_CONSECUTIVE_PARSE_ERROR_ANNOUNCEMENTS).toBe(2);
+
+    const r1 = announceUnrunnableBlock({
+      cardId: 'card-cap-1',
+      message: 'Malformed JSONL',
+      reason: 'invalid_jsonl',
+      hostIsBusy: false,
+    });
+    const r2 = announceUnrunnableBlock({
+      cardId: 'card-cap-2',
+      message: 'Still malformed header',
+      reason: 'invalid_header',
+      hostIsBusy: false,
+    });
+    const r3 = announceUnrunnableBlock({
+      cardId: 'card-cap-3',
+      message: 'Error 3',
+      reason: 'invalid_jsonl',
+      hostIsBusy: false,
+    });
+
+    expect(r1.status).toBe('dispatched');
+    expect(r1.text).toContain('Tiny syntax snag in the call block.');
+    expect(r1.text).not.toContain('Last auto-retry');
+
+    expect(r2.status).toBe('dispatched');
+    expect(r2.text).toContain('Last auto-retry');
+    expect(r2.text).toContain('No prose.');
+    expect(r2.text).toContain('Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}');
+
+    expect(r3.status).toBe('capped');
+    expect(received).toHaveLength(2);
   });
 
   it('deduplicates repeated announcements for the same cardId', () => {
@@ -84,34 +121,6 @@ describe('parse-error-announcer', () => {
     expect(received).toHaveLength(1);
   });
 
-  it('caps consecutive auto-error announcements at 2', () => {
-    expect(MAX_CONSECUTIVE_PARSE_ERROR_ANNOUNCEMENTS).toBe(2);
-
-    const r1 = announceUnrunnableBlock({
-      cardId: 'card-cap-1',
-      message: 'Error 1',
-      reason: 'invalid_jsonl',
-      hostIsBusy: false,
-    });
-    const r2 = announceUnrunnableBlock({
-      cardId: 'card-cap-2',
-      message: 'Error 2',
-      reason: 'invalid_jsonl',
-      hostIsBusy: false,
-    });
-    const r3 = announceUnrunnableBlock({
-      cardId: 'card-cap-3',
-      message: 'Error 3',
-      reason: 'invalid_jsonl',
-      hostIsBusy: false,
-    });
-
-    expect(r1.status).toBe('dispatched');
-    expect(r2.status).toBe('dispatched');
-    expect(r3.status).toBe('capped');
-    expect(received).toHaveLength(2);
-  });
-
   it('re-enables auto-announcements after resetParseErrorStreak()', () => {
     announceUnrunnableBlock({ cardId: 'card-s-1', message: 'E1', reason: 'invalid_jsonl', hostIsBusy: false });
     announceUnrunnableBlock({ cardId: 'card-s-2', message: 'E2', reason: 'invalid_jsonl', hostIsBusy: false });
@@ -128,6 +137,7 @@ describe('parse-error-announcer', () => {
       hostIsBusy: false,
     });
     expect(afterReset.status).toBe('dispatched');
+    expect(afterReset.text).toContain('Almost! Fix the @@DW_CALL header JSON');
     expect(received).toHaveLength(3);
   });
 
@@ -187,7 +197,7 @@ describe('parse-error-announcer', () => {
     expect(received[0].detail.forceManualInsert).toBe(true);
     expect(received[0].detail.skipAutoInsertCheck).toBeUndefined();
     expect(received[0].detail.result).toBe(
-      formatParseErrorAnnouncement({ message: 'Manual send', reason: 'invalid_header' }),
+      formatParseErrorAnnouncement({ message: 'Manual send', reason: 'invalid_header', attempt: 1 }),
     );
   });
 });

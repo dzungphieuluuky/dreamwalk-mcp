@@ -20,10 +20,11 @@ import {
   stopStalledStreamDetection,
 } from './stalledStreamHandler';
 import { createLogger } from '@extension/shared/lib/logger';
+import { subscribeDomHub } from '../../../core/dom-hub';
 
 // State for processing and observers
 let isProcessing = false;
-let functionCallObserver: MutationObserver | null = null;
+let unsubscribeFunctionCalls: (() => void) | null = null;
 let updateThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 let functionResultMutationCallback: ((mutations: MutationRecord[]) => void) | null = null;
 
@@ -31,7 +32,7 @@ export const setFunctionResultObserverCallback = (cb: ((mutations: MutationRecor
   functionResultMutationCallback = cb;
 };
 
-export const isDirectMonitoringActive = (): boolean => functionCallObserver !== null;
+export const isDirectMonitoringActive = (): boolean => unsubscribeFunctionCalls !== null;
 
 setDirectMonitoringActiveCheck(isDirectMonitoringActive);
 
@@ -235,88 +236,83 @@ export const startDirectMonitoring = (): void => {
     }
   }, CONFIG.updateThrottle);
 
-  // Create a shared mutation observer to watch for changes to the DOM
-  functionCallObserver = new MutationObserver(mutations => {
-    if (CONFIG.enableDirectMonitoring) {
-      const targetSel = CONFIG.targetSelectors;
-      const targetSelJoined = targetSel.join(',');
-      const streamSel = CONFIG.streamingContainerSelectors;
-      const streamSelJoined = streamSel.join(',');
-      let shouldProcess = false;
-      let potentialFunctionCall = false;
-      const mutatedBlocks = new Set<string>();
+  // Subscribe to the shared document-level DomMutationHub
+  unsubscribeFunctionCalls = subscribeDomHub(
+    ({ records: mutations }) => {
+      if (CONFIG.enableDirectMonitoring) {
+        const targetSel = CONFIG.targetSelectors;
+        const targetSelJoined = targetSel.join(',');
+        const streamSel = CONFIG.streamingContainerSelectors;
+        const streamSelJoined = streamSel.join(',');
+        let shouldProcess = false;
+        let potentialFunctionCall = false;
+        const mutatedBlocks = new Set<string>();
 
-      for (const mutation of mutations) {
-        // Route mutations inside monitored nodes directly to their block handler instead of
-        // spawning per-block MutationObservers or triggering a full-document rescan.
-        const t: Node = mutation.target;
-        const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
-        const monitored = el?.closest('[data-monitored-node]');
-        if (monitored) {
-          const blockId = monitored.getAttribute('data-monitored-node');
-          if (blockId) mutatedBlocks.add(blockId);
-          continue;
-        }
-        if (shouldProcess) continue;
-        if (el?.closest('.function-block')) continue;
+        for (const mutation of mutations) {
+          // Route mutations inside monitored nodes directly to their block handler instead of
+          // spawning per-block MutationObservers or triggering a full-document rescan.
+          const t: Node = mutation.target;
+          const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
+          const monitored = el?.closest('[data-monitored-node]');
+          if (monitored) {
+            const blockId = monitored.getAttribute('data-monitored-node');
+            if (blockId) mutatedBlocks.add(blockId);
+            continue;
+          }
+          if (shouldProcess) continue;
+          if (el?.closest('.function-block')) continue;
 
-        // Check if any added nodes might contain function calls
-        if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
-          for (const node of Array.from(mutation.addedNodes)) {
-            if (node.nodeType === Node.ELEMENT_NODE) {
-              const element = node as Element;
-              if (element.classList.contains('function-block')) continue; // our own card
+          // Check if any added nodes might contain function calls
+          if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
+            for (const node of Array.from(mutation.addedNodes)) {
+              if (node.nodeType === Node.ELEMENT_NODE) {
+                const element = node as Element;
+                if (element.classList.contains('function-block')) continue; // our own card
 
-              // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
-              if (
-                targetSel.some(sel => element.matches(sel)) ||
-                element.querySelector(targetSelJoined) ||
-                streamSel.some(sel => element.matches(sel)) ||
-                element.querySelector(streamSelJoined) ||
-                hasCallPattern(element.textContent || '')
-              ) {
+                // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
+                if (
+                  targetSel.some(sel => element.matches(sel)) ||
+                  element.querySelector(targetSelJoined) ||
+                  streamSel.some(sel => element.matches(sel)) ||
+                  element.querySelector(streamSelJoined) ||
+                  hasCallPattern(element.textContent || '')
+                ) {
+                  potentialFunctionCall = true;
+                  shouldProcess = true;
+                  break;
+                }
+              } else if (node.nodeType === Node.TEXT_NODE && hasCallPattern(node.textContent || '')) {
                 potentialFunctionCall = true;
                 shouldProcess = true;
                 break;
               }
-            } else if (node.nodeType === Node.TEXT_NODE && hasCallPattern(node.textContent || '')) {
-              potentialFunctionCall = true;
-              shouldProcess = true;
-              break;
             }
+          } else if (mutation.type === 'characterData' && hasCallPattern(mutation.target.textContent || '', true)) {
+            potentialFunctionCall = true;
+            shouldProcess = true;
           }
-        } else if (mutation.type === 'characterData' && hasCallPattern(mutation.target.textContent || '', true)) {
-          potentialFunctionCall = true;
-          shouldProcess = true;
+        }
+
+        for (const blockId of mutatedBlocks) {
+          notifyMonitoredMutation(blockId);
+        }
+
+        if (shouldProcess) {
+          if (potentialFunctionCall && CONFIG.debug) {
+            logger.debug('Potential function call detected, processing DOM changes');
+          }
+          // MutationObserver callbacks run before the next paint: rendering here (not after a
+          // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
+          // blocks are skipped above, so this only scans until a new block gets its card.
+          if (!isProcessing) checkForUnprocessedFunctionCalls();
+          else handleDomChanges();
         }
       }
 
-      for (const blockId of mutatedBlocks) {
-        notifyMonitoredMutation(blockId);
-      }
-
-      if (shouldProcess) {
-        if (potentialFunctionCall && CONFIG.debug) {
-          logger.debug('Potential function call detected, processing DOM changes');
-        }
-        // MutationObserver callbacks run before the next paint: rendering here (not after a
-        // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
-        // blocks are skipped above, so this only scans until a new block gets its card.
-        if (!isProcessing) checkForUnprocessedFunctionCalls();
-        else handleDomChanges();
-      }
-    }
-
-    functionResultMutationCallback?.(mutations);
-  });
-
-  // Configure the observer to watch for changes to the document
-  functionCallObserver.observe(document.body, {
-    childList: true,
-    subtree: true,
-    characterData: true, // Also watch for text content changes
-  });
-
+      functionResultMutationCallback?.(mutations);
+    },
+    { types: ['childList', 'characterData'] },
+  );
   if (CONFIG.debug) logger.debug('Direct monitoring started for function calls');
 };
 
@@ -324,10 +320,10 @@ export const startDirectMonitoring = (): void => {
  * Stop direct monitoring of content for function calls
  */
 export const stopDirectMonitoring = (): void => {
-  // Disconnect the main mutation observer
-  if (functionCallObserver) {
-    functionCallObserver.disconnect();
-    functionCallObserver = null;
+  // Unsubscribe from the shared mutation hub
+  if (unsubscribeFunctionCalls) {
+    unsubscribeFunctionCalls();
+    unsubscribeFunctionCalls = null;
   }
 
   // Clear all per-block periodic checker timers

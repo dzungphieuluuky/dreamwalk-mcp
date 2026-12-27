@@ -1,4 +1,5 @@
 import { renderedFunctionBlocks } from '../renderer/functionBlock';
+import { subscribeDomHub } from '../../../core/dom-hub';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 type ThemeChangeCallback = (isDark: boolean) => void;
@@ -9,7 +10,7 @@ const THEME_ATTRS = ['data-theme', 'data-color-mode', 'data-mode', 'data-bs-them
 
 let cachedTheme: { theme: ThemeMode; confidence: number } | null = null;
 let lastIsDark: boolean | null = null;
-let observer: MutationObserver | null = null;
+let unsubscribeTheme: (() => void) | null = null;
 let mediaQuery: MediaQueryList | null = null;
 let mediaListener: (() => void) | null = null;
 let monitoring = false;
@@ -17,7 +18,9 @@ const listeners = new Set<ThemeChangeCallback>();
 
 function parseColorLuminance(color: string | null | undefined): number | null {
   if (!color || color === 'transparent') return null;
-  const m = color.match(/rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*(?:\.\d+)?))?\s*\)/i);
+  const m = color.match(
+    /rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*(?:\.\d+)?))?\s*\)/i,
+  );
   if (!m) return null;
   if (m[4] !== undefined && parseFloat(m[4]) === 0) return null;
   return (0.299 * parseFloat(m[1]) + 0.587 * parseFloat(m[2]) + 0.114 * parseFloat(m[3])) / 255;
@@ -103,9 +106,11 @@ export function updateAllFunctionBlockThemes(): void {
     }
   }
   if (typeof document !== 'undefined') {
-    document.querySelectorAll<HTMLElement>('.function-block, .function-result-container, .system-message-container').forEach(el => {
-      if (!seen.has(el)) applyThemeClass(el);
-    });
+    document
+      .querySelectorAll<HTMLElement>('.function-block, .function-result-container, .system-message-container')
+      .forEach(el => {
+        if (!seen.has(el)) applyThemeClass(el);
+      });
   }
 }
 
@@ -137,13 +142,17 @@ export function startThemeMonitoring(): void {
   monitoring = true;
   cachedTheme = null;
   lastIsDark = isDarkTheme();
-  observer = new MutationObserver(() => handleThemeMutation());
-  const opts: MutationObserverInit = {
-    attributes: true,
-    attributeFilter: ['class', 'style', ...THEME_ATTRS],
-  };
-  if (document.documentElement) observer.observe(document.documentElement, opts);
-  if (document.body) observer.observe(document.body, opts);
+  unsubscribeTheme = subscribeDomHub(
+    ({ changedTargets }) => {
+      if (changedTargets.has(document.documentElement) || changedTargets.has(document.body)) {
+        handleThemeMutation();
+      }
+    },
+    {
+      types: ['attributes'],
+      attributeFilter: ['class', 'style', ...THEME_ATTRS],
+    },
+  );
   if (typeof window !== 'undefined' && window.matchMedia) {
     mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     mediaListener = () => handleThemeMutation();
@@ -153,8 +162,8 @@ export function startThemeMonitoring(): void {
 
 export function stopThemeMonitoring(): void {
   monitoring = false;
-  observer?.disconnect();
-  observer = null;
+  unsubscribeTheme?.();
+  unsubscribeTheme = null;
   if (mediaQuery && mediaListener) {
     mediaQuery.removeEventListener?.('change', mediaListener);
   }

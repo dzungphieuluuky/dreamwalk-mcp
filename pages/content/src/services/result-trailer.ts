@@ -3,8 +3,7 @@ import { shellSubject, sourceName } from './result-filename';
 import type { TurnSession } from '../../../../packages/core-automation/src/automation-machine';
 
 export const NUDGES = {
-  failure:
-    'Trace the failure to its root cause before changing code. When practical, add a regression check that catches it.',
+  failure: 'Command hit an error—adjust and retry, or explain the blocker. Skip apologies.',
   edit: 'Verify the changed behavior against the original request and check for regressions before concluding.',
   verification:
     'What does this check prove about the requested behavior? Verify any important gaps. Finish if the evidence is sufficient.',
@@ -77,7 +76,8 @@ export function markNudged(turn: TurnSession | undefined) {
   if (turn) byTurn.set(turn, 'sent');
 }
 
-export const RESULT_TRAILER = 'Answer from the result or make the next tool call.';
+export const RESULT_TRAILER = 'Done—answer directly or emit your next @@DW_CALL.';
+export const EMPTY_OUTPUT_TRAILER = 'Ran cleanly (no output). Confirm or move to the next step.';
 
 export const ATTACHMENT_PROMPTS = [
   'Search the attached files for details relevant to my original request. Answer or make the next necessary tool call.',
@@ -102,11 +102,12 @@ export function attachmentReceipt(
   includePrompt = true,
   nudge?: string,
 ) {
-  const line = isError ? `Review the tool error in ${fileName}.` : fileName;
+  const line = isError ? `Tool error in ${fileName}—adjust and retry, or explain the blocker.` : fileName;
   return [includePrompt && nextPrompt(), line, diagnosis?.trim(), nudge].filter(Boolean).join('\n');
 }
 
 export function withResultTrailer(confirmation: string, diagnosis?: string, nudge?: string): string {
   const diagnosed = diagnosis?.trim();
-  return [confirmation, diagnosed || null, nudge || RESULT_TRAILER].filter(Boolean).join('\n');
+  const fallback = confirmation.trim() ? RESULT_TRAILER : EMPTY_OUTPUT_TRAILER;
+  return [confirmation, diagnosed || null, nudge || fallback].filter(Boolean).join('\n');
 }

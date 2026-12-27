@@ -64,10 +64,10 @@ describe('ResultArtifactStore', () => {
   it('evicts oldest artifacts past the cap', () => {
     const store = new ResultArtifactStore();
     store.register('0', 'mcp-0.md', TEXT);
-    for (let i = 1; i <= 32; i++) store.register(String(i), `mcp-${i}.md`, TEXT);
-    expect(store.size).toBe(32);
+    for (let i = 1; i <= 10; i++) store.register(String(i), `mcp-${i}.md`, TEXT);
+    expect(store.size).toBe(10);
     expect(store.has('0')).toBe(false);
-    expect(store.has('32')).toBe(true);
+    expect(store.has('10')).toBe(true);
   });
 
   it('strips Hashline snapshot tag when register truncates over the 1 MiB store cap', () => {

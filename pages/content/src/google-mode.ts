@@ -1,4 +1,5 @@
 import { cardStyle, startLegacyViews, stopLegacyViews } from '../../../packages/ui-cards/src/legacy-card-view';
+import { subscribeDomHub } from './core/dom-hub';
 import { applicationInit, applicationCleanup } from './core/main-initializer';
 import { mcpClient } from './core/mcp-client';
 import { pluginRegistry } from './plugins/plugin-registry';
@@ -26,10 +27,18 @@ import {
   armAutomationSession,
   automationBatch,
   disarmAutomationSession,
+  hostBusy,
   isAutomationArmed,
   syncAutomationArmingForUrl,
 } from './services/automation-batch';
 import { automationService } from './services/automation.service';
+import {
+  getAutoSubmitDelayMs,
+  hasNoResponseError,
+  isToolResultMessage,
+  MAX_AI_MODE_NO_RESPONSE_RETRIES,
+} from './services/google-ai-mode-recovery';
+import { useUIStore } from './stores/ui.store';
 import { initializeAllServices, cleanupAllServices } from './services';
 
 const excluded = 'aside, .AdmSkc, .sUKAcb, .function-block, [role="complementary"], [data-message-author-role="user"]';
@@ -138,6 +147,8 @@ type ArmedFollowUp = {
 type GoogleSession = {
   request: GoogleRequest;
   armedFollowUp?: ArmedFollowUp;
+  lastUserPrompt?: string;
+  noResponseRetryCount: number;
 };
 
 function isSameOrPromotedScope(baseKey: string, href: string): boolean {
@@ -189,14 +200,41 @@ function observeAnswers(
     return false;
   };
   let timer: number;
+  let noResponseTimer: number | undefined;
+  const noResponseHandledTurns = new WeakSet<Element>();
   let current: (() => boolean) | undefined;
   function scan() {
     if (input !== googleInput() || !inScope()) return;
     adapter.mount(input);
+    const turn = latestTurn();
+    if (turn && hasNoResponseError(turn)) {
+      if (
+        !noResponseHandledTurns.has(turn) &&
+        session.lastUserPrompt &&
+        session.noResponseRetryCount < MAX_AI_MODE_NO_RESPONSE_RETRIES
+      ) {
+        noResponseHandledTurns.add(turn);
+        const promptToResend = session.lastUserPrompt;
+        const delayMs = getAutoSubmitDelayMs();
+        clearTimeout(noResponseTimer);
+        noResponseTimer = window.setTimeout(() => {
+          noResponseTimer = undefined;
+          if (!inScope() || input !== googleInput() || latestTurn() !== turn) return;
+          if (hostBusy() || input.value.trim()) return;
+          const { mcpEnabled, preferences } = useUIStore.getState();
+          if (!mcpEnabled || !preferences.autoSubmit) return;
+          session.noResponseRetryCount += 1;
+          void adapter.resendPrompt(promptToResend).then(ok => {
+            if (ok) session.request = new GoogleRequest();
+          });
+        }, delayMs);
+      }
+    } else if (turn && !hostBusy() && (turn.textContent?.trim() ?? '').length > 0) {
+      session.noResponseRetryCount = 0;
+    }
     if (current?.()) return;
     clearCards();
     clearTimeout(timer);
-    const turn = latestTurn();
     const blocks = sources(turn);
     const texts = blocks.map(pre => pre.textContent);
     const completed = blocks.map(complete);
@@ -300,17 +338,16 @@ function observeAnswers(
         });
     }, 350);
   }
-  const observer = new MutationObserver(scan);
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
-    characterData: true,
+  const unsubscribeDomHub = subscribeDomHub(scan, {
+    types: ['childList', 'characterData', 'attributes'],
     attributeFilter: ['data-complete'],
   });
   let confirmation: number | undefined;
   const interrupt = (event: Event) => {
     if (!event.isTrusted) return;
     clearTimeout(confirmation);
+    clearTimeout(noResponseTimer);
+    noResponseTimer = undefined;
     session.armedFollowUp = undefined;
     automationBatch().interrupted = true;
     automationService.cancelTurn('user_edit');
@@ -330,6 +367,16 @@ function observeAnswers(
       event.target.closest('button')?.isSameNode(adapter.findSendButton(input));
     if (enter || send) {
       if (!input.value.trim()) return;
+      const { mcpEnabled, preferences } = useUIStore.getState();
+      if (mcpEnabled && preferences.autoExecute) {
+        armAutomationSession(location.href);
+      }
+      clearTimeout(noResponseTimer);
+      noResponseTimer = undefined;
+      if (!isToolResultMessage(input.value)) {
+        session.lastUserPrompt = input.value.trim();
+        session.noResponseRetryCount = 0;
+      }
       automationBatch().interrupted = true;
       automationService.cancelTurn('superseded');
       // Google can clear the composer asynchronously after accepting a prompt.
@@ -363,7 +410,9 @@ function observeAnswers(
     composer.removeEventListener('keydown', onPrompt, true);
     input.removeEventListener('input', interrupt);
     clearTimeout(confirmation);
-    observer.disconnect();
+    clearTimeout(noResponseTimer);
+    noResponseTimer = undefined;
+    unsubscribeDomHub();
     clearTimeout(timer);
     clearCards();
   };
@@ -381,6 +430,7 @@ export function watchGoogleMode() {
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
   const session: GoogleSession = {
     request: new GoogleRequest(navigation?.type === 'reload' || navigation?.type === 'back_forward'),
+    noResponseRetryCount: 0,
   };
   function sync(force = false) {
     const next = googleInput();
@@ -433,12 +483,22 @@ export function watchGoogleMode() {
         session.request = new GoogleRequest();
       } else {
         session.armedFollowUp = undefined;
+        session.lastUserPrompt = undefined;
+        session.noResponseRetryCount = 0;
         session.request.navigated = true;
         syncAutomationArmingForUrl(here);
       }
     }
     if (force) {
       session.armedFollowUp = undefined;
+      session.lastUserPrompt = undefined;
+      session.noResponseRetryCount = 0;
+    }
+    if (!session.lastUserPrompt && next) {
+      const q = getGoogleQuery(here);
+      if (q && !isToolResultMessage(q)) {
+        session.lastUserPrompt = q;
+      }
     }
     const preserveArmed =
       !force &&
@@ -525,7 +585,7 @@ export function watchGoogleMode() {
   };
   let syncInterval: number | null = null;
   let syncRaf: number | null = null;
-  let composerObserver: MutationObserver | null = null;
+  let unsubscribeComposer: (() => void) | null = null;
   const scheduleSync = () => {
     if (typeof document !== 'undefined' && document.hidden === true) return;
     if (syncRaf !== null) return;
@@ -537,8 +597,10 @@ export function watchGoogleMode() {
   if (typeof navTarget?.addEventListener === 'function') {
     navTarget.addEventListener('currententrychange', syncWhenVisible);
     if (typeof MutationObserver === 'function' && document.documentElement) {
-      composerObserver = new MutationObserver(scheduleSync);
-      composerObserver.observe(document.documentElement, { childList: true, subtree: true });
+      unsubscribeComposer = subscribeDomHub(scheduleSync, {
+        throttleMs: 100,
+        types: ['childList'],
+      });
     }
   } else {
     syncInterval = window.setInterval(syncWhenVisible, 200);
@@ -549,6 +611,8 @@ export function watchGoogleMode() {
   const onPopState = () => {
     session.request.restored = true;
     session.armedFollowUp = undefined;
+    session.lastUserPrompt = undefined;
+    session.noResponseRetryCount = 0;
     disarmAutomationSession();
     sync(true);
   };
@@ -557,6 +621,8 @@ export function watchGoogleMode() {
     stop?.();
     stop = undefined;
     session.armedFollowUp = undefined;
+    session.lastUserPrompt = undefined;
+    session.noResponseRetryCount = 0;
     session.request.restored = true;
     disarmAutomationSession();
     syncGen++;
@@ -572,8 +638,8 @@ export function watchGoogleMode() {
       window.cancelAnimationFrame(syncRaf);
       syncRaf = null;
     }
-    composerObserver?.disconnect();
-    composerObserver = null;
+    unsubscribeComposer?.();
+    unsubscribeComposer = null;
     if (typeof navTarget?.removeEventListener === 'function') {
       navTarget.removeEventListener('currententrychange', syncWhenVisible);
     }

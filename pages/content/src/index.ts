@@ -9,6 +9,7 @@ import './tailwind-input.css';
 import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
 import { mcpClient } from './core/mcp-client';
+import { subscribeDomHub } from './core/dom-hub';
 import { eventBus } from './events/event-bus';
 import type { ConnectionStatus } from './types/stores';
 import { useConnectionStore } from './stores/connection.store';
@@ -103,14 +104,17 @@ function setupSidebarRecovery(): void {
     scheduled = true;
     requestAnimationFrame(check);
   };
-  const observer = new MutationObserver(schedule);
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ['class', 'style'],
-    childList: true,
-    subtree: false,
-  });
-  observer.observe(document.body, { childList: true, subtree: false });
+  subscribeDomHub(
+    ({ changedTargets }) => {
+      if (changedTargets.has(document.documentElement) || changedTargets.has(document.body)) {
+        schedule();
+      }
+    },
+    {
+      types: ['childList', 'attributes'],
+      attributeFilter: ['class', 'style'],
+    },
+  );
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) schedule();
   });

@@ -147,90 +147,25 @@ const parseXmlContent = (
   return { functionName: info.name || 'function', callId: info.callId || '', parameters };
 };
 
-export const processedElements = new WeakSet<HTMLElement>();
-export const renderedFunctionBlocks = new Map<string, HTMLDivElement>();
+import {
+  enforceRenderedFunctionBlockCap,
+  executionTracker,
+  processedElements,
+  pruneDetachedFunctionBlocks,
+  renderedFunctionBlocks,
+} from './cardState';
 
-export const pruneDetachedFunctionBlocks = (): number => {
-  let pruned = 0;
-  for (const [blockId, el] of renderedFunctionBlocks) {
-    if (!el.isConnected) {
-      (el as HTMLDivElement & { _mcpSource?: HTMLElement })._mcpSource = undefined;
-      renderedFunctionBlocks.delete(blockId);
-      pruned++;
-    }
-  }
-  return pruned;
-};
+export { executionTracker, processedElements, pruneDetachedFunctionBlocks, renderedFunctionBlocks };
 
-interface ExecutionTracker {
-  attempts: Map<string, number>;
-  executed: Set<string>;
-  executedFunctions: Set<string>;
-  isFunctionExecuted(callId: string, contentSignature: string, functionName?: string): boolean;
-  markFunctionExecuted(callId: string, contentSignature: string, functionName?: string): void;
-  unmarkFunctionExecuted(callId: string, contentSignature: string, functionName?: string): void;
-  isBlockExecuted(blockId: string): boolean;
-  markBlockExecuted(blockId: string): void;
-  unmarkBlockExecuted(blockId: string): void;
-  getAttempts(blockId: string): number;
-  incrementAttempts(blockId: string): number;
-  cleanupBlock(blockId: string): void;
-}
-
-export const executionTracker: ExecutionTracker = {
-  attempts: new Map(),
-  executed: new Set(),
-  executedFunctions: new Set(),
-
-  isFunctionExecuted(callId, contentSignature, functionName) {
-    let fn = functionName;
-    if (fn === undefined || fn === null) {
-      for (const key of this.executedFunctions) {
-        const parts = key.split(':');
-        if (parts.length === 3 && parts[1] === callId && parts[2] === contentSignature) {
-          fn = parts[0];
-          break;
-        }
-      }
-    }
-    if (typeof fn === 'string') {
-      return (
-        this.executedFunctions.has(`${fn}:${callId}:${contentSignature}`) ||
-        getPreviousExecution(fn, callId, contentSignature) !== null
-      );
-    }
-    return (
-      this.executedFunctions.has(`${callId}:${contentSignature}`) ||
-      this.executedFunctions.has(`:${callId}:${contentSignature}`) ||
-      getPreviousExecutionLegacy(callId, contentSignature) !== null
+const markCardAwaitingManualStart = (card: HTMLElement | undefined, callKey: string): void => {
+  automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
+  if (card) {
+    clearCardCountdown(card);
+    renderLifecyclePill(
+      card,
+      formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
     );
-  },
-  markFunctionExecuted(callId, sig, fn) {
-    this.executedFunctions.add(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`);
-  },
-  unmarkFunctionExecuted(callId, sig, fn) {
-    this.executedFunctions.delete(fn ? `${fn}:${callId}:${sig}` : `${callId}:${sig}`);
-  },
-  isBlockExecuted(blockId) {
-    return this.executed.has(blockId);
-  },
-  markBlockExecuted(blockId) {
-    this.executed.add(blockId);
-  },
-  unmarkBlockExecuted(blockId) {
-    this.executed.delete(blockId);
-  },
-  getAttempts(blockId) {
-    return this.attempts.get(blockId) || 0;
-  },
-  incrementAttempts(blockId) {
-    const n = this.getAttempts(blockId) + 1;
-    this.attempts.set(blockId, n);
-    return n;
-  },
-  cleanupBlock(blockId) {
-    this.attempts.delete(blockId);
-  },
+  }
 };
 
 const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): void => {
@@ -386,15 +321,7 @@ const scheduleAutoExecution = (
         }
         if (!isAutomationArmed()) {
           stopExecution = true;
-          automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
-          const pausedCard = findCard();
-          if (pausedCard) {
-            clearCardCountdown(pausedCard);
-            renderLifecyclePill(
-              pausedCard,
-              formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
-            );
-          }
+          markCardAwaitingManualStart(findCard(), callKey);
           return true;
         }
         if (
@@ -493,14 +420,7 @@ const scheduleAutoExecution = (
 
         if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
         if (!isAutomationArmed()) {
-          automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
-          if (card) {
-            clearCardCountdown(card);
-            renderLifecyclePill(
-              card,
-              formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
-            );
-          }
+          markCardAwaitingManualStart(card, callKey);
           return;
         }
         if (card) clearCardCountdown(card);
@@ -928,7 +848,7 @@ export const renderFunctionCall = (
   _isProcessingRef: { current: boolean },
   allowAuto = true,
 ): boolean => {
-  if (renderedFunctionBlocks.size > 24) pruneDetachedFunctionBlocks();
+  enforceRenderedFunctionBlockCap();
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
 
   const functionInfo = containsFunctionCalls(block);
@@ -1117,8 +1037,6 @@ export const performanceCleanup = {
   },
   getCacheStats: () => ({ renderedFunctionBlocksSize: renderedFunctionBlocks.size }),
 };
-
-export const performanceUtils = { parseContentEfficiently: (_el: HTMLElement, raw: string) => parseXmlContent(raw) };
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => performanceCleanup.clearAllCaches());

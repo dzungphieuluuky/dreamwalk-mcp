@@ -181,14 +181,76 @@ function testSummary(main: string): string | null {
   return `Tests: ${summary}${took ? ` (finished in ${took})` : ''}`;
 }
 
-// Tiered per-result caps (harness consensus: Codex 10k tok middle-elide,
-// Claude Code 25k tok / 50k chars persist, errors head+tail excerpt).
-// Success bodies middle-elide at a 49k-char budget (50k doc cap minus
-// wrapper allowance); error bodies keep 5k head + 5k tail. The elision
-// marker counts inside the budget.
-const SUCCESS_BODY_BUDGET = 49_000;
-const ERROR_HEAD_CHARS = 5_000;
-const ERROR_TAIL_CHARS = 5_000;
+// Tiered per-result caps: success bodies middle-elide at a 24k-char budget
+// (~6k tokens); error bodies keep a 1.5k head + 2.5k tail plus error-anchored
+// middle clusters when present. The elision marker counts inside the budget.
+const SUCCESS_BODY_BUDGET = 24_000;
+const ERROR_HEAD_CHARS = 1_500;
+const ERROR_TAIL_CHARS = 2_500;
+const ERROR_MIDDLE_BUDGET = 6_000;
+
+const INTERNAL_FRAME_RE = /^\s+at\s+.*(?:node_modules\/|node:internal\/|webpack-internal:)/;
+const ERROR_SIGNAL_RE =
+  /error\b|ERR!|FAIL\b|Exception|Panic|AssertionError|TypeError|SyntaxError|ReferenceError|^\s*[×✗]/i;
+
+// Collapse 3+ consecutive dependency/internal stack frames into one line while
+// keeping all user-code frames verbatim.
+export function compactStackFrames(body: string): string {
+  const lines = body.split('\n');
+  const out: string[] = [];
+  let run: string[] = [];
+  const flush = () => {
+    if (run.length >= 3) out.push(`    ... (${run.length} internal frames collapsed)`);
+    else out.push(...run);
+    run = [];
+  };
+  for (const line of lines) {
+    if (INTERNAL_FRAME_RE.test(line)) {
+      run.push(line);
+    } else {
+      flush();
+      out.push(line);
+    }
+  }
+  flush();
+  return out.join('\n');
+}
+
+function compactJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    if (value.length > 10) {
+      const head = value.slice(0, 5).map(compactJsonValue);
+      const tail = value.slice(-2).map(compactJsonValue);
+      return [...head, `… (+${value.length - 7} more items)`, ...tail];
+    }
+    return value.map(compactJsonValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v === null || v === undefined || v === '') continue;
+      if (Array.isArray(v) && v.length === 0) continue;
+      out[k] = compactJsonValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+// Compact large JSON payloads (> 2,000 chars) by stripping null/empty fields,
+// eliding long arrays (> 10 items), and dropping pretty-print whitespace.
+// Hashline file reads are always skipped so code/config snapshots stay exact.
+export function compactJsonBody(body: string): string {
+  if (body.length <= 2_000 || HASHLINE_READ_HEADER_RE.test(body)) return body;
+  const trimmed = body.trim();
+  if (!(trimmed.startsWith('{') || trimmed.startsWith('['))) return body;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return JSON.stringify(compactJsonValue(parsed));
+  } catch {
+    return body;
+  }
+}
 
 function elideMiddle(body: string, budget: number): string {
   budget = Math.max(budget, 64);
@@ -202,14 +264,51 @@ function elideMiddle(body: string, budget: number): string {
   return body.slice(0, headLen) + markerFor(removed) + body.slice(body.length - tailLen);
 }
 
+function extractErrorClusters(middle: string, budget: number): string[] {
+  if (budget <= 0 || !middle) return [];
+  const lines = middle.split('\n');
+  const ranges: Array<[number, number]> = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!ERROR_SIGNAL_RE.test(lines[i])) continue;
+    const start = Math.max(0, i - 3);
+    const end = Math.min(lines.length - 1, i + 3);
+    const prev = ranges[ranges.length - 1];
+    if (prev && start <= prev[1] + 1) prev[1] = Math.max(prev[1], end);
+    else ranges.push([start, end]);
+  }
+  if (ranges.length === 0) return [];
+  const chunks: string[] = [];
+  let used = 0;
+  for (const [start, end] of ranges) {
+    const chunk = lines.slice(start, end + 1).join('\n');
+    const nextUsed = used + chunk.length + (chunks.length ? 32 : 0);
+    if (nextUsed > budget) {
+      const remaining = budget - used;
+      if (remaining > 120) chunks.push(chunk.slice(0, remaining));
+      break;
+    }
+    chunks.push(chunk);
+    used = nextUsed;
+  }
+  return chunks;
+}
+
 function capSectionBody(body: string, errorTier: boolean, scale: number): string {
   if (!errorTier) return elideMiddle(body, Math.round(SUCCESS_BODY_BUDGET * scale));
   const headChars = Math.max(1000, Math.round(ERROR_HEAD_CHARS * scale));
   const tailChars = Math.max(1000, Math.round(ERROR_TAIL_CHARS * scale));
   const kept = headChars + tailChars;
   if (body.length <= kept + 64) return body;
-  const removed = body.length - kept;
-  return `${body.slice(0, headChars)}\n… ${removed} chars removed …\n${body.slice(body.length - tailChars)}`;
+  const head = body.slice(0, headChars);
+  const middle = body.slice(headChars, body.length - tailChars);
+  const tail = body.slice(body.length - tailChars);
+  const clusters = extractErrorClusters(middle, Math.round(ERROR_MIDDLE_BUDGET * scale));
+  if (clusters.length === 0) {
+    return `${head}\n… ${middle.length} chars removed …\n${tail}`;
+  }
+  const clusterChars = clusters.reduce((sum, c) => sum + c.length, 0);
+  const removed = Math.max(0, middle.length - clusterChars);
+  return `${head}\n… ${removed} chars removed …\n${clusters.join('\n…\n')}\n…\n${tail}`;
 }
 
 export function toResultMarkdown(
@@ -307,7 +406,9 @@ export function toResultMarkdown(
   if (meta.length) {
     blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
-  for (const section of sections) section.body = compactTests(floodGate(section.body));
+  for (const section of sections) {
+    section.body = compactJsonBody(compactStackFrames(compactTests(floodGate(section.body))));
+  }
   const summary = testSummary(sections[0].body);
   if (summary) blocks.push(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {

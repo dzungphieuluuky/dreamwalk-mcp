@@ -1,4 +1,5 @@
 import { previews } from '../../services/diagnostics';
+import { subscribeDomHub } from '../../core/dom-hub';
 import { clickWhenReady } from '../../services/automation-batch';
 import { useUIStore } from '../../stores/ui.store';
 import {
@@ -80,7 +81,7 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       void inputChips.restoreForAdapter(this);
     }
   };
-  private mutationObserver: MutationObserver | null = null;
+  private unsubscribeDomHub: (() => void) | null = null;
   private uiSetupTimer: ReturnType<typeof setTimeout> | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private mcpPopoverRoot: { unmount: () => void } | null = null;
@@ -474,13 +475,15 @@ export class GeminiAdapter extends BaseAdapterPlugin {
   }
 
   private setupDOMObservers(): void {
-    if (this.mutationObserver) return;
-    this.mutationObserver = new MutationObserver(() => {
-      if (!this.isMCPPopoverInjected() && this.findButtonInsertionPoint()) {
-        this.scheduleRemount();
-      }
-    });
-    this.mutationObserver.observe(document.body, { childList: true, subtree: true });
+    if (this.unsubscribeDomHub) return;
+    this.unsubscribeDomHub = subscribeDomHub(
+      () => {
+        if (!this.isMCPPopoverInjected() && this.findButtonInsertionPoint()) {
+          this.scheduleRemount();
+        }
+      },
+      { types: ['childList'], throttleMs: 100 },
+    );
   }
 
   private scheduleRemount(): void {
@@ -517,8 +520,8 @@ export class GeminiAdapter extends BaseAdapterPlugin {
       clearTimeout(this.uiSetupTimer);
       this.uiSetupTimer = null;
     }
-    this.mutationObserver?.disconnect();
-    this.mutationObserver = null;
+    this.unsubscribeDomHub?.();
+    this.unsubscribeDomHub = null;
     this.remountScheduled = false;
     this.unmountPopover();
   }

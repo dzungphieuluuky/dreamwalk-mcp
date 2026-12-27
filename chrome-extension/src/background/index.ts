@@ -60,6 +60,39 @@ import {
   resolveServerConfig,
   validateProxyTokenUpdate,
 } from './connectionLifecycle';
+import {
+  MAX_CONNECTION_ATTEMPTS,
+  activeRemoteScopeKey,
+  connectionAttempts,
+  decrementConnectionCount,
+  getConnectionCount,
+  getConnectionStatus,
+  getConnectionType,
+  getLastProxyVersion,
+  getPendingConnectReport,
+  getServerUrl,
+  incrementConnectionCount,
+  initializeServerConfig,
+  setLastProxyVersion,
+  setNextDropCause,
+  setPendingConnectReport,
+  updateConnectionStatus,
+  updateServerConfig,
+  waitForInitialization,
+  type ConnectionType,
+} from './connection-state';
+import {
+  MANUAL_TOKEN_TTL_MS,
+  cachedToolAnnotations,
+  consumeManualApprovalToken,
+  currentPrimitives as fetchCurrentPrimitives,
+  getConnectionRevision,
+  hintsFor,
+  invalidateToolContext,
+  manualApprovalTokens,
+  recordToolAnnotations,
+} from './tool-registry';
+import { categorizeToolError, inFlightToolCalls } from './tool-errors';
 
 // Import message types for type safety
 import type {
@@ -85,261 +118,13 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('BACKGROUND');
 
-// Connection type management
-type ConnectionType = TransportType;
-
-// Background script state management with connection type support
-let serverUrl: string = DEFAULT_SSE_URL;
-let connectionType: ConnectionType = DEFAULT_CONNECTION_TYPE;
-let isConnected: boolean = false;
-let connectionCount: number = 0;
-let configReadyPromise: Promise<void> | null = null;
 let mcpToolCount = 0;
-let connectionRevision = 0;
 let statusRevision = 0;
-const cachedToolAnnotations = new Map<string, ToolHints>();
-const manualApprovalTokens = new Map<
-  string,
-  {
-    tabId: number;
-    toolName: string;
-    args: string;
-    mode: 'manual' | 'rerun';
-    confirmUnknown: boolean;
-    expiresAt: number;
-  }
->();
-const MANUAL_TOKEN_TTL_MS = 10_000;
-
-function recordToolAnnotations(mcpTools: any[]): void {
-  cachedToolAnnotations.clear();
-  for (const t of mcpTools) {
-    if (typeof t?.name === 'string') cachedToolAnnotations.set(t.name, toolHints(t));
-  }
-}
-
-function invalidateToolContext() {
-  connectionRevision++;
-  cachedToolAnnotations.clear();
-  manualApprovalTokens.clear();
-}
-
-function hintsFor(name: string): ToolHints {
-  const hints = isLocalBrowserTool(name) ? getBrowserToolAnnotations(name) : cachedToolAnnotations.get(name);
-  return hints ?? { readOnly: false, destructive: true, commandCompatible: false };
-}
-
-async function currentPrimitives(forceRefresh: boolean) {
-  const revision = connectionRevision;
-  const result = await getPrimitivesWithBackwardsCompatibility(getServerUrl(), forceRefresh, connectionType);
-  if (revision !== connectionRevision) throw new Error('Connection changed during tool discovery');
-  return result;
-}
-
-function consumeManualApprovalToken(
-  token: unknown,
-  tabId: number | undefined,
-  toolName: string,
-  args: unknown,
-): { valid: boolean; mode: 'manual' | 'rerun'; confirmUnknown: boolean } {
-  const invalid = { valid: false, mode: 'manual' as const, confirmUnknown: false };
-  if (typeof token !== 'string' || !token || tabId == null) return invalid;
-  const now = Date.now();
-  for (const [k, v] of manualApprovalTokens) {
-    if (v.expiresAt <= now) manualApprovalTokens.delete(k);
-  }
-  const entry = manualApprovalTokens.get(token);
-  if (!entry) return invalid;
-  manualApprovalTokens.delete(token); // Even a rejected attempt consumes the token.
-  if (entry.tabId !== tabId || entry.toolName !== toolName || entry.args !== canonicalJson(args ?? {})) return invalid;
-  return { valid: true, mode: entry.mode, confirmUnknown: entry.confirmUnknown };
-}
 let markConnectionChecked!: () => void;
 const connectionChecked = new Promise<void>(resolve => (markConnectionChecked = resolve));
 
-/**
- * Initialize server URL from Chrome storage
- * Replaces mcpInterface initialization functionality
- */
-function initializeServerConfig(force = false): Promise<void> {
-  if (!force && configReadyPromise) return configReadyPromise;
-  configReadyPromise = (async () => {
-    try {
-      const result = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
-        'mcpServerUrl',
-        'mcpConnectionType',
-      ]);
-      const resolved = resolveServerConfig(result, DEFAULT_CONNECTION_TYPE);
-      connectionType = resolved.connectionType;
-      serverUrl = resolved.uri;
-
-      logger.debug('[Background] Server config loaded from storage:', {
-        url: serverUrl,
-        type: connectionType,
-      });
-    } catch (error) {
-      logger.warn('[Background] Failed to load server config from storage, using defaults:', error);
-      connectionType = DEFAULT_CONNECTION_TYPE;
-      serverUrl = defaultServerUrlFor(DEFAULT_CONNECTION_TYPE);
-    }
-  })();
-  return configReadyPromise;
-}
-
-/**
- * Wait for saved server config to finish loading before handling messages or alarms.
- */
-function waitForInitialization(): Promise<void> {
-  return initializeServerConfig();
-}
-
-/**
- * Get the current server URL
- * Replaces mcpInterface.getServerUrl()
- */
-function activeRemoteScopeKey(): string {
-  return `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
-}
-
-function getServerUrl(): string {
-  return serverUrl;
-}
-
-/**
- * Update the server configuration
- * Replaces mcpInterface.updateServerUrl()
- */
-function updateServerConfig(url: string, type?: ConnectionType): void {
-  invalidateToolContext();
-  serverUrl = url;
-  if (type) {
-    connectionType = type;
-  }
-  logger.debug('[Background] Server config updated to:', { url, type: connectionType });
-}
-
-/**
- * Get connection status
- * Replaces mcpInterface.getConnectionStatus()
- */
-function getConnectionStatus(): boolean {
-  return isConnected;
-}
-
-/**
- * Update connection status
- * Replaces mcpInterface.updateConnectionStatus()
- */
-// Connection-health telemetry (in memory; a restarted worker simply records a fresh connect).
-let connectedAt = 0;
-let pendingConnectReport = false; // sent with the tool list, once it is known
-let nextDropCause: DropCause | undefined;
-let lastProxyVersion = 'unknown';
-// In-flight tool executions by idempotency key: a retry/duplicate dispatch
-// of the same logical call awaits the same promise instead of re-executing.
-const inFlightToolCalls = new Map<string, Promise<any>>();
-
-function updateConnectionStatus(status: boolean): void {
-  if (status && !isConnected) {
-    void telemetry.connected(connectionType);
-    connectedAt = Date.now();
-    pendingConnectReport = true;
-  }
-  if (!status && isConnected) {
-    invalidateToolContext();
-    void telemetry.conn.dropped({
-      transport: connectionType,
-      proxyVersion: lastProxyVersion,
-      cause: nextDropCause ?? 'other',
-      connectedMs: Date.now() - connectedAt,
-      inFlight: getMcpDiagnostics().inFlight,
-    });
-  }
-  nextDropCause = undefined;
-  isConnected = status;
-  logger.debug('[Background] Connection status updated to:', status);
-}
-
-/**
- * Get connection count
- * Replaces mcpInterface.getConnectionCount()
- */
-function getConnectionCount(): number {
-  return connectionCount;
-}
-
-/**
- * Increment connection count
- */
-function incrementConnectionCount(): void {
-  connectionCount++;
-}
-
-/**
- * Decrement connection count
- */
-function decrementConnectionCount(): void {
-  connectionCount = Math.max(0, connectionCount - 1);
-}
-
-// Define server connection state
-const connectionAttempts = new ConnectionAttemptController();
-const MAX_CONNECTION_ATTEMPTS = 3;
-
-/**
- * Enhanced error categorization for better tool vs connection error distinction
- *
- * This function analyzes error messages to determine whether an error indicates
- * a connection problem (server unavailable) or a tool-specific issue (tool not found, invalid args, etc.)
- * This helps prevent unnecessary disconnection states when only tool execution fails.
- *
- * @param error - The error to categorize
- * @returns Object containing categorization flags and category string
- */
-function categorizeToolError(error: Error): { isConnectionError: boolean; isToolError: boolean; category: string } {
-  const errorMessage = error.message.toLowerCase();
-
-  // Tool-specific errors that definitely don't indicate connection issues
-  const toolErrorPatterns = [
-    /tool .* not found/i,
-    /tool not found/i,
-    /method not found/i,
-    /invalid arguments/i,
-    /invalid parameters/i,
-    /mcp error -32602/i, // Invalid params
-    /mcp error -32601/i, // Method not found
-    /mcp error -32600/i, // Invalid request
-    /tool '[^']+' is not available/i,
-    /tool '[^']+' not found on server/i,
-  ];
-
-  // Connection-related errors that indicate server is unavailable
-  const connectionErrorPatterns = [
-    /connection refused/i,
-    /econnrefused/i,
-    /timeout/i,
-    /etimedout/i,
-    /enotfound/i,
-    /network error/i,
-    /server unavailable/i,
-    /could not connect/i,
-    /connection failed/i,
-    /transport error/i,
-    /fetch failed/i,
-  ];
-
-  // Check tool errors first (highest priority)
-  if (toolErrorPatterns.some(pattern => pattern.test(errorMessage))) {
-    return { isConnectionError: false, isToolError: true, category: 'tool_error' };
-  }
-
-  // Check connection errors
-  if (connectionErrorPatterns.some(pattern => pattern.test(errorMessage))) {
-    return { isConnectionError: true, isToolError: false, category: 'connection_error' };
-  }
-
-  // Default to tool error for ambiguous cases to prevent unnecessary disconnections
-  return { isConnectionError: false, isToolError: true, category: 'unknown_tool_error' };
+function currentPrimitives(forceRefresh: boolean) {
+  return fetchCurrentPrimitives(forceRefresh, getServerUrl(), getConnectionType());
 }
 
 /**
@@ -384,12 +169,12 @@ async function initializeExtension() {
   const checkInitialConnectionStatus = async () => {
     const serverUrl = getServerUrl();
 
-    logger.debug(`Attempting initial connection to ${serverUrl} with transport: ${connectionType}`);
+    logger.debug(`Attempting initial connection to ${serverUrl} with transport: ${getConnectionType()}`);
 
     // Try to connect to the server immediately
     let isConnected = false;
     try {
-      await tryConnectToServer(serverUrl, connectionType);
+      await tryConnectToServer(serverUrl, getConnectionType());
       if (connectionAttempts.isConnecting) return;
       // After connection attempt, check if we're actually connected
       isConnected = await checkMcpServerConnection();
@@ -437,7 +222,7 @@ async function initializeExtension() {
  */
 async function tryConnectToServer(
   uri: string,
-  type: ConnectionType = connectionType,
+  type: ConnectionType = getConnectionType(),
   resetCounter = false,
 ): Promise<void> {
   const attemptId = connectionAttempts.beginAuto(resetCounter);
@@ -504,7 +289,7 @@ async function tryConnectToServer(
       logger.debug(`Scheduling next connection attempt in ${delayMs / 1000} seconds...`);
 
       connectionAttempts.scheduleRetry(attemptId, delayMs, () => {
-        if (getConnectionStatus() || uri !== getServerUrl() || type !== connectionType) return;
+        if (getConnectionStatus() || uri !== getServerUrl() || type !== getConnectionType()) return;
         tryConnectToServer(uri, type).catch(() => {});
       });
     } else {
@@ -515,14 +300,14 @@ async function tryConnectToServer(
   }
 }
 
-function scheduleReconnectAfterDisconnect(uri = getServerUrl(), type: ConnectionType = connectionType): void {
+function scheduleReconnectAfterDisconnect(uri = getServerUrl(), type: ConnectionType = getConnectionType()): void {
   const { wasStable, nextDelayMs } = connectionAttempts.recordDisconnect();
   if (connectionAttempts.isConnecting) return;
   if (wasStable || nextDelayMs <= 0) {
     tryConnectToServer(uri, type, true).catch(() => {});
   } else {
     connectionAttempts.scheduleDelayedReconnect(nextDelayMs, () => {
-      if (getConnectionStatus() || uri !== getServerUrl() || type !== connectionType) return;
+      if (getConnectionStatus() || uri !== getServerUrl() || type !== getConnectionType()) return;
       tryConnectToServer(uri, type, false).catch(() => {});
     });
   }
@@ -531,7 +316,7 @@ function scheduleReconnectAfterDisconnect(uri = getServerUrl(), type: Connection
 /** Applies a health result: on a change, store it, tell the pages, and on a drop start reconnecting. */
 function applyStatus(ok: boolean, cause?: DropCause): void {
   if (ok === getConnectionStatus()) return;
-  if (!ok) nextDropCause = cause;
+  if (!ok) setNextDropCause(cause);
   logger.debug(`Connection status changed: ${!ok} -> ${ok}`);
   updateConnectionStatus(ok);
   broadcastConnectionStatusToContentScripts(ok);
@@ -616,7 +401,7 @@ const runPeriodicHealthCheck = async (): Promise<void> => {
       logger.warn('[Background] Error resetting MCP connection state:', error);
     }
 
-    tryConnectToServer(serverUrl, connectionType, true).catch(() => {});
+    tryConnectToServer(serverUrl, getConnectionType(), true).catch(() => {});
   }
 
   const connectionCount = getConnectionCount();
@@ -719,7 +504,7 @@ initializeExtension()
 // --- Telemetry: daily heartbeat + rollup, once the initial connection check has settled ---
 const telemetryTick = () =>
   connectionChecked.then(() =>
-    telemetry.tick({ connected: isConnected, transport: connectionType, tools: mcpToolCount }),
+    telemetry.tick({ connected: getConnectionStatus(), transport: getConnectionType(), tools: mcpToolCount }),
   );
 void telemetryTick();
 void telemetry.setUninstallUrl();
@@ -1088,7 +873,7 @@ async function handleMcpMessage(
         const isBrowserTool = isLocalBrowserTool(toolName);
         const providerKey = isBrowserTool
           ? 'local:browser'
-          : `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
+          : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
         // Compute sync dedupe key and check/claim in-flight slot synchronously BEFORE the first await
         // so concurrent identical calls / double-clicks collapse to one execution.
         const syncKey = idempotencyKey
@@ -1100,7 +885,7 @@ async function handleMcpMessage(
           const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
           traces.append(sender.tab.id, diagnostic(context, reason, elapsed));
         };
-        const revision = connectionRevision;
+        const revision = getConnectionRevision();
         const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
         if (manualApprovalToken !== undefined && !tokenInfo.valid) {
           observe('denied');
@@ -1128,8 +913,8 @@ async function handleMcpMessage(
         const where = sender.url ?? sender.tab?.url;
         const callStart = Date.now();
         const callCtx = () => ({
-          transport: connectionType,
-          proxy_version: lastProxyVersion,
+          transport: getConnectionType(),
+          proxy_version: getLastProxyVersion(),
           duration: msBucket(Date.now() - callStart),
         });
         const execution = (async (): Promise<any> => {
@@ -1221,7 +1006,7 @@ async function handleMcpMessage(
             args: cachedToolAnnotations.has(toolName) ? args : undefined,
             automated: derivedAutomated,
             commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? await commandGuardrail(sender) : true,
-            bridgeMode: connectionType,
+            bridgeMode: getConnectionType(),
             ...derivedHints,
             storedEnablement,
             bridgePolicies: gateStorage.mcpBridgePolicies,
@@ -1272,7 +1057,7 @@ async function handleMcpMessage(
             callId: idempotencyKey || undefined,
           });
           const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
-          if (!isBrowserTool && revision !== connectionRevision) {
+          if (!isBrowserTool && revision !== getConnectionRevision()) {
             await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
             observe('denied');
             throw new Error('Connection changed. Review the call and click Run again.');
@@ -1298,7 +1083,7 @@ async function handleMcpMessage(
                 toolName,
                 args || {},
                 adapterName,
-                connectionType,
+                getConnectionType(),
                 () => {
                   observe('lost', dispatchStart);
                   void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
@@ -1372,7 +1157,7 @@ async function handleMcpMessage(
           if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
           const itemProviderKey = isLocalBrowserTool(item.toolName)
             ? 'local:browser'
-            : `${connectionType}:${normalizeExecutionScope(getServerUrl())}`;
+            : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
           const keys = await computeExecutionKeys({
             scopeUrl: effectiveScopeUrl,
             callId: item.callId,
@@ -1481,7 +1266,7 @@ async function handleMcpMessage(
         void telemetry.conn.manualReconnect();
         const attemptId = connectionAttempts.supersede();
         const targetUri = getServerUrl();
-        const targetType = connectionType;
+        const targetType = getConnectionType();
         let markedConnected = false;
 
         try {
@@ -1514,7 +1299,7 @@ async function handleMcpMessage(
             break;
           }
           updateConnectionStatus(isConnected);
-          pendingConnectReport ||= isConnected; // report the (possibly new) proxy version and tool count
+          if (isConnected) setPendingConnectReport(true); // report the (possibly new) proxy version and tool count
 
           // Broadcast the new status to all content scripts
           broadcastConnectionStatusToContentScripts(isConnected);
@@ -1588,7 +1373,7 @@ async function handleMcpMessage(
           'mcpServerUrl',
           'mcpConnectionType',
         ]);
-        result = resolveServerConfig(stored, connectionType);
+        result = resolveServerConfig(stored, getConnectionType());
         break;
       }
 
@@ -1671,7 +1456,7 @@ async function handleMcpMessage(
             const isConnected = await checkMcpServerConnection();
             if (!connectionAttempts.isCurrent(attemptId)) return;
             updateConnectionStatus(isConnected);
-            pendingConnectReport ||= isConnected;
+            if (isConnected) setPendingConnectReport(true);
             broadcastConnectionStatusToContentScripts(isConnected);
             logger.debug(`Async reconnection completed, connected: ${isConnected}`);
 
@@ -1824,7 +1609,7 @@ function buildConnectionSnapshot(
     isConnected,
     revision: statusRevision,
     uri: getServerUrl(),
-    transport: connectionType,
+    transport: getConnectionType(),
     error: error || undefined,
     serverInfo: serverInfo ? { ...serverInfo } : undefined,
     discoveryStatus: discoveryStatus ? { ...discoveryStatus } : undefined,
@@ -1873,14 +1658,14 @@ function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?:
 async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
   mcpToolCount = mcpTools.length;
   recordToolAnnotations(mcpTools);
-  if (isConnected) void telemetry.toolsListed(connectionType, mcpTools.length);
-  if (isConnected && pendingConnectReport) {
-    pendingConnectReport = false;
+  if (getConnectionStatus()) void telemetry.toolsListed(getConnectionType(), mcpTools.length);
+  if (getConnectionStatus() && getPendingConnectReport()) {
+    setPendingConnectReport(false);
     const d = getMcpDiagnostics();
-    lastProxyVersion = proxyVersion(d.serverName, d.serverVersion);
+    setLastProxyVersion(proxyVersion(d.serverName, d.serverVersion));
     void telemetry.conn.connected({
-      transport: connectionType,
-      proxyVersion: lastProxyVersion,
+      transport: getConnectionType(),
+      proxyVersion: getLastProxyVersion(),
       tools: mcpTools.length,
       servers: serverCount(mcpTools),
     });

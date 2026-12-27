@@ -171,7 +171,7 @@ describe('toResultMarkdown', () => {
     const md = toResultMarkdown(`ERROR: boom\n${'x'.repeat(30000)}`);
     expect(md).toContain('ERROR: boom');
     expect(md).not.toContain('chars removed');
-    expect(md.length).toBeGreaterThan(30000);
+    expect(md.length).toBeGreaterThan(20000);
   });
 
   it('widens the fence when the body already contains backticks', () => {
@@ -384,5 +384,82 @@ describe('Phase 5 Hashline protection in result-markdown', () => {
     const ordinary = toResultMarkdown(Array.from({ length: 30 }, (_, i) => `plain ${i + 1}`).join('\n'));
     expect(dedup.stubFor('5', 'mcp-5.md', ordinary)).toBeNull();
     expect(dedup.stubFor('6', 'mcp-6.md', ordinary)).toContain('Duplicate of `mcp-5.md`');
+  });
+});
+
+describe('Phase A smart tool-output compressors', () => {
+  it('collapses 3+ consecutive internal stack frames while preserving user frames', () => {
+    const trace = [
+      'TypeError: Cannot read properties of undefined',
+      '    at handler (/app/src/server.ts:42:10)',
+      '    at processTicksAndRejections (node:internal/process/task_queues:95:5)',
+      '    at runMicrotasks (node:internal/timers:12:3)',
+      '    at Layer.handle (node_modules/express/lib/router/layer.js:95:5)',
+      '    at render (webpack-internal:///./src/App.tsx:10:1)',
+      '    at caller (/app/src/index.ts:8:3)',
+    ].join('\n');
+    const md = toResultMarkdown(trace);
+    expect(md).toContain('at handler (/app/src/server.ts:42:10)');
+    expect(md).toContain('at caller (/app/src/index.ts:8:3)');
+    expect(md).toContain('... (4 internal frames collapsed)');
+    expect(md).not.toContain('node_modules/express/lib/router/layer.js');
+  });
+
+  it('anchors error truncation on high-signal failure lines inside the middle of a long log', () => {
+    const head = 'setup '.repeat(400);
+    const fillerBefore = Array.from({ length: 200 }, (_, i) => `ok step ${i}`).join('\n');
+    const cluster = [
+      'ctx before 1',
+      'ctx before 2',
+      'AssertionError: expected 42 to equal 99',
+      'ctx after 1',
+      'ctx after 2',
+    ].join('\n');
+    const fillerAfter = Array.from({ length: 200 }, (_, i) => `cleanup step ${i}`).join('\n');
+    const tail = 'exit summary '.repeat(260);
+    const raw = `${head}\n${fillerBefore}\n${cluster}\n${fillerAfter}\n${tail}`;
+    const md = toResultMarkdown(raw, { isError: true });
+    expect(md).toContain('chars removed');
+    expect(md).toContain('AssertionError: expected 42 to equal 99');
+    expect(md).toContain('ctx before 1');
+    expect(md).toContain('ctx after 2');
+    expect(md).toContain('exit summary');
+  });
+
+  it('compacts large JSON payloads and skips Hashline file reads', () => {
+    const payload = {
+      keep: 'yes',
+      zero: 0,
+      flag: false,
+      dropNull: null,
+      dropEmpty: '',
+      dropArr: [],
+      items: Array.from({ length: 30 }, (_, i) => ({ id: i, label: `item-${i}`, empty: '' })),
+    };
+    const pretty = JSON.stringify(payload, null, 2);
+    expect(pretty.length).toBeGreaterThan(2_000);
+    const md = toResultMarkdown(pretty);
+    expect(md).toContain('"keep":"yes"');
+    expect(md).toContain('"zero":0');
+    expect(md).toContain('"flag":false');
+    expect(md).not.toContain('dropNull');
+    expect(md).not.toContain('dropEmpty');
+    expect(md).not.toContain('dropArr');
+    expect(md).toContain('… (+23 more items)');
+    expect(md.length).toBeLessThan(pretty.length);
+
+    const hashlineJson = `[src/config.json#ABCDEF012345 · lines 1-20 of 20]\n${pretty}`;
+    const hashlineMd = toResultMarkdown(hashlineJson);
+    expect(hashlineMd).toContain('"dropNull": null');
+    expect(hashlineMd).not.toContain('more items');
+  });
+
+  it('caps ordinary success output at 24k chars while keeping HASHLINE_BODY_BUDGET at 262144', () => {
+    expect(hashlineModule.HASHLINE_BODY_BUDGET).toBe(262_144);
+    const big = Array.from({ length: 1000 }, (_, i) => `line-${i} ${'x'.repeat(40)}`).join('\n');
+    expect(big.length).toBeGreaterThan(40_000);
+    const md = toResultMarkdown(big);
+    expect(md).toContain('chars truncated');
+    expect(md.length).toBeLessThan(25_000);
   });
 });

@@ -198,7 +198,7 @@ button.dw-context { font: 13px/1.45 var(--ma-font-sans); }
 .mcp-popover {
   max-width: calc(100vw - 22px);
   background-color: var(--ma-card);
-  border-radius: 12px;
+  border-radius: 16px;
   box-shadow: 0 4px 20px rgba(28, 28, 26, 0.10), 0 2px 8px rgba(28, 28, 26, 0.06);
   padding: 0;
   z-index: 1000;

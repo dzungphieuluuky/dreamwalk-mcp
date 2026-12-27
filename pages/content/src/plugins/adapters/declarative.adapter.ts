@@ -1,4 +1,5 @@
 import { BaseAdapterPlugin } from './base.adapter';
+import { subscribeDomHub } from '../../core/dom-hub';
 import { clickWhenReady } from '../../services/automation-batch';
 import { inputChips } from '../../services/input-chips';
 import { useUIStore } from '../../stores/ui.store';
@@ -236,7 +237,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
 
   protected readonly profile: HostAdapterProfile;
 
-  private mutationObserver: MutationObserver | null = null;
+  private unsubscribeDomHub: (() => void) | null = null;
   private mcpPopoverContainer: HTMLElement | null = null;
   private mcpPopoverRoot: { unmount: () => void } | null = null;
   private lastUrl = '';
@@ -740,14 +741,16 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private setupMutationObserver(): void {
-    if (this.mutationObserver || !document.body) return;
-    this.mutationObserver = new MutationObserver(() => {
-      if (this.currentStatus !== 'active' || this.isMCPPopoverInjected() || this.remountScheduled) {
-        return;
-      }
-      this.scheduleRemount();
-    });
-    this.mutationObserver.observe(document.body, { childList: true, subtree: true });
+    if (this.unsubscribeDomHub || !document.body) return;
+    this.unsubscribeDomHub = subscribeDomHub(
+      () => {
+        if (this.currentStatus !== 'active' || this.isMCPPopoverInjected() || this.remountScheduled) {
+          return;
+        }
+        this.scheduleRemount();
+      },
+      { types: ['childList'], throttleMs: 100 },
+    );
   }
 
   private setupRouteListener(): void {
@@ -791,9 +794,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private teardownObservers(): void {
-    if (this.mutationObserver) {
-      this.mutationObserver.disconnect();
-      this.mutationObserver = null;
+    if (this.unsubscribeDomHub) {
+      this.unsubscribeDomHub();
+      this.unsubscribeDomHub = null;
     }
     if (this.routeCleanup) {
       this.routeCleanup();

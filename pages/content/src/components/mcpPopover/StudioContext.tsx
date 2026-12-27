@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { subscribeDomHub } from '../../core/dom-hub';
 import { useUserPreferences } from '../../hooks';
 import {
   review,
@@ -64,25 +65,34 @@ export function StudioContext({
         }
       }, 180);
     };
-    const observer = new MutationObserver(refresh);
-    for (const selector of ['.chat-session-content', '.token-count-container']) {
-      const el = visibleHost(selector);
-      if (el?.parentElement) observer.observe(el.parentElement, { childList: true });
-      if (el)
-        observer.observe(el, {
-          childList: true,
-          characterData: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['class', 'id', 'data-exchange-id', 'aria-busy'],
-        });
-    }
+    const watchedHosts = ['.chat-session-content', '.token-count-container']
+      .map(selector => visibleHost(selector))
+      .filter((el): el is HTMLElement => Boolean(el));
+    const unsubscribeDomHub = subscribeDomHub(
+      ({ changedTargets }) => {
+        if (watchedHosts.length === 0) {
+          refresh();
+          return;
+        }
+        for (const target of changedTargets) {
+          if (watchedHosts.some(host => host === target || host.contains(target) || host.parentElement === target)) {
+            refresh();
+            return;
+          }
+        }
+      },
+      {
+        throttleMs: 150,
+        types: ['childList', 'characterData', 'attributes'],
+        attributeFilter: ['class', 'id', 'data-exchange-id', 'aria-busy'],
+      },
+    );
     window.addEventListener('pagehide', reset);
     window.addEventListener('popstate', reset);
     navigation?.addEventListener('navigate', reset);
     return () => {
       cancel();
-      observer.disconnect();
+      unsubscribeDomHub();
       clearTimeout(timer);
       window.removeEventListener('pagehide', reset);
       window.removeEventListener('popstate', reset);
