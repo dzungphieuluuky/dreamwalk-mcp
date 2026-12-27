@@ -12,8 +12,12 @@ import {
   isAutomationArmed,
   opaqueCallKey,
 } from '../../../services/automation-batch';
+import { announceUnrunnableBlock, type ParseErrorReason } from '../../../services/parse-error-announcer';
+
+const parseErrorTimers = new Map<string, number>();
 import {
   classifyCallRisk,
+  clearActionStrip,
   clearCardCountdown,
   ensureLifecycleCardSync,
   formatLifecycleStatus,
@@ -712,6 +716,9 @@ const renderCard = (
   const splitFence =
     format === 'json' && !isComplete && !hostBusy() ? detectSplitLiteralBlock(block, rawContent) : null;
   let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
+  let parseErrorMessage = '';
+  let parseErrorReason: ParseErrorReason | null = null;
+  let parseErrorFinal = false;
   if (splitFence) {
     record(trace, 'invalid');
     blockDiv.classList.remove('function-loading');
@@ -732,6 +739,9 @@ const renderCard = (
       splitFence.reason === 'tail-match'
         ? `Not runnable: block split at line ${lineCount} ("${lastLine}") before ${expected}. Retry with a tilde outer fence (~~~text / ~~~~text) or "encoding":"base64".`
         : `Not runnable: block ended at line ${lineCount} ("${lastLine}") before ${expected}. If split by an inner fence or truncated, retry with ~~~text / ~~~~text or "encoding":"base64".`;
+    parseErrorMessage = warning.textContent;
+    parseErrorReason = 'split_fence';
+    parseErrorFinal = true;
   } else {
     delete blockDiv.dataset.splitFence;
     if (warning) delete warning.dataset.splitFence;
@@ -747,7 +757,89 @@ const renderCard = (
         blockDiv.appendChild(warning);
       }
       warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
-    } else warning?.remove();
+      parseErrorMessage = warning.textContent;
+      parseErrorReason = /header/i.test(String(error)) ? 'invalid_header' : 'invalid_jsonl';
+      parseErrorFinal = finalError;
+    } else {
+      const hadWarning = Boolean(warning);
+      warning?.remove();
+      const pendingTimer = parseErrorTimers.get(cardId);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        parseErrorTimers.delete(cardId);
+      }
+      if (hadWarning || pendingTimer !== undefined) {
+        clearActionStrip(blockDiv);
+      }
+    }
+  }
+  if (parseErrorReason && parseErrorMessage) {
+    const capturedMessage = parseErrorMessage;
+    const capturedReason = parseErrorReason;
+    showActionStrip(blockDiv, {
+      tone: 'warning',
+      message: 'Unrunnable tool call.',
+      actions: [
+        {
+          label: 'Send error to chat',
+          kind: 'secondary',
+          onClick: () => {
+            const res = announceUnrunnableBlock({
+              cardId,
+              message: capturedMessage,
+              reason: capturedReason,
+              callId: blockDiv.dataset.callId || undefined,
+              force: true,
+            });
+            if (res.status === 'dispatched') {
+              blockDiv.dataset.errorAnnounced = 'true';
+              renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: capturedMessage });
+            }
+          },
+        },
+      ],
+    });
+    const autoState = getAutomationState();
+    const canAutoAnnounce =
+      allowAuto &&
+      !isInUserMessage(block) &&
+      !hostBusy() &&
+      (capturedReason === 'split_fence' || isComplete || parseErrorFinal) &&
+      autoState.autoExecute &&
+      autoState.autoInsert &&
+      isAutomationArmed() &&
+      blockDiv.dataset.errorAnnounced !== 'true';
+    if (canAutoAnnounce && !parseErrorTimers.has(cardId)) {
+      const timerId = window.setTimeout(() => {
+        parseErrorTimers.delete(cardId);
+        const latestState = getAutomationState();
+        if (
+          !blockDiv.isConnected ||
+          hostBusy() ||
+          isInUserMessage(block) ||
+          blockDiv.dataset.errorAnnounced === 'true' ||
+          !latestState.autoExecute ||
+          !latestState.autoInsert ||
+          !isAutomationArmed()
+        ) {
+          return;
+        }
+        const res = announceUnrunnableBlock({
+          cardId,
+          message: capturedMessage,
+          reason: capturedReason,
+          callId: blockDiv.dataset.callId || undefined,
+          autoAllowed: true,
+        });
+        if (res.status === 'dispatched') {
+          blockDiv.dataset.errorAnnounced = 'true';
+          renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: capturedMessage });
+        } else if (res.status === 'capped') {
+          renderLifecyclePill(blockDiv, { tone: 'warning', label: 'Retry limit reached', detail: capturedMessage });
+        }
+      }, 400);
+      parseErrorTimers.set(cardId, timerId);
+    }
   }
 
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');

@@ -33,6 +33,7 @@ import {
   retireUnconfirmedSubmission,
   syncAutomationArmingForUrl,
 } from './automation-batch';
+import { PARSE_ERROR_FUNCTION_NAME, resetParseErrorState, resetParseErrorStreak } from './parse-error-announcer';
 import {
   clearActionStrip,
   clearCardCountdown,
@@ -55,6 +56,7 @@ export interface ToolExecutionCompleteDetail {
   fileName?: string;
   confirmationText?: string;
   skipAutoInsertCheck?: boolean;
+  forceManualInsert?: boolean;
   diagnosis?: string;
   nudge?: Nudge;
   callId?: string;
@@ -444,7 +446,7 @@ export class AutomationService {
       window.removeEventListener('hashchange', this.navListener);
     }
     this.navListener = () => {
-      syncAutomationArmingForUrl();
+      if (!syncAutomationArmingForUrl()) resetParseErrorState();
       this.checkConversation();
     };
     window.addEventListener('popstate', this.navListener);
@@ -462,7 +464,7 @@ export class AutomationService {
         }
         this.navApiTimer = setTimeout(() => {
           this.navApiTimer = null;
-          syncAutomationArmingForUrl();
+          if (!syncAutomationArmingForUrl()) resetParseErrorState();
           this.checkConversation();
         }, 0);
       };
@@ -529,9 +531,12 @@ export class AutomationService {
     try {
       const state = this.getAutomationState();
       if (!state) return;
-      if (!isAutomationArmed()) {
+      if (!isAutomationArmed() && !detail.forceManualInsert) {
         record(trace, 'noInsert');
         return;
+      }
+      if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
+        resetParseErrorStreak();
       }
       let editLoopTripped = false;
       if (detail.filePath) {
@@ -543,7 +548,7 @@ export class AutomationService {
       }
       const effectiveDetail: ToolExecutionCompleteDetail = editLoopTripped ? { ...detail, nudge: 'editLoop' } : detail;
       await this.exposeAutomationStateToWindow();
-      if (state.autoInsert && !effectiveDetail.skipAutoInsertCheck) {
+      if ((state.autoInsert || effectiveDetail.forceManualInsert) && !effectiveDetail.skipAutoInsertCheck) {
         const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit && !editLoopTripped);
         if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
         if (editLoopTripped) {
@@ -721,7 +726,7 @@ export class AutomationService {
       }
 
       let failedFileName: string | undefined;
-      if (detail.result && effectiveAttachFile) {
+      if (detail.result && effectiveAttachFile && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
         const callId = detail.callId ?? 'result';
         const fileName =
           detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
