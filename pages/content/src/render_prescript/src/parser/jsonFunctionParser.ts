@@ -55,10 +55,13 @@ interface IncrementalParseState {
   lastContent: string;
   cursor: number;
   completedRows: Row[];
+  partialRows: Row[];
   lastRows: Row[];
   functionName: string | null;
   callId: string | null;
   description: string | null;
+  infoDone: boolean;
+  lastCompletedUnparsed: string;
   params: Record<string, any>;
   error?: string;
   finalError?: boolean;
@@ -109,19 +112,12 @@ const rowFromLiteralRecord = (item: ParsedLiteralRecord): Row => {
   };
 };
 
-// Bounded incremental cursor state for streaming JSONL appends.
-// When a chunk extends `lastContent`, only bytes after `cursor` (last complete newline)
-// are tokenized and JSON.parse'd, turning O(N^2) streaming parses into O(chunk).
-let incrementalState: IncrementalParseState | undefined;
-let snapshot:
-  | {
-      content: string;
-      rows: Row[];
-      error?: string;
-      finalError?: boolean;
-      groups?: ReturnType<typeof callGroups>;
-    }
-  | undefined;
+// Per-element incremental cursor state for DOM callers (freed automatically with GC).
+const elementParseStates = new WeakMap<Element, IncrementalParseState>();
+// Bounded LRU prefix cache for string-only callers so concurrently streaming
+// blocks do not evict or thrash each other.
+const MAX_STRING_CACHE_ENTRIES = 8;
+const stringParseStates = new Map<string, IncrementalParseState>();
 
 const lastBalancedBoundary = (text: string): number => {
   let depth = 0;
@@ -153,103 +149,223 @@ const lastBalancedBoundary = (text: string): number => {
   return boundary;
 };
 
+const applyRowInfo = (
+  target: { functionName: string | null; callId: string | null; description: string | null; infoDone: boolean },
+  { line, parsed }: Row,
+): void => {
+  if (target.infoDone) return;
+  if (!parsed) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('{') && trimmed.includes('"type"') && trimmed.includes('function_call_start')) {
+      const nameMatch = trimmed.match(/"name"\s*:\s*"([^"]+)"/);
+      if (nameMatch?.[1]) {
+        target.functionName = nameMatch[1];
+      }
+      const callIdMatch = trimmed.match(/"call_id"\s*:\s*(\d+|"[^"]+")/);
+      if (callIdMatch?.[1]) {
+        target.callId = callIdMatch[1].replace(/"/g, '');
+      }
+    } else if (trimmed.startsWith('@@DW_CALL')) {
+      const toolMatch = trimmed.match(/"tool"\s*:\s*"([^"]+)"/);
+      if (toolMatch?.[1]) {
+        target.functionName = toolMatch[1];
+      }
+      const idMatch = trimmed.match(/"id"\s*:\s*(\d+|"[^"]+")/);
+      if (idMatch?.[1]) {
+        target.callId = idMatch[1].replace(/"/g, '');
+      }
+    }
+    return;
+  }
+
+  if (parsed.type === 'function_call_start') {
+    target.functionName = parsed.name || null;
+    target.callId = parsed.call_id?.toString() || null;
+  } else if (parsed.type === 'description') {
+    target.description = parsed.text || null;
+  }
+
+  if (target.functionName && target.callId && target.description) {
+    target.infoDone = true;
+  }
+};
+
 const applyRowToState = (state: IncrementalParseState, r: Row): void => {
-  if (r.parsed?.type === 'function_call_start') {
-    state.functionName = r.parsed.name || state.functionName;
-    state.callId = r.parsed.call_id?.toString() || state.callId;
-  } else if (r.parsed?.type === 'description') {
-    state.description = r.parsed.text || state.description;
-  } else if (r.parsed?.type === 'parameter' && r.parsed.key) {
+  applyRowInfo(state, r);
+  if (!r.parsed) {
+    state.lastCompletedUnparsed = r.line;
+    return;
+  }
+  if (r.parsed.type === 'parameter' && r.parsed.key) {
     const v = r.parsed.value ?? '';
     state.params[r.parsed.key] = typeof v === 'object' ? structuredClone(v) : v;
   }
 };
 
-function rowsFor(content: string): Row[] {
-  if (snapshot?.content === content) return snapshot.rows;
+const touchStringCache = (key: string, state: IncrementalParseState): void => {
+  stringParseStates.delete(key);
+  stringParseStates.set(key, state);
+  while (stringParseStates.size > MAX_STRING_CACHE_ENTRIES) {
+    const oldestKey = stringParseStates.keys().next().value;
+    if (oldestKey === undefined) break;
+    stringParseStates.delete(oldestKey);
+  }
+};
 
-  const isLiteral = hasLiteralCommand(content);
-  let rows: Row[];
-  let error: string | undefined;
-  let finalError: boolean | undefined;
-
-  if (isLiteral) {
-    const literal = parseLiteralDirect(content);
-    rows = literal.items.map(rowFromLiteralRecord);
-    error = literal.error ?? undefined;
-    finalError = literal.finalError || undefined;
-    incrementalState = undefined;
-  } else if (
-    incrementalState &&
-    incrementalState.format === 'jsonl' &&
-    content.length > incrementalState.lastContent.length &&
-    content.startsWith(incrementalState.lastContent)
-  ) {
-    // Fast path: chunk appended to previous content. Scan only from cursor onward.
-    const state = incrementalState;
-    const tail = content.slice(state.cursor);
-    const boundary = lastBalancedBoundary(tail);
-    const completedRows = state.completedRows;
-    if (boundary > 0) {
-      const newlyCompleted = tail.slice(0, boundary);
-      const newParsed = jsonObjects(newlyCompleted, true).map(parseRawRow);
-      for (const r of newParsed) {
-        completedRows.push(r);
-        applyRowToState(state, r);
-      }
-      state.cursor += boundary;
+const findPrefixMatch = (content: string): [string, IncrementalParseState] | undefined => {
+  let bestKey: string | undefined;
+  let bestState: IncrementalParseState | undefined;
+  for (const [key, state] of stringParseStates) {
+    if (
+      state.format === 'jsonl' &&
+      content.length > key.length &&
+      (!bestKey || key.length > bestKey.length) &&
+      content.startsWith(key)
+    ) {
+      bestKey = key;
+      bestState = state;
     }
-    const partialSlice = content.slice(state.cursor);
-    const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
-    rows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
-    state.lastContent = content;
-    state.lastRows = rows;
-    state.groups = undefined;
-  } else {
-    const boundary = lastBalancedBoundary(content);
-    const completedRows = boundary > 0 ? jsonObjects(content.slice(0, boundary), true).map(parseRawRow) : [];
-    const partialSlice = boundary > 0 ? content.slice(boundary) : content;
-    const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
-    rows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
+  }
+  return bestKey && bestState ? [bestKey, bestState] : undefined;
+};
 
-    const state: IncrementalParseState = {
-      format: 'jsonl',
-      lastContent: content,
-      cursor: boundary,
-      completedRows,
-      lastRows: rows,
-      functionName: null,
-      callId: null,
-      description: null,
-      params: Object.create(null),
-    };
-    for (const r of completedRows) {
+const createLiteralState = (content: string): IncrementalParseState => {
+  const literal = parseLiteralDirect(content);
+  const rows = literal.items.map(rowFromLiteralRecord);
+  const state: IncrementalParseState = {
+    format: 'v2',
+    lastContent: content,
+    cursor: content.length,
+    completedRows: rows,
+    partialRows: [],
+    lastRows: rows,
+    functionName: null,
+    callId: null,
+    description: null,
+    infoDone: false,
+    lastCompletedUnparsed: '',
+    params: Object.create(null),
+    error: literal.error ?? undefined,
+    finalError: literal.finalError || undefined,
+  };
+  for (const r of rows) {
+    applyRowToState(state, r);
+  }
+  return state;
+};
+
+const createJSONLState = (content: string): IncrementalParseState => {
+  const boundary = lastBalancedBoundary(content);
+  const completedRows = boundary > 0 ? jsonObjects(content.slice(0, boundary), true).map(parseRawRow) : [];
+  const partialSlice = boundary > 0 ? content.slice(boundary) : content;
+  const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
+  const rows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
+
+  const state: IncrementalParseState = {
+    format: 'jsonl',
+    lastContent: content,
+    cursor: boundary,
+    completedRows,
+    partialRows,
+    lastRows: rows,
+    functionName: null,
+    callId: null,
+    description: null,
+    infoDone: false,
+    lastCompletedUnparsed: '',
+    params: Object.create(null),
+  };
+  for (const r of completedRows) {
+    applyRowToState(state, r);
+  }
+  return state;
+};
+
+const advanceJSONLState = (state: IncrementalParseState, content: string): void => {
+  const tail = content.slice(state.cursor);
+  const boundary = lastBalancedBoundary(tail);
+  const completedRows = state.completedRows;
+  if (boundary > 0) {
+    const newlyCompleted = tail.slice(0, boundary);
+    const newParsed = jsonObjects(newlyCompleted, true).map(parseRawRow);
+    for (const r of newParsed) {
+      completedRows.push(r);
       applyRowToState(state, r);
     }
-    incrementalState = state;
+    state.cursor += boundary;
+  }
+  const partialSlice = content.slice(state.cursor);
+  const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
+  state.partialRows = partialRows;
+  state.lastRows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
+  state.lastContent = content;
+  state.groups = undefined;
+};
+
+function parseStateFor(content: string, element?: Element): IncrementalParseState {
+  if (element) {
+    const prev = elementParseStates.get(element);
+    if (prev?.lastContent === content) return prev;
+    if (hasLiteralCommand(content)) {
+      const next = createLiteralState(content);
+      elementParseStates.set(element, next);
+      return next;
+    }
+    if (
+      prev &&
+      prev.format === 'jsonl' &&
+      content.length > prev.lastContent.length &&
+      content.startsWith(prev.lastContent)
+    ) {
+      advanceJSONLState(prev, content);
+      return prev;
+    }
+    const next = createJSONLState(content);
+    elementParseStates.set(element, next);
+    return next;
   }
 
-  if (!snapshot)
-    queueMicrotask(() => {
-      snapshot = undefined;
-    });
-  snapshot = { content, rows, error, finalError };
-  return rows;
+  const exact = stringParseStates.get(content);
+  if (exact) {
+    touchStringCache(content, exact);
+    return exact;
+  }
+
+  if (hasLiteralCommand(content)) {
+    const next = createLiteralState(content);
+    touchStringCache(content, next);
+    return next;
+  }
+
+  const prefixMatch = findPrefixMatch(content);
+  if (prefixMatch) {
+    const [oldKey, state] = prefixMatch;
+    stringParseStates.delete(oldKey);
+    advanceJSONLState(state, content);
+    touchStringCache(content, state);
+    return state;
+  }
+
+  const next = createJSONLState(content);
+  touchStringCache(content, next);
+  return next;
 }
 
-export function literalError(content: string) {
-  rowsFor(content);
-  return snapshot?.error;
+function rowsFor(content: string, element?: Element): Row[] {
+  return parseStateFor(content, element).lastRows;
 }
 
-export function hasFinalLiteralError(content: string): boolean {
-  rowsFor(content);
-  return snapshot?.finalError === true;
+export function literalError(content: string, element?: Element) {
+  return parseStateFor(content, element).error;
 }
 
-function groupsFor(content: string) {
-  const rows = rowsFor(content);
-  return (snapshot!.groups ??= callGroups(rows));
+export function hasFinalLiteralError(content: string, element?: Element): boolean {
+  return parseStateFor(content, element).finalError === true;
+}
+
+function groupsFor(content: string, element?: Element) {
+  const state = parseStateFor(content, element);
+  return (state.groups ??= callGroups(state.lastRows));
 }
 
 /**
@@ -461,7 +577,7 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     logger.debug('[JSON Parser] Content preview:', content.substring(0, 200));
   }
 
-  if (hasLiteralCommand(content) && literalError(content)) {
+  if (hasLiteralCommand(content) && literalError(content, block)) {
     return { ...result, hasFunctionCalls: true, detectedBlockType: 'json', partialTagDetected: true };
   }
 
@@ -523,7 +639,7 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
   };
 
   // Parse line by line - shared normalization (newline / single-line / pretty-printed)
-  const lines = rowsFor(content);
+  const lines = rowsFor(content, block);
   let hasPartialJSON = false;
 
   for (const { line, parsed } of lines) {
@@ -570,7 +686,7 @@ export const containsJSONFunctionCalls = (block: HTMLElement): FunctionInfo => {
     result.hasClosingTags = state.hasFunctionEnd;
     // Multi-group aware: complete only once every started group has closed cleanly
     // without malformed rows or duplicate parameter keys.
-    const groups = groupsFor(content);
+    const groups = groupsFor(content, block);
     result.isComplete =
       state.hasFunctionStart &&
       groups.length > 0 &&
@@ -604,59 +720,37 @@ export const extractJSONFunctionInfo = (
   callId: string | null;
   description: string | null;
 } => {
-  const lines = rowsFor(content);
-  let functionName: string | null = null;
-  let callId: string | null = null;
-  let description: string | null = null;
-
-  for (const { line, parsed } of lines) {
-    if (!parsed) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('{') && trimmed.includes('"type"') && trimmed.includes('function_call_start')) {
-        // Try to extract name from partial JSON
-        const nameMatch = trimmed.match(/"name"\s*:\s*"([^"]+)"/);
-        if (nameMatch?.[1]) {
-          functionName = nameMatch[1];
-        }
-        const callIdMatch = trimmed.match(/"call_id"\s*:\s*(\d+|"[^"]+")/);
-        if (callIdMatch?.[1]) {
-          callId = callIdMatch[1].replace(/"/g, '');
-        }
-      } else if (trimmed.startsWith('@@DW_CALL')) {
-        const toolMatch = trimmed.match(/"tool"\s*:\s*"([^"]+)"/);
-        if (toolMatch?.[1]) {
-          functionName = toolMatch[1];
-        }
-        const idMatch = trimmed.match(/"id"\s*:\s*(\d+|"[^"]+")/);
-        if (idMatch?.[1]) {
-          callId = idMatch[1].replace(/"/g, '');
-        }
-      }
-      continue;
-    }
-
-    if (parsed.type === 'function_call_start') {
-      functionName = parsed.name || null;
-      callId = parsed.call_id?.toString() || null;
-    } else if (parsed.type === 'description') {
-      description = parsed.text || null;
-    }
-
-    // Early exit once we have all info
-    if (functionName && callId && description) {
-      break;
-    }
+  const state = parseStateFor(content);
+  if (state.infoDone || state.partialRows.length === 0) {
+    return {
+      functionName: state.functionName,
+      callId: state.callId,
+      description: state.description,
+    };
   }
 
-  return { functionName, callId, description };
+  const info = {
+    functionName: state.functionName,
+    callId: state.callId,
+    description: state.description,
+    infoDone: false,
+  };
+  for (const row of state.partialRows) {
+    applyRowInfo(info, row);
+    if (info.infoDone) break;
+  }
+
+  return {
+    functionName: info.functionName,
+    callId: info.callId,
+    description: info.description,
+  };
 };
 
 /**
  * Extract parameters from JSON function calls
  */
 export const extractJSONParameters = (content: string): Record<string, any> => {
-  const parameters: Record<string, any> = Object.create(null);
-
   if (!content || typeof content !== 'string') {
     if (CONFIG.debug) {
       logger.debug('[JSON Parser] extractJSONParameters: Invalid content');
@@ -664,10 +758,18 @@ export const extractJSONParameters = (content: string): Record<string, any> => {
     return {};
   }
 
-  const lines = rowsFor(content);
+  const state = parseStateFor(content);
+  if (state.partialRows.length === 0 && !state.lastCompletedUnparsed) {
+    const out = { ...state.params };
+    if (CONFIG.debug && Object.keys(out).length > 0) {
+      logger.debug('[JSON Parser] extractJSONParameters result:', Object.keys(out));
+    }
+    return out;
+  }
 
-  let partial = '';
-  for (const { line, parsed } of lines) {
+  const parameters: Record<string, any> = Object.assign(Object.create(null), state.params);
+  let partial = state.lastCompletedUnparsed;
+  for (const { line, parsed } of state.partialRows) {
     if (!parsed) {
       partial = line;
       continue;
@@ -684,29 +786,31 @@ export const extractJSONParameters = (content: string): Record<string, any> => {
   // Pattern matches: {"type": "parameter", "key": "keyname", "value": "partial content...
   // Even if the closing quote and brace are missing (streaming incomplete JSON)
   // Note: No trailing quote required - matches partial values during streaming
-  const parameterPattern = /"type"\s*:\s*"parameter"[^}]*"key"\s*:\s*"([^"]+)"[^}]*"value"\s*:\s*"((?:[^"\\]|\\.)*)/g;
+  if (partial) {
+    const parameterPattern = /"type"\s*:\s*"parameter"[^}]*"key"\s*:\s*"([^"]+)"[^}]*"value"\s*:\s*"((?:[^"\\]|\\.)*)/g;
 
-  let match;
-  while ((match = parameterPattern.exec(partial)) !== null) {
-    const key = match[1];
-    const value = match[2];
-    if (!key || value === undefined) continue;
+    let match;
+    while ((match = parameterPattern.exec(partial)) !== null) {
+      const key = match[1];
+      const value = match[2];
+      if (!key || value === undefined) continue;
 
-    // Only use regex-extracted value if we don't already have this parameter
-    // (prefer complete values from successfully parsed JSON lines)
-    if (!Object.hasOwn(parameters, key)) {
-      // Unescape the value (handle \n, \t, \", etc.)
-      const unescapedValue = value
-        .replace(/\\n/g, '\n')
-        .replace(/\\t/g, '\t')
-        .replace(/\\r/g, '\r')
-        .replace(/\\"/g, '"')
-        .replace(/\\\\/g, '\\');
+      // Only use regex-extracted value if we don't already have this parameter
+      // (prefer complete values from successfully parsed JSON lines)
+      if (!Object.hasOwn(parameters, key)) {
+        // Unescape the value (handle \n, \t, \", etc.)
+        const unescapedValue = value
+          .replace(/\\n/g, '\n')
+          .replace(/\\t/g, '\t')
+          .replace(/\\r/g, '\r')
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, '\\');
 
-      parameters[key] = unescapedValue;
+        parameters[key] = unescapedValue;
 
-      if (CONFIG.debug) {
-        logger.debug(`Extracted partial parameter via regex: ${key} (${unescapedValue.length} chars)`);
+        if (CONFIG.debug) {
+          logger.debug(`Extracted partial parameter via regex: ${key} (${unescapedValue.length} chars)`);
+        }
       }
     }
   }
@@ -722,6 +826,8 @@ export const extractJSONParameters = (content: string): Record<string, any> => {
  * Check if JSON function call is streaming (incomplete)
  */
 export const isJSONFunctionStreaming = (content: string): boolean => {
-  if (hasFinalLiteralError(content)) return false;
-  return !!literalError(content) || groupsFor(content).some(group => !group.complete);
+  const state = parseStateFor(content);
+  if (state.finalError === true) return false;
+  if (state.error) return true;
+  return (state.groups ??= callGroups(state.lastRows)).some(group => !group.complete);
 };
