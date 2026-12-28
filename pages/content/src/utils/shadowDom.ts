@@ -100,7 +100,7 @@ const buildShadowPropertyFallback = (cssText: string): string => {
 export const injectTailwindToShadowDom = async (shadowRoot: ShadowRoot): Promise<void> => {
   if (!shadowRoot) throw new Error('Shadow root is not available for style injection');
   try {
-    const response = await fetch(chrome.runtime.getURL('content/index.css'));
+    const response = await fetch(chrome.runtime.getURL('content/sidebar.css'));
     if (!response.ok) throw new Error(`Failed to fetch CSS: ${response.statusText}`);
     const cssText = await response.text();
     const propsFallback = buildShadowPropertyFallback(cssText);

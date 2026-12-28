@@ -14,9 +14,15 @@ import { ensureGlassStyles } from '../../packages/ui-glass/src/components/liquid
 import { GlassTabs } from '../../packages/ui-glass/src/components/liquid-glass/glass-tabs';
 import { ToggleItem } from '../../pages/content/src/components/mcpPopover/PopoverControls';
 import Icon from '../../pages/content/src/components/sidebar/ui/Icon';
-import Typography from '../../pages/content/src/components/sidebar/ui/Typography';
-import { Button, buttonVariants } from '../../pages/content/src/components/ui/button';
-import { Card, CardContent, CardFooter, CardHeader } from '../../pages/content/src/components/ui/card';
+import {
+  Typography,
+  Button,
+  buttonVariants,
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+} from '../../pages/content/src/components/sidebar/ui/Controls';
 import { cn } from '../../pages/content/src/lib/utils';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

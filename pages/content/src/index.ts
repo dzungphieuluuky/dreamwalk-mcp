@@ -5,7 +5,6 @@
  * Now uses the comprehensive Session 10 initialization system.
  */
 
-import './tailwind-input.css';
 import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
 import { runtimeBridge as mcpClient } from './core/runtime-bridge';

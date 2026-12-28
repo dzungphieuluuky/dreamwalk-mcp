@@ -350,12 +350,19 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     }
   }
 
+  private readonly handleHeartbeatVisibility = () => {
+    if (typeof document !== 'undefined' && document.hidden === false && this.heartbeatInterval !== null) {
+      void this.sendHeartbeat();
+    }
+  };
+
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden === true) return;
       void this.sendHeartbeat();
     }, HEARTBEAT_INTERVAL);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.handleHeartbeatVisibility);
   }
 
   private stopHeartbeat(): void {
@@ -363,6 +370,8 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       clearInterval(this.heartbeatInterval);
       this.heartbeatInterval = null;
     }
+    if (typeof document !== 'undefined')
+      document.removeEventListener('visibilitychange', this.handleHeartbeatVisibility);
   }
 
   private async sendHeartbeat(): Promise<void> {

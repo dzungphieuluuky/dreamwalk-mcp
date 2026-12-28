@@ -202,7 +202,15 @@ const manifest = {
   // devtools_page: 'devtools/index.html',
   web_accessible_resources: [
     {
-      resources: ['content/index.css', 'icon-34.png', 'icon-128.png', 'codemirror-accessor.js', 'dragDropListener.js'],
+      resources: [
+        'content/index.css',
+        'content/sidebar.js',
+        'content/sidebar.css',
+        'icon-34.png',
+        'icon-128.png',
+        'codemirror-accessor.js',
+        'dragDropListener.js',
+      ],
       matches: [
         '*://*.perplexity.ai/*',
         '*://*.chat.openai.com/*',

@@ -1,12 +1,9 @@
-import React from 'react';
-import { createRoot } from 'react-dom/client';
 import { logMessage } from '@src/utils/helpers';
 import { applyDarkMode, applyLightMode, injectTailwindToShadowDom } from '@src/utils/shadowDom';
 import { isDarkTheme } from '../../render_prescript/src/utils/themeDetector';
-import '@src/components/sidebar/styles/sidebar.css';
-import Sidebar from './Sidebar';
 import type { UserPreferences } from '@src/types/stores';
-import { initialUserPreferences, useAppState as useUIStore } from '@src/stores/appState';
+import * as appState from '@src/stores/appState';
+import { runtimeBridge } from '@src/core/runtime-bridge';
 import { chromeStateStorage, peekPersistedState } from '@src/stores/chromeStateStorage';
 
 export type SiteType =
@@ -22,39 +19,40 @@ export type SiteType =
   | 'kagi'
   | 't3chat';
 
+interface SidebarChunk {
+  mountSidebar: (container: HTMLElement, deps: Record<string, unknown>, existingRoot?: any) => any;
+  unmountSidebar: (root: any) => void;
+}
+
 const UI_STORE_KEY = 'dreamwalk-ui-store';
 const PUSH_STYLE_ID = 'mcp-sidebar-push-styles';
-
 const PUSH_MODE_CSS = `
-  html.push-mode-enabled {
-    overflow-x: hidden !important; position: relative !important; box-sizing: border-box !important;
-    transition: margin-right 0.4s cubic-bezier(0.25, 0.8, 0.25, 1) !important, width 0.4s cubic-bezier(0.25, 0.8, 0.25, 1) !important, transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1) !important;
-  }
-  html.push-mode-enabled.push-mode-transform { transform: translateX(calc(var(--sidebar-width-mcp, 320px) * -1)) !important; width: 100vw !important; margin-right: 0 !important; }
+  html.push-mode-enabled { overflow-x: hidden !important; position: relative !important; box-sizing: border-box !important; transition: margin-right 0.4s cubic-bezier(0.25,0.8,0.25,1) !important, width 0.4s cubic-bezier(0.25,0.8,0.25,1) !important, transform 0.4s cubic-bezier(0.25,0.8,0.25,1) !important; }
+  html.push-mode-enabled.push-mode-transform { transform: translateX(calc(var(--sidebar-width-mcp,320px)*-1)) !important; width: 100vw !important; margin-right: 0 !important; }
   html.push-mode-enabled body { margin-right: 0 !important; padding-right: 0 !important; overflow-x: hidden !important; box-sizing: border-box !important; }
   html.push-mode-enabled .sidebar { right: 0; }
-  .sidebar { transition: width 0.4s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  .sidebar { transition: width 0.4s cubic-bezier(0.25,0.8,0.25,1); }
   .sidebar.resizing { transition: none !important; }
   #mcp-sidebar-shadow-host { opacity: 0; transform: translateX(8px); transition: opacity 0.2s ease-out, transform 0.2s ease-out; }
   #mcp-sidebar-shadow-host.initialized { opacity: 1; transform: translateX(0); }
   #mcp-sidebar-shadow-host.showing { transition-duration: 0s; }
   #mcp-sidebar-shadow-host.hiding { opacity: 0; transform: translateX(8px); transition: opacity 0.2s ease-out, transform 0.2s ease-out; }
   body:has(#mcp-sidebar-shadow-host.initialized) { transition: filter 0.3s ease; }
-  body { transition: transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1); }
+  body { transition: transform 0.4s cubic-bezier(0.25,0.8,0.25,1); }
 `;
 
-const readPersistedUIState = (): Record<string, any> => {
+const readPersistedUI = (): Record<string, any> => {
   try {
     return JSON.parse(peekPersistedState(UI_STORE_KEY) || '{}');
   } catch (error) {
-    logMessage(`[SidebarManager] Error reading Zustand store: ${error}`);
+    logMessage(`[SidebarManager] Error reading store: ${error}`);
     return {};
   }
 };
 
-const getZustandPreferences = (): UserPreferences => ({
-  ...initialUserPreferences,
-  ...readPersistedUIState().state?.preferences,
+const getPrefs = (): UserPreferences => ({
+  ...appState.initialUserPreferences,
+  ...readPersistedUI().state?.preferences,
 });
 
 declare global {
@@ -65,9 +63,8 @@ declare global {
 
 export class SidebarManager {
   private static instances = new Map<SiteType, SidebarManager>();
-
   protected container: HTMLDivElement | null = null;
-  protected root: ReturnType<typeof createRoot> | null = null;
+  protected root: any = null;
   protected _isVisible = false;
   protected siteType: SiteType;
   protected shadowHost: HTMLDivElement | null = null;
@@ -75,17 +72,14 @@ export class SidebarManager {
   protected _isPushContentMode = false;
   protected hideTimer: ReturnType<typeof setTimeout> | null = null;
   protected showRenderTimer: ReturnType<typeof setTimeout> | null = null;
-  protected refreshInterval: NodeJS.Timeout | null = null;
-
-  private _initializationPromise: Promise<void> | null = null;
   private _mountPromise: Promise<void> | null = null;
+  private _chunkPromise: Promise<SidebarChunk> | null = null;
+  private _chunk: SidebarChunk | null = null;
   private _isMounted = false;
   private _isInitialized = false;
   private isFirstLoad = true;
-  private isRendering = false;
-  private lastRenderTime = 0;
   private isInitializing = false;
-  private initializationTimeout: NodeJS.Timeout | null = null;
+  private initTimer: ReturnType<typeof setTimeout> | null = null;
 
   private constructor(siteType: SiteType) {
     this.siteType = siteType;
@@ -93,33 +87,12 @@ export class SidebarManager {
   }
 
   public static getInstance(siteType: SiteType): SidebarManager {
-    let instance = SidebarManager.instances.get(siteType);
-    if (!instance) {
-      instance = new SidebarManager(siteType);
-      SidebarManager.instances.set(siteType, instance);
+    let inst = SidebarManager.instances.get(siteType);
+    if (!inst) {
+      inst = new SidebarManager(siteType);
+      SidebarManager.instances.set(siteType, inst);
     }
-    return instance;
-  }
-
-  private ensureActiveWindowRef(): void {
-    if (window.activeSidebarManager !== this) window.activeSidebarManager = this;
-  }
-
-  protected ensureReactRoot(): void {
-    if (this.container && !this.root) this.root = createRoot(this.container);
-  }
-
-  protected unmountReactRoot(): void {
-    if (this.root) {
-      try {
-        this.root.unmount();
-      } catch (error) {
-        console.error('Error unmounting React root:', error);
-      }
-      this.root = null;
-    }
-    this.lastRenderTime = 0;
-    this.isRendering = false;
+    return inst;
   }
 
   public getShadowHost(): HTMLDivElement | null {
@@ -135,30 +108,62 @@ export class SidebarManager {
     return !this.isFirstLoad;
   }
 
+  private ensureActiveRef(): void {
+    if (window.activeSidebarManager !== this) window.activeSidebarManager = this;
+  }
+
+  private loadChunk(): Promise<SidebarChunk> {
+    if (this._chunk) return Promise.resolve(this._chunk);
+    if (!this._chunkPromise) {
+      const url = chrome.runtime.getURL('content/sidebar.js');
+      this._chunkPromise = (import(/* @vite-ignore */ url) as Promise<SidebarChunk>)
+        .then(mod => {
+          this._chunk = mod;
+          return mod;
+        })
+        .catch(err => {
+          this._chunkPromise = null;
+          throw err;
+        });
+    }
+    return this._chunkPromise;
+  }
+
+  protected unmountReactRoot(): void {
+    if (this.root) {
+      if (this._chunk?.unmountSidebar) this._chunk.unmountSidebar(this.root);
+      else
+        try {
+          this.root.unmount?.();
+        } catch (e) {
+          console.error('Error unmounting root:', e);
+        }
+      this.root = null;
+    }
+  }
+
   public applyThemeClass(theme: 'host' | 'light' | 'dark' | 'system'): boolean {
     if (!this.shadowHost || !this.shadowRoot) return false;
-    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    const isDark = theme === 'dark' || (theme === 'host' && isDarkTheme()) || (theme === 'system' && prefersDark);
+    const isDark =
+      theme === 'dark' ||
+      (theme === 'host' && isDarkTheme()) ||
+      (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     this.shadowHost.classList.remove('light', 'dark');
-    if (isDark) {
-      this.shadowHost.classList.add('dark');
-      applyDarkMode(this.shadowRoot);
-    } else {
-      this.shadowHost.classList.add('light');
-      applyLightMode(this.shadowRoot);
-    }
+    this.shadowHost.classList.add(isDark ? 'dark' : 'light');
+    if (isDark) applyDarkMode(this.shadowRoot);
+    else applyLightMode(this.shadowRoot);
     return true;
   }
 
-  public setPushContentMode(enabled: boolean, sidebarWidth?: number, isCollapsed?: boolean): void {
+  public setPushContentMode(enabled: boolean, width?: number, collapsed?: boolean): void {
     this._isPushContentMode = enabled;
     const { documentElement: html, body } = document;
     if (enabled) {
-      const width = isCollapsed ? 56 : sidebarWidth || 320;
-      html.style.setProperty('--sidebar-width-mcp', `${width}px`);
+      const w = collapsed ? 56 : width || 320;
+      html.style.setProperty('--sidebar-width-mcp', `${w}px`);
       html.style.setProperty('position', 'relative', 'important');
-      html.style.setProperty('margin-right', `${width}px`, 'important');
-      html.style.setProperty('width', `calc(100% - ${width}px)`, 'important');
+      html.style.setProperty('margin-right', `${w}px`, 'important');
+      html.style.setProperty('width', `calc(100% - ${w}px)`, 'important');
       html.style.setProperty('min-height', '100vh', 'important');
       html.style.setProperty('box-sizing', 'border-box', 'important');
       body.style.setProperty('margin-right', '0', 'important');
@@ -166,10 +171,7 @@ export class SidebarManager {
       body.style.setProperty('box-sizing', 'border-box', 'important');
       body.style.setProperty('max-width', 'none', 'important');
       html.classList.add('push-mode-enabled');
-      html.classList.toggle('sidebar-collapsed', Boolean(isCollapsed));
-      if (!this._isVisible || (this.shadowHost && this.shadowHost.style.display !== 'block')) {
-        this.forceVisibility();
-      }
+      html.classList.toggle('sidebar-collapsed', Boolean(collapsed));
     } else {
       ['position', 'margin-right', 'width', 'min-height', 'box-sizing', 'transform'].forEach(p =>
         html.style.removeProperty(p),
@@ -177,7 +179,12 @@ export class SidebarManager {
       ['margin-right', 'padding-right', 'box-sizing', 'max-width'].forEach(p => body.style.removeProperty(p));
       html.classList.remove('push-mode-enabled', 'sidebar-collapsed', 'push-mode-transform');
     }
-    this.ensurePushModeStyles();
+    if (!document.getElementById(PUSH_STYLE_ID)) {
+      const s = document.createElement('style');
+      s.id = PUSH_STYLE_ID;
+      s.textContent = PUSH_MODE_CSS;
+      document.head.appendChild(s);
+    }
   }
 
   public updatePushModeStyles(width: number): void {
@@ -189,43 +196,8 @@ export class SidebarManager {
   }
 
   public removePushModeStyles(): void {
-    const html = document.documentElement;
-    ['position', 'margin-right', 'width', 'min-height'].forEach(p => html.style.removeProperty(p));
-    html.classList.remove('push-mode-enabled', 'sidebar-collapsed');
-  }
-
-  private ensurePushModeStyles(): void {
-    if (document.getElementById(PUSH_STYLE_ID)) return;
-    const styleEl = document.createElement('style');
-    styleEl.id = PUSH_STYLE_ID;
-    styleEl.textContent = PUSH_MODE_CSS;
-    document.head.appendChild(styleEl);
-  }
-
-  private forceVisibility(): void {
-    if (!this._isInitialized || !this.shadowHost) return;
-    this._isVisible = true;
-    Object.assign(this.shadowHost.style, { display: 'block', opacity: '1' });
-    this.shadowHost.classList.add('initialized');
-    this.shadowHost.classList.remove('showing');
-    void this.shadowHost.offsetHeight;
-    this.ensureReactRoot();
-    this.render();
-  }
-
-  private async waitForBody(): Promise<void> {
-    if (document.body) return;
-    await new Promise<void>(resolve => {
-      const checkBody = () => {
-        if (document.body) return resolve();
-        if (document.readyState === 'complete' || document.readyState === 'interactive') {
-          if (!document.body) document.body = document.createElement('body');
-          return resolve();
-        }
-        setTimeout(checkBody, 10);
-      };
-      checkBody();
-    });
+    ['position', 'margin-right', 'width', 'min-height'].forEach(p => document.documentElement.style.removeProperty(p));
+    document.documentElement.classList.remove('push-mode-enabled', 'sidebar-collapsed');
   }
 
   private clearVisibilityTimers(): void {
@@ -242,24 +214,15 @@ export class SidebarManager {
   public async initialize(): Promise<void> {
     if (this._isInitialized) return;
     this._isInitialized = true;
-    if (!this._isVisible) return;
-    try {
-      await this.ensureMounted();
-    } catch (error) {
-      logMessage(`[SidebarManager] Initialization failed: ${error instanceof Error ? error.message : String(error)}`);
-      this._isInitialized = false;
-      this.destroy();
-      throw error;
-    }
+    if (this._isVisible) await this.ensureMounted();
   }
 
   private async ensureMounted(): Promise<void> {
     if (this._isMounted && this.shadowHost?.isConnected) return;
     if (this._mountPromise) return this._mountPromise;
-
     this._mountPromise = (async () => {
       try {
-        await this.waitForBody();
+        while (!document.body) await new Promise(r => setTimeout(r, 10));
         const host = document.createElement('div');
         host.id = 'mcp-sidebar-shadow-host';
         Object.assign(host.style, {
@@ -275,76 +238,62 @@ export class SidebarManager {
         document.body.appendChild(host);
         this.shadowHost = host;
         this.shadowRoot = host.attachShadow({ mode: 'open' });
-
         const container = document.createElement('div');
         container.id = 'sidebar-container';
         Object.assign(container.style, { pointerEvents: 'auto', height: '100%', width: '100%' });
         this.shadowRoot.appendChild(container);
         this.container = container;
-
         try {
           await injectTailwindToShadowDom(this.shadowRoot);
-        } catch (err) {
-          logMessage(`[SidebarManager] CSS injection failed: ${err instanceof Error ? err.message : String(err)}`);
+        } catch (e) {
+          logMessage(`[SidebarManager] CSS failed: ${e}`);
         }
-        this.ensureReactRoot();
         try {
           this.applyThemeClass('host');
-        } catch (err) {
-          logMessage(`[SidebarManager] Theme application failed: ${err instanceof Error ? err.message : String(err)}`);
+        } catch (e) {
+          logMessage(`[SidebarManager] Theme failed: ${e}`);
         }
         this._isMounted = true;
-      } catch (error) {
+      } catch (e) {
         this._isMounted = false;
         this.destroy();
-        throw error;
+        throw e;
       } finally {
         this._mountPromise = null;
       }
     })();
-
     return this._mountPromise;
   }
 
+  protected async render(): Promise<void> {
+    if (!this.container || !this._isVisible) return;
+    try {
+      const mod = await this.loadChunk();
+      if (!this.container || !this._isVisible) return;
+      this.root = mod.mountSidebar(
+        this.container,
+        { appState, runtimeBridge, initialPreferences: getPrefs() },
+        this.root,
+      );
+    } catch (error) {
+      logMessage(`[SidebarManager] Render error: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   public async show(syncState = true): Promise<void> {
-    this.ensureActiveWindowRef();
+    this.ensureActiveRef();
     this.clearVisibilityTimers();
     this._isVisible = true;
-
-    try {
-      const userPreferences = getZustandPreferences();
-      await this.initialize();
-      await this.ensureMounted();
-      if (this.shadowHost) {
-        this.shadowHost.setAttribute('data-initial-minimized', userPreferences.isMinimized ? 'true' : 'false');
-      }
-      if (syncState) this.syncZustandVisibilityState(true);
-    } catch (error) {
-      logMessage(
-        `[SidebarManager] Error loading preferences in show(): ${error instanceof Error ? error.message : String(error)}`,
-      );
-      try {
-        await this.initialize();
-        await this.ensureMounted();
-      } catch {
-        this._isVisible = false;
-        return;
-      }
-    }
-
-    if (!this._isVisible) return;
-    this.ensureReactRoot();
-    if (!this.shadowHost || !this.root) {
-      this._isVisible = false;
-      return;
-    }
-
+    await this.initialize();
+    await this.ensureMounted();
+    if (!this._isVisible || !this.shadowHost) return;
+    this.shadowHost.setAttribute('data-initial-minimized', getPrefs().isMinimized ? 'true' : 'false');
+    if (syncState) this.syncVisibility(true);
     const host = this.shadowHost;
     host.classList.remove('hiding');
     Object.assign(host.style, { display: 'block', opacity: '0', transform: 'translateX(8px)' });
     host.classList.add('showing');
     void host.offsetHeight;
-
     requestAnimationFrame(() => {
       if (!this.shadowHost || !this._isVisible) return;
       Object.assign(this.shadowHost.style, {
@@ -359,22 +308,18 @@ export class SidebarManager {
         }
       }, 100);
     });
-
     this.showRenderTimer = setTimeout(() => {
       this.showRenderTimer = null;
-      if (this._isVisible) this.render();
+      if (this._isVisible) void this.render();
     }, 50);
   }
 
   public async hide(): Promise<void> {
-    this.lastRenderTime = 0;
-    this.isRendering = false;
-    this.syncZustandVisibilityState(false);
+    this.syncVisibility(false);
     this.clearVisibilityTimers();
     this._isVisible = false;
     this.setPushContentMode(false);
     if (!this.shadowHost) return;
-
     const host = this.shadowHost;
     host.classList.add('hiding');
     host.classList.remove('initialized', 'showing');
@@ -383,7 +328,6 @@ export class SidebarManager {
       opacity: '0',
       transform: 'translateX(8px)',
     });
-
     this.hideTimer = setTimeout(() => {
       this.hideTimer = null;
       if (!this._isVisible && this.shadowHost) {
@@ -400,145 +344,68 @@ export class SidebarManager {
   }
 
   public showWithToolOutputs(): void {
-    this.ensureActiveWindowRef();
+    this.ensureActiveRef();
     if (this.isInitializing) return;
-    if (this.initializationTimeout) clearTimeout(this.initializationTimeout);
-
+    if (this.initTimer) clearTimeout(this.initTimer);
     this.isInitializing = true;
-    this.initializationTimeout = setTimeout(async () => {
+    this.initTimer = setTimeout(async () => {
       try {
-        this.ensureActiveWindowRef();
-        const zustandState = readPersistedUIState();
-        const mcpEnabled = zustandState.state?.mcpEnabled ?? true;
-        const sidebarState = zustandState.state?.sidebar;
-        const lastVisibleState =
-          sidebarState && typeof sidebarState.isVisible === 'boolean' ? sidebarState.isVisible : false;
-        if (!mcpEnabled) return;
-        if (!lastVisibleState) {
+        const persisted = readPersistedUI();
+        if (!(persisted.state?.mcpEnabled ?? true) || persisted.state?.sidebar?.isVisible !== true) {
           this._isVisible = false;
-          this.isFirstLoad = false;
           return;
         }
-        await this.initializeCollapsedState(true);
-      } catch (error) {
-        logMessage(`[SidebarManager] Initialization error: ${error instanceof Error ? error.message : String(error)}`);
+        this._isVisible = true;
+        await this.initialize();
+        await this.ensureMounted();
+        const prefs = getPrefs();
+        if (this.shadowHost) {
+          this.shadowHost.setAttribute('data-initial-minimized', prefs.isMinimized ? 'true' : 'false');
+          if (prefs.isMinimized) this.shadowHost.style.width = '56px';
+          Object.assign(this.shadowHost.style, { display: 'block', opacity: '1' });
+          this.shadowHost.classList.add('initialized');
+        }
+        if (prefs.isPushMode)
+          this.setPushContentMode(true, prefs.isMinimized ? 56 : prefs.sidebarWidth || 320, prefs.isMinimized);
+        await this.render();
+      } catch (e) {
+        logMessage(`[SidebarManager] Init error: ${e}`);
       } finally {
         this.isInitializing = false;
         this.isFirstLoad = false;
-        this.initializationTimeout = null;
+        this.initTimer = null;
       }
     }, 500);
-  }
-
-  private async initializeCollapsedState(visible = false): Promise<void> {
-    this.isFirstLoad = false;
-    this.ensureActiveWindowRef();
-    await this.initialize();
-    if (!visible) {
-      this._isVisible = false;
-      return;
-    }
-    await this.ensureMounted();
-    try {
-      const preferences = getZustandPreferences();
-      const wasMinimized = preferences.isMinimized ?? false;
-      const isPushMode = preferences.isPushMode ?? false;
-      const sidebarWidth = preferences.sidebarWidth || 320;
-      if (this.shadowHost) {
-        this.shadowHost.setAttribute('data-initial-minimized', wasMinimized ? 'true' : 'false');
-        if (wasMinimized) this.shadowHost.style.width = '56px';
-        Object.assign(this.shadowHost.style, { display: 'block', opacity: '1' });
-        this.shadowHost.classList.add('initialized');
-      }
-      this._isVisible = true;
-      if (isPushMode) this.setPushContentMode(true, wasMinimized ? 56 : sidebarWidth, wasMinimized);
-      setTimeout(() => {
-        this.ensureActiveWindowRef();
-        this.render();
-      }, 20);
-    } catch (error) {
-      logMessage(`[SidebarManager] Collapsed init error: ${error instanceof Error ? error.message : String(error)}`);
-      if (this.shadowHost) {
-        this.shadowHost.setAttribute('data-initial-minimized', 'false');
-        Object.assign(this.shadowHost.style, { display: 'block', opacity: '1' });
-        this.shadowHost.classList.add('initialized');
-        this._isVisible = true;
-        this.render();
-      }
-    }
-  }
-
-  protected createSidebarContent(): React.ReactNode {
-    return <Sidebar initialPreferences={getZustandPreferences()} />;
-  }
-
-  protected render(): void {
-    if (!this.root || !this.container) return;
-    const now = Date.now();
-    if (this.isRendering || now - this.lastRenderTime < 100) return;
-    this.isRendering = true;
-    this.lastRenderTime = now;
-    try {
-      this.root.render(this.createSidebarContent() ?? null);
-    } catch (error) {
-      logMessage(`[SidebarManager] Render error: ${error instanceof Error ? error.message : String(error)}`);
-      this.root.render(
-        React.createElement('div', { style: { color: 'red', padding: '10px' } }, 'Error rendering sidebar content.'),
-      );
-    } finally {
-      setTimeout(() => {
-        this.isRendering = false;
-      }, 50);
-    }
   }
 
   public refreshContent(): void {
     this.shadowHost?.dispatchEvent(new CustomEvent('mcpSidebarRefresh', { detail: { timestamp: Date.now() } }));
   }
 
-  protected handleToolsUpdated = (): void => {
-    // React components observe store updates directly.
-  };
-
-  private syncZustandVisibilityState(isVisible: boolean): void {
+  private syncVisibility(isVisible: boolean): void {
     try {
-      useUIStore.getState().setSidebarVisibility(isVisible, 'sidebar-manager-sync');
+      appState.useAppState.getState().setSidebarVisibility(isVisible, 'sidebar-manager-sync');
     } catch {
-      try {
-        const zustandState = readPersistedUIState();
-        if (zustandState.state?.sidebar) {
-          zustandState.state.sidebar.isVisible = isVisible;
-          void chromeStateStorage.setItem(UI_STORE_KEY, JSON.stringify(zustandState));
-        }
-      } catch (err) {
-        logMessage(`[SidebarManager] Fallback visibility sync failed: ${err}`);
+      const z = readPersistedUI();
+      if (z.state?.sidebar) {
+        z.state.sidebar.isVisible = isVisible;
+        void chromeStateStorage.setItem(UI_STORE_KEY, JSON.stringify(z));
       }
     }
   }
 
   public destroy(): void {
-    if (this.initializationTimeout) {
-      clearTimeout(this.initializationTimeout);
-      this.initializationTimeout = null;
+    if (this.initTimer) {
+      clearTimeout(this.initTimer);
+      this.initTimer = null;
     }
     this.isInitializing = false;
     if (window.activeSidebarManager === this) window.activeSidebarManager = undefined;
     if (SidebarManager.instances.get(this.siteType) === this) SidebarManager.instances.delete(this.siteType);
-    window.removeEventListener('mcpToolsUpdated', this.handleToolsUpdated);
     this.removePushModeStyles();
     this.clearVisibilityTimers();
-    if (this.refreshInterval) {
-      clearInterval(this.refreshInterval);
-      this.refreshInterval = null;
-    }
     this.unmountReactRoot();
-    if (this.shadowHost?.parentNode) {
-      try {
-        this.shadowHost.parentNode.removeChild(this.shadowHost);
-      } catch (error) {
-        console.error('Error removing shadow host from DOM:', error);
-      }
-    }
+    this.shadowHost?.remove();
     this.shadowHost = null;
     this.shadowRoot = null;
     this.container = null;

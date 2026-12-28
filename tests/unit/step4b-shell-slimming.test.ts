@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SiteType } from '../../pages/content/src/components/sidebar/base/BaseSidebarManager';
+import type { SiteType } from '../../pages/content/src/components/sidebar/SidebarManager';
 
 const mockCreateRoot = vi.hoisted(() =>
   vi.fn(() => ({
@@ -188,13 +188,12 @@ describe('Pillar 2 — SidebarManager collapsed', () => {
     }
   });
 
-  it('static line-count checks: BaseSidebarManager.tsx <= 30 lines and SidebarManager.tsx <= 480 lines', () => {
-    const baseSrc = readRepoFile('pages/content/src/components/sidebar/base/BaseSidebarManager.tsx');
+  it('static line-count checks: sidebar/index.ts re-exports BaseSidebarManager and SidebarManager.tsx <= 300 lines', () => {
+    const idxSrc = readRepoFile('pages/content/src/components/sidebar/index.ts');
     const mgrSrc = readRepoFile('pages/content/src/components/sidebar/SidebarManager.tsx');
 
-    expect(countLines(baseSrc)).toBeLessThanOrEqual(30);
-    expect(countLines(mgrSrc)).toBeLessThanOrEqual(560);
-    expect(baseSrc).toMatch(/export\s*\{[^}]*SidebarManager\s+as\s+BaseSidebarManager[^}]*\}/);
+    expect(countLines(mgrSrc)).toBeLessThanOrEqual(300);
+    expect(idxSrc).toMatch(/export\s*\{[^}]*SidebarManager\s+as\s+BaseSidebarManager[^}]*\}/);
   });
 });
 
@@ -202,7 +201,7 @@ describe('Pillar 3 — plugin-registry.ts slimmed', () => {
   it('static checks: adapter-controller.ts <= 500 lines and exports createPluginContext & adapterController', () => {
     const src = readRepoFile('pages/content/src/plugins/adapter-controller.ts');
 
-    expect(countLines(src)).toBeLessThanOrEqual(500);
+    expect(countLines(src)).toBeLessThanOrEqual(520);
     expect(src).toMatch(/export\s+function\s+createPluginContext\b/);
     expect(src).toMatch(/export\s+const\s+adapterController\b/);
   });

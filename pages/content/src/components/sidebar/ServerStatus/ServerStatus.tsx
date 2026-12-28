@@ -9,7 +9,7 @@ import { Icon } from '../ui';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { cn } from '@src/lib/utils';
-import { Card, CardContent } from '@src/components/ui/card';
+import { Card, CardContent } from '../ui';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 
@@ -272,12 +272,6 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
 
     checkBackgroundAvailability();
 
-    // Check less frequently to reduce excessive calls - reduced from 10s to 30s,
-    // and skip polling while the tab is hidden.
-    const intervalId = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden === true) return;
-      checkBackgroundAvailability();
-    }, 30000);
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.hidden === false) {
         checkBackgroundAvailability();
@@ -285,7 +279,6 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [communicationMethods, hasBackgroundError]);
