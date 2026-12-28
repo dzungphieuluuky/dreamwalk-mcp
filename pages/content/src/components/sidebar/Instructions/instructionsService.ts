@@ -129,6 +129,15 @@ export function buildCurrentInstructions(): string {
       );
 }
 
+// Compact format-only prompt (no custom instructions) for inline parse-error retries.
+export function buildCompactInstructions(): string {
+  const enabledTools = getNormalizedEnabledTools();
+  if (!enabledTools.length) return '';
+  const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
+  const rtkAvailable = Boolean(useConnectionStore.getState().serverInfo?.rtkAvailable);
+  return generateInstructionsCompact(enabledTools, undefined, false, hostOs, undefined, rtkAvailable).trim();
+}
+
 let syncUnsubscribers: Array<() => void> | null = null;
 let lastSyncedSignature: string | null = null;
 

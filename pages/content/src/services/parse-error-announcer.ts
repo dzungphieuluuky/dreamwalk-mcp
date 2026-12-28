@@ -1,4 +1,5 @@
 import { hostBusy, isAutomationArmed } from './automation-batch';
+import { buildCompactInstructions } from '../components/sidebar/Instructions/instructionsService';
 
 export const PARSE_ERROR_FUNCTION_NAME = 'dreamwalk.parse_error';
 export const MAX_CONSECUTIVE_PARSE_ERROR_ANNOUNCEMENTS = 2;
@@ -30,6 +31,7 @@ export function formatParseErrorAnnouncement(opts: {
   callId?: string;
   rawSnippet?: string;
   attempt?: number;
+  instructions?: string;
 }): string {
   const attempt = opts.attempt ?? consecutiveAnnouncements + 1;
   const lines: string[] = [];
@@ -57,7 +59,20 @@ export function formatParseErrorAnnouncement(opts: {
     lines.push(`Detail: ${detailSource.slice(0, 120)}`);
   }
 
+  const trimmedInstructions = opts.instructions?.trim();
+  if (trimmedInstructions) {
+    lines.push('', trimmedInstructions);
+  }
+
   return lines.join('\n');
+}
+
+function safeCompactInstructions(): string {
+  try {
+    return buildCompactInstructions();
+  } catch {
+    return '';
+  }
 }
 
 export interface AnnounceUnrunnableBlockParams {
@@ -66,6 +81,7 @@ export interface AnnounceUnrunnableBlockParams {
   reason: ParseErrorReason;
   callId?: string;
   rawSnippet?: string;
+  instructions?: string;
   inUserMessage?: boolean;
   hostIsBusy?: boolean;
   autoAllowed?: boolean;
@@ -81,6 +97,14 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
   const trimmed = params.message.trim();
   if (!trimmed) return { status: 'skipped' };
 
+  if (!params.force) {
+    if (params.inUserMessage) return { status: 'skipped' };
+    if (params.autoAllowed === false) return { status: 'skipped' };
+    if (!isAutomationArmed()) return { status: 'skipped' };
+    if (params.hostIsBusy ?? hostBusy()) return { status: 'skipped' };
+    if (announcedCards.has(params.cardId)) return { status: 'duplicate' };
+  }
+
   const attempt = params.force ? 1 : consecutiveAnnouncements + 1;
   const text = formatParseErrorAnnouncement({
     message: trimmed,
@@ -88,21 +112,14 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
     callId: params.callId,
     rawSnippet: params.rawSnippet,
     attempt,
+    instructions: params.instructions ?? safeCompactInstructions(),
   });
 
-  if (!params.force) {
-    if (params.inUserMessage) return { status: 'skipped' };
-    if (params.autoAllowed === false) return { status: 'skipped' };
-    if (!isAutomationArmed()) return { status: 'skipped' };
-    if (params.hostIsBusy ?? hostBusy()) return { status: 'skipped' };
-    if (announcedCards.has(params.cardId)) return { status: 'duplicate' };
-    if (consecutiveAnnouncements >= MAX_CONSECUTIVE_PARSE_ERROR_ANNOUNCEMENTS) {
-      return { status: 'capped', text };
-    }
+  if (!params.force && consecutiveAnnouncements >= MAX_CONSECUTIVE_PARSE_ERROR_ANNOUNCEMENTS) {
+    return { status: 'capped', text };
   }
 
   if (typeof document === 'undefined') return { status: 'skipped' };
-
   document.dispatchEvent(
     new CustomEvent('mcp:tool-execution-complete', {
       detail: {
