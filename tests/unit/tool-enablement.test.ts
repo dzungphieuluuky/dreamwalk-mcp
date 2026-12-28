@@ -38,14 +38,14 @@ afterEach(() => {
 });
 
 it('serializes edits from stale tabs and a concurrent catalog refresh', async () => {
-  const { useToolStore } = await import('../../pages/content/src/stores/appState');
+  const { useAppState } = await import('../../pages/content/src/stores/appState');
   await Promise.all([
     updateToolEnablement({ names: ['a'], enabled: false }),
     updateToolEnablement({ hashes: { a: 'a'.repeat(16), b: 'b'.repeat(16), c: 'c'.repeat(16) } }),
     updateToolEnablement({ names: ['b'], enabled: true }),
   ]);
   expect(data.mcp_tool_enablement).toEqual(['c', 'b']);
-  expect(useToolStore.getState().enabledTools).toEqual(new Set(['c', 'b']));
+  expect(useAppState.getState().enabledTools).toEqual(new Set(['c', 'b']));
   await updateToolEnablement({ hashes: { b: 'd'.repeat(16) } });
   expect(data.mcp_tool_enablement).toEqual(['c']);
 });
@@ -58,17 +58,17 @@ it('keeps explicit disables before discovery and rejects malformed edits', async
 });
 
 it('keeps the saved checkbox state on write failure and accepts the next edit', async () => {
-  const { useToolStore } = await import('../../pages/content/src/stores/appState');
-  useToolStore.setState({ enabledTools: new Set(['a']) });
+  const { useAppState } = await import('../../pages/content/src/stores/appState');
+  useAppState.setState({ enabledTools: new Set(['a']) });
   vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('Quota exceeded'));
-  const saving = useToolStore.getState().setToolsEnabled(['a'], false);
-  expect(useToolStore.getState().isToolEnabled('a')).toBe(true);
+  const saving = useAppState.getState().setToolsEnabled(['a'], false);
+  expect(useAppState.getState().isToolEnabled('a')).toBe(true);
   await saving;
   expect(data.mcp_tool_enablement).toEqual(['a']);
-  expect(useToolStore.getState().isToolEnabled('a')).toBe(true);
-  expect(useToolStore.getState().enablementError).toMatch(/could not save/i);
-  await useToolStore.getState().setToolsEnabled(['a'], false);
+  expect(useAppState.getState().isToolEnabled('a')).toBe(true);
+  expect(useAppState.getState().enablementError).toMatch(/could not save/i);
+  await useAppState.getState().setToolsEnabled(['a'], false);
   expect(data.mcp_tool_enablement).toEqual([]);
-  expect(useToolStore.getState().isToolEnabled('a')).toBe(false);
-  expect(useToolStore.getState().enablementError).toBeNull();
+  expect(useAppState.getState().isToolEnabled('a')).toBe(false);
+  expect(useAppState.getState().enablementError).toBeNull();
 });

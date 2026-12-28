@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const eventBus = { on: () => () => {}, off: () => {}, once: () => () => {}, emit: () => {} } as any;
 
 const mockCreateRoot = vi.hoisted(() =>
   vi.fn(() => ({
@@ -47,6 +46,7 @@ vi.mock('@src/stores/chromeStateStorage', () => ({
 
 vi.mock('@src/stores/appState', async importOriginal => {
   const actual = await importOriginal<typeof import('@src/stores/appState')>();
+  const origGetState = actual.useAppState.getState;
   return {
     ...actual,
     initialUserPreferences: {
@@ -57,11 +57,12 @@ vi.mock('@src/stores/appState', async importOriginal => {
       autoInsert: false,
       autoSubmit: false,
     },
-    useUIStore: {
+    useAppState: Object.assign(actual.useAppState, {
       getState: () => ({
+        ...origGetState(),
         setSidebarVisibility: mockSetSidebarVisibility,
       }),
-    },
+    }),
   };
 });
 
@@ -410,7 +411,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     expect(coreIndex).not.toContain('setInterval');
   });
 
-  it('ContextBridge uses throttled visibilitychange/focus listeners instead of a 30s setInterval', async () => {
+  it('RuntimeBridge uses throttled visibilitychange/focus listeners instead of a 30s setInterval', async () => {
     vi.useFakeTimers();
     const intervalSpy = vi.spyOn(globalThis, 'setInterval');
     const docAddSpy = vi.spyOn(document, 'addEventListener');
@@ -427,12 +428,12 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     Object.defineProperty(chromeRuntime, 'id', { configurable: true, get: runtimeIdGetter });
     vi.stubGlobal('chrome', { runtime: chromeRuntime });
 
-    const { ContextBridge } = await import('../../pages/content/src/core/runtime-bridge');
-    const bridge = new ContextBridge();
+    const { RuntimeBridge } = await import('../../pages/content/src/core/runtime-bridge');
+    const bridge = new RuntimeBridge();
     intervalSpy.mockClear();
     bridge.initialize();
 
-    // After PR-4 merged ContextBridge + McpClient into RuntimeBridge, initialize() starts only the single visibility-gated heartbeat interval.
+    // RuntimeBridge.initialize() starts only the single visibility-gated heartbeat interval.
     expect(intervalSpy).toHaveBeenCalledTimes(1);
     expect(docAddSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
     expect(winAddSpy).toHaveBeenCalledWith('focus', expect.any(Function));
@@ -464,7 +465,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     expect(winRemoveSpy).toHaveBeenCalledWith('focus', expect.any(Function));
   });
 
-  it('McpClient skips mcp:heartbeat while document.hidden is true and sends immediately when visible again', async () => {
+  it('RuntimeBridge skips mcp:heartbeat while document.hidden is true and sends immediately when visible again', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('chrome', {
       runtime: {
@@ -474,15 +475,14 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
         sendMessage: vi.fn(),
       },
     });
-    const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
-    const sendSpy = vi.spyOn(contextBridge, 'sendMessage').mockResolvedValue({});
-    const { mcpClient } = await import('../../pages/content/src/core/runtime-bridge');
+    const { runtimeBridge } = await import('../../pages/content/src/core/runtime-bridge');
+    const sendSpy = vi.spyOn(runtimeBridge, 'sendMessage').mockResolvedValue({});
 
-    (mcpClient as any).stopHeartbeat();
+    (runtimeBridge as any).stopHeartbeat();
     sendSpy.mockClear();
 
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
-    (mcpClient as any).startHeartbeat();
+    (runtimeBridge as any).startHeartbeat();
 
     await vi.advanceTimersByTimeAsync(30_000);
     expect(sendSpy.mock.calls.filter(([, type]) => type === 'mcp:heartbeat')).toHaveLength(0);
@@ -492,7 +492,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     await Promise.resolve();
     expect(sendSpy.mock.calls.filter(([, type]) => type === 'mcp:heartbeat')).toHaveLength(1);
 
-    (mcpClient as any).stopHeartbeat();
+    (runtimeBridge as any).stopHeartbeat();
     sendSpy.mockClear();
     document.dispatchEvent(new Event('visibilitychange'));
     await Promise.resolve();
@@ -511,7 +511,6 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     adapter.onPageChanged = onPageChanged;
 
     const ctx = {
-      eventBus,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       utils: {},
     } as any;
@@ -540,7 +539,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     expect(onPageChanged).toHaveBeenCalledTimes(3);
   });
 
-  it('static check: mcpPopover uses useUIStore without polling and index.ts gates scopeWatchTimer to ephemeral paths', () => {
+  it('static check: mcpPopover uses useAppState without polling and index.ts gates scopeWatchTimer to ephemeral paths', () => {
     const popoverSrc = readRepoFile('pages/content/src/components/mcpPopover/mcpPopover.tsx');
     expect(popoverSrc).not.toMatch(/setInterval\s*\(\s*checkSidebarVisibility/);
     expect(popoverSrc).toContain('useAppState');

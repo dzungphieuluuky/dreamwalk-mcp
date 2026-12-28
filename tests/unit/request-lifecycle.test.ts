@@ -194,9 +194,9 @@ describe('request lifecycle (#4, #5, #9)', () => {
     }
   });
 
-  it('McpClient does not treat per-call timeouts as server disconnects and ContextBridge never retries ambiguous errors', async () => {
-    const { ContextBridge } = await import('../../pages/content/src/core/runtime-bridge');
-    const bridge = new ContextBridge();
+  it('RuntimeBridge does not treat per-call timeouts as server disconnects and never retries ambiguous errors', async () => {
+    const { RuntimeBridge } = await import('../../pages/content/src/core/runtime-bridge');
+    const bridge = new RuntimeBridge();
     expect((bridge as any).isNonRetryableError(new Error('Ambiguous error (outcome unknown; do not retry)'))).toBe(
       true,
     );
@@ -231,21 +231,20 @@ describe('request lifecycle (#4, #5, #9)', () => {
     };
     try {
       const mod = await import('../../pages/content/src/core/runtime-bridge');
-      const { useConnectionStore } = await import('../../pages/content/src/stores/appState');
-      const { useToolStore } = await import('../../pages/content/src/stores/appState');
-      const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
-      const client = (mod as any).mcpClient ?? (mod as any).default;
+      const { useAppState } = await import('../../pages/content/src/stores/appState');
+      const { runtimeBridge } = await import('../../pages/content/src/core/runtime-bridge');
+      const client = (mod as any).runtimeBridge ?? (mod as any).default;
 
-      useConnectionStore.getState().setConnected(Date.now());
-      useToolStore.setState({ availableTools: [], isLoadingEnablement: true });
+      useAppState.getState().setConnected(Date.now());
+      useAppState.setState({ availableTools: [], isLoadingEnablement: true });
       client.isInitialized = true;
       const sendSpy = vi
-        .spyOn(contextBridge, 'sendMessage')
+        .spyOn(runtimeBridge, 'sendMessage')
         .mockRejectedValueOnce(new Error('Message timeout after 305000ms for mcp:call-tool to background'));
 
       await expect(client.callTool('sample.slow', {})).rejects.toThrow(/timeout/i);
       // A per-call timeout must NOT mark a healthy server disconnected or retry.
-      expect(useConnectionStore.getState().status).toBe('connected');
+      expect(useAppState.getState().status).toBe('connected');
       expect(sendSpy).toHaveBeenCalledTimes(1);
       expect(sendSpy.mock.calls[0]?.[3]).toEqual({ timeout: 305_000 });
       sendSpy.mockRestore();

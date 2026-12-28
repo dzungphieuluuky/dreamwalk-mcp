@@ -2,8 +2,7 @@ import type React from 'react';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { generateInstructionsCompact, generateInstructionsJson, insertionTextFor } from './instructionGeneratorCompact';
 import { useUserPreferences, useToolEnablement } from '../../../stores/appState';
-import { useAppState as useToolStore } from '../../../stores/appState';
-import { useAppState as useConnectionStore } from '../../../stores/appState';
+import { useAppState } from '../../../stores/appState';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { instructionsState, ensureInstructionsSync } from './instructionsService';
@@ -52,8 +51,8 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Use Zustand hooks for user preferences and tool enablement
   const { preferences, updatePreferences } = useUserPreferences();
   const { enabledTools: enabledToolsSet, isToolEnabled } = useToolEnablement();
-  const hostOs = useConnectionStore(state => state.serverInfo?.hostOs);
-  const rtkAvailable = useConnectionStore(state => Boolean(state.serverInfo?.rtkAvailable));
+  const hostOs = useAppState(state => state.serverInfo?.hostOs);
+  const rtkAvailable = useAppState(state => Boolean(state.serverInfo?.rtkAvailable));
 
   const [instructions, setInstructions] = useState('');
   const [draft, setDraft] = useState<string | null>(null);

@@ -348,8 +348,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     insertText?: (text: string) => Promise<boolean>;
     submitForm?: (opts?: { automatic?: boolean }) => Promise<boolean>;
   }) {
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
     const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
 
@@ -358,8 +357,8 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     const submitForm = vi.fn(options?.submitForm ?? (async () => true));
     const addNotification = vi.fn();
 
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
         autoInsert: true,

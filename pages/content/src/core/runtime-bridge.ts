@@ -739,7 +739,4 @@ export class RuntimeBridge implements RuntimeBridgeContract {
   }
 }
 
-export { RuntimeBridge as ContextBridge, RuntimeBridge as McpClient };
 export const runtimeBridge = RuntimeBridge.getInstance();
-export const contextBridge = runtimeBridge;
-export const mcpClient = runtimeBridge;

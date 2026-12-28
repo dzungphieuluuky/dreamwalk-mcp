@@ -15,8 +15,8 @@ import {
 } from '../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../packages/core-protocol/src/streamable-http';
 import * as connectionStoreModule from '../../pages/content/src/stores/appState';
-import { useToolStore } from '../../pages/content/src/stores/appState';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences } from '../../pages/content/src/stores/appState';
 import {
   buildCurrentInstructions,
   resetInstructionsSyncForTests,
@@ -142,13 +142,13 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
 
   beforeEach(() => {
     resetInstructionsSyncForTests();
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [],
       enabledTools: new Set(),
       isLoadingEnablement: false,
       enablementError: null,
     });
-    useUIStore.setState({
+    useAppState.setState({
       preferences: { ...initialUserPreferences },
     });
   });
@@ -475,8 +475,8 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
   });
 
   describe('#35 Monotonic connection snapshot revisions', () => {
-    it('useConnectionStore.applyConnectionSnapshot ignores stale revisions and atomically updates serverInfo and discoveryStatus', () => {
-      const store = connectionStoreModule.useConnectionStore;
+    it('useAppState.applyConnectionSnapshot ignores stale revisions and atomically updates serverInfo and discoveryStatus', () => {
+      const store = connectionStoreModule.useAppState;
       const state = store.getState() as unknown as Phase5ConnectionState;
       expect(typeof state.applyConnectionSnapshot).toBe('function');
 
@@ -601,7 +601,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
           schema: JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } }),
         },
       ];
-      useToolStore.setState({
+      useAppState.setState({
         availableTools: tools,
         enabledTools: new Set(['start_process']),
       });
@@ -609,7 +609,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       // Browser claims Linux, proxy reports Windows -> PowerShell syntax wins.
       restoreNavigator = stubNavigatorPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)');
       (
-        connectionStoreModule.useConnectionStore as unknown as { setState: (s: Record<string, unknown>) => void }
+        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
       ).setState({
         serverInfo: { name: 'dreamwalk-proxy', version: '0.8.0', hostOs: 'windows' },
       });
@@ -620,7 +620,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       restoreNavigator();
       restoreNavigator = stubNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
       (
-        connectionStoreModule.useConnectionStore as unknown as { setState: (s: Record<string, unknown>) => void }
+        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
       ).setState({
         serverInfo: { name: 'dreamwalk-proxy', version: '0.8.0', hostOs: 'unix' },
       });
@@ -629,7 +629,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
 
       // Without serverInfo.hostOs, fallback matches browser navigator (Windows -> PowerShell).
       (
-        connectionStoreModule.useConnectionStore as unknown as { setState: (s: Record<string, unknown>) => void }
+        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
       ).setState({
         serverInfo: undefined,
       });
@@ -722,7 +722,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       await invalidType.connect();
       expect(invalidType.getServerInfo()?.rtkAvailable).toBeUndefined();
 
-      const store = connectionStoreModule.useConnectionStore;
+      const store = connectionStoreModule.useAppState;
       const state = store.getState() as unknown as Phase5ConnectionState;
       const nextRev = (state.revision ?? 0) + 1;
       state.applyConnectionSnapshot!({
@@ -759,7 +759,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       }
 
       const mod = await import('../../pages/content/src/core/runtime-bridge');
-      const client = mod.mcpClient as unknown as {
+      const client = mod.runtimeBridge as unknown as {
         applyStatusSnapshot: (
           snapshot: Partial<Phase5ConnectionSnapshot> & { status: string; isConnected?: boolean },
           fetchTools?: boolean,
@@ -771,7 +771,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       client.cleanup?.();
 
       try {
-        connectionStoreModule.useConnectionStore.setState({
+        connectionStoreModule.useAppState.setState({
           status: 'disconnected',
           revision: 0,
           error: null,

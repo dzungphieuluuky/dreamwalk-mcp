@@ -186,13 +186,13 @@ describe('chromeStateStorage', () => {
     }).not.toThrow();
   });
 
-  it('rehydrates useUIStore on external onChanged without clobbering newer prefs on subsequent action', async () => {
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
+  it('rehydrates useAppState on external onChanged without clobbering newer prefs on subsequent action', async () => {
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const setSpy = vi.spyOn((globalThis as any).chrome.storage.local, 'set');
 
     // Start with automation flags enabled in this tab and flush pending writes
-    useUIStore.getState().setMCPEnabled(true);
-    useUIStore.getState().updatePreferences({ autoExecute: true, autoSubmit: true });
+    useAppState.getState().setMCPEnabled(true);
+    useAppState.getState().updatePreferences({ autoExecute: true, autoSubmit: true });
     window.dispatchEvent(new Event('pagehide'));
     await Promise.resolve();
     await Promise.resolve();
@@ -201,13 +201,13 @@ describe('chromeStateStorage', () => {
     // Simulate another tab disabling autoExecute, autoSubmit, and mcpEnabled
     const otherTabPayload = JSON.stringify({
       state: {
-        sidebar: useUIStore.getState().sidebar,
+        sidebar: useAppState.getState().sidebar,
         preferences: {
-          ...useUIStore.getState().preferences,
+          ...useAppState.getState().preferences,
           autoExecute: false,
           autoSubmit: false,
         },
-        theme: useUIStore.getState().theme,
+        theme: useAppState.getState().theme,
         mcpEnabled: false,
       },
       version: 0,
@@ -218,15 +218,15 @@ describe('chromeStateStorage', () => {
     // Wait for async rehydrate()
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    expect(useUIStore.getState().preferences.autoExecute).toBe(false);
-    expect(useUIStore.getState().preferences.autoSubmit).toBe(false);
-    expect(useUIStore.getState().mcpEnabled).toBe(false);
+    expect(useAppState.getState().preferences.autoExecute).toBe(false);
+    expect(useAppState.getState().preferences.autoSubmit).toBe(false);
+    expect(useAppState.getState().mcpEnabled).toBe(false);
     // Rehydration must not echo back to chrome.storage.local
     window.dispatchEvent(new Event('pagehide'));
     expect(setSpy).not.toHaveBeenCalled();
 
     // Subsequent unrelated UI action must persist the rehydrated false values
-    useUIStore.getState().resizeSidebar(400);
+    useAppState.getState().resizeSidebar(400);
     window.dispatchEvent(new Event('pagehide'));
     await Promise.resolve();
 

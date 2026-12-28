@@ -131,12 +131,12 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
       createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
     }));
 
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { receiveCapture } = await import('../../pages/content/src/services/capture-receiver');
 
     const insertedTexts: string[] = [];
-    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
-      ...useAdapterStore.getState(),
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
+      ...useAppState.getState(),
       getActiveAdapter: () => undefined,
     });
 
@@ -147,8 +147,8 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
     expect(secondReceipt).toBe('buffered');
 
     // Now activate an adapter that records every insertText call.
-    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
-      ...useAdapterStore.getState(),
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
+      ...useAppState.getState(),
       getActiveAdapter: () =>
         ({
           plugin: {
@@ -157,10 +157,10 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
               return true;
             }),
           },
-        }) as unknown as ReturnType<ReturnType<typeof useAdapterStore.getState>['getActiveAdapter']>,
+        }) as unknown as ReturnType<ReturnType<typeof useAppState.getState>['getActiveAdapter']>,
     });
 
-    useAdapterStore.setState({ activeAdapterName: 'mock-adapter' });
+    useAppState.setState({ activeAdapterName: 'mock-adapter' });
 
     await vi.waitFor(() => {
       expect(insertedTexts).toEqual(['first-capture', 'second-capture']);

@@ -11,7 +11,7 @@ import {
   EMPTY_OUTPUT_TRAILERS,
   RESULT_TRAILERS,
 } from '../../pages/content/src/services/result-trailer';
-import { useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
 
 function makeTurn(text: string): HTMLDivElement {
   const el = document.createElement('div');
@@ -20,11 +20,11 @@ function makeTurn(text: string): HTMLDivElement {
 }
 
 describe('google-ai-mode-recovery', () => {
-  const initialState = useUIStore.getState();
+  const initialState = useAppState.getState();
 
   beforeEach(() => {
     vi.useFakeTimers();
-    useUIStore.setState({
+    useAppState.setState({
       mcpEnabled: true,
       preferences: { ...initialState.preferences, autoSubmit: true, autoSubmitDelay: 2 },
     });
@@ -32,7 +32,7 @@ describe('google-ai-mode-recovery', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-    useUIStore.setState({
+    useAppState.setState({
       mcpEnabled: initialState.mcpEnabled,
       preferences: initialState.preferences,
     });
@@ -71,13 +71,13 @@ describe('google-ai-mode-recovery', () => {
   });
 
   it('getAutoSubmitDelayMs converts seconds to milliseconds and clamps negative values to 0', () => {
-    useUIStore.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: 3 } });
+    useAppState.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: 3 } });
     expect(getAutoSubmitDelayMs()).toBe(3000);
 
-    useUIStore.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: 0 } });
+    useAppState.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: 0 } });
     expect(getAutoSubmitDelayMs()).toBe(0);
 
-    useUIStore.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: -5 } });
+    useAppState.setState({ preferences: { ...initialState.preferences, autoSubmitDelay: -5 } });
     expect(getAutoSubmitDelayMs()).toBe(0);
   });
 
@@ -99,7 +99,7 @@ describe('google-ai-mode-recovery', () => {
       timer = window.setTimeout(() => {
         timer = undefined;
         if (input.value.trim()) return;
-        const { mcpEnabled, preferences } = useUIStore.getState();
+        const { mcpEnabled, preferences } = useAppState.getState();
         if (!mcpEnabled || !preferences.autoSubmit) return;
         retryCount += 1;
         void resendPrompt(lastUserPrompt);

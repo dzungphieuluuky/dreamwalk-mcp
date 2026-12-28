@@ -11,8 +11,7 @@ import { deliveries, previews, record, type Context } from './diagnostics';
 import { resultFilename } from './result-filename';
 import { resolveAdapterCapability } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
-import { useAppState as useUIStore } from '../stores/appState';
-import { useAppState as useAdapterStore } from '../stores/appState';
+import { useAppState } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
 import { ResultDedup, toResultMarkdown } from './result-markdown';
@@ -201,7 +200,7 @@ export class AutomationService {
   }
 
   public probeAdapterHealth(): AdapterHealthReport | null {
-    return useAdapterStore.getState().recheckAdapterHealth?.() ?? null;
+    return useAppState.getState().recheckAdapterHealth?.() ?? null;
   }
 
   private emitHealthFallbacks(health: AdapterHealthReport, trace?: Context): void {
@@ -276,9 +275,9 @@ export class AutomationService {
     await this.exposeAutomationStateToWindow();
     this.probeAdapterHealth();
 
-    let lastPreferences = useUIStore.getState().preferences;
+    let lastPreferences = useAppState.getState().preferences;
     this.unsubscribePreferences?.();
-    this.unsubscribePreferences = useUIStore.subscribe(state => {
+    this.unsubscribePreferences = useAppState.subscribe(state => {
       if (state.preferences !== lastPreferences) {
         lastPreferences = state.preferences;
         void this.exposeAutomationStateToWindow();
@@ -417,7 +416,7 @@ export class AutomationService {
 
   private getAutomationState(): AutomationState | null {
     try {
-      const p = useUIStore.getState().preferences;
+      const p = useAppState.getState().preferences;
       return {
         autoInsert: p.autoInsert || false,
         autoSubmit: p.autoSubmit || false,
@@ -434,7 +433,7 @@ export class AutomationService {
   }
 
   private getActiveAdapter() {
-    const adapterState = useAdapterStore.getState();
+    const adapterState = useAppState.getState();
     const reg = adapterState.getActiveAdapter();
     const plugin = reg?.plugin;
     return {
@@ -524,7 +523,7 @@ export class AutomationService {
       (turn.outcome && turn.reason !== 'attachment_timeout');
     const batch = activeAutomationBatch();
     const trace = deliveries.get(detail);
-    const delay = useUIStore.getState().preferences?.autoInsertDelay || 0;
+    const delay = useAppState.getState().preferences?.autoInsertDelay || 0;
     if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay * 1000));
     if (stale() || detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) {
       record(
@@ -706,7 +705,7 @@ export class AutomationService {
           return true;
         }
         if (!stale()) {
-          useUIStore.getState().addNotification({
+          useAppState.getState().addNotification({
             type: 'warning',
             title: 'Inline fallback blocked',
             message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',

@@ -1,4 +1,4 @@
-import { useUIStore } from '../stores/appState';
+import { useAppState } from '../stores/appState';
 import { ATTACHMENT_PROMPTS, EMPTY_OUTPUT_TRAILERS, RESULT_TRAILERS } from './result-trailer';
 
 export const AI_MODE_NO_RESPONSE_RE =
@@ -23,6 +23,6 @@ export function isToolResultMessage(text: string): boolean {
 }
 
 export function getAutoSubmitDelayMs(): number {
-  const delay = useUIStore.getState().preferences?.autoSubmitDelay;
+  const delay = useAppState.getState().preferences?.autoSubmitDelay;
   return Math.max(0, Number(delay) || 0) * 1000;
 }

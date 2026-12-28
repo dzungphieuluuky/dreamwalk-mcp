@@ -17,12 +17,12 @@ import {
   startProgressiveUpdates,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { AutomationService } from '../../pages/content/src/services/automation.service';
-import { useAdapterStore } from '../../pages/content/src/stores/appState';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences } from '../../pages/content/src/stores/appState';
 
-// Mock mcp-client singleton to prevent ContextBridge initialization and background intervals at import time.
+// Mock runtimeBridge singleton to prevent initialization and background intervals at import time.
 vi.mock('../../pages/content/src/core/runtime-bridge', () => ({
-  mcpClient: {
+  runtimeBridge: {
     getConnectionStatus: () => 'disconnected',
     isConnected: () => false,
     on: vi.fn(() => () => {}),
@@ -85,31 +85,12 @@ function makeToggleStateManager(initial: Partial<MCPToggleState> = {}) {
 }
 
 function makeFakePluginContext(): PluginContext {
-  const listeners = new Map<string, Set<(...args: any[]) => void>>();
   return {
-    eventBus: {
-      emit: vi.fn((event, data) => {
-        listeners.get(event)?.forEach(cb => cb(data));
-      }),
-      on: vi.fn((event, cb) => {
-        let set = listeners.get(event);
-        if (!set) {
-          set = new Set();
-          listeners.set(event, set);
-        }
-        set.add(cb);
-        return () => set!.delete(cb);
-      }),
-      once: vi.fn(() => () => {}),
-      off: vi.fn((event, cb) => {
-        listeners.get(event)?.delete(cb);
-      }),
-    },
     stores: {
       connection: {} as any,
       tool: {} as any,
-      ui: useUIStore,
-      adapter: useAdapterStore,
+      ui: useAppState,
+      adapter: useAppState,
     },
     utils: {} as PluginContext['utils'],
     chrome: (globalThis as any).chrome,
@@ -229,7 +210,7 @@ describe('1. MCPPopover 10 ms click-outside timer leak', () => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     rootMock.intercept = false;
     restoreGlobals = stubBrowserGlobals();
-    useUIStore.setState({ preferences: { ...initialUserPreferences } });
+    useAppState.setState({ preferences: { ...initialUserPreferences } });
     document.body.innerHTML = '';
     container = document.createElement('div');
     document.body.appendChild(container);

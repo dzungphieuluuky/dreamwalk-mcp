@@ -38,9 +38,8 @@ import {
   instructionsState,
   resetInstructionsSyncForTests,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionsService';
-import { useConnectionStore } from '../../pages/content/src/stores/appState';
-import { useToolStore } from '../../pages/content/src/stores/appState';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences } from '../../pages/content/src/stores/appState';
 
 function setTextareaValue(el: HTMLTextAreaElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -69,19 +68,19 @@ describe('InstructionManager sync', () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [],
       enabledTools: new Set(),
       isLoadingEnablement: false,
       enablementError: null,
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       status: 'connected',
       error: null,
       isReconnecting: false,
       serverInfo: null,
     });
-    useUIStore.setState({
+    useAppState.setState({
       preferences: { ...initialUserPreferences },
     });
   });
@@ -110,14 +109,14 @@ describe('InstructionManager sync', () => {
       attachFile: vi.fn(),
     };
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: tools,
       enabledTools: new Set(['start_process']),
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       serverInfo: { name: 'win-host', version: '1.0.0', hostOs: 'windows' },
     });
-    useUIStore.setState({
+    useAppState.setState({
       preferences: { ...initialUserPreferences, promptMode: 'compact' },
     });
 
@@ -131,8 +130,8 @@ describe('InstructionManager sync', () => {
 
     // Switch to full mode and verify hostOs is still passed through
     await act(async () => {
-      useUIStore.setState({
-        preferences: { ...useUIStore.getState().preferences, promptMode: 'full' },
+      useAppState.setState({
+        preferences: { ...useAppState.getState().preferences, promptMode: 'full' },
       });
     });
 
@@ -157,7 +156,7 @@ describe('InstructionManager sync', () => {
       attachFile: vi.fn(),
     };
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: tools,
       enabledTools: new Set(['start_process']),
     });
@@ -197,7 +196,7 @@ describe('InstructionManager sync', () => {
 
     await act(async () => {
       instructionsState.setInstructions('incoming refresh');
-      useToolStore.setState({ enabledTools: new Set<string>() });
+      useAppState.setState({ enabledTools: new Set<string>() });
     });
     expect(textarea!.value).toBe('final saved manual instructions');
     listener.mockClear();
@@ -218,7 +217,7 @@ describe('InstructionManager sync', () => {
       attachFile: vi.fn(),
     };
 
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
         ...initialUserPreferences,
         customInstructionsEnabled: true,
@@ -255,12 +254,12 @@ describe('InstructionManager sync', () => {
       checkbox!.click();
     });
     expect(checkbox!.checked).toBe(false);
-    expect(useUIStore.getState().preferences.customInstructionsEnabled).toBe(false);
+    expect(useAppState.getState().preferences.customInstructionsEnabled).toBe(false);
 
     await act(async () => {
-      useUIStore.setState({
+      useAppState.setState({
         preferences: {
-          ...useUIStore.getState().preferences,
+          ...useAppState.getState().preferences,
           promptMode: 'full',
         },
       });
@@ -283,8 +282,8 @@ describe('InstructionManager sync', () => {
       findButtonByText(container, 'Save').click();
     });
 
-    expect(useUIStore.getState().preferences.customInstructions).toBe('unsaved draft text');
-    expect(useUIStore.getState().preferences.customInstructionsEnabled).toBe(true);
+    expect(useAppState.getState().preferences.customInstructions).toBe('unsaved draft text');
+    expect(useAppState.getState().preferences.customInstructionsEnabled).toBe(true);
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.querySelector('pre')?.textContent).toBe('unsaved draft text');
   });
@@ -296,7 +295,7 @@ describe('InstructionManager sync', () => {
       attachFile: vi.fn(),
     };
 
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
         ...initialUserPreferences,
         customInstructionsEnabled: true,
@@ -329,13 +328,13 @@ describe('InstructionManager sync', () => {
 
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.querySelector('pre')?.textContent).toBe('saved before');
-    expect(useUIStore.getState().preferences.customInstructions).toBe('saved before');
+    expect(useAppState.getState().preferences.customInstructions).toBe('saved before');
 
     // External update while not editing still syncs into display
     await act(async () => {
-      useUIStore.setState({
+      useAppState.setState({
         preferences: {
-          ...useUIStore.getState().preferences,
+          ...useAppState.getState().preferences,
           customInstructions: 'external update',
         },
       });
@@ -359,11 +358,11 @@ describe('InstructionManager sync', () => {
       attachFile: vi.fn(),
     };
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: tools,
       enabledTools: new Set(['start_process']),
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: false },
     });
 
@@ -373,7 +372,7 @@ describe('InstructionManager sync', () => {
     expect(instructionsState.instructions).not.toContain('use `rtk` by default');
 
     await act(async () => {
-      useConnectionStore.setState({
+      useAppState.setState({
         serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: true },
       });
     });
@@ -381,7 +380,7 @@ describe('InstructionManager sync', () => {
     expect(instructionsState.instructions).toContain('rtk bypass');
 
     await act(async () => {
-      useConnectionStore.setState({
+      useAppState.setState({
         serverInfo: { name: 'host', version: '1.0.0', hostOs: 'unix', rtkAvailable: false },
       });
     });

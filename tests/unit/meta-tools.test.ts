@@ -64,7 +64,7 @@ const fakeTools = [
 ];
 
 vi.mock('../../pages/content/src/stores/appState', () => ({
-  useToolStore: { getState: () => ({ availableTools: fakeTools }) },
+  useAppState: { getState: () => ({ availableTools: fakeTools }) },
 }));
 
 describe('rankTools', () => {

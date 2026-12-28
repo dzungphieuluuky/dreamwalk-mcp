@@ -75,10 +75,9 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onSuspend) {
   });
 }
 
-export { runtimeBridge, RuntimeBridge, contextBridge, mcpClient } from './runtime-bridge';
+export { runtimeBridge, RuntimeBridge } from './runtime-bridge';
 export type { ContextMessage, CallToolMeta, RuntimeBridgeContract } from './runtime-bridge';
 
 export default {
   runtimeBridge,
-  contextBridge: runtimeBridge,
 };

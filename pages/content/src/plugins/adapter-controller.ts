@@ -1,135 +1,28 @@
-import type { DetectedTool } from '../types/stores';
 import type { AdapterHealthReport, AdapterHealthSpec } from '../../../../packages/host-adapters/src/health';
 import { probeAdapterHealth } from '../../../../packages/host-adapters/src/health';
 import { useAppState } from '../stores/appState';
 import { SidebarManager, type SiteType } from '../components/sidebar/SidebarManager';
 import { createLogger } from '@extension/shared/lib/logger';
+import type {
+  AdapterCapability, AdapterCapabilityStatus, AdapterConfig, AdapterPlugin,
+  ChipAnchors, DetectedTool, PluginContext, PluginRegistration, PluginType, PluginUtils,
+} from '../types/plugins';
 
-export type { DetectedTool };
+export type {
+  AdapterCapability, AdapterCapabilityStatus, AdapterConfig, AdapterPlugin,
+  ChipAnchors, DetectedTool, PluginContext, PluginRegistration, PluginType, PluginUtils,
+};
 
 const logger = createLogger('AdapterController');
 
-export type AdapterCapability =
-  | 'text-insertion'
-  | 'form-submission'
-  | 'file-attachment'
-  | 'url-navigation'
-  | 'element-selection'
-  | 'screenshot-capture'
-  | 'dom-manipulation';
-
-export type PluginType = 'sidebar' | 'website-adapter' | 'core-ui' | 'extension';
-
-export type AdapterCapabilityStatus = 'supported' | 'unsupported' | 'unavailable';
-
-export interface PluginEventBus {
-  emit(event: string, data: unknown): void;
-  on(event: string, callback: (data: any) => void): () => void;
-  once(event: string, callback: (data: any) => void): () => void;
-  off(event: string, callback: (data: any) => void): void;
-}
-
-export interface PluginUtils {
-  createElement: <K extends keyof HTMLElementTagNameMap>(
-    tag: K,
-    attrs?: Record<string, any>,
-    children?: (Node | string)[],
-  ) => HTMLElementTagNameMap[K];
-  waitForElement: (selector: string, timeout?: number, root?: Document | Element) => Promise<HTMLElement | null>;
-  injectCSS: (css: string, id?: string) => HTMLStyleElement;
-  observeChanges: (targetNode: Node, callback: MutationCallback, options: MutationObserverInit) => MutationObserver;
-  debounce: <T extends (...args: any[]) => any>(func: T, delay: number) => T;
-  throttle: <T extends (...args: any[]) => any>(func: T, delay: number) => T;
-  getUniqueId: (prefix?: string) => string;
-}
-
-export interface PluginContext {
-  eventBus?: PluginEventBus;
-  stores: {
-    connection: () => ReturnType<typeof useAppState.getState>;
-    tool: () => ReturnType<typeof useAppState.getState>;
-    ui: () => ReturnType<typeof useAppState.getState>;
-    adapter: () => ReturnType<typeof useAppState.getState>;
-  };
-  utils: PluginUtils;
-  chrome: {
-    runtime: typeof chrome.runtime;
-    storage: typeof chrome.storage;
-    tabs?: typeof chrome.tabs;
-  };
-  logger: {
-    debug: (...args: any[]) => void;
-    info: (...args: any[]) => void;
-    warn: (...args: any[]) => void;
-    error: (...args: any[]) => void;
-  };
-  getConfig?: <T extends Record<string, any>>() => T | undefined;
-  cleanupFunctions?: (() => void)[];
-}
-
-export interface ChipAnchors {
-  input: HTMLElement;
-  container: HTMLElement;
-  submitButtonSelector: string;
-}
-
-export interface AdapterPlugin {
-  readonly name: string;
-  readonly version: string;
-  readonly type?: PluginType;
-  readonly hostnames: (string | RegExp)[];
-  readonly capabilities: AdapterCapability[];
-  initialize(context: PluginContext): Promise<void>;
-  activate(): Promise<void>;
-  deactivate(): Promise<void>;
-  cleanup(): Promise<void>;
-  insertText?(
-    text: string,
-    options?: {
-      targetElement?: HTMLElement;
-      source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
-      label?: string;
-      raw?: boolean;
-    },
-  ): Promise<boolean>;
-  getChipAnchors?(): ChipAnchors | null;
-  submitForm?(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean>;
-  attachFile?(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean>;
-  extractCodeBlockText?(pre: HTMLElement): string | null;
-  captureScreenshot?(): Promise<string>;
-  selectElement?(selector: string): Promise<HTMLElement | null>;
-  navigateToUrl?(url: string): Promise<boolean>;
-  executeScript?<T>(script: string | (() => T)): Promise<T | null>;
-  isSupported(): boolean | Promise<boolean>;
-  getStatus(): 'active' | 'inactive' | 'error' | 'initializing' | 'disabled' | 'pending';
-  getHealthSpec?(): AdapterHealthSpec;
-  probeHealth?(): AdapterHealthReport | null;
-  onToolDetected?(tools: DetectedTool[]): void;
-  onPageChanged?(url: string, oldUrl?: string): void;
-  onHostChanged?(newHost: string, oldHost?: string): void;
-}
-
-export interface AdapterConfig {
-  id: string;
-  name: string;
-  description: string;
-  version: string;
-  enabled: boolean;
-  priority: number;
-  settings?: Record<string, any>;
-  customSelectors?: Record<string, string>;
-  features?: Partial<Record<AdapterCapability, boolean>>;
-}
-
-export interface PluginRegistration {
-  plugin: AdapterPlugin;
-  config: AdapterConfig;
-  readonly registeredAt: number;
-  lastUsedAt?: number;
-  instance?: AdapterPlugin;
-  status?: 'registered' | 'initialized' | 'active' | 'inactive' | 'error' | 'disabled' | 'pending_activation';
-  error?: string | Error | null;
-}
+const CAPABILITY_METHODS: Partial<Record<AdapterCapability, string>> = {
+  'text-insertion': 'insertText',
+  'form-submission': 'submitForm',
+  'file-attachment': 'attachFile',
+  'screenshot-capture': 'captureScreenshot',
+  'element-selection': 'selectElement',
+  'url-navigation': 'navigateToUrl',
+};
 
 export function resolveAdapterCapability(
   plugin: (Partial<Pick<AdapterPlugin, 'capabilities'>> & Record<string, unknown>) | null | undefined,
@@ -138,15 +31,7 @@ export function resolveAdapterCapability(
 ): AdapterCapabilityStatus {
   if (!plugin) return 'unavailable';
   if (Array.isArray(plugin.capabilities) && !plugin.capabilities.includes(capability)) return 'unsupported';
-  const methodMap: Partial<Record<AdapterCapability, string>> = {
-    'text-insertion': 'insertText',
-    'form-submission': 'submitForm',
-    'file-attachment': 'attachFile',
-    'screenshot-capture': 'captureScreenshot',
-    'element-selection': 'selectElement',
-    'url-navigation': 'navigateToUrl',
-  };
-  const methodName = method ?? methodMap[capability];
+  const methodName = method ?? CAPABILITY_METHODS[capability];
   if (methodName) {
     const impl = plugin[methodName];
     if (typeof impl !== 'function') return 'unsupported';
@@ -230,93 +115,12 @@ export abstract class BaseAdapterPlugin implements AdapterPlugin {
 }
 
 export function createPluginContext(_pluginName: string): PluginContext {
-  const noopBus: PluginEventBus = {
-    emit(event, data) {
-      if (event === 'tool:execution-completed' && data && typeof data === 'object' && 'execution' in data) {
-        useAppState.getState().recordExecutionCompleted((data as { execution: any }).execution);
-      } else if (event === 'tool:execution-failed' && data && typeof data === 'object') {
-        const d = data as { toolName: string; error: string; callId?: string };
-        useAppState.getState().recordExecutionFailed(d.toolName, d.error, d.callId);
-      }
-    },
-    on: () => () => {},
-    once: () => () => {},
-    off: () => {},
-  };
   return {
-    eventBus: noopBus,
     stores: {
       connection: useAppState.getState,
       tool: useAppState.getState,
       ui: useAppState.getState,
       adapter: useAppState.getState,
-    },
-    utils: {
-      createElement: (tag, attrs, children) => {
-        const el = document.createElement(tag);
-        if (attrs) {
-          for (const [k, v] of Object.entries(attrs)) {
-            if (v !== undefined && v !== null) el.setAttribute(k, String(v));
-          }
-        }
-        if (children) {
-          for (const c of children) el.append(typeof c === 'string' ? document.createTextNode(c) : c);
-        }
-        return el;
-      },
-      waitForElement: (selector, timeout = 5000, root = document) =>
-        new Promise(resolve => {
-          const found = root.querySelector<HTMLElement>(selector);
-          if (found) return resolve(found);
-          const obs = new MutationObserver(() => {
-            const el = root.querySelector<HTMLElement>(selector);
-            if (el) {
-              obs.disconnect();
-              clearTimeout(timer);
-              resolve(el);
-            }
-          });
-          obs.observe(root === document ? document.documentElement : root, { childList: true, subtree: true });
-          const timer = setTimeout(() => {
-            obs.disconnect();
-            resolve(null);
-          }, timeout);
-        }),
-      injectCSS: (css, id) => {
-        const existing = id ? (document.getElementById(id) as HTMLStyleElement | null) : null;
-        if (existing) {
-          existing.textContent = css;
-          return existing;
-        }
-        const style = document.createElement('style');
-        if (id) style.id = id;
-        style.textContent = css;
-        (document.head || document.documentElement).appendChild(style);
-        return style;
-      },
-      observeChanges: (node, cb, options) => {
-        const obs = new MutationObserver(cb);
-        obs.observe(node, options);
-        return obs;
-      },
-      debounce: (fn, delay) => {
-        let t: ReturnType<typeof setTimeout> | null = null;
-        return ((...args: any[]) => {
-          if (t) clearTimeout(t);
-          t = setTimeout(() => fn(...args), delay);
-        }) as typeof fn;
-      },
-      throttle: (fn, delay) => {
-        let last = 0;
-        return ((...args: any[]) => {
-          const now = Date.now();
-          if (now - last >= delay) {
-            last = now;
-            return fn(...args);
-          }
-        }) as typeof fn;
-      },
-      getUniqueId: (prefix = 'dw') => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
     },
     chrome: typeof chrome !== 'undefined' ? chrome : ({} as any),
     logger,
@@ -324,19 +128,24 @@ export function createPluginContext(_pluginName: string): PluginContext {
   };
 }
 
+const SITE_TYPE_RULES: Array<[string, SiteType]> = [
+  ['perplexity.ai', 'perplexity'],
+  ['chatgpt.com', 'chatgpt'],
+  ['chat.openai.com', 'chatgpt'],
+  ['x.ai', 'grok'],
+  ['grok', 'grok'],
+  ['gemini.google.com', 'gemini'],
+  ['z.ai', 'zai'],
+  ['aistudio.google.com', 'aistudio'],
+  ['openrouter.ai', 'openrouter'],
+  ['chat.deepseek.com', 'deepseek'],
+  ['kagi.com', 'kagi'],
+  ['t3.chat', 't3chat'],
+];
+
 export function determineSiteType(hostname: string): SiteType {
-  if (hostname.includes('perplexity.ai')) return 'perplexity';
-  if (hostname.includes('chatgpt.com') || hostname.includes('chat.openai.com')) return 'chatgpt';
-  if (hostname.includes('x.ai') || hostname.includes('grok')) return 'grok';
   if (hostname === 'www.' + 'google.com') return 'google-ai-mode';
-  if (hostname.includes('gemini.google.com')) return 'gemini';
-  if (hostname.includes('z.ai')) return 'zai';
-  if (hostname.includes('aistudio.google.com')) return 'aistudio';
-  if (hostname.includes('openrouter.ai')) return 'openrouter';
-  if (hostname.includes('chat.deepseek.com')) return 'deepseek';
-  if (hostname.includes('kagi.com')) return 'kagi';
-  if (hostname.includes('t3.chat')) return 't3chat';
-  return 'perplexity';
+  return SITE_TYPE_RULES.find(([pattern]) => hostname.includes(pattern))?.[1] ?? 'perplexity';
 }
 
 function hostMatches(entries: (string | RegExp)[], hostname: string): boolean {
@@ -354,48 +163,19 @@ class AdapterController {
   private activePlugin: AdapterPlugin | null = null;
   private sidebarManager: SidebarManager | null = null;
   private initialized = false;
-  private context: PluginContext | null = null;
   private isInitialActivation = false;
 
-  async initialize(context?: PluginContext): Promise<void> {
+  async initialize(_context?: PluginContext): Promise<void> {
     if (this.initialized) return;
-    this.context = context ?? createPluginContext('controller');
-    const {
-      GeminiAdapter,
-      GoogleAIModeAdapter,
-      ChatGPTAdapter,
-      GrokAdapter,
-      PerplexityAdapter,
-      AIStudioAdapter,
-      OpenRouterAdapter,
-      DeepSeekAdapter,
-      T3ChatAdapter,
-      MistralAdapter,
-      GitHubCopilotAdapter,
-      KimiAdapter,
-      QwenAdapter,
-      ZAdapter,
-      ClaudeAdapter,
-    } = await import('./adapters');
-    for (const Cls of [
-      GeminiAdapter,
-      GoogleAIModeAdapter,
-      ChatGPTAdapter,
-      GrokAdapter,
-      PerplexityAdapter,
-      AIStudioAdapter,
-      OpenRouterAdapter,
-      DeepSeekAdapter,
-      T3ChatAdapter,
-      MistralAdapter,
-      GitHubCopilotAdapter,
-      KimiAdapter,
-      QwenAdapter,
-      ZAdapter,
-      ClaudeAdapter,
-    ]) {
-      await this.registerPlugin(new Cls());
-    }
+    const adapters = await import('./adapters');
+    const adapterClasses = [
+      adapters.GeminiAdapter, adapters.GoogleAIModeAdapter, adapters.ChatGPTAdapter,
+      adapters.GrokAdapter, adapters.PerplexityAdapter, adapters.AIStudioAdapter,
+      adapters.OpenRouterAdapter, adapters.DeepSeekAdapter, adapters.T3ChatAdapter,
+      adapters.MistralAdapter, adapters.GitHubCopilotAdapter, adapters.KimiAdapter,
+      adapters.QwenAdapter, adapters.ZAdapter, adapters.ClaudeAdapter,
+    ];
+    for (const Cls of adapterClasses) await this.registerPlugin(new Cls());
     this.initialized = true;
   }
 
@@ -433,10 +213,6 @@ class AdapterController {
   }
 
   async activatePlugin(pluginName: string): Promise<boolean> {
-    if (pluginName === 'sidebar-plugin') {
-      await this.activateSidebar();
-      return true;
-    }
     const plugin = this.plugins.get(pluginName);
     if (!plugin) return false;
     const ok = await useAppState.getState().activateAdapter(pluginName);
@@ -447,16 +223,13 @@ class AdapterController {
   async activatePluginForHostname(hostname: string, _isInitial = false): Promise<boolean> {
     for (const plugin of this.plugins.values()) {
       if (!hostMatches(plugin.hostnames, hostname)) continue;
-      if (await plugin.isSupported()) {
-        return this.activatePlugin(plugin.name);
-      }
+      if (await plugin.isSupported()) return this.activatePlugin(plugin.name);
     }
     return false;
   }
 
   getActivePlugin(): AdapterPlugin | null {
-    if (this.activePlugin) return this.activePlugin;
-    return useAppState.getState().getActiveAdapter()?.plugin ?? null;
+    return this.activePlugin ?? useAppState.getState().getActiveAdapter()?.plugin ?? null;
   }
 
   getRegisteredPlugins(): AdapterPlugin[] {
@@ -497,14 +270,6 @@ class AdapterController {
 
 export const adapterController = new AdapterController();
 export const pluginRegistry = adapterController;
-
-export async function initializePluginRegistry(): Promise<void> {
-  await adapterController.initialize(createPluginContext('registry'));
-}
-
-export async function cleanupPluginRegistry(): Promise<void> {
-  await adapterController.cleanup();
-}
 
 export async function cleanupPluginSystem(): Promise<void> {
   await adapterController.cleanup();

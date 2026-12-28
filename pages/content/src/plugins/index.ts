@@ -1,8 +1,6 @@
 export {
   adapterController,
   pluginRegistry,
-  initializePluginRegistry,
-  cleanupPluginRegistry,
   cleanupPluginSystem,
   createPluginContext,
   determineSiteType,
@@ -17,7 +15,6 @@ export type {
   ChipAnchors,
   DetectedTool,
   PluginContext,
-  PluginEventBus,
   PluginRegistration,
   PluginType,
   PluginUtils,

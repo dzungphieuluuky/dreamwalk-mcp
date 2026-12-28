@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ContextBridge } from '../../pages/content/src/core/runtime-bridge';
+import { RuntimeBridge } from '../../pages/content/src/core/runtime-bridge';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -14,7 +14,7 @@ it.each([
   const sendMessage = vi.fn();
   const onMessage = { addListener: vi.fn(), removeListener: vi.fn() };
   vi.stubGlobal('chrome', { runtime: { id: 'test', getManifest: vi.fn(), onMessage, sendMessage } });
-  const bridge = new ContextBridge({ maxRetries: 1 });
+  const bridge = new RuntimeBridge({ maxRetries: 1 });
   bridge.initialize();
   sendMessage.mockClear();
   const failure = expect(bridge.sendMessage('background', type, {}, { timeout: 100 })).rejects.toThrow(/timeout/);

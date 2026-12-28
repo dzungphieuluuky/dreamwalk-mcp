@@ -13,29 +13,28 @@ import {
   estimatePromptTokens,
   generateInstructionsCompact,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { useConnectionStore } from '../../pages/content/src/stores/appState';
-import { useToolStore } from '../../pages/content/src/stores/appState';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences } from '../../pages/content/src/stores/appState';
 
 describe('instructionsService (sidebar-independent instructions)', () => {
   beforeEach(() => {
     resetInstructionsSyncForTests();
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [],
       enabledTools: new Set(),
       isLoadingEnablement: false,
       enablementError: null,
     });
-    useUIStore.setState({
+    useAppState.setState({
       preferences: { ...initialUserPreferences },
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       serverInfo: null,
     });
   });
 
   it('generates compact instructions without Sidebar or InstructionManager mounted', () => {
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         {
           name: 'start_process',
@@ -66,7 +65,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
           input_schema: { type: 'object', properties },
         }),
       );
-      useToolStore.setState({ availableTools, enabledTools: new Set(availableTools.map(tool => tool.name)) });
+      useAppState.setState({ availableTools, enabledTools: new Set(availableTools.map(tool => tool.name)) });
       return instructionsState.instructions;
     };
     const legacy = update({ path }, { path });
@@ -93,7 +92,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     ensureInstructionsSync();
     expect(instructionsState.instructions).toContain('# No tools available');
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         { name: 'start_process', description: 'Run a shell command', input_schema: { type: 'object' } },
         { name: 'other.tool', description: 'Filtered tool', input_schema: { type: 'object' } },
@@ -103,25 +102,25 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(instructionsState.instructions).toContain('catalog:811c9dc5 · 0 tools');
 
     // Enable start_process
-    useToolStore.setState({
+    useAppState.setState({
       enabledTools: new Set(['start_process', 'other.tool']),
     });
     expect(instructionsState.instructions).toContain('Run a shell command');
     expect(instructionsState.instructions).toContain('· 1 tools');
 
     // Switch promptMode to full (JSON generator)
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
-        ...useUIStore.getState().preferences,
+        ...useAppState.getState().preferences,
         promptMode: 'full',
       },
     });
     expect(instructionsState.instructions).toContain('[Dreamwalk Operational Instructions]');
 
     // Enable custom instructions
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
-        ...useUIStore.getState().preferences,
+        ...useAppState.getState().preferences,
         customInstructionsEnabled: true,
         customInstructions: 'Always answer concisely.',
       },
@@ -130,7 +129,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
   });
 
   it('preserves manual edits in instructionsState across unrelated store updates', () => {
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [{ name: 'start_process', description: 'Run a shell command', input_schema: { type: 'object' } }],
       enabledTools: new Set(['start_process']),
     });
@@ -138,12 +137,12 @@ describe('instructionsService (sidebar-independent instructions)', () => {
 
     instructionsState.setInstructions('manual user edit');
     // Unrelated state updates should not overwrite manual edit
-    useToolStore.setState({ isExecuting: true });
-    useUIStore.setState({ activeModal: 'settings' });
+    useAppState.setState({ isExecuting: true });
+    useAppState.setState({ activeModal: 'settings' });
     expect(instructionsState.instructions).toBe('manual user edit');
 
     // Actual input change regenerates
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [{ name: 'start_process', description: 'Updated description', input_schema: { type: 'object' } }],
     });
     expect(instructionsState.instructions).toContain('Updated description');
@@ -151,7 +150,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
   });
 
   it('resolveInstructionsForAction waits briefly for tool enablement to finish loading', async () => {
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         { name: 'start_process', description: 'Delayed shell runner', input_schema: { type: 'object' } },
       ],
@@ -164,7 +163,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
 
     const promise = resolveInstructionsForAction(500);
     setTimeout(() => {
-      useToolStore.setState({
+      useAppState.setState({
         enabledTools: new Set(['start_process']),
         isLoadingEnablement: false,
       });
@@ -177,7 +176,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
   });
 
   it('buildCurrentInstructions normalizes legacy string schema field cleanly', () => {
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         {
           name: 'start_process',
@@ -205,7 +204,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
       return match![1];
     };
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [{ name: 'start_process', description: 'Run a shell command', input_schema: { type: 'object' } }],
       enabledTools: new Set(['start_process']),
     });
@@ -216,9 +215,9 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     const hash = extractHash(compactText);
 
     // Switch promptMode to full
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
-        ...useUIStore.getState().preferences,
+        ...useAppState.getState().preferences,
         promptMode: 'full',
       },
     });
@@ -227,9 +226,9 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(extractHash(fullText)).toBe(hash);
 
     // Enable custom instructions
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
-        ...useUIStore.getState().preferences,
+        ...useAppState.getState().preferences,
         customInstructionsEnabled: true,
         customInstructions: 'Keep replies short.',
       },
@@ -240,9 +239,9 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(extractHash(customText)).toBe(hash);
 
     // Switch back to compact
-    useUIStore.setState({
+    useAppState.setState({
       preferences: {
-        ...useUIStore.getState().preferences,
+        ...useAppState.getState().preferences,
         promptMode: 'compact',
       },
     });
@@ -257,7 +256,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
   });
 
   it('produces PowerShell instructions for hostOs: windows in both compact and full prompt modes', () => {
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         {
           name: 'start_process',
@@ -267,13 +266,13 @@ describe('instructionsService (sidebar-independent instructions)', () => {
       ],
       enabledTools: new Set(['start_process']),
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       serverInfo: { name: 'win-server', version: '1.0.0', hostOs: 'windows' },
     });
 
     // compact mode
-    useUIStore.setState({
-      preferences: { ...useUIStore.getState().preferences, promptMode: 'compact' },
+    useAppState.setState({
+      preferences: { ...useAppState.getState().preferences, promptMode: 'compact' },
     });
     const compactText = buildCurrentInstructions();
     expect(compactText).toContain('PowerShell');
@@ -281,8 +280,8 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(compactText).not.toContain('Write raw Bash');
 
     // full mode
-    useUIStore.setState({
-      preferences: { ...useUIStore.getState().preferences, promptMode: 'full' },
+    useAppState.setState({
+      preferences: { ...useAppState.getState().preferences, promptMode: 'full' },
     });
     const fullText = buildCurrentInstructions();
     expect(fullText).toContain('[Dreamwalk Operational Instructions]');
@@ -317,18 +316,18 @@ describe('instructionsService (sidebar-independent instructions)', () => {
       ['core', coreTools, 1450],
       ['legacy', legacyTools, 1600],
     ] as const) {
-      useToolStore.setState({
+      useAppState.setState({
         availableTools: tools,
         enabledTools: new Set(tools.map(t => t.name)),
       });
 
       for (const hostOs of ['unix', 'windows'] as const) {
-        useConnectionStore.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: false } });
-        useUIStore.setState({ preferences: { ...useUIStore.getState().preferences, promptMode: 'compact' } });
+        useAppState.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: false } });
+        useAppState.setState({ preferences: { ...useAppState.getState().preferences, promptMode: 'compact' } });
         const withoutRtk = buildCurrentInstructions();
         expect(withoutRtk, `${label}/${hostOs} off`).not.toContain('use `rtk` by default');
 
-        useConnectionStore.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: true } });
+        useAppState.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: true } });
         const compactRtk = buildCurrentInstructions();
         expect(compactRtk, `${label}/${hostOs} compact`).toContain('use `rtk` by default');
         expect(compactRtk, `${label}/${hostOs} bypass`).toContain('rtk bypass');
@@ -336,7 +335,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
         expect(compactRtk.length, `${label}/${hostOs} len`).toBeLessThanOrEqual(maxCompactLen);
         expect(compactRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
 
-        useUIStore.setState({ preferences: { ...useUIStore.getState().preferences, promptMode: 'full' } });
+        useAppState.setState({ preferences: { ...useAppState.getState().preferences, promptMode: 'full' } });
         const fullRtk = buildCurrentInstructions();
         expect(fullRtk, `${label}/${hostOs} full`).toContain('use `rtk` by default');
         expect(fullRtk, `${label}/${hostOs} full bypass`).toContain('rtk bypass');

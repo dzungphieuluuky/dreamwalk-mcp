@@ -721,23 +721,22 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
     };
     try {
       const mod = await import('../../pages/content/src/core/runtime-bridge');
-      const { useConnectionStore } = await import('../../pages/content/src/stores/appState');
-      const { useToolStore } = await import('../../pages/content/src/stores/appState');
-      const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
+      const { useAppState } = await import('../../pages/content/src/stores/appState');
+      const { runtimeBridge } = await import('../../pages/content/src/core/runtime-bridge');
       const { ToolResultError } = await import('../../pages/content/src/types/mcp');
       const client = (
         mod as unknown as {
-          mcpClient: {
+          runtimeBridge: {
             isInitialized: boolean;
             callTool: (n: string, a: Record<string, unknown>) => Promise<unknown>;
             cleanup?: () => void;
           };
         }
-      ).mcpClient;
+      ).runtimeBridge;
       client.isInitialized = true;
 
-      useConnectionStore.getState().setConnected(Date.now());
-      useToolStore.setState({
+      useAppState.getState().setConnected(Date.now());
+      useAppState.setState({
         isLoadingEnablement: true,
         availableTools: [
           {
@@ -756,7 +755,7 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
           },
         ],
       } as never);
-      const sendSpy = vi.spyOn(contextBridge, 'sendMessage');
+      const sendSpy = vi.spyOn(runtimeBridge, 'sendMessage');
       try {
         await run({
           callTool: (toolName, args) => client.callTool(toolName, args),

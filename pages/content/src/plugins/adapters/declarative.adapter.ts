@@ -294,7 +294,6 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     if (this.profile.enableInputChips !== false) {
       void inputChips.restoreForAdapter(this);
     }
-    this.context?.eventBus?.emit('adapter:activated', { pluginName: this.name, timestamp: Date.now() });
   }
 
   async deactivate(): Promise<void> {
@@ -303,7 +302,6 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     this.teardownObservers();
     this.unmountPopover();
     inputChips.teardown();
-    this.context?.eventBus?.emit('adapter:deactivated', { pluginName: this.name, timestamp: Date.now() });
   }
 
   async cleanup(): Promise<void> {
@@ -871,23 +869,21 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private emitExecutionCompleted(toolName: string, parameters: Record<string, unknown>, result: unknown): void {
-    this.context?.eventBus?.emit('tool:execution-completed', {
-      execution: {
-        id: `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
-        toolName,
-        parameters,
-        result,
-        timestamp: Date.now(),
-        status: 'success',
-      },
+    this.context?.stores?.tool?.()?.recordExecutionCompleted?.({
+      id: `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+      toolName,
+      parameters,
+      result,
+      timestamp: Date.now(),
+      status: 'success',
     });
   }
 
   private emitExecutionFailed(toolName: string, error: string): void {
-    this.context?.eventBus?.emit('tool:execution-failed', {
+    this.context?.stores?.tool?.()?.recordExecutionFailed?.(
       toolName,
       error,
-      callId: `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
-    });
+      `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+    );
   }
 }

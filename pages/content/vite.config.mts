@@ -141,10 +141,6 @@ const sidebarDepsBridgePlugin = (): Plugin => ({
         "  setState: (...a) => store().setState(...a),",
         "  subscribe: (...a) => store().subscribe(...a),",
         "});",
-        "export const useConnectionStore = useAppState;",
-        "export const useToolStore = useAppState;",
-        "export const useUIStore = useAppState;",
-        "export const useAdapterStore = useAppState;",
         "export const useConnectionStatus = () => hook(useShallowSel(x => ({",
         "  status: x.status, isConnected: x.status === 'connected', isConnecting: x.status === 'connecting',",
         "  isReconnecting: x.isReconnecting, error: x.error, revision: x.revision, serverInfo: x.serverInfo,",
@@ -201,8 +197,6 @@ const sidebarDepsBridgePlugin = (): Plugin => ({
             return typeof v === 'function' ? v.bind(target) : v;
           },
         });
-        export const contextBridge = runtimeBridge;
-        export const mcpClient = runtimeBridge;
       `;
     }
     return null;

@@ -54,8 +54,7 @@ import {
   renderLifecyclePill,
   showActionStrip,
 } from './cardTransparency';
-import { useAppState as useAdapterStore } from '../../../stores/appState';
-import { useAppState as useToolStore } from '../../../stores/appState';
+import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -235,7 +234,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
   const functionName = extractFunctionName(rawContent);
   if (!functionName) return;
 
-  const toolStoreState = useToolStore.getState();
+  const toolStoreState = useAppState.getState();
   let resolvedToolName = functionName;
   try {
     resolvedToolName = resolveToolName(functionName, toolStoreState.availableTools);
@@ -318,7 +317,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           label: 'Re-check page controls',
           kind: 'primary',
           onClick: () => {
-            useAdapterStore.getState().recheckAdapterHealth?.();
+            useAppState.getState().recheckAdapterHealth?.();
           },
         });
       }

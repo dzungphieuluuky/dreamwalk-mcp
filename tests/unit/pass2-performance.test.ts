@@ -25,9 +25,8 @@ import {
   streamingTimers,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { displayResult } from '../../pages/content/src/render_prescript/src/renderer/components';
-import { useConnectionStore } from '../../pages/content/src/stores/appState';
-import { useToolStore } from '../../pages/content/src/stores/appState';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences } from '../../pages/content/src/stores/appState';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 
 function makeTempDir(prefix: string): string {
@@ -263,16 +262,16 @@ describe('2. Pure-Node search optimization parity (builtin-tools.mjs)', () => {
 describe('3. instructionsService.ts schema-only invalidation', () => {
   beforeEach(() => {
     resetInstructionsSyncForTests();
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [],
       enabledTools: new Set(),
       isLoadingEnablement: false,
       enablementError: null,
     });
-    useUIStore.setState({
+    useAppState.setState({
       preferences: { ...initialUserPreferences, promptMode: 'full' },
     });
-    useConnectionStore.setState({
+    useAppState.setState({
       serverInfo: null,
     });
   });
@@ -289,7 +288,7 @@ describe('3. instructionsService.ts schema-only invalidation', () => {
       },
     };
 
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [baseTool],
       enabledTools: new Set([baseTool.name]),
     });
@@ -300,7 +299,7 @@ describe('3. instructionsService.ts schema-only invalidation', () => {
     expect(textBefore).not.toContain('UNIQUE_SCHEMA_PARAM_V2');
 
     // Update ONLY input_schema; keep name, description, and supportsHashline identical.
-    useToolStore.setState({
+    useAppState.setState({
       availableTools: [
         {
           ...baseTool,

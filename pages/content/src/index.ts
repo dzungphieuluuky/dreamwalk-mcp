@@ -7,14 +7,10 @@
 
 import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
-import { runtimeBridge as mcpClient } from './core/runtime-bridge';
+import { runtimeBridge } from './core/runtime-bridge';
 import { subscribeDomHub } from './core/dom-hub';
 import {
   useAppState,
-  useAppState as useConnectionStore,
-  useAppState as useUIStore,
-  useAppState as useToolStore,
-  useAppState as useAdapterStore,
 } from './stores/appState';
 import { META_TOOLS } from './core/metaTools';
 import { initializeLogger } from '@extension/shared/lib/logger';
@@ -219,14 +215,14 @@ function startChat() {
 
       // Initialize MCP client first to ensure communication layer is ready
       try {
-        if (!mcpClient.isReady()) {
+        if (!runtimeBridge.isReady()) {
           logMessage('MCP client not ready, initialization will be handled by the client itself');
         } else {
           logMessage('MCP client is ready for communication');
         }
 
         // Expose MCP client globally for debugging and legacy compatibility
-        (window as any).mcpClient = mcpClient;
+        (window as any).mcpClient = runtimeBridge;
         logMessage('MCP client exposed on window.mcpClient');
       } catch (mcpError) {
         logger.error('MCP client initialization warning:', mcpError);
@@ -304,7 +300,7 @@ function startChat() {
     status => {
       const isConnected = status === 'connected';
       logMessage(`[Content Script] MCP connection status changed: ${isConnected ? 'Connected' : 'Disconnected'}`);
-      const currentAdapterReg = useAdapterStore.getState().getActiveAdapter();
+      const currentAdapterReg = useAppState.getState().getActiveAdapter();
       if (currentAdapterReg?.instance) {
         (window as any).mcpAdapter = currentAdapterReg.instance;
       }
@@ -384,7 +380,7 @@ function startChat() {
     logMessage(`Message received in content script: ${JSON.stringify(message)}`); // Log all incoming messages
 
     // Use the new plugin system to get current adapter
-    const adapterStore = useAdapterStore.getState();
+    const adapterStore = useAppState.getState();
     const currentAdapterReg = adapterStore.getActiveAdapter();
     const adapter = currentAdapterReg?.instance;
 
@@ -392,14 +388,14 @@ function startChat() {
       sendResponse({
         success: true,
         stats: {
-          mcpConnected: useConnectionStore.getState().status === 'connected',
+          mcpConnected: useAppState.getState().status === 'connected',
           activeSite: adapter?.name || 'Unknown',
         },
       });
     } else if (message.command === 'toggleSidebar') {
       const mgr = (window as any).activeSidebarManager;
       if (mgr?.toggle) mgr.toggle();
-      else useUIStore.getState().toggleSidebar('command');
+      else useAppState.getState().toggleSidebar('command');
       sendResponse({ success: true });
     } else if (message.command === 'showSidebarWithToolOutputs') {
       (window as any).activeSidebarManager?.showWithToolOutputs?.();
@@ -409,13 +405,13 @@ function startChat() {
       const { toolName, args } = message;
       if (toolName && args) {
         // Honor the user's per-tool enablement (meta-tools always allowed).
-        const toolState = useToolStore.getState();
+        const toolState = useAppState.getState();
         const knownTool = toolState.availableTools?.some(t => t.name === toolName);
         if (knownTool && !toolState.enabledTools.has(toolName) && !META_TOOLS.has(toolName)) {
           sendResponse({ success: false, error: `Tool ${toolName} is disabled` });
           return true;
         }
-        mcpClient
+        runtimeBridge
           .callTool(toolName, args)
           .then(result => {
             sendResponse({ success: true, result });
@@ -510,11 +506,11 @@ function startChat() {
   });
 
   // Expose mcpClient to the global window object for renderer or debugging access
-  (window as any).mcpClient = mcpClient;
+  (window as any).mcpClient = runtimeBridge;
   logger.debug('[Content Script] mcpClient exposed to window object for renderer use.');
 
   // Set the current adapter to global window object using the new plugin system
-  const adapterStore = useAdapterStore.getState();
+  const adapterStore = useAppState.getState();
   const currentAdapterReg = adapterStore.getActiveAdapter();
   if (currentAdapterReg && currentAdapterReg.instance) {
     (window as any).mcpAdapter = currentAdapterReg.instance;

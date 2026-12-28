@@ -467,7 +467,7 @@ export const useAppState = create<AppState>()(
               return false;
             }
             const cur = get().getActiveAdapter();
-            if (cur && cur.plugin.name !== name && cur.plugin.name !== 'sidebar-plugin') {
+            if (cur && cur.plugin.name !== name) {
               try {
                 await cur.instance?.deactivate();
               } catch (e) {
@@ -488,12 +488,12 @@ export const useAppState = create<AppState>()(
               reg.status = 'active';
               reg.lastUsedAt = Date.now();
               set({
-                activeAdapterName: name !== 'sidebar-plugin' ? name : get().activeAdapterName,
+                activeAdapterName: name,
                 currentCapabilities: reg.plugin.capabilities,
                 lastAdapterError: null,
                 registeredPlugins: { ...get().registeredPlugins, [name]: reg },
               });
-              if (name !== 'sidebar-plugin') get().recheckAdapterHealth();
+              get().recheckAdapterHealth();
               return true;
             } catch (error: any) {
               reg.status = 'error';
@@ -710,15 +710,6 @@ export const useCurrentAdapter = () => {
       slice.plugin?.submitForm ? slice.plugin.submitForm(options) : false,
   };
 };
-
-export const useConnectionStore = useAppState;
-export const useToolStore = useAppState;
-export const useUIStore = useAppState;
-export const useAdapterStore = useAppState;
-export type ConnectionState = AppState;
-export type ToolState = AppState;
-export type UIState = AppState;
-export type AdapterState = AppState;
 
 export async function initializeAllStores(): Promise<void> {
   useAppState.getState();

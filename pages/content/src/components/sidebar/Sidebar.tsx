@@ -28,7 +28,7 @@ type Theme = 'host' | 'light' | 'dark' | 'system';
 const THEME_CYCLE: Theme[] = ['host', 'light', 'dark', 'system'];
 const THEME_LABELS: Record<Theme, string> = { host: 'Match chat site', light: 'Light', dark: 'Dark', system: 'System' };
 
-// Define a constant for minimized width (should match BaseSidebarManager and CSS logic)
+// Define a constant for minimized width (should match SidebarManager and CSS logic)
 const SIDEBAR_MINIMIZED_WIDTH = 56;
 const SIDEBAR_DEFAULT_WIDTH = 320;
 

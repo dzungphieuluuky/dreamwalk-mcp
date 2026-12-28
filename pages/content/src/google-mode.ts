@@ -1,7 +1,7 @@
 import { cardStyle, destroyAllCardHosts, getCardHostByElement } from '../../../packages/ui-cards/src/card-host';
 import { subscribeDomHub } from './core/dom-hub';
 import { applicationInit, applicationCleanup } from './core';
-import { runtimeBridge as mcpClient } from './core/runtime-bridge';
+import { runtimeBridge } from './core/runtime-bridge';
 import { adapterController as pluginRegistry } from './plugins/adapter-controller';
 import { googleInput, GoogleAIModeAdapter } from './plugins/adapters/google-ai-mode.adapter';
 import { renderFunctionCall, renderedFunctionBlocks, styles } from './render_prescript/src/renderer';
@@ -38,7 +38,7 @@ import {
   isToolResultMessage,
   MAX_AI_MODE_NO_RESPONSE_RETRIES,
 } from './services/google-ai-mode-recovery';
-import { useAppState as useUIStore } from './stores/appState';
+import { useAppState } from './stores/appState';
 import { initializeAllServices, cleanupAllServices } from './services';
 
 const excluded = 'aside, .AdmSkc, .sUKAcb, .function-block, [role="complementary"], [data-message-author-role="user"]';
@@ -223,7 +223,7 @@ function observeAnswers(
           noResponseTimer = undefined;
           if (!inScope() || input !== googleInput() || latestTurn() !== turn) return;
           if (hostBusy() || input.value.trim()) return;
-          const { mcpEnabled, preferences } = useUIStore.getState();
+          const { mcpEnabled, preferences } = useAppState.getState();
           if (!mcpEnabled || !preferences.autoSubmit) return;
           session.noResponseRetryCount += 1;
           void adapter.resendPrompt(promptToResend).then(ok => {
@@ -369,7 +369,7 @@ function observeAnswers(
       event.target.closest('button')?.isSameNode(adapter.findSendButton(input));
     if (enter || send) {
       if (!input.value.trim()) return;
-      const { mcpEnabled, preferences } = useUIStore.getState();
+      const { mcpEnabled, preferences } = useAppState.getState();
       if (mcpEnabled && preferences.autoExecute) {
         armAutomationSession(location.href);
       }
@@ -546,12 +546,12 @@ export function watchGoogleMode() {
           destroyAllCardHosts();
           await cleanupAllServices();
           await applicationCleanup();
-          mcpClient.cleanup();
+          runtimeBridge.cleanup();
         }
         if (gen !== syncGen || !next || next !== googleInput() || !isSameOrPromotedScope(hereKey, location.href))
           return;
-        mcpClient.initialize();
-        Object.assign(window, { mcpClient, pluginRegistry });
+        runtimeBridge.initialize();
+        Object.assign(window, { mcpClient: runtimeBridge, pluginRegistry });
         await Promise.all([applicationInit(), waitForExecutionHistory()]);
         await initializeAllServices();
         const adapter = pluginRegistry.getActivePlugin();

@@ -8,7 +8,7 @@ import {
   useConnectionStatus,
   useAppState,
 } from '../../stores/appState';
-import { runtimeBridge as mcpClient } from '../../core/runtime-bridge';
+import { runtimeBridge } from '../../core/runtime-bridge';
 import { openTraceViewer } from '../../render_prescript/src/renderer/cardTransparency';
 import { StudioContext, type StudioWork } from './StudioContext';
 import PopoverPortal from './PopoverPortal';
@@ -133,7 +133,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   const handleReconnect = async () => {
     setIsManualReconnecting(true);
     try {
-      await mcpClient.forceReconnect();
+      await runtimeBridge.forceReconnect();
     } catch (err) {
       logger.warn('Reconnect failed:', err);
     } finally {

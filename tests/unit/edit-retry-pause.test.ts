@@ -26,8 +26,7 @@ vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', async
 async function setupAutomationService() {
   vi.useFakeTimers();
   vi.stubGlobal('File', NodeFile);
-  const { useUIStore } = await import('../../pages/content/src/stores/appState');
-  const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+  const { useAppState } = await import('../../pages/content/src/stores/appState');
   const { AutomationService } = await import('../../pages/content/src/services/automation.service');
 
   const attachFile = vi.fn(async (_file: File) => true);
@@ -40,8 +39,8 @@ async function setupAutomationService() {
   });
   const addNotification = vi.fn();
 
-  vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-  vi.spyOn(useUIStore, 'getState').mockReturnValue({
+  vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+  vi.spyOn(useAppState, 'getState').mockReturnValue({
     preferences: {
       autoExecute: true,
       autoInsert: true,

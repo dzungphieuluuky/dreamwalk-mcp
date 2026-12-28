@@ -84,8 +84,7 @@ it('prioritizes visible Lumi stop over send and ignores hidden remnants', () => 
 });
 
 it('coalesces multi-call results, waits while hostBusy, and falls back to insertText when attachFile fails', async () => {
-  const { useUIStore } = await import('../../pages/content/src/stores/appState');
-  const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+  const { useAppState } = await import('../../pages/content/src/stores/appState');
   const { AutomationService } = await import('../../pages/content/src/services/automation.service');
 
   const attachedFiles: string[] = [];
@@ -93,8 +92,8 @@ it('coalesces multi-call results, waits while hostBusy, and falls back to insert
   let submitCount = 0;
   let allowAttach = true;
 
-  vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-  vi.spyOn(useUIStore, 'getState').mockReturnValue({
+  vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+  vi.spyOn(useAppState, 'getState').mockReturnValue({
     preferences: {
       autoExecute: true,
       autoInsert: true,

@@ -72,8 +72,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
   async function delivery(autoSubmit = false, autoSubmitDelay = 0) {
     vi.useFakeTimers();
     vi.stubGlobal('File', NodeFile);
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { automationService: service } = await import('../../pages/content/src/services/automation.service');
     const plugin = {
       attachFile: vi.fn(async (_file: File) => true),
@@ -81,7 +80,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       submitForm: vi.fn(async () => true),
     };
     const addNotification = vi.fn();
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: { autoInsert: true, autoSubmit, autoSubmitDelay },
       addNotification,
 
@@ -295,16 +294,15 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
 
   it('does not poison dedup/delta when attachFile fails, and retries attach with full body', async () => {
     vi.useFakeTimers();
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
 
     let shouldSucceed = false;
     const attachedBodies: { name: string; text: string }[] = [];
     const insertedTexts: string[] = [];
 
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
         autoInsert: true,
@@ -395,16 +393,15 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
 
   it('aborts auto-submit when a trusted beforeinput fires during the 800ms grace delay', async () => {
     vi.useFakeTimers();
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
 
     const input = document.createElement('textarea');
     document.body.appendChild(input);
 
     let submitCount = 0;
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
         autoInsert: true,

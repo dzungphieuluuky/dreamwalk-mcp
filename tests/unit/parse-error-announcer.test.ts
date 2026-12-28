@@ -9,8 +9,7 @@ import {
   resetParseErrorState,
   resetParseErrorStreak,
 } from '../../pages/content/src/services/parse-error-announcer';
-import { useToolStore } from '../../pages/content/src/stores/appState';
-import { useUIStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
 
 describe('parse-error-announcer', () => {
   let received: CustomEvent[];
@@ -204,13 +203,13 @@ describe('parse-error-announcer', () => {
   });
 
   it('appends compact MCP format instructions on every parse-error announcement without custom instructions', () => {
-    const prevTools = useToolStore.getState();
-    const prevUI = useUIStore.getState();
+    const prevTools = useAppState.getState();
+    const prevUI = useAppState.getState();
     try {
-      useUIStore.setState({
+      useAppState.setState({
         preferences: { ...prevUI.preferences, customInstructionsEnabled: true, customInstructions: 'SECRET_CUSTOM' },
       });
-      useToolStore.setState({
+      useAppState.setState({
         availableTools: [
           { name: 'dreamwalk.sh', description: 'Run shell', schema: '{}', input_schema: { type: 'object' } },
         ],
@@ -237,8 +236,8 @@ describe('parse-error-announcer', () => {
         expect(res.text).not.toContain('SECRET_CUSTOM');
       }
     } finally {
-      useToolStore.setState({ availableTools: prevTools.availableTools, isToolEnabled: prevTools.isToolEnabled });
-      useUIStore.setState({ preferences: prevUI.preferences });
+      useAppState.setState({ availableTools: prevTools.availableTools, isToolEnabled: prevTools.isToolEnabled });
+      useAppState.setState({ preferences: prevUI.preferences });
     }
 
     const blank = formatParseErrorAnnouncement({

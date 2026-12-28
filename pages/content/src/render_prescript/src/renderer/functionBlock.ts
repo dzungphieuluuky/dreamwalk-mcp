@@ -1,5 +1,5 @@
 import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
-import { useToolStore } from '../../../stores/appState';
+import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';
@@ -780,7 +780,7 @@ const renderCard = (
 
   const nameRowEl = header.querySelector<HTMLElement>('.function-name-row');
   if (nameRowEl) {
-    const catalog = useToolStore.getState().availableTools;
+    const catalog = useAppState.getState().availableTools;
     let resolved = functionName;
     try {
       resolved = resolveToolName(functionName, catalog);

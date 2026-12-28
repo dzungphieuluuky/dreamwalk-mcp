@@ -26,5 +26,5 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export { SidebarManager, SidebarManager as BaseSidebarManager };
+export { SidebarManager };
 export type { SiteType };

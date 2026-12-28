@@ -2,8 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationService } from '../../pages/content/src/services/automation.service';
 import { armAutomationSession, retireAutomationBatch } from '../../pages/content/src/services/automation-batch';
-import { useUIStore } from '../../pages/content/src/stores/appState';
-import { useAdapterStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
 
 vi.mock('../../pages/content/src/render_prescript/src/mcpexecute/storage', () => ({
   isExecutionHistoryHydrated: () => true,
@@ -21,8 +20,8 @@ describe('Auto-submit after reload with historical tool error cards', () => {
     document.body.innerHTML =
       '<form><div class="ql-editor" contenteditable="true"></div><button type="button" class="send-button">Send</button></form>';
 
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
         autoInsert: true,

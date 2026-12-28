@@ -7,9 +7,7 @@ import {
   generateInstructionsJson,
   resetSessionDelimiterForTests,
 } from './instructionGeneratorCompact';
-import { useAppState as useConnectionStore } from '../../../stores/appState';
-import { useAppState as useToolStore } from '../../../stores/appState';
-import { useAppState as useUIStore } from '../../../stores/appState';
+import { useAppState } from '../../../stores/appState';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('instructionsService');
@@ -65,7 +63,7 @@ export const instructionsState = {
 };
 
 function getNormalizedEnabledTools(): Array<{ name: string; description: string; schema: string }> {
-  const { availableTools, isToolEnabled } = useToolStore.getState();
+  const { availableTools, isToolEnabled } = useAppState.getState();
   return availableTools
     .filter(tool => isToolEnabled(tool.name))
     .map(tool => ({
@@ -77,8 +75,8 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
 }
 
 export function computeInstructionsInputSignature(): string {
-  const { availableTools, isToolEnabled } = useToolStore.getState();
-  const { preferences } = useUIStore.getState();
+  const { availableTools, isToolEnabled } = useAppState.getState();
+  const { preferences } = useAppState.getState();
   const allSig = availableTools
     .map(
       tool =>
@@ -95,8 +93,8 @@ export function computeInstructionsInputSignature(): string {
     preferences.promptMode || 'compact',
     preferences.customInstructionsEnabled ? '1' : '0',
     preferences.customInstructions || '',
-    useConnectionStore.getState().serverInfo?.hostOs ?? '',
-    useConnectionStore.getState().serverInfo?.rtkAvailable ? '1' : '0',
+    useAppState.getState().serverInfo?.hostOs ?? '',
+    useAppState.getState().serverInfo?.rtkAvailable ? '1' : '0',
     allSig,
     enabledSig,
   ].join('\0');
@@ -104,11 +102,11 @@ export function computeInstructionsInputSignature(): string {
 
 export function buildCurrentInstructions(): string {
   const enabledTools = getNormalizedEnabledTools();
-  const { preferences } = useUIStore.getState();
+  const { preferences } = useAppState.getState();
   const customInstructions = preferences.customInstructions || '';
   const customInstructionsEnabled = !!preferences.customInstructionsEnabled;
-  const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
-  const rtkAvailable = Boolean(useConnectionStore.getState().serverInfo?.rtkAvailable);
+  const hostOs = useAppState.getState().serverInfo?.hostOs;
+  const rtkAvailable = Boolean(useAppState.getState().serverInfo?.rtkAvailable);
 
   return preferences.promptMode === 'full'
     ? generateInstructionsJson(
@@ -133,8 +131,8 @@ export function buildCurrentInstructions(): string {
 export function buildCompactInstructions(): string {
   const enabledTools = getNormalizedEnabledTools();
   if (!enabledTools.length) return '';
-  const hostOs = useConnectionStore.getState().serverInfo?.hostOs;
-  const rtkAvailable = Boolean(useConnectionStore.getState().serverInfo?.rtkAvailable);
+  const hostOs = useAppState.getState().serverInfo?.hostOs;
+  const rtkAvailable = Boolean(useAppState.getState().serverInfo?.rtkAvailable);
   return generateInstructionsCompact(enabledTools, undefined, false, hostOs, undefined, rtkAvailable).trim();
 }
 
@@ -151,16 +149,16 @@ function syncIfChanged(): void {
 
 /**
  * Idempotent sidebar-independent subscription that keeps `instructionsState`
- * synced with `useToolStore` and `useUIStore`. Keying on the input signature
+ * synced with `useAppState` and `useAppState`. Keying on the input signature
  * ensures manual edits saved in `InstructionManager` persist until tools or
  * preferences actually change.
  */
 export function ensureInstructionsSync(): () => void {
   if (!syncUnsubscribers) {
     lastSyncedSignature = null;
-    const unsubTool = useToolStore.subscribe(syncIfChanged);
-    const unsubUI = useUIStore.subscribe(syncIfChanged);
-    const unsubConn = useConnectionStore.subscribe(syncIfChanged);
+    const unsubTool = useAppState.subscribe(syncIfChanged);
+    const unsubUI = useAppState.subscribe(syncIfChanged);
+    const unsubConn = useAppState.subscribe(syncIfChanged);
     syncUnsubscribers = [unsubTool, unsubUI, unsubConn];
     syncIfChanged();
   }
@@ -183,7 +181,7 @@ export function getCurrentInstructions(): string {
 
 export async function resolveInstructionsForAction(timeoutMs = 500): Promise<string> {
   ensureInstructionsSync();
-  const initialState = useToolStore.getState();
+  const initialState = useAppState.getState();
   if (initialState.isLoadingEnablement && initialState.availableTools.length > 0) {
     await new Promise<void>(resolve => {
       let settled = false;
@@ -198,13 +196,13 @@ export async function resolveInstructionsForAction(timeoutMs = 500): Promise<str
         resolve();
       };
 
-      unsubscribe = useToolStore.subscribe(state => {
+      unsubscribe = useAppState.subscribe(state => {
         if (!state.isLoadingEnablement) {
           finish();
         }
       });
 
-      if (!useToolStore.getState().isLoadingEnablement) {
+      if (!useAppState.getState().isLoadingEnablement) {
         finish();
         return;
       }

@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TabPicker, type TabPickerTheme } from '../../pages/content/src/components/mcpPopover/TabPicker';
-import { useAdapterStore } from '../../pages/content/src/stores/appState';
+import { useAppState } from '../../pages/content/src/stores/appState';
 
 const TEST_THEME: TabPickerTheme = {
   mainBackground: '#ffffff',
@@ -34,7 +34,7 @@ const GET_TAB_CONTENT_RESPONSE = {
 };
 
 function setActiveAdapterWithInsert(insertText: (...args: any[]) => Promise<boolean> | boolean): void {
-  useAdapterStore.setState({
+  useAppState.setState({
     activeAdapterName: 'test-adapter',
     registeredPlugins: {
       'test-adapter': {
@@ -69,13 +69,13 @@ describe('TabPicker insertText outcome handling', () => {
   let root: Root;
   let originalChrome: unknown;
   let hasOriginalChrome: boolean;
-  let originalAdapterState: ReturnType<typeof useAdapterStore.getState>;
+  let originalAdapterState: ReturnType<typeof useAppState.getState>;
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
     originalAdapterState = {
-      ...useAdapterStore.getState(),
-      registeredPlugins: { ...useAdapterStore.getState().registeredPlugins },
+      ...useAppState.getState(),
+      registeredPlugins: { ...useAppState.getState().registeredPlugins },
     };
     hasOriginalChrome = 'chrome' in globalThis;
     originalChrome = (globalThis as any).chrome;
@@ -93,7 +93,7 @@ describe('TabPicker insertText outcome handling', () => {
       },
     };
 
-    useAdapterStore.setState({ registeredPlugins: {}, activeAdapterName: null });
+    useAppState.setState({ registeredPlugins: {}, activeAdapterName: null });
 
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -107,7 +107,7 @@ describe('TabPicker insertText outcome handling', () => {
     container.remove();
     vi.clearAllTimers();
     vi.useRealTimers();
-    useAdapterStore.setState({
+    useAppState.setState({
       registeredPlugins: originalAdapterState.registeredPlugins,
       activeAdapterName: originalAdapterState.activeAdapterName,
       currentCapabilities: originalAdapterState.currentCapabilities,

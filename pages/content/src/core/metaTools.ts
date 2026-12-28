@@ -1,4 +1,4 @@
-import { useToolStore } from '../stores/appState';
+import { useAppState } from '../stores/appState';
 import { resultArtifacts } from '../services/result-artifacts';
 import { tokenLedger } from '../services/token-ledger';
 
@@ -287,7 +287,7 @@ export function runMetaTool(
     };
   }
 
-  const tools = useToolStore.getState().availableTools as ToolLike[];
+  const tools = useAppState.getState().availableTools as ToolLike[];
 
   if (name === GET_TOOL_SCHEMA) {
     const names: string[] = Array.isArray(args.names)

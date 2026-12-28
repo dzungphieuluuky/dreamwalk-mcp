@@ -5,7 +5,7 @@ import {
 import { hostBusy } from './automation-batch';
 import type { AdapterPlugin, ChipAnchors } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
-import { useAppState as useToolStore } from '../stores/appState';
+import { useAppState } from '../stores/appState';
 import { generateBrowserPrimer } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { telemetry } from '../utils/telemetry';
 import { loadChromeJson, saveChromeJsonImmediate } from '../stores/chromeStateStorage';
@@ -622,7 +622,7 @@ class InputChipManager {
     // flush and none earlier this session), so it knows the browser tools exist.
     const hasContext = flushed.some(c => c.source === 'tab-content' || c.source === 'capture');
     if (hasContext && !instructions.length && !instructionsFlushedThisSession) {
-      const state = useToolStore.getState();
+      const state = useAppState.getState();
       const enabled = state.availableTools.filter(t => state.isToolEnabled(t.name));
       const primer = generateBrowserPrimer(enabled);
       if (primer) sections.push(primer);

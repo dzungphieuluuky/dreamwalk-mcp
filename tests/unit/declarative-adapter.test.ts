@@ -137,45 +137,21 @@ async function loadAdaptersIndex(): Promise<AdaptersIndexModule> {
 }
 
 function createMockContext(): PluginContext {
-  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
   return {
-    eventBus: {
-      emit: vi.fn((event: string, data: unknown) => {
-        for (const fn of listeners.get(event) ?? []) fn(data);
-      }),
-      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
-        const set = listeners.get(event) ?? new Set();
-        set.add(cb);
-        listeners.set(event, set);
-        return () => set.delete(cb);
-      }),
-      once: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
-        const wrapper = (data: unknown) => {
-          listeners.get(event)?.delete(wrapper);
-          cb(data);
-        };
-        const set = listeners.get(event) ?? new Set();
-        set.add(wrapper);
-        listeners.set(event, set);
-        return () => set.delete(wrapper);
-      }),
-      off: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
-        listeners.get(event)?.delete(cb);
-      }),
-    },
     stores: {
-      connection: { getState: () => ({ status: 'disconnected' }), subscribe: () => () => {} },
-      tool: { getState: () => ({ tools: [] }), subscribe: () => () => {} },
-      ui: {
-        getState: () => ({
-          sidebar: { isVisible: false, isMinimized: false, position: 'left', width: 320 },
-          preferences: {},
-          setSidebarVisibility: vi.fn(),
-          setActiveTab: vi.fn(),
-        }),
-        subscribe: () => () => {},
-      },
-      adapter: { getState: () => ({}), subscribe: () => () => {} },
+      connection: () => ({ status: 'disconnected' }),
+      tool: () => ({
+        tools: [],
+        recordExecutionCompleted: vi.fn(),
+        recordExecutionFailed: vi.fn(),
+      }),
+      ui: () => ({
+        sidebar: { isVisible: false, isMinimized: false, position: 'left', width: 320 },
+        preferences: {},
+        setSidebarVisibility: vi.fn(),
+        setActiveTab: vi.fn(),
+      }),
+      adapter: () => ({}),
     } as any,
     utils: {
       createElement: (tag, attrs, children) => {

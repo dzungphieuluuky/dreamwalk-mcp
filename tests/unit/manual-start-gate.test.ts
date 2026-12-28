@@ -113,8 +113,7 @@ describe('manual-start automation arming gate', () => {
   });
 
   it('blocks autoInsert and autoSubmit in AutomationService until armed, and disarms on cleanup', async () => {
-    const { useUIStore } = await import('../../pages/content/src/stores/appState');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
     vi.stubGlobal('File', NodeFile);
     vi.useFakeTimers();
@@ -123,8 +122,8 @@ describe('manual-start automation arming gate', () => {
     const insertText = vi.fn(async () => true);
     const submitForm = vi.fn(async () => true);
 
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useUIStore, 'getState').mockReturnValue({
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
         autoInsert: true,

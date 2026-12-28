@@ -87,8 +87,6 @@ vi.mock('../../pages/content/src/core/index', () => ({
 
 vi.mock('../../pages/content/src/core/runtime-bridge', () => ({
   runtimeBridge: mocks.mcpClient,
-  contextBridge: mocks.mcpClient,
-  mcpClient: mocks.mcpClient,
 }));
 
 vi.mock('../../pages/content/src/plugins/adapter-controller', async importOriginal => {
