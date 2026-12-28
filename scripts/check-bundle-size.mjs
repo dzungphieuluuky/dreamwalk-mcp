@@ -2,9 +2,9 @@
 /**
  * Bundle size budget gate — fails (exit 1) when dist bundles exceed their
  * budgets, so regressions surface in CI instead of in host tabs.
- * Budgets are uncompressed bytes, set ~5-8% above Dec 2026 baseline
- * (content 1,255,300 B / background 706,288 B). Tighten as the
- * per-host split / lazy-hydration work lands.
+ * Budgets are uncompressed bytes, set ~4-5% above current measured
+ * PR-1..PR-6 baseline (content 573,586 B / sidebar.js 261,068 B /
+ * sidebar.css 78,161 B / background 154,067 B). Tighten further as PR-7 lands.
  */
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -13,10 +13,10 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const BUDGETS = [
-  { file: 'dist/content/index.iife.js', maxBytes: 610_000 },
-  { file: 'dist/content/sidebar.js', maxBytes: 310_000 },
-  { file: 'dist/content/sidebar.css', maxBytes: 90_000 },
-  { file: 'dist/background.js', maxBytes: 260_000 },
+  { file: 'dist/content/index.iife.js', maxBytes: 595_000 },
+  { file: 'dist/content/sidebar.js', maxBytes: 275_000 },
+  { file: 'dist/content/sidebar.css', maxBytes: 82_000 },
+  { file: 'dist/background.js', maxBytes: 162_000 },
   { file: 'dist/google-bootstrap.js', maxBytes: 4_096 },
 ];
 
