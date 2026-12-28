@@ -6,14 +6,12 @@ import { McpClient } from '../../../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../../../packages/core-protocol/src/streamable-http';
 import { NativeMessagingTransport, installationToken } from './native-transport';
 import { evaluateCallGate } from '../../../../chrome-extension/src/background/callGate';
-import { callEffect, toolHints } from '../../../../chrome-extension/src/background/processCommand';
+import { toolHints } from '../../../../chrome-extension/src/background/processCommand';
 import { isLocalBrowserTool } from '../../../../packages/core-protocol/src/tool-identity';
 import {
-  checkExecutionDuplicate,
-  executionLedger,
-  computeExecutionKeys,
+  executeGatedToolCall,
+  resolveScopedEnablement,
   type ExecutionMode,
-  type UnknownReason,
 } from '../../../../chrome-extension/src/background/executionLedger';
 
 type BridgeMode = 'native' | 'loopback';
@@ -67,17 +65,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     connection = undefined;
   }
 });
-
-function resolveScopedEnablement(storage: Record<string, unknown>, scopeKey: string): unknown {
-  const preferencesByScope =
-    storage.mcp_tool_preferences_by_scope &&
-    typeof storage.mcp_tool_preferences_by_scope === 'object' &&
-    !Array.isArray(storage.mcp_tool_preferences_by_scope)
-      ? (storage.mcp_tool_preferences_by_scope as Record<string, { enabled?: unknown }>)
-      : undefined;
-  const scopedBucket = preferencesByScope?.[scopeKey];
-  return scopedBucket && Array.isArray(scopedBucket.enabled) ? scopedBucket.enabled : storage.mcp_tool_enablement;
-}
 
 export async function bridgeRequest(
   message: {
@@ -190,123 +177,37 @@ export async function bridgeRequest(
         );
       }
       const desc = catalog.describe_tool({ name: requestedName });
-      const gateStorage = await chrome.storage.local.get([
-        'mcp_tool_enablement',
-        'mcp_tool_preferences_by_scope',
-        'mcpBridgePolicies',
-        'mcpTrustedBridges',
-        'mcpAllowedTools',
-      ]);
       const hints = toolHints(desc);
-      // Derive automated from trusted sender URL, never from caller payload.
       const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
-      const derivedAutomated = !isOptionsSender;
-      const mutating = callEffect(desc.name, message.args, hints) !== 'readonly';
       const scopeUrl =
         typeof message.scopeUrl === 'string' && message.scopeUrl
           ? message.scopeUrl
           : (sender.url ?? sender.tab?.url ?? 'extension://internal');
-      const effectiveCallId = message.idempotencyKey || crypto.randomUUID();
-      await executionLedger.ready;
-      const effectiveMode: ExecutionMode = isOptionsSender ? 'manual' : 'automatic';
-      const keys = await computeExecutionKeys({
-        scopeUrl,
-        callId: effectiveCallId,
-        toolName: desc.name,
-        args: message.args || {},
-        providerKey: `bridge:${mode}`,
-      });
-      const exactVerdict = checkExecutionDuplicate(executionLedger, keys, {
-        mutating,
-        mode: effectiveMode,
-        hasExact: Boolean(message.idempotencyKey),
-        confirmUnknown: message.confirmUnknown,
-        includeSemantic: false,
-      });
-      if (derivedAutomated && exactVerdict === 'duplicate_completed') {
-        throw new McpCallError(
-          'duplicate_completed',
-          'Already executed: this call already completed. Use Run again to execute intentionally.',
-        );
-      }
-      if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
-        throw new McpCallError(
-          'duplicate_unknown',
-          'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
-        );
-      }
-      const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
-      const decision = evaluateCallGate({
+      return executeGatedToolCall({
         toolName: desc.name,
         args: message.args,
-        automated: derivedAutomated,
+        scopeUrl,
+        providerKey: `bridge:${mode}`,
+        idempotencyKey: message.idempotencyKey,
+        effectiveMode: isOptionsSender ? 'manual' : 'automatic',
+        derivedAutomated: !isOptionsSender,
+        isOptionsSender,
+        confirmUnknown: message.confirmUnknown,
         bridgeMode: mode,
-        ...hints,
-        storedEnablement: resolveScopedEnablement(gateStorage, `bridge:${mode}`),
-        bridgePolicies: gateStorage.mcpBridgePolicies,
-        trustedBridges: gateStorage.mcpTrustedBridges,
-        allowedTools: gateStorage.mcpAllowedTools,
-      });
-      if (!decision.ok) {
-        throw new McpCallError(
-          decision.code ?? 'policy_denied',
-          decision.reason || `Tool "${desc.name}" is not permitted`,
-        );
-      }
-      if (derivedAutomated && mutating) {
-        const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
-          mutating,
-          mode: effectiveMode,
-          hasExact: false,
-          includeSemantic: true,
-        });
-        if (repeatVerdict !== 'allow') {
-          throw new McpCallError(
-            repeatVerdict === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
-            `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
-          );
-        }
-      }
-      // Recheck generation after the gate storage await so a mode switch or disable
-      // never lets an in-flight call run on the old bridge.
-      if (modeGeneration !== generation) {
-        throw new Error('Bridge mode changed before tool call; please retry');
-      }
-      const ledgerRecord = executionLedger.claim({
-        ...keys,
-        mutating,
-        mode: isOptionsSender ? 'manual' : 'automatic',
         tabId: sender.tab?.id,
-        callId: message.idempotencyKey || undefined,
+        resolveHints: async () => ({ hints, gateArgs: message.args }),
+        isStale: () => modeGeneration !== generation,
+        staleMessage: 'Bridge mode changed before tool call; please retry',
+        dispatch: () => client.callTool(desc.name, message.args || {}, trace),
+        isToolError: out => Boolean(out?.isToolError),
+        onError: () => {
+          // Loopback HTTP has no disconnect event; evict the cached client on failure
+          // so the next call reconnects cleanly once the loopback host is back.
+          if (mode === 'loopback' && modeGeneration === generation) {
+            connection = undefined;
+          }
+        },
       });
-      const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
-      if (!persisted && mutating && derivedAutomated) {
-        await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-        throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
-      }
-      if (modeGeneration !== generation) {
-        await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-        throw new Error('Bridge mode changed before tool call; please retry');
-      }
-      try {
-        const out = await client.callTool(desc.name, message.args || {}, trace);
-        await executionLedger.markSettled(ledgerRecord.recordId, out?.isToolError ? 'tool_error' : 'succeeded');
-        return out;
-      } catch (error) {
-        const errMessage = error instanceof Error ? error.message : '';
-        const unknownReason: UnknownReason = /timed? ?out/i.test(errMessage)
-          ? 'timeout'
-          : /connect|closed|network|fetch failed|transport|unavailable|lost/i.test(errMessage)
-            ? 'transport_lost'
-            : 'other';
-        await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
-        // Loopback HTTP has no disconnect event; evict the cached client on failure
-        // so the next call reconnects cleanly once the loopback host is back.
-        if (mode === 'loopback' && modeGeneration === generation) {
-          connection = undefined;
-        }
-        throw error;
-      }
     }
     default:
       throw new Error('Unknown bridge operation');

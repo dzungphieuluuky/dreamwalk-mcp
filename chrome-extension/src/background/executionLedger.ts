@@ -1,3 +1,6 @@
+import { McpCallError } from '../../../packages/core-protocol/src/call-error';
+import { evaluateCallGate } from './callGate';
+import { callEffect, type ToolHints } from './processCommand';
 import {
   canPromoteConversation,
   isConcreteConversation as isConcreteConversationScope,
@@ -596,3 +599,185 @@ export class ExecutionLedger {
 }
 
 export const executionLedger = new ExecutionLedger();
+
+export function resolveScopedEnablement(storage: Record<string, unknown>, scopeKey: string): unknown {
+  const preferencesByScope =
+    storage.mcp_tool_preferences_by_scope &&
+    typeof storage.mcp_tool_preferences_by_scope === 'object' &&
+    !Array.isArray(storage.mcp_tool_preferences_by_scope)
+      ? (storage.mcp_tool_preferences_by_scope as Record<string, { enabled?: unknown }>)
+      : undefined;
+  const scopedBucket = preferencesByScope?.[scopeKey];
+  return scopedBucket && Array.isArray(scopedBucket.enabled) ? scopedBucket.enabled : storage.mcp_tool_enablement;
+}
+
+export function classifyUnknownReason(error: unknown): UnknownReason {
+  const msg = error instanceof Error ? error.message : '';
+  if (/timed? ?out/i.test(msg)) return 'timeout';
+  if (/connect|closed|network|fetch failed|transport|unavailable|lost/i.test(msg)) return 'transport_lost';
+  return 'other';
+}
+
+export type GatedDenyReason =
+  'duplicateCompleted' | 'duplicateUnknown' | 'duplicateRepeat' | 'approval' | 'disabled' | 'denied';
+
+export interface GatedToolCallOptions<T> {
+  toolName: string;
+  args: Record<string, unknown> | undefined;
+  scopeUrl: string;
+  providerKey: string;
+  idempotencyKey?: string;
+  effectiveMode: ExecutionMode;
+  derivedAutomated: boolean;
+  isOptionsSender: boolean;
+  confirmUnknown?: boolean;
+  bridgeMode: string;
+  tabId?: number;
+  resolveHints: () => Promise<{ hints: ToolHints; gateArgs: Record<string, unknown> | undefined }>;
+  commandGuardrail?: () => Promise<boolean>;
+  isStale?: () => boolean;
+  staleMessage?: string;
+  onDeny?: (reason: GatedDenyReason, subReason?: string) => void;
+  onAllowed?: () => void;
+  dispatch: (recordId: string) => Promise<T>;
+  isToolError: (result: T) => boolean;
+  onSettled?: (result: T, toolOk: boolean) => void;
+  onError?: (error: unknown, unknownReason: UnknownReason) => void;
+}
+
+export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Promise<T> {
+  const { toolName, args, scopeUrl, providerKey, idempotencyKey, effectiveMode, derivedAutomated, isOptionsSender } =
+    opts;
+  const keys = await computeExecutionKeys({
+    scopeUrl,
+    callId: idempotencyKey || crypto.randomUUID(),
+    toolName,
+    args: args || {},
+    providerKey,
+  });
+  await executionLedger.ready;
+
+  const { hints, gateArgs } = await opts.resolveHints();
+  const mutating = callEffect(toolName, args, hints) !== 'readonly';
+
+  const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
+  const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+  const exactVerdict = checkExecutionDuplicate(executionLedger, keys, {
+    mutating,
+    mode: effectiveMode,
+    hasExact: Boolean(idempotencyKey),
+    confirmUnknown: opts.confirmUnknown,
+    includeSemantic: false,
+  });
+  if (derivedAutomated && exactVerdict === 'duplicate_completed') {
+    opts.onDeny?.('duplicateCompleted');
+    throw new McpCallError(
+      'duplicate_completed',
+      'Already executed: this call already completed. Use Run again to execute intentionally.',
+    );
+  }
+  if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
+    opts.onDeny?.('duplicateUnknown');
+    throw new McpCallError(
+      'duplicate_unknown',
+      'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+    );
+  }
+
+  if (!derivedAutomated && !isOptionsSender) {
+    const manualVerdict = checkExecutionDuplicate(executionLedger, keys, {
+      mutating,
+      mode: effectiveMode,
+      hasExact: Boolean(idempotencyKey),
+      confirmUnknown: opts.confirmUnknown,
+      includeSemantic: true,
+    });
+    if (manualVerdict === 'duplicate_unknown') {
+      opts.onDeny?.('duplicateUnknown');
+      throw new McpCallError(
+        'duplicate_unknown',
+        'Previous execution outcome is unknown. Check side effects and confirm rerun.',
+      );
+    }
+  }
+
+  const gateStorage = await chrome.storage.local.get([
+    'mcp_tool_enablement',
+    'mcp_tool_preferences_by_scope',
+    'mcpBridgePolicies',
+    'mcpTrustedBridges',
+    'mcpAllowedTools',
+  ]);
+  const decision = evaluateCallGate({
+    toolName,
+    args: gateArgs,
+    automated: derivedAutomated,
+    commandGuardrail: opts.commandGuardrail ? await opts.commandGuardrail() : true,
+    bridgeMode: opts.bridgeMode,
+    ...hints,
+    storedEnablement: resolveScopedEnablement(gateStorage, providerKey),
+    bridgePolicies: gateStorage.mcpBridgePolicies,
+    trustedBridges: gateStorage.mcpTrustedBridges,
+    allowedTools: gateStorage.mcpAllowedTools,
+  });
+  if (!decision.ok) {
+    opts.onDeny?.(
+      decision.code === 'approval_required' ? 'approval' : decision.code === 'tool_disabled' ? 'disabled' : 'denied',
+    );
+    throw new McpCallError(decision.code ?? 'policy_denied', decision.reason || `Tool "${toolName}" is not permitted`);
+  }
+
+  if (derivedAutomated && mutating) {
+    const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
+      mutating,
+      mode: effectiveMode,
+      hasExact: false,
+      includeSemantic: true,
+    });
+    if (repeatVerdict !== 'allow') {
+      opts.onDeny?.(repeatVerdict === 'duplicate_unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
+      throw new McpCallError(
+        repeatVerdict === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
+        `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
+      );
+    }
+  }
+
+  const rerunOf = !derivedAutomated
+    ? (priorExact?.recordId ?? (mutating ? priorSemantic?.recordId : undefined))
+    : undefined;
+  const ledgerRecord = executionLedger.claim({
+    ...keys,
+    mutating,
+    mode: effectiveMode,
+    rerunOf,
+    tabId: opts.tabId,
+    callId: idempotencyKey || undefined,
+  });
+  const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
+  if (opts.isStale?.()) {
+    await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+    opts.onDeny?.('denied', 'connection_changed');
+    throw new Error(opts.staleMessage ?? 'Connection changed. Review the call and click Run again.');
+  }
+  if (!persisted && mutating && derivedAutomated) {
+    await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
+    opts.onDeny?.('denied', 'ledger_unavailable');
+    throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
+  }
+
+  opts.onAllowed?.();
+  let callResult: T;
+  try {
+    callResult = await opts.dispatch(ledgerRecord.recordId);
+  } catch (error) {
+    const unknownReason = classifyUnknownReason(error);
+    await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
+    opts.onError?.(error, unknownReason);
+    throw error;
+  }
+  const toolOk = !opts.isToolError(callResult);
+  await executionLedger.markSettled(ledgerRecord.recordId, toolOk ? 'succeeded' : 'tool_error');
+  opts.onSettled?.(callResult, toolOk);
+  return callResult;
+}

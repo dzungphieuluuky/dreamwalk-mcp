@@ -1,30 +1,37 @@
-// Core exports
-import { McpClient } from './core/McpClient.js';
-import { EventEmitter } from './core/EventEmitter.js';
 import { WebSocketTransport } from '../../../packages/core-protocol/src/ws-transport';
 import { isRecord, sanitizeTools } from '../../../packages/core-protocol/src/schema-sanitizer';
-
-// Configuration
-import type { AllEvents } from './types/events.js';
-import type { TransportType } from './types/plugin.js';
-import type { ClientConfig } from './types/config.js';
-import { DEFAULT_CLIENT_CONFIG } from './types/config.js';
 import { createLogger } from '@extension/shared/lib/logger';
+import {
+  McpSession,
+  EventEmitter,
+  DEFAULT_CLIENT_CONFIG,
+  type AllEvents,
+  type ClientConfig,
+  type ConnectionRequest,
+  type GlobalConfig,
+  type PluginConfig,
+  type PluginMetadata,
+  type SSEPluginConfig,
+  type StreamableHttpPluginConfig,
+  type TransportType,
+  type WebSocketPluginConfig,
+} from './session.js';
 
 const logger = createLogger('mcp_client');
 
-export { McpClient, EventEmitter, WebSocketTransport, DEFAULT_CLIENT_CONFIG };
-
-export type { PluginMetadata, PluginConfig, TransportType } from './types/plugin.js';
-
+export { McpSession, McpSession as McpClient, EventEmitter, WebSocketTransport, DEFAULT_CLIENT_CONFIG };
 export type {
+  AllEvents,
   ClientConfig,
   ConnectionRequest,
-  SSEPluginConfig,
-  WebSocketPluginConfig,
   GlobalConfig,
-} from './types/config.js';
-
+  PluginConfig,
+  PluginMetadata,
+  SSEPluginConfig,
+  StreamableHttpPluginConfig,
+  TransportType,
+  WebSocketPluginConfig,
+};
 export type {
   Primitive,
   NormalizedTool,
@@ -36,48 +43,28 @@ export type {
   ToolAnnotations,
 } from './types/primitives.js';
 
-export type { AllEvents } from './types/events.js';
+let globalClient: McpSession | null = null;
+const statusListeners = new Set<(event: AllEvents['connection:status-changed']) => void>();
 
-// Singleton client instance for backward compatibility
-let globalClient: McpClient | null = null;
-
-async function getGlobalClient(): Promise<McpClient> {
+async function getGlobalClient(): Promise<McpSession> {
   if (!globalClient) {
-    globalClient = new McpClient();
+    globalClient = new McpSession();
     await globalClient.initialize();
-    setupGlobalClientEventListeners(globalClient);
+    globalClient.on('connection:status-changed', event => {
+      logger.debug('[Global Client] Connection status changed:', event);
+      statusListeners.forEach(listener => listener(event));
+    });
+    globalClient.on('client:error', event => logger.error('[Global Client] Client error:', event));
   }
   return globalClient;
 }
 
-const statusListeners = new Set<(event: AllEvents['connection:status-changed']) => void>();
-
-/** Subscribe to connection status changes of the global client (same context, no message passing). */
 export function onMcpConnectionStatusChange(listener: (event: AllEvents['connection:status-changed']) => void): void {
   statusListeners.add(listener);
 }
 
-function setupGlobalClientEventListeners(client: McpClient): void {
-  client.on('connection:status-changed', event => {
-    logger.debug('[Global Client] Connection status changed:', event);
-    statusListeners.forEach(listener => listener(event));
-  });
-
-  client.on('client:connected', event => {
-    logger.debug('[Global Client] Client connected:', event);
-  });
-
-  client.on('client:disconnected', event => {
-    logger.debug('[Global Client] Client disconnected:', event);
-  });
-
-  client.on('client:error', event => {
-    logger.error('[Global Client] Client error:', event);
-  });
-}
-
-export async function createMcpClient(config?: Partial<ClientConfig>): Promise<McpClient> {
-  const client = new McpClient(config);
+export async function createMcpClient(config?: Partial<ClientConfig>): Promise<McpSession> {
+  const client = new McpSession(config);
   await client.initialize();
   return client;
 }
@@ -89,54 +76,33 @@ export function resolveTransportType(uri: string, transportType?: TransportType)
   } catch {
     throw new Error(`Invalid MCP server URI: ${uri}`);
   }
-
   const isWs = url.protocol === 'ws:' || url.protocol === 'wss:';
   const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
-
   if (transportType) {
-    if (transportType === 'websocket' && !isWs) {
+    if (transportType === 'websocket' && !isWs)
       throw new Error(`Transport "websocket" requires ws:// or wss:// URI, got ${url.protocol}`);
-    }
     if ((transportType === 'sse' || transportType === 'streamable-http') && !isHttp) {
       throw new Error(`Transport "${transportType}" requires http:// or https:// URI, got ${url.protocol}`);
     }
     return transportType;
   }
-
   if (isWs) return 'websocket';
-  if (isHttp) {
+  if (isHttp)
     throw new Error(`Explicit transport ("sse" or "streamable-http") is required for ${url.protocol}// endpoints`);
-  }
   throw new Error(`Unsupported MCP server URI protocol: ${url.protocol}`);
 }
 
-// =============================================================================
-// BACKWARD COMPATIBILITY API
-// =============================================================================
-
 export function isMcpServerConnected(): boolean {
-  if (!globalClient) return false;
-  return globalClient.isConnected();
+  return globalClient ? globalClient.isConnected() : false;
 }
-
-export function getActiveServerInfo():
-  { name?: string; version?: string; hostOs?: 'unix' | 'windows'; rtkAvailable?: boolean } | undefined {
+export function getActiveServerInfo() {
   return globalClient?.getServerInfo();
 }
-
 export function getLastDiscoveryStatus() {
   return globalClient?.getLastDiscoveryStatus() ?? null;
 }
 
-/** For telemetry: server name/version, calls in flight, and why the last health check failed. */
-export function getMcpDiagnostics(): {
-  serverName?: string;
-  serverVersion?: string;
-  hostOs?: 'unix' | 'windows';
-  rtkAvailable?: boolean;
-  inFlight: number;
-  lastHealthFailure: 'timeout' | 'unreachable' | null;
-} {
+export function getMcpDiagnostics() {
   const info = globalClient?.getServerInfo();
   return {
     serverName: info?.name,
@@ -150,10 +116,9 @@ export function getMcpDiagnostics(): {
 
 export async function checkMcpServerConnection(): Promise<boolean> {
   try {
-    const client = await getGlobalClient();
-    return await client.isHealthy();
+    return await (await getGlobalClient()).isHealthy();
   } catch (error) {
-    logger.error('[Backward Compatibility] checkMcpServerConnection failed:', error);
+    logger.error('checkMcpServerConnection failed:', error);
     return false;
   }
 }
@@ -161,18 +126,15 @@ export async function checkMcpServerConnection(): Promise<boolean> {
 export async function callToolWithBackwardsCompatibility(
   uri: string,
   toolName: string,
-  args: { [key: string]: unknown },
+  args: Record<string, unknown>,
   adapterName?: string,
   transportType?: TransportType,
   onStreamLoss?: () => void,
   meta?: Record<string, unknown>,
 ): Promise<any> {
   const client = await getGlobalClient();
-  const type = resolveTransportType(uri, transportType);
-
-  await client.connect({ uri, type });
-
-  return await client.callTool(toolName, args, adapterName, onStreamLoss, meta);
+  await client.connect({ uri, type: resolveTransportType(uri, transportType) });
+  return client.callTool(toolName, args, adapterName, onStreamLoss, meta);
 }
 
 export async function getPrimitivesWithBackwardsCompatibility(
@@ -181,62 +143,37 @@ export async function getPrimitivesWithBackwardsCompatibility(
   transportType?: TransportType,
 ): Promise<any[]> {
   const client = await getGlobalClient();
-  const type = resolveTransportType(uri, transportType);
-
-  await client.connect({ uri, type });
-
+  await client.connect({ uri, type: resolveTransportType(uri, transportType) });
   const response = await client.getPrimitives(forceRefresh);
-  const primitives: any[] = [];
-  response.tools.forEach(tool => primitives.push({ type: 'tool', value: tool }));
-  response.resources.forEach(resource => primitives.push({ type: 'resource', value: resource }));
-  response.prompts.forEach(prompt => primitives.push({ type: 'prompt', value: prompt }));
-  return primitives;
+  return [
+    ...response.tools.map(value => ({ type: 'tool', value })),
+    ...response.resources.map(value => ({ type: 'resource', value })),
+    ...response.prompts.map(value => ({ type: 'prompt', value })),
+  ];
 }
 
 export async function forceReconnectToMcpServer(uri: string, transportType?: TransportType): Promise<void> {
   const client = await getGlobalClient();
   const type = resolveTransportType(uri, transportType);
-
-  if (client.isConnected()) {
-    await client.disconnect();
-  }
-
+  if (client.isConnected()) await client.disconnect();
   await client.connect({ uri, type });
 }
 
 export async function runWithBackwardsCompatibility(uri: string, transportType?: TransportType): Promise<void> {
   const client = await getGlobalClient();
-  const type = resolveTransportType(uri, transportType);
-
-  await client.connect({ uri, type });
-
-  const response = await client.getPrimitives();
-  logger.debug(
-    `Connected, found ${response.tools.length} tools, ${response.resources.length} resources, ${response.prompts.length} prompts`,
-  );
+  await client.connect({ uri, type: resolveTransportType(uri, transportType) });
+  await client.getPrimitives();
 }
 
 export function resetMcpConnectionState(): void {
-  if (globalClient && globalClient.isConnected()) {
-    globalClient.disconnect().catch(error => {
-      logger.error('[Backward Compatibility] resetMcpConnectionState failed:', error);
-    });
-  }
+  if (globalClient?.isConnected())
+    globalClient.disconnect().catch(error => logger.error('resetMcpConnectionState failed:', error));
 }
-
-export function resetMcpConnectionStateForRecovery(): void {
-  logger.debug('[Backward Compatibility] resetMcpConnectionStateForRecovery - handled by client health monitoring');
-}
-
+export function resetMcpConnectionStateForRecovery(): void {}
 export function abortMcpConnection(): void {
-  if (globalClient) {
-    globalClient.disconnect().catch(error => {
-      logger.error('[Backward Compatibility] abortMcpConnection failed:', error);
-    });
-  }
+  if (globalClient) globalClient.disconnect().catch(error => logger.error('abortMcpConnection failed:', error));
 }
 
-// Utility function for normalizing tools (sanitizes hidden Unicode and blocks reserved local spoofs)
 export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
   const rawTools = primitives.filter(p => p.type === 'tool' && isRecord(p.value)).map(p => p.value);
   const adapted = rawTools.map(tool => ({

@@ -38,17 +38,15 @@ import { initCaptureFlow, handleContentReady } from './browser-tools/capture';
 
 void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch(() => {});
 import { updateToolEnablement } from './tool-enablement';
-import { evaluateCallGate } from './callGate';
 import { callEffect, toolHints, type ToolHints } from './processCommand';
 import {
   executionLedger,
   canonicalJson,
-  checkExecutionDuplicate,
   computeExecutionKeys,
+  executeGatedToolCall,
   normalizeExecutionScope,
   type ExecutionMode,
   type ExecutionStatusEntry,
-  type UnknownReason,
 } from './executionLedger';
 import {
   ConnectionAttemptController,
@@ -845,6 +843,499 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+type McpRouteHandler = (payload: any, sender: chrome.runtime.MessageSender, message: RequestMessage) => Promise<any>;
+
+const MCP_ROUTES: Record<string, McpRouteHandler> = {
+  'mcp:call-tool': async (payload, sender) => {
+    const { toolName, args, adapterName, idempotencyKey, manualApprovalToken, scopeUrl } =
+      payload as CallToolRequest & {
+        adapterName?: string;
+        idempotencyKey?: string;
+        manualApprovalToken?: string;
+        scopeUrl?: string;
+        executionMode?: ExecutionMode;
+        confirmUnknown?: boolean;
+      };
+    if (!toolName) throw new Error('Tool name is required');
+
+    const effectiveScopeUrl =
+      typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+    const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
+    const senderKey = sender.tab?.id != null ? `tab:${sender.tab.id}` : (sender.url ?? 'ext');
+    const isBrowserTool = isLocalBrowserTool(toolName);
+    const connType = getConnectionType();
+    const providerKey = isBrowserTool ? 'local:browser' : `${connType}:${normalizeExecutionScope(getServerUrl())}`;
+    const syncKey = idempotencyKey
+      ? `${senderKey}:${providerKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
+      : null;
+    const context = validate((payload as { diagnostic?: unknown }).diagnostic);
+    type DiagMeta = NonNullable<Parameters<typeof diagnostic>[3]>;
+    const toolKind: DiagMeta['toolKind'] = isBrowserTool
+      ? 'browser'
+      : toolName === 'dreamwalk.read'
+        ? 'builtin_read'
+        : toolName === 'dreamwalk.edit'
+          ? 'builtin_edit'
+          : toolName === 'dreamwalk.sh'
+            ? 'builtin_sh'
+            : 'external';
+    const transport: DiagMeta['transport'] = isBrowserTool
+      ? 'local'
+      : connType === 'sse' || connType === 'streamable-http' || connType === 'websocket'
+        ? connType
+        : undefined;
+    const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
+      if (!context || sender.tab?.id === undefined) return;
+      const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
+      traces.append(sender.tab.id, diagnostic(context, reason, elapsed, meta));
+    };
+    const revision = getConnectionRevision();
+    const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
+    if (manualApprovalToken !== undefined && !tokenInfo.valid) {
+      observe('denied', undefined, { subReason: 'token_invalid', toolKind });
+      throw new McpCallError(
+        'invalid_manual_approval',
+        'Invalid or expired manual approval. Review the call and click Run again.',
+      );
+    }
+    const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
+    if (inFlight) {
+      observe('duplicate');
+      return inFlight;
+    }
+
+    const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
+    const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
+    const effectiveMode: ExecutionMode = isOptionsSender ? 'manual' : tokenInfo.valid ? tokenInfo.mode : 'automatic';
+    const where = sender.url ?? sender.tab?.url;
+    const callStart = Date.now();
+    const callCtx = () => ({
+      transport: getConnectionType(),
+      proxy_version: getLastProxyVersion(),
+      duration: msBucket(Date.now() - callStart),
+    });
+    let dispatchStart = 0;
+    const execution = executeGatedToolCall<any>({
+      toolName,
+      args,
+      scopeUrl: effectiveScopeUrl,
+      providerKey,
+      idempotencyKey,
+      effectiveMode,
+      derivedAutomated,
+      isOptionsSender,
+      confirmUnknown: tokenInfo.confirmUnknown,
+      bridgeMode: connType,
+      tabId: sender.tab?.id,
+      resolveHints: async () => {
+        if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
+          try {
+            recordToolAnnotations(normalizeTools(await currentPrimitives(false)));
+          } catch {
+            // Fail closed below if tool metadata cannot be fetched.
+          }
+        }
+        return {
+          hints: hintsFor(toolName),
+          gateArgs: cachedToolAnnotations.has(toolName) ? args : undefined,
+        };
+      },
+      commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? () => commandGuardrail(sender) : undefined,
+      isStale: isBrowserTool ? undefined : () => revision !== getConnectionRevision(),
+      onDeny: (reason, subReason) =>
+        observe(
+          reason,
+          undefined,
+          subReason
+            ? {
+                subReason: subReason as DiagMeta['subReason'],
+                toolKind,
+                transport,
+                ...(subReason === 'connection_changed' ? { revision } : {}),
+              }
+            : undefined,
+        ),
+      onAllowed: () => {
+        observe('allowed', undefined, { toolKind });
+        dispatchStart = performance.now();
+        observe(isBrowserTool ? 'local' : 'dispatch', undefined, { toolKind, transport, revision });
+      },
+      dispatch: async recordId => {
+        if (isBrowserTool) {
+          logger.debug(`Executing local browser tool: ${toolName}`);
+          return executeBrowserTool(toolName, args || {}, sender);
+        }
+        logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
+        let site: string | undefined;
+        try {
+          site = sender?.tab?.url ? new URL(sender.tab.url).hostname : undefined;
+        } catch {
+          site = undefined;
+        }
+        const callMeta: Record<string, unknown> = {
+          ...(site ? { 'dreamwalk/site': site } : {}),
+          ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}),
+        };
+        return callToolWithBackwardsCompatibility(
+          getServerUrl(),
+          toolName,
+          args || {},
+          adapterName,
+          getConnectionType(),
+          () => {
+            observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
+            void executionLedger.markUnknown(recordId, 'transport_lost');
+          },
+          callMeta,
+        );
+      },
+      isToolError: callResult => callResult?.isError === true,
+      onError: (error, unknownReason) => {
+        const errMessage = error instanceof Error ? error.message : '';
+        const reason = failReason(error instanceof Error ? error.message : String(error));
+        const failure =
+          unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
+        const errorCode: DiagMeta['errorCode'] =
+          unknownReason === 'timeout'
+            ? 'TIMEOUT'
+            : unknownReason === 'transport_lost'
+              ? 'TRANSPORT_LOST'
+              : /\b401\b/.test(errMessage)
+                ? 'HTTP_401'
+                : /\b404\b/.test(errMessage)
+                  ? 'HTTP_404'
+                  : /\b5\d\d\b/.test(errMessage)
+                    ? 'HTTP_5XX'
+                    : 'UNKNOWN';
+        observe(isBrowserTool ? 'localError' : failure, dispatchStart, { toolKind, transport, errorCode, revision });
+        if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
+        void telemetry
+          .toolRun(isBrowserTool, false, where)
+          .then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
+      },
+      onSettled: (callResult, toolOk) => {
+        const resultText =
+          !isBrowserTool && !toolOk && Array.isArray(callResult?.content)
+            ? callResult.content.map((c: { text?: string }) => c?.text ?? '').join('\n')
+            : '';
+        const toolErrorCode: DiagMeta['errorCode'] | undefined = toolOk
+          ? undefined
+          : resultText.includes('EDIT_UNKNOWN_SNAPSHOT')
+            ? 'EDIT_UNKNOWN_SNAPSHOT'
+            : resultText.includes('EDIT_STALE_SNAPSHOT')
+              ? 'EDIT_STALE_SNAPSHOT'
+              : resultText.includes('EDIT_UNSEEN_RANGE')
+                ? 'EDIT_UNSEEN_RANGE'
+                : 'TOOL_ERROR';
+        observe(
+          isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError',
+          dispatchStart,
+          { toolKind, transport, ...(toolErrorCode ? { errorCode: toolErrorCode } : {}) },
+        );
+        void telemetry.conn.toolCall({
+          ok: toolOk,
+          reason: toolOk ? undefined : 'tool_error',
+          ms: Date.now() - callStart,
+        });
+        void telemetry
+          .toolRun(isBrowserTool, toolOk, where)
+          .then(() =>
+            toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx()),
+          );
+      },
+    });
+    if (!syncKey) return execution;
+    inFlightToolCalls.set(syncKey, execution);
+    try {
+      return await execution;
+    } finally {
+      inFlightToolCalls.delete(syncKey);
+    }
+  },
+
+  'mcp:get-execution-status': async (payload, sender) => {
+    const { scopeUrl, calls } = payload as {
+      scopeUrl?: string;
+      calls?: Array<{ callId: string; toolName: string; args?: Record<string, unknown> }>;
+    };
+    const effectiveScopeUrl =
+      typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+    await executionLedger.ready;
+    const list = Array.isArray(calls) ? calls.slice(0, 50) : [];
+    const entries: ExecutionStatusEntry[] = [];
+    for (const item of list) {
+      if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
+      const itemProviderKey = isLocalBrowserTool(item.toolName)
+        ? 'local:browser'
+        : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
+      const keys = await computeExecutionKeys({
+        scopeUrl: effectiveScopeUrl,
+        callId: item.callId,
+        toolName: item.toolName,
+        args: item.args || {},
+        providerKey: itemProviderKey,
+      });
+      const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
+      const mutating = callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly';
+      const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+      const status =
+        priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
+          ? priorExact.status
+          : 'none';
+      entries.push({
+        callId: item.callId,
+        status,
+        ...(priorExact?.unknownReason ? { unknownReason: priorExact.unknownReason } : {}),
+        mutatingRepeat: Boolean(priorSemantic),
+        mutatingUnknown: priorSemantic?.status === 'unknown',
+      });
+    }
+    return { statuses: entries };
+  },
+
+  'mcp:promote-execution-scope': async (payload, sender) => {
+    if (sender.id !== chrome.runtime.id || sender.tab?.id == null) {
+      throw new Error('Unauthorized execution scope promotion');
+    }
+    const { oldUrl, newUrl } = payload as { oldUrl?: string; newUrl?: string };
+    if (typeof oldUrl !== 'string' || typeof newUrl !== 'string') {
+      throw new Error('oldUrl and newUrl are required');
+    }
+    return { promoted: await executionLedger.promoteScope(oldUrl, newUrl, sender.tab.id) };
+  },
+
+  'mcp:clear-execution-ledger': async (_payload, sender) => {
+    const senderUrl = sender.url ?? '';
+    const isExtensionPage =
+      sender.id === chrome.runtime.id && sender.tab == null && senderUrl.startsWith(chrome.runtime.getURL(''));
+    if (!isExtensionPage) throw new Error('Unauthorized execution ledger clear request');
+    await executionLedger.clear();
+    return { ok: true };
+  },
+
+  'mcp:get-connection-status': async () => {
+    const actualStatus = await getFreshConnectionStatus();
+    return buildConnectionSnapshot(actualStatus, undefined, false);
+  },
+
+  'mcp:get-tools': async payload => {
+    const { forceRefresh = false } = payload as GetToolsRequest;
+    let mcpTools: any[] = [];
+    try {
+      if (!isMcpServerConnected() && (connectionAttempts.isWaitingRetry || getConnectionStatus())) {
+        logger.debug('Skipping MCP tool fetch while disconnected / waiting for reconnect backoff');
+      } else {
+        const primitives = await currentPrimitives(forceRefresh);
+        mcpTools = normalizeTools(primitives);
+        recordToolAnnotations(mcpTools);
+        if (
+          !getConnectionStatus() &&
+          isMcpServerConnected() &&
+          (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
+        ) {
+          if (connectionAttempts.isWaitingRetry) {
+            const syncedId = connectionAttempts.supersede();
+            connectionAttempts.finish(syncedId, true);
+          }
+          lastHealthCheckAt = Date.now();
+          applyStatus(true);
+        }
+      }
+    } catch (error) {
+      logger.error('[Background] Error getting tools:', error);
+      mcpTools = [];
+    }
+    return [...mcpTools, ...(await getBrowserTools())];
+  },
+
+  'mcp:force-reconnect': async () => {
+    invalidateToolContext();
+    void telemetry.conn.manualReconnect();
+    const attemptId = connectionAttempts.supersede();
+    const targetUri = getServerUrl();
+    const targetType = getConnectionType();
+    let markedConnected = false;
+    try {
+      broadcastConnectionStatusToContentScripts(false, 'Reconnecting...');
+      resetMcpConnectionState();
+      const timeoutPromise = new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error('Reconnection timeout after 20 seconds')), 20000),
+      );
+      await Promise.race([forceReconnectToMcpServer(targetUri, targetType), timeoutPromise]);
+      if (!connectionAttempts.isCurrent(attemptId)) {
+        return { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+      }
+      const isConnected = await checkMcpServerConnection();
+      if (!connectionAttempts.isCurrent(attemptId)) {
+        return { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+      }
+      updateConnectionStatus(isConnected);
+      if (isConnected) setPendingConnectReport(true);
+      broadcastConnectionStatusToContentScripts(isConnected);
+      if (isConnected) {
+        try {
+          const primitives = await getPrimitivesWithBackwardsCompatibility(targetUri, true, targetType);
+          if (!connectionAttempts.isCurrent(attemptId)) {
+            return { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+          }
+          broadcastToolsUpdateToContentScripts(normalizeTools(primitives));
+        } catch (toolsError) {
+          logger.error('[Background] Error fetching tools after reconnect:', toolsError);
+        }
+      }
+      if (isConnected && connectionAttempts.isCurrent(attemptId)) {
+        connectionAttempts.markConnected(attemptId);
+        markedConnected = true;
+        if (!getConnectionStatus() || !isMcpServerConnected()) {
+          updateConnectionStatus(false);
+          broadcastConnectionStatusToContentScripts(false);
+          scheduleReconnectAfterDisconnect(targetUri, targetType);
+        }
+      }
+      return { isConnected, message: 'Reconnection completed' };
+    } catch (error) {
+      if (!connectionAttempts.isCurrent(attemptId)) {
+        return { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+      }
+      logger.error('[Background] Force reconnect failed:', error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      void telemetry.conn.connectFailed({ transport: targetType, message: errorMessage, attempt: 1 });
+      const isConnected = await checkMcpServerConnection();
+      if (!connectionAttempts.isCurrent(attemptId)) {
+        return { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
+      }
+      updateConnectionStatus(isConnected);
+      broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
+      return { isConnected, error: errorMessage };
+    } finally {
+      if (!markedConnected) connectionAttempts.finish(attemptId, true);
+    }
+  },
+
+  'mcp:get-server-config': async () => {
+    const stored = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
+      'mcpServerUrl',
+      'mcpConnectionType',
+    ]);
+    return resolveServerConfig(stored, getConnectionType());
+  },
+
+  'mcp:update-server-config': async (payload, sender) => {
+    if (sender.id !== chrome.runtime.id) {
+      throw new Error('Unauthorized sender for server config update');
+    }
+    const senderUrl = sender.url ?? sender.tab?.url ?? '';
+    const isOptionsPage = senderUrl.startsWith(chrome.runtime.getURL('options/'));
+    const isAllowedSidebarHost = isAllowedSidebarHostUrl(
+      senderUrl,
+      chrome.runtime.getManifest?.()?.content_scripts,
+      url => Boolean(platformForUrl(url)),
+    );
+    if (!isOptionsPage && !isAllowedSidebarHost) {
+      throw new Error('Server config can only be updated from extension settings or a supported sidebar');
+    }
+    const { config } = payload;
+    if (!config || typeof config.uri !== 'string') {
+      throw new Error('Invalid server config: uri is required');
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(config.uri.trim());
+    } catch {
+      throw new Error('Invalid server config: uri must be a valid URL');
+    }
+    const normalizedUri = parsedUrl.toString();
+    const allowedConnectionTypes = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
+    let newType: ConnectionType;
+    if (config.connectionType !== undefined && config.connectionType !== null && config.connectionType !== '') {
+      if (
+        typeof config.connectionType !== 'string' ||
+        !allowedConnectionTypes.has(config.connectionType as ConnectionType)
+      ) {
+        throw new Error(`Invalid server connectionType: ${String(config.connectionType)}`);
+      }
+      newType = config.connectionType as ConnectionType;
+    } else {
+      newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
+    }
+    assertTransportUrl(parsedUrl, newType === 'websocket');
+    const tokenAction = validateProxyTokenUpdate({ isOptionsPage, parsedUrl, proxyToken: config.proxyToken });
+    if (tokenAction === 'set') {
+      await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string } });
+    } else if (tokenAction === 'clear') {
+      await chrome.storage.session.remove('mcpProxyAuth');
+    }
+    await chrome.storage.local.set({ mcpServerUrl: normalizedUri, mcpConnectionType: newType });
+    updateServerConfig(normalizedUri, newType);
+    broadcastConfigUpdateToContentScripts({ uri: normalizedUri, connectionType: newType });
+
+    const attemptId = connectionAttempts.supersede();
+    void (async () => {
+      let markedConnected = false;
+      try {
+        void telemetry.conn.manualReconnect();
+        await forceReconnectToMcpServer(normalizedUri, newType);
+        if (!connectionAttempts.isCurrent(attemptId)) return;
+        const isConnected = await checkMcpServerConnection();
+        if (!connectionAttempts.isCurrent(attemptId)) return;
+        updateConnectionStatus(isConnected);
+        if (isConnected) setPendingConnectReport(true);
+        broadcastConnectionStatusToContentScripts(isConnected);
+        if (isConnected) {
+          try {
+            const primitives = await getPrimitivesWithBackwardsCompatibility(normalizedUri, true, newType);
+            if (!connectionAttempts.isCurrent(attemptId)) return;
+            broadcastToolsUpdateToContentScripts(normalizeTools(primitives));
+          } catch (toolError) {
+            logger.warn('[Background] Failed to fetch tools after config update:', toolError);
+          }
+        }
+        if (isConnected && connectionAttempts.isCurrent(attemptId)) {
+          connectionAttempts.markConnected(attemptId);
+          markedConnected = true;
+          if (!getConnectionStatus() || !isMcpServerConnected()) {
+            updateConnectionStatus(false);
+            broadcastConnectionStatusToContentScripts(false);
+            scheduleReconnectAfterDisconnect(normalizedUri, newType);
+          }
+        }
+      } catch (error) {
+        if (!connectionAttempts.isCurrent(attemptId)) return;
+        logger.warn('[Background] Async reconnect after config update failed:', error);
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        void telemetry.conn.connectFailed({ transport: newType, message: errorMessage, attempt: 1 });
+        const isConnected = await checkMcpServerConnection();
+        if (!connectionAttempts.isCurrent(attemptId)) return;
+        updateConnectionStatus(isConnected);
+        broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
+      } finally {
+        if (!markedConnected) connectionAttempts.finish(attemptId, true);
+      }
+    })().catch(error => {
+      logger.error('[Background] Unhandled error in async reconnection:', error);
+    });
+    return { success: true };
+  },
+
+  'mcp:heartbeat': async (payload, _sender, message) => {
+    const isConnected = await getFreshConnectionStatus();
+    if (message.id) {
+      setTimeout(() => {
+        broadcastMessageToTabs(
+          {
+            type: 'mcp:heartbeat-response',
+            payload: { timestamp: Date.now(), isConnected },
+            origin: 'background',
+            timestamp: Date.now(),
+          },
+          false,
+        );
+      }, 0);
+    }
+    return { timestamp: Date.now(), isConnected, receivedTimestamp: payload.timestamp };
+  },
+};
+
 /**
  * Enhanced MCP message handler with proper error handling, type safety, and response formatting
  *
@@ -867,766 +1358,11 @@ async function handleMcpMessage(
 
     logger.debug(`Processing MCP message: ${messageType}`);
 
-    switch (messageType) {
-      case 'mcp:call-tool': {
-        const { toolName, args, adapterName, idempotencyKey, manualApprovalToken, scopeUrl } =
-          payload as CallToolRequest & {
-            adapterName?: string;
-            idempotencyKey?: string;
-            manualApprovalToken?: string;
-            scopeUrl?: string;
-            executionMode?: ExecutionMode;
-            confirmUnknown?: boolean;
-          };
-        if (!toolName) {
-          throw new Error('Tool name is required');
-        }
-
-        const effectiveScopeUrl =
-          typeof scopeUrl === 'string' && scopeUrl
-            ? scopeUrl
-            : (sender.url ?? sender.tab?.url ?? 'extension://internal');
-        const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
-        const senderKey = sender.tab?.id != null ? `tab:${sender.tab.id}` : (sender.url ?? 'ext');
-        // Virtual browser tools execute locally in the background, not over MCP.
-        const isBrowserTool = isLocalBrowserTool(toolName);
-        const providerKey = isBrowserTool
-          ? 'local:browser'
-          : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
-        // Compute sync dedupe key and check/claim in-flight slot synchronously BEFORE the first await
-        // so concurrent identical calls / double-clicks collapse to one execution.
-        const syncKey = idempotencyKey
-          ? `${senderKey}:${providerKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
-          : null;
-        const context = validate((payload as { diagnostic?: unknown }).diagnostic);
-        type DiagMeta = NonNullable<Parameters<typeof diagnostic>[3]>;
-        const toolKind: DiagMeta['toolKind'] = isBrowserTool
-          ? 'browser'
-          : toolName === 'dreamwalk.read'
-            ? 'builtin_read'
-            : toolName === 'dreamwalk.edit'
-              ? 'builtin_edit'
-              : toolName === 'dreamwalk.sh'
-                ? 'builtin_sh'
-                : 'external';
-        const connType = getConnectionType();
-        const transport: DiagMeta['transport'] = isBrowserTool
-          ? 'local'
-          : connType === 'sse' || connType === 'streamable-http' || connType === 'websocket'
-            ? connType
-            : undefined;
-        const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
-          if (!context || sender.tab?.id === undefined) return;
-          const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
-          traces.append(sender.tab.id, diagnostic(context, reason, elapsed, meta));
-        };
-        const revision = getConnectionRevision();
-        const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
-        if (manualApprovalToken !== undefined && !tokenInfo.valid) {
-          observe('denied', undefined, { subReason: 'token_invalid', toolKind });
-          throw new McpCallError(
-            'invalid_manual_approval',
-            'Invalid or expired manual approval. Review the call and click Run again.',
-          );
-        }
-        const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
-        if (inFlight) {
-          observe('duplicate');
-          result = await inFlight;
-          break;
-        }
-
-        // Only an extension page or a validated manual click can authorize manual execution.
-        const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
-        const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
-        const effectiveMode: ExecutionMode = isOptionsSender
-          ? 'manual'
-          : tokenInfo.valid
-            ? tokenInfo.mode
-            : 'automatic';
-        const effectiveCallId = idempotencyKey || crypto.randomUUID();
-        const where = sender.url ?? sender.tab?.url;
-        const callStart = Date.now();
-        const callCtx = () => ({
-          transport: getConnectionType(),
-          proxy_version: getLastProxyVersion(),
-          duration: msBucket(Date.now() - callStart),
-        });
-        const execution = (async (): Promise<any> => {
-          const keys = await computeExecutionKeys({
-            scopeUrl: effectiveScopeUrl,
-            callId: effectiveCallId,
-            toolName,
-            args: args || {},
-            providerKey,
-          });
-          await executionLedger.ready;
-
-          // Ensure annotation cache is populated even if no broadcast has happened since worker wake.
-          if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
-            try {
-              const primitives = await currentPrimitives(false);
-              recordToolAnnotations(normalizeTools(primitives));
-            } catch {
-              // Fail closed below if tool metadata cannot be fetched
-            }
-          }
-          const derivedHints = hintsFor(toolName);
-          const mutating = callEffect(toolName, args, derivedHints) !== 'readonly';
-
-          // Step 3: Exact callKey persistent dedupe for automated calls.
-          const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
-          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
-          const exactVerdict = checkExecutionDuplicate(executionLedger, keys, {
-            mutating,
-            mode: effectiveMode,
-            hasExact: Boolean(idempotencyKey),
-            confirmUnknown: tokenInfo.confirmUnknown,
-            includeSemantic: false,
-          });
-          if (derivedAutomated && exactVerdict === 'duplicate_completed') {
-            observe('duplicateCompleted');
-            throw new McpCallError(
-              'duplicate_completed',
-              'Already executed: this call already completed. Use Run again to execute intentionally.',
-            );
-          }
-          if (derivedAutomated && exactVerdict === 'duplicate_unknown') {
-            observe('duplicateUnknown');
-            throw new McpCallError(
-              'duplicate_unknown',
-              'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
-            );
-          }
-
-          // Step 4: Unknown-outcome guard on manual click without explicit confirmation.
-          if (!derivedAutomated && !isOptionsSender) {
-            const manualVerdict = checkExecutionDuplicate(executionLedger, keys, {
-              mutating,
-              mode: effectiveMode,
-              hasExact: Boolean(idempotencyKey),
-              confirmUnknown: tokenInfo.confirmUnknown,
-              includeSemantic: true,
-            });
-            if (manualVerdict === 'duplicate_unknown') {
-              observe('duplicateUnknown');
-              throw new McpCallError(
-                'duplicate_unknown',
-                'Previous execution outcome is unknown. Check side effects and confirm rerun.',
-              );
-            }
-          }
-
-          // Step 5: Fail-closed background gate: enforce enablement, guardrail, and bridge policy.
-          const gateStorage = await chrome.storage.local.get([
-            'mcp_tool_enablement',
-            'mcp_tool_preferences_by_scope',
-            'mcpBridgePolicies',
-            'mcpTrustedBridges',
-            'mcpAllowedTools',
-          ]);
-          const preferencesByScope =
-            gateStorage.mcp_tool_preferences_by_scope &&
-            typeof gateStorage.mcp_tool_preferences_by_scope === 'object' &&
-            !Array.isArray(gateStorage.mcp_tool_preferences_by_scope)
-              ? (gateStorage.mcp_tool_preferences_by_scope as Record<string, { enabled?: unknown }>)
-              : undefined;
-          const scopedBucket = preferencesByScope?.[isBrowserTool ? 'local:browser' : providerKey];
-          const storedEnablement =
-            scopedBucket && Array.isArray(scopedBucket.enabled)
-              ? scopedBucket.enabled
-              : gateStorage.mcp_tool_enablement;
-          const gateDecision = evaluateCallGate({
-            toolName,
-            args: cachedToolAnnotations.has(toolName) ? args : undefined,
-            automated: derivedAutomated,
-            commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? await commandGuardrail(sender) : true,
-            bridgeMode: getConnectionType(),
-            ...derivedHints,
-            storedEnablement,
-            bridgePolicies: gateStorage.mcpBridgePolicies,
-            trustedBridges: gateStorage.mcpTrustedBridges,
-            allowedTools: gateStorage.mcpAllowedTools,
-          });
-          if (!gateDecision.ok) {
-            observe(
-              gateDecision.code === 'approval_required'
-                ? 'approval'
-                : gateDecision.code === 'tool_disabled'
-                  ? 'disabled'
-                  : 'denied',
-            );
-            throw new McpCallError(
-              gateDecision.code ?? 'policy_denied',
-              gateDecision.reason || `Tool "${toolName}" is not permitted`,
-            );
-          }
-
-          // Step 6: Repeated model-generated mutating command protection (cross-turn semanticKey).
-          if (derivedAutomated && mutating) {
-            const repeatVerdict = checkExecutionDuplicate(executionLedger, keys, {
-              mutating,
-              mode: effectiveMode,
-              hasExact: false,
-              includeSemantic: true,
-            });
-            if (repeatVerdict !== 'allow') {
-              observe(repeatVerdict === 'duplicate_unknown' ? 'duplicateUnknown' : 'duplicateRepeat');
-              throw new McpCallError(
-                repeatVerdict === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
-                `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
-              );
-            }
-          }
-
-          // Step 7: WAL claim & persist dispatched BEFORE calling proxy.
-          const rerunOf = !derivedAutomated
-            ? (priorExact?.recordId ?? (mutating ? priorSemantic?.recordId : undefined))
-            : undefined;
-          const ledgerRecord = executionLedger.claim({
-            ...keys,
-            mutating,
-            mode: effectiveMode,
-            rerunOf,
-            tabId: sender.tab?.id,
-            callId: idempotencyKey || undefined,
-          });
-          const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
-          if (!isBrowserTool && revision !== getConnectionRevision()) {
-            await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-            observe('denied', undefined, { subReason: 'connection_changed', toolKind, transport, revision });
-            throw new Error('Connection changed. Review the call and click Run again.');
-          }
-          if (!persisted && mutating && derivedAutomated) {
-            await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-            observe('denied', undefined, { subReason: 'ledger_unavailable', toolKind, transport });
-            throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
-          }
-
-          observe('allowed', undefined, { toolKind });
-          let callResult: any;
-          const dispatchStart = performance.now();
-          observe(isBrowserTool ? 'local' : 'dispatch', undefined, { toolKind, transport, revision });
-          try {
-            if (isBrowserTool) {
-              logger.debug(`Executing local browser tool: ${toolName}`);
-              callResult = await executeBrowserTool(toolName, args || {}, sender);
-            } else {
-              logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
-              let site: string | undefined;
-              try {
-                site = sender?.tab?.url ? new URL(sender.tab.url).hostname : undefined;
-              } catch {
-                site = undefined;
-              }
-              // Hostname only (no path/query) keeps local call logs useful without leaking conversation URLs.
-              const callMeta: Record<string, unknown> = {
-                ...(site ? { 'dreamwalk/site': site } : {}),
-                ...(ledgerRecord?.recordId ? { 'dreamwalk/turn': ledgerRecord.recordId.slice(0, 12) } : {}),
-              };
-              callResult = await callToolWithBackwardsCompatibility(
-                getServerUrl(),
-                toolName,
-                args || {},
-                adapterName,
-                getConnectionType(),
-                () => {
-                  observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
-                  void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
-                },
-                callMeta,
-              );
-            }
-            logger.debug(`Tool call completed: ${toolName}`);
-          } catch (error) {
-            const reason = failReason(error instanceof Error ? error.message : String(error));
-            const errMessage = error instanceof Error ? error.message : '';
-            const unknownReason: UnknownReason = /timed? ?out/i.test(errMessage)
-              ? 'timeout'
-              : /connect|closed|network|fetch failed|transport|unavailable|lost/i.test(errMessage)
-                ? 'transport_lost'
-                : 'other';
-            await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
-            const failure =
-              unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
-            const errorCode: DiagMeta['errorCode'] =
-              unknownReason === 'timeout'
-                ? 'TIMEOUT'
-                : unknownReason === 'transport_lost'
-                  ? 'TRANSPORT_LOST'
-                  : /\b401\b/.test(errMessage)
-                    ? 'HTTP_401'
-                    : /\b404\b/.test(errMessage)
-                      ? 'HTTP_404'
-                      : /\b5\d\d\b/.test(errMessage)
-                        ? 'HTTP_5XX'
-                        : 'UNKNOWN';
-            observe(isBrowserTool ? 'localError' : failure, dispatchStart, {
-              toolKind,
-              transport,
-              errorCode,
-              revision,
-            });
-            if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
-            void telemetry
-              .toolRun(isBrowserTool, false, where)
-              .then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
-            throw error;
-          }
-          const toolOk = callResult?.isError !== true;
-          await executionLedger.markSettled(ledgerRecord.recordId, toolOk ? 'succeeded' : 'tool_error');
-          // Skip joining large tool content on local browser tools; EDIT_* codes only come from MCP tools.
-          const resultText =
-            !isBrowserTool && !toolOk && Array.isArray(callResult?.content)
-              ? callResult.content.map((c: { text?: string }) => c?.text ?? '').join('\n')
-              : '';
-          const toolErrorCode: DiagMeta['errorCode'] | undefined = toolOk
-            ? undefined
-            : resultText.includes('EDIT_UNKNOWN_SNAPSHOT')
-              ? 'EDIT_UNKNOWN_SNAPSHOT'
-              : resultText.includes('EDIT_STALE_SNAPSHOT')
-                ? 'EDIT_STALE_SNAPSHOT'
-                : resultText.includes('EDIT_UNSEEN_RANGE')
-                  ? 'EDIT_UNSEEN_RANGE'
-                  : 'TOOL_ERROR';
-          observe(
-            isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError',
-            dispatchStart,
-            { toolKind, transport, ...(toolErrorCode ? { errorCode: toolErrorCode } : {}) },
-          );
-          void telemetry.conn.toolCall({
-            ok: toolOk,
-            reason: toolOk ? undefined : 'tool_error',
-            ms: Date.now() - callStart,
-          });
-          void telemetry
-            .toolRun(isBrowserTool, toolOk, where)
-            .then(() =>
-              toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx()),
-            );
-          return callResult;
-        })();
-        if (syncKey) {
-          inFlightToolCalls.set(syncKey, execution);
-          try {
-            result = await execution;
-          } finally {
-            inFlightToolCalls.delete(syncKey);
-          }
-        } else {
-          result = await execution;
-        }
-        break;
-      }
-
-      case 'mcp:get-execution-status': {
-        const { scopeUrl, calls } = payload as {
-          scopeUrl?: string;
-          calls?: Array<{ callId: string; toolName: string; args?: Record<string, unknown> }>;
-        };
-        const effectiveScopeUrl =
-          typeof scopeUrl === 'string' && scopeUrl
-            ? scopeUrl
-            : (sender.url ?? sender.tab?.url ?? 'extension://internal');
-        await executionLedger.ready;
-        const list = Array.isArray(calls) ? calls.slice(0, 50) : [];
-        const entries: ExecutionStatusEntry[] = [];
-        for (const item of list) {
-          if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
-          const itemProviderKey = isLocalBrowserTool(item.toolName)
-            ? 'local:browser'
-            : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
-          const keys = await computeExecutionKeys({
-            scopeUrl: effectiveScopeUrl,
-            callId: item.callId,
-            toolName: item.toolName,
-            args: item.args || {},
-            providerKey: itemProviderKey,
-          });
-          const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
-          const mutating = callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly';
-          const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
-          const status =
-            priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
-              ? priorExact.status
-              : 'none';
-          entries.push({
-            callId: item.callId,
-            status,
-            ...(priorExact?.unknownReason ? { unknownReason: priorExact.unknownReason } : {}),
-            mutatingRepeat: Boolean(priorSemantic),
-            mutatingUnknown: priorSemantic?.status === 'unknown',
-          });
-        }
-        result = { statuses: entries };
-        break;
-      }
-
-      case 'mcp:promote-execution-scope': {
-        if (sender.id !== chrome.runtime.id || sender.tab?.id == null) {
-          throw new Error('Unauthorized execution scope promotion');
-        }
-        const { oldUrl, newUrl } = payload as { oldUrl?: string; newUrl?: string };
-        if (typeof oldUrl !== 'string' || typeof newUrl !== 'string') {
-          throw new Error('oldUrl and newUrl are required');
-        }
-        const promoted = await executionLedger.promoteScope(oldUrl, newUrl, sender.tab.id);
-        result = { promoted };
-        break;
-      }
-
-      case 'mcp:clear-execution-ledger': {
-        const senderUrl = sender.url ?? '';
-        const isExtensionPage =
-          sender.id === chrome.runtime.id && sender.tab == null && senderUrl.startsWith(chrome.runtime.getURL(''));
-        if (!isExtensionPage) {
-          throw new Error('Unauthorized execution ledger clear request');
-        }
-        await executionLedger.clear();
-        result = { ok: true };
-        break;
-      }
-
-      case 'mcp:get-connection-status': {
-        logger.debug('[Background] Getting current connection status');
-
-        // Double-check the connection status to ensure accuracy
-        const actualStatus = await getFreshConnectionStatus(); // applies and broadcasts a change itself
-
-        result = buildConnectionSnapshot(actualStatus, undefined, false);
-        break;
-      }
-
-      case 'mcp:get-tools': {
-        const { forceRefresh = false } = payload as GetToolsRequest;
-        logger.debug(`Getting tools (forceRefresh: ${forceRefresh})`);
-
-        let mcpTools: any[] = [];
-        try {
-          if (!isMcpServerConnected() && (connectionAttempts.isWaitingRetry || getConnectionStatus())) {
-            logger.debug('Skipping MCP tool fetch while disconnected / waiting for reconnect backoff');
-          } else {
-            const primitives = await currentPrimitives(forceRefresh);
-            logger.debug(`Retrieved ${primitives.length} primitives from server`);
-
-            // Use the helper function to normalize tools with proper schema handling
-            mcpTools = normalizeTools(primitives);
-            recordToolAnnotations(mcpTools);
-            if (
-              !getConnectionStatus() &&
-              isMcpServerConnected() &&
-              (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
-            ) {
-              if (connectionAttempts.isWaitingRetry) {
-                const syncedId = connectionAttempts.supersede();
-                connectionAttempts.finish(syncedId, true);
-              }
-              lastHealthCheckAt = Date.now();
-              applyStatus(true);
-            }
-            logger.debug(`Returning ${mcpTools.length} normalized tools to content script`);
-          }
-        } catch (error) {
-          logger.error('[Background] Error getting tools:', error);
-          // Keep going with an empty MCP list so virtual browser tools still surface.
-          mcpTools = [];
-        }
-
-        // Merge virtual browser tools (gated on browserToolsEnabled) even when MCP is down.
-        const browserTools = await getBrowserTools();
-        result = [...mcpTools, ...browserTools];
-        break;
-      }
-
-      case 'mcp:force-reconnect': {
-        logger.debug('[Background] Force reconnect requested via context bridge');
-        invalidateToolContext();
-        void telemetry.conn.manualReconnect();
-        const attemptId = connectionAttempts.supersede();
-        const targetUri = getServerUrl();
-        const targetType = getConnectionType();
-        let markedConnected = false;
-
-        try {
-          // Broadcast reconnection started status
-          broadcastConnectionStatusToContentScripts(false, 'Reconnecting...');
-
-          logger.debug('[Background] Starting force reconnection process...');
-
-          // ENHANCED: Reset connection state before attempting reconnection
-          // This ensures we don't get blocked by consecutive failure limits
-          resetMcpConnectionState();
-
-          // Set a reasonable timeout for the reconnection process
-          const reconnectionPromise = forceReconnectToMcpServer(targetUri, targetType);
-          const timeoutPromise = new Promise<void>((_, reject) =>
-            setTimeout(() => reject(new Error('Reconnection timeout after 20 seconds')), 20000),
-          );
-
-          await Promise.race([reconnectionPromise, timeoutPromise]);
-          if (!connectionAttempts.isCurrent(attemptId)) {
-            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
-            break;
-          }
-          logger.debug('[Background] Force reconnect completed successfully');
-
-          // Update connection status
-          const isConnected = await checkMcpServerConnection();
-          if (!connectionAttempts.isCurrent(attemptId)) {
-            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
-            break;
-          }
-          updateConnectionStatus(isConnected);
-          if (isConnected) setPendingConnectReport(true); // report the (possibly new) proxy version and tool count
-
-          // Broadcast the new status to all content scripts
-          broadcastConnectionStatusToContentScripts(isConnected);
-
-          // If connected, also refresh and broadcast tools
-          if (isConnected) {
-            try {
-              logger.debug('[Background] Fetching tools after successful reconnection...');
-              const primitives = await getPrimitivesWithBackwardsCompatibility(targetUri, true, targetType);
-              if (!connectionAttempts.isCurrent(attemptId)) {
-                result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
-                break;
-              }
-              logger.debug(`Retrieved ${primitives.length} primitives after reconnection`);
-
-              const tools = normalizeTools(primitives);
-              logger.debug(`Broadcasting ${tools.length} normalized tools after reconnection`);
-
-              broadcastToolsUpdateToContentScripts(tools);
-            } catch (toolsError) {
-              logger.error('[Background] Error fetching tools after reconnect:', toolsError);
-            }
-          }
-
-          if (isConnected && connectionAttempts.isCurrent(attemptId)) {
-            connectionAttempts.markConnected(attemptId);
-            markedConnected = true;
-            if (!getConnectionStatus() || !isMcpServerConnected()) {
-              updateConnectionStatus(false);
-              broadcastConnectionStatusToContentScripts(false);
-              scheduleReconnectAfterDisconnect(targetUri, targetType);
-            }
-          }
-
-          result = { isConnected, message: 'Reconnection completed' };
-        } catch (error) {
-          if (!connectionAttempts.isCurrent(attemptId)) {
-            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
-            break;
-          }
-          logger.error('[Background] Force reconnect failed:', error);
-          void telemetry.conn.connectFailed({
-            transport: targetType,
-            message: error instanceof Error ? error.message : String(error),
-            attempt: 1,
-          });
-
-          // Update connection status
-          const isConnected = await checkMcpServerConnection();
-          if (!connectionAttempts.isCurrent(attemptId)) {
-            result = { isConnected: getConnectionStatus(), message: 'Reconnection superseded' };
-            break;
-          }
-          updateConnectionStatus(isConnected);
-
-          // Broadcast the failure status
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
-
-          result = { isConnected, error: errorMessage };
-        } finally {
-          if (!markedConnected) {
-            connectionAttempts.finish(attemptId, true);
-          }
-        }
-        break;
-      }
-
-      case 'mcp:get-server-config': {
-        const stored = await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
-          'mcpServerUrl',
-          'mcpConnectionType',
-        ]);
-        result = resolveServerConfig(stored, getConnectionType());
-        break;
-      }
-
-      case 'mcp:update-server-config': {
-        if (sender.id !== chrome.runtime.id) {
-          throw new Error('Unauthorized sender for server config update');
-        }
-        const senderUrl = sender.url ?? sender.tab?.url ?? '';
-        const isOptionsPage = senderUrl.startsWith(chrome.runtime.getURL('options/'));
-        const isAllowedSidebarHost = isAllowedSidebarHostUrl(
-          senderUrl,
-          chrome.runtime.getManifest?.()?.content_scripts,
-          url => Boolean(platformForUrl(url)),
-        );
-        if (!isOptionsPage && !isAllowedSidebarHost) {
-          throw new Error('Server config can only be updated from extension settings or a supported sidebar');
-        }
-
-        const { config } = payload;
-        if (!config || typeof config.uri !== 'string') {
-          throw new Error('Invalid server config: uri is required');
-        }
-
-        let parsedUrl: URL;
-        try {
-          parsedUrl = new URL(config.uri.trim());
-        } catch {
-          throw new Error('Invalid server config: uri must be a valid URL');
-        }
-        const normalizedUri = parsedUrl.toString();
-
-        // Validate connectionType enum when explicitly provided, or auto-detect from URL protocol.
-        const allowedConnectionTypes = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
-        let newType: ConnectionType;
-        if (config.connectionType !== undefined && config.connectionType !== null && config.connectionType !== '') {
-          if (
-            typeof config.connectionType !== 'string' ||
-            !allowedConnectionTypes.has(config.connectionType as ConnectionType)
-          ) {
-            throw new Error(`Invalid server connectionType: ${String(config.connectionType)}`);
-          }
-          newType = config.connectionType as ConnectionType;
-        } else {
-          newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
-        }
-        assertTransportUrl(parsedUrl, newType === 'websocket');
-        const tokenAction = validateProxyTokenUpdate({
-          isOptionsPage,
-          parsedUrl,
-          proxyToken: config.proxyToken,
-        });
-        if (tokenAction === 'set') {
-          await chrome.storage.session.set({
-            mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string },
-          });
-        } else if (tokenAction === 'clear') {
-          await chrome.storage.session.remove('mcpProxyAuth');
-        }
-        logger.debug(`Updating server config to: ${normalizedUri} (${newType})`);
-
-        // Update storage and background script state
-        await chrome.storage.local.set({
-          mcpServerUrl: normalizedUri,
-          mcpConnectionType: newType,
-        });
-        updateServerConfig(normalizedUri, newType);
-
-        // Broadcast config update immediately
-        broadcastConfigUpdateToContentScripts({ uri: normalizedUri, connectionType: newType });
-
-        // Start async reconnection but don't block the response
-        const attemptId = connectionAttempts.supersede();
-        const reconnectPromise = (async () => {
-          let markedConnected = false;
-          try {
-            logger.debug('[Background] Starting async reconnection after config update...');
-            void telemetry.conn.manualReconnect();
-            await forceReconnectToMcpServer(normalizedUri, newType);
-            if (!connectionAttempts.isCurrent(attemptId)) return;
-            const isConnected = await checkMcpServerConnection();
-            if (!connectionAttempts.isCurrent(attemptId)) return;
-            updateConnectionStatus(isConnected);
-            if (isConnected) setPendingConnectReport(true);
-            broadcastConnectionStatusToContentScripts(isConnected);
-            logger.debug(`Async reconnection completed, connected: ${isConnected}`);
-
-            // If connected, fetch and broadcast tools
-            if (isConnected) {
-              try {
-                const primitives = await getPrimitivesWithBackwardsCompatibility(normalizedUri, true, newType);
-                if (!connectionAttempts.isCurrent(attemptId)) return;
-                const tools = normalizeTools(primitives);
-                broadcastToolsUpdateToContentScripts(tools);
-                logger.debug(`Broadcasted ${tools.length} normalized tools after config update`);
-              } catch (toolError) {
-                logger.warn('[Background] Failed to fetch tools after config update:', toolError);
-              }
-            }
-            if (isConnected && connectionAttempts.isCurrent(attemptId)) {
-              connectionAttempts.markConnected(attemptId);
-              markedConnected = true;
-              if (!getConnectionStatus() || !isMcpServerConnected()) {
-                updateConnectionStatus(false);
-                broadcastConnectionStatusToContentScripts(false);
-                scheduleReconnectAfterDisconnect(normalizedUri, newType);
-              }
-            }
-          } catch (error) {
-            if (!connectionAttempts.isCurrent(attemptId)) return;
-            logger.warn('[Background] Async reconnect after config update failed:', error);
-            void telemetry.conn.connectFailed({
-              transport: newType,
-              message: error instanceof Error ? error.message : String(error),
-              attempt: 1,
-            });
-            const isConnected = await checkMcpServerConnection();
-            if (!connectionAttempts.isCurrent(attemptId)) return;
-            updateConnectionStatus(isConnected);
-            const errorMessage = error instanceof Error ? error.message : String(error);
-            broadcastConnectionStatusToContentScripts(isConnected, errorMessage);
-          } finally {
-            if (!markedConnected) {
-              connectionAttempts.finish(attemptId, true);
-            }
-          }
-        })();
-
-        // Don't await the reconnection, just start it
-        reconnectPromise.catch(error => {
-          logger.error('[Background] Unhandled error in async reconnection:', error);
-        });
-
-        result = { success: true };
-        break;
-      }
-
-      case 'mcp:heartbeat': {
-        // Handle heartbeat from content script
-        const { timestamp } = payload;
-        const isConnected = await getFreshConnectionStatus();
-
-        result = {
-          timestamp: Date.now(),
-          isConnected,
-          receivedTimestamp: timestamp,
-        };
-
-        // Also broadcast heartbeat response via context bridge
-        if (message.id) {
-          // Send heartbeat response event to all tabs
-          setTimeout(() => {
-            chrome.tabs.query({}, tabs => {
-              tabs.forEach(tab => {
-                if (tab.id) {
-                  chrome.tabs
-                    .sendMessage(tab.id, {
-                      type: 'mcp:heartbeat-response',
-                      payload: { timestamp: Date.now(), isConnected },
-                      origin: 'background',
-                      timestamp: Date.now(),
-                    })
-                    .catch(() => {
-                      // Ignore errors for tabs that can't receive messages
-                    });
-                }
-              });
-            });
-          }, 0);
-        }
-        break;
-      }
-
-      default:
-        throw new Error(`Unhandled MCP message type: ${messageType}`);
+    const handler = MCP_ROUTES[messageType];
+    if (!handler) {
+      throw new Error(`Unhandled MCP message type: ${messageType}`);
     }
+    result = await handler(payload, sender, message);
 
     // Calculate processing time
     const processingTime = Date.now() - startTime;
@@ -1701,38 +1437,32 @@ function buildConnectionSnapshot(
  * @param isConnected - Whether the MCP server is connected
  * @param error - Optional error message if connection failed
  */
+function broadcastMessageToTabs(message: BaseMessage, includeRuntime = true) {
+  chrome.tabs.query({}, tabs => {
+    tabs.forEach(tab => {
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, message).catch(() => {});
+      }
+    });
+  });
+  if (includeRuntime) {
+    chrome.runtime.sendMessage(message).catch(() => {});
+  }
+}
+
 function broadcastConnectionStatusToContentScripts(isConnected: boolean, error?: string) {
   const snapshot = buildConnectionSnapshot(isConnected, error, true);
-
   logger.debug(
     `Broadcasting connection status: ${snapshot.status} (connected: ${isConnected}, rev: ${snapshot.revision})`,
   );
-
-  const broadcastMessage: BaseMessage & { payload: ConnectionStatusChangedBroadcast } = {
+  broadcastMessageToTabs({
     type: 'connection:status-changed',
     payload: snapshot,
     origin: 'background',
     timestamp: snapshot.timestamp,
-  };
-
-  chrome.tabs.query({}, tabs => {
-    tabs.forEach(tab => {
-      if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
-          // Ignore errors for tabs that can't receive messages
-        });
-      }
-    });
-  });
-  // Extension pages (options) listen on runtime messages instead of polling.
-  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
+  } as BaseMessage & { payload: ConnectionStatusChangedBroadcast });
 }
 
-/**
- * Broadcast tools update to all content scripts via context bridge
- *
- * @param tools - Array of available MCP tools
- */
 async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
   mcpToolCount = mcpTools.length;
   recordToolAnnotations(mcpTools);
@@ -1748,61 +1478,24 @@ async function broadcastToolsUpdateToContentScripts(mcpTools: any[]) {
       servers: serverCount(mcpTools),
     });
   }
-  // Always fold in the virtual browser tools (gated internally on settings).
-  const browserTools = await getBrowserTools();
-  const tools = [...mcpTools, ...browserTools];
+  const tools = [...mcpTools, ...(await getBrowserTools())];
   logger.debug(`Broadcasting tools update to content scripts: ${tools.length} tools`);
-
-  const broadcastMessage: BaseMessage & { payload: ToolUpdateBroadcast } = {
+  broadcastMessageToTabs({
     type: 'mcp:tool-update',
-    payload: {
-      tools,
-    },
+    payload: { tools },
     origin: 'background',
     timestamp: Date.now(),
-  };
-
-  chrome.tabs.query({}, tabs => {
-    tabs.forEach(tab => {
-      if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
-          // Ignore errors for tabs that can't receive messages
-        });
-      }
-    });
-  });
-  // Extension pages (options) listen on runtime messages instead of polling.
-  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
+  } as BaseMessage & { payload: ToolUpdateBroadcast });
 }
 
-/**
- * Broadcast server config update to all content scripts via context bridge
- *
- * @param config - The updated server configuration
- */
 function broadcastConfigUpdateToContentScripts(config: { uri: string; connectionType?: string }) {
   logger.debug(`Broadcasting config update to content scripts: ${config.uri}`);
-
-  const broadcastMessage: BaseMessage & { payload: ServerConfigUpdatedBroadcast } = {
+  broadcastMessageToTabs({
     type: 'mcp:server-config-updated',
-    payload: {
-      config: config as any, // Type assertion due to partial config structure
-    },
+    payload: { config: config as any },
     origin: 'background',
     timestamp: Date.now(),
-  };
-
-  chrome.tabs.query({}, tabs => {
-    tabs.forEach(tab => {
-      if (tab.id) {
-        chrome.tabs.sendMessage(tab.id, broadcastMessage).catch(() => {
-          // Ignore errors for tabs that can't receive messages
-        });
-      }
-    });
-  });
-  // Extension pages (options) listen on runtime messages instead of polling.
-  chrome.runtime.sendMessage(broadcastMessage).catch(() => {});
+  } as BaseMessage & { payload: ServerConfigUpdatedBroadcast });
 }
 
 /**

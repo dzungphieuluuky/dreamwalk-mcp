@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as mcpClientIndex from '../../chrome-extension/src/mcpclient/index';
-import { McpClient } from '../../chrome-extension/src/mcpclient/core/McpClient';
+import { McpSession as McpClient } from '../../chrome-extension/src/mcpclient/session';
 import {
   McpClient as CoreMcpClient,
   ProtocolError,
