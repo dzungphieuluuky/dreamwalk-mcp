@@ -188,11 +188,11 @@ describe('Pillar 2 — SidebarManager collapsed', () => {
     }
   });
 
-  it('static line-count checks: sidebar/index.ts exports SidebarManager and SidebarManager.tsx <= 450 lines', () => {
+  it('static line-count checks: sidebar/index.ts exports SidebarManager and SidebarManager.tsx <= 220 lines', () => {
     const idxSrc = readRepoFile('pages/content/src/components/sidebar/index.ts');
     const mgrSrc = readRepoFile('pages/content/src/components/sidebar/SidebarManager.tsx');
 
-    expect(countLines(mgrSrc)).toBeLessThanOrEqual(450);
+    expect(countLines(mgrSrc)).toBeLessThanOrEqual(220);
     expect(idxSrc).toMatch(/export\s*\{[^}]*\bSidebarManager\b[^}]*\}/);
     expect(idxSrc).not.toMatch(/BaseSidebarManager/);
   });
@@ -235,10 +235,10 @@ describe('Pillar 4 — mcpPopover modularized & slimmed', () => {
     expect(src).toMatch(/export\s+(?:const|function)\s+PopoverStatusBar\b/);
   });
 
-  it('keeps mcpPopover.tsx <= 750 lines with required exports and useAppState usage', () => {
+  it('keeps mcpPopover.tsx <= 480 lines with required exports and useAppState usage', () => {
     const src = readRepoFile('pages/content/src/components/mcpPopover/mcpPopover.tsx');
 
-    expect(countLines(src)).toBeLessThanOrEqual(920);
+    expect(countLines(src)).toBeLessThanOrEqual(480);
     expect(src).toMatch(/export\s+const\s+MCPPopover\b/);
     expect(src).toMatch(/export\s+default\s+MCPPopover\b/);
     expect(src).toMatch(/export\s+interface\s+MCPToggleState\b/);
