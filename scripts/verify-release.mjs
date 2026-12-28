@@ -16,8 +16,8 @@ const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-
 const FORBIDDEN_DEP = '@srbhptl39/mcp-superassistant-proxy';
 const REQUIRED_PACKAGE_FILES = ['scripts/dreamwalk.mjs', 'scripts/terminal.mjs', 'scripts/proxy'];
 const BUNDLE_BUDGETS = [
-  { file: 'dist/content/index.iife.js', maxBytes: 595_000 },
-  { file: 'dist/background.js', maxBytes: 162_000 },
+  { file: 'dist/content/index.iife.js', maxBytes: 588_000 },
+  { file: 'dist/background.js', maxBytes: 158_000 },
 ];
 
 function readJson(filePath) {

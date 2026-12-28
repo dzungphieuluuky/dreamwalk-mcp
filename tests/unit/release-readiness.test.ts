@@ -413,7 +413,7 @@ describe('checkBundleSizes', () => {
   it('fails when a bundle exceeds its budget', async () => {
     const { checkBundleSizes } = await loadVerifyRelease();
     const rootDir = createValidRepoFixture();
-    writeFile(rootDir, 'dist/background.js', Buffer.alloc(162_001, 0x62));
+    writeFile(rootDir, 'dist/background.js', Buffer.alloc(158_001, 0x62));
 
     const result = checkBundleSizes(rootDir);
     expect(result.ok).toBe(false);
