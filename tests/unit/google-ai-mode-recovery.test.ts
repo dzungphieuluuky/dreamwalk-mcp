@@ -6,6 +6,11 @@ import {
   isToolResultMessage,
   MAX_AI_MODE_NO_RESPONSE_RETRIES,
 } from '../../pages/content/src/services/google-ai-mode-recovery';
+import {
+  ATTACHMENT_PROMPTS,
+  EMPTY_OUTPUT_TRAILERS,
+  RESULT_TRAILERS,
+} from '../../pages/content/src/services/result-trailer';
 import { useUIStore } from '../../pages/content/src/stores/ui.store';
 
 function makeTurn(text: string): HTMLDivElement {
@@ -54,9 +59,9 @@ describe('google-ai-mode-recovery', () => {
     expect(isToolResultMessage('')).toBe(true);
     expect(isToolResultMessage('   ')).toBe(true);
     expect(isToolResultMessage('dw-result-042-batch.txt')).toBe(true);
-    expect(isToolResultMessage('Search the attached files for details relevant to my original request.')).toBe(true);
-    expect(isToolResultMessage('Done—answer directly or emit your next @@DW_CALL.')).toBe(true);
-    expect(isToolResultMessage('Ran cleanly (no output). Confirm or move to the next step.')).toBe(true);
+    for (const line of [...ATTACHMENT_PROMPTS, ...RESULT_TRAILERS, ...EMPTY_OUTPUT_TRAILERS]) {
+      expect(isToolResultMessage(line)).toBe(true);
+    }
     expect(isToolResultMessage('Tool error in foo.txt—adjust and retry.')).toBe(true);
     expect(isToolResultMessage('[Dreamwalk MCP — Tool Call Error]')).toBe(true);
     expect(isToolResultMessage('Last auto-retry—emit ONLY one block.')).toBe(true);

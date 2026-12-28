@@ -7,7 +7,8 @@ import type { TurnSession } from '../../packages/core-automation/src/automation-
 import { describeCallError } from '../../pages/content/src/render_prescript/src/renderer/functionHistory';
 import {
   ATTACHMENT_PROMPTS,
-  RESULT_TRAILER,
+  EMPTY_OUTPUT_TRAILERS,
+  RESULT_TRAILERS,
   withResultTrailer,
   codingNudge,
   markNudged,
@@ -60,7 +61,7 @@ describe('coding guidance', () => {
   it('preserves format corrections, filenames and raw output across delivery modes', () => {
     for (const nudge of Object.values(NUDGES)) {
       const receipt = attachmentReceipt('result.txt', false, 'Format fix', true, nudge);
-      expect(receipt).toMatch(/search/i);
+      expect(ATTACHMENT_PROMPTS.some(prompt => receipt.startsWith(prompt + '\n'))).toBe(true);
       expect(receipt.endsWith('result.txt\nFormat fix\n' + nudge)).toBe(true);
       expect(withResultTrailer('original', 'Format fix', nudge)).toBe('original\nFormat fix\n' + nudge);
     }
@@ -113,31 +114,47 @@ describe('DriftDetector suffix semantics', () => {
   });
 });
 
-it('offers five distinct search instructions for attached results', () => {
-  expect(ATTACHMENT_PROMPTS).toHaveLength(5);
-  expect(new Set(ATTACHMENT_PROMPTS).size).toBe(5);
-  for (const prompt of ATTACHMENT_PROMPTS) expect(prompt).toMatch(/search/i);
+it('offers distinct, concise announcement pools without consecutive repeats', () => {
+  for (const pool of [ATTACHMENT_PROMPTS, RESULT_TRAILERS, EMPTY_OUTPUT_TRAILERS]) {
+    expect(pool.length).toBeGreaterThanOrEqual(4);
+    expect(new Set(pool).size).toBe(pool.length);
+    for (const line of pool) {
+      expect(line.split(/\s+/).length).toBeLessThanOrEqual(14);
+    }
+  }
+  const attachmentPicks = Array.from({ length: 12 }, () => attachmentReceipt('r.txt').split('\n')[0]);
+  for (let i = 1; i < attachmentPicks.length; i++) expect(attachmentPicks[i]).not.toBe(attachmentPicks[i - 1]);
+  const resultPicks = Array.from({ length: 12 }, () => withResultTrailer('ok').split('\n').at(-1));
+  for (let i = 1; i < resultPicks.length; i++) expect(resultPicks[i]).not.toBe(resultPicks[i - 1]);
+  const emptyPicks = Array.from({ length: 12 }, () => withResultTrailer(''));
+  for (let i = 1; i < emptyPicks.length; i++) expect(emptyPicks[i]).not.toBe(emptyPicks[i - 1]);
 });
 
 describe('withResultTrailer', () => {
   it('orders confirmation, diagnosis, trailer', () => {
-    expect(withResultTrailer('result body', 'Format fix: fenced')).toBe(
-      `result body\nFormat fix: fenced\n${RESULT_TRAILER}`,
-    );
+    const out = withResultTrailer('result body', 'Format fix: fenced').split('\n');
+    expect(out.slice(0, 2)).toEqual(['result body', 'Format fix: fenced']);
+    expect(RESULT_TRAILERS).toContain(out[2]);
   });
 
   it('omits the diagnosis line when absent', () => {
-    expect(withResultTrailer('ok')).toBe(`ok\n${RESULT_TRAILER}`);
-    expect(withResultTrailer('ok', '  ')).toBe(`ok\n${RESULT_TRAILER}`);
+    for (const diagnosis of [undefined, '  ']) {
+      const out = withResultTrailer('ok', diagnosis).split('\n');
+      expect(out).toHaveLength(2);
+      expect(out[0]).toBe('ok');
+      expect(RESULT_TRAILERS).toContain(out[1]);
+    }
   });
 
   it('preserves inline results with only a short next-step reminder', () => {
     const result = '<function_result call_id="7">\nhello\n</function_result>';
-    expect(withResultTrailer(result)).toBe(`${result}\nDone—answer directly or emit your next @@DW_CALL.`);
+    const out = withResultTrailer(result);
+    expect(out.startsWith(`${result}\n`)).toBe(true);
+    expect(RESULT_TRAILERS).toContain(out.slice(result.length + 1));
   });
 
   it('uses an encouraging empty-output trailer when confirmation is blank', () => {
-    expect(withResultTrailer('')).toBe('Ran cleanly (no output). Confirm or move to the next step.');
+    expect(EMPTY_OUTPUT_TRAILERS).toContain(withResultTrailer(''));
   });
 });
 

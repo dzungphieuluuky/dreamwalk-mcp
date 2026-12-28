@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { File as NodeFile } from 'node:buffer';
 import { resultArtifacts } from '../../pages/content/src/services/result-artifacts';
 import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
+import { ATTACHMENT_PROMPTS } from '../../pages/content/src/services/result-trailer';
 import { isDeniedHostname, normalizeHostname } from '../../packages/storage/lib/impl/browserBridgeStorage';
 
 const mockAppInit = vi.hoisted(() => vi.fn());
@@ -189,7 +190,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       const text = insertText.mock.calls[0][0];
       if (outcome === 'success') {
         expect(text).toContain(attachFile.mock.calls[0][0].name);
-        expect(text).toMatch(/search/i);
+        expect(ATTACHMENT_PROMPTS.some(prompt => text.startsWith(prompt + '\n'))).toBe(true);
       } else expect(text).toContain('fixture body');
     } finally {
       service.cleanup();

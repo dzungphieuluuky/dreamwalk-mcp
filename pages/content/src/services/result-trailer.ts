@@ -76,23 +76,46 @@ export function markNudged(turn: TurnSession | undefined) {
   if (turn) byTurn.set(turn, 'sent');
 }
 
-export const RESULT_TRAILER = 'Done—answer directly or emit your next @@DW_CALL.';
-export const EMPTY_OUTPUT_TRAILER = 'Ran cleanly (no output). Confirm or move to the next step.';
+export const RESULT_TRAILERS = [
+  'Done—answer directly or emit your next @@DW_CALL.',
+  'Result ready—synthesize and reply, or fire the next @@DW_CALL.',
+  'Step complete—verify and answer, or push forward with @@DW_CALL.',
+  'Output captured—conclude clearly or run your next @@DW_CALL.',
+  'Got it—respond now or issue another @@DW_CALL.',
+  'Finished—act on this and wrap up, or chain the next @@DW_CALL.',
+] as const;
+
+export const EMPTY_OUTPUT_TRAILERS = [
+  'Clean run, zero output. Confirm and continue.',
+  'Passed silently. Verify status or take the next step.',
+  'Succeeded with no output. Move forward.',
+  'Clean exit—no output. Proceed or conclude.',
+] as const;
 
 export const ATTACHMENT_PROMPTS = [
-  'Search the attached files for details relevant to my original request. Answer or make the next necessary tool call.',
-  'Search the attached files for evidence that answers my question. Give the answer or call the next tool you need.',
-  'Search the attached tool results for clues to my question. Use them to answer or make the next required tool call.',
-  'Search the attachments for what you need to answer my original question. Call another tool only if necessary.',
-  'Search the attached results for facts that address my request. Answer directly or call another tool if needed.',
-];
+  'Inspect the attached results. Answer now or call the next tool.',
+  'Check the attachments and act: answer or invoke the next tool.',
+  'Scan the attached output, extract key facts, and move forward.',
+  'Verify findings in the attachment. Reply directly or continue.',
+  'Pull what matters from the attached files and respond decisively.',
+  'Read the attached evidence and drive the next step.',
+  'Dig into the attached results. Conclude or fire your next call.',
+  'Audit the attached output and answer or iterate.',
+  'Grab the facts from the attachment and finish or follow up.',
+  'Mine the attached files for answers, then act.',
+  'Review the attached output. Deliver the answer or keep digging.',
+  'Analyze the attachments. Answer clearly or issue the next call.',
+] as const;
 
-let previousPrompt: string | undefined;
+const previousByPool = new Map<string, string>();
 
-function nextPrompt() {
-  const choices = ATTACHMENT_PROMPTS.filter(prompt => prompt !== previousPrompt);
-  previousPrompt = choices[Math.floor(Math.random() * choices.length)]!;
-  return previousPrompt;
+// Avoid immediate consecutive repeats so repeated turns don't feel stuck on one phrasing.
+function pickNonRepeating(pool: readonly string[], key: string): string {
+  const prev = previousByPool.get(key);
+  const choices = pool.length > 1 ? pool.filter(item => item !== prev) : pool;
+  const picked = choices[Math.floor(Math.random() * choices.length)]!;
+  previousByPool.set(key, picked);
+  return picked;
 }
 
 export function attachmentReceipt(
@@ -103,11 +126,15 @@ export function attachmentReceipt(
   nudge?: string,
 ) {
   const line = isError ? `Tool error in ${fileName}—adjust and retry, or explain the blocker.` : fileName;
-  return [includePrompt && nextPrompt(), line, diagnosis?.trim(), nudge].filter(Boolean).join('\n');
+  return [includePrompt && pickNonRepeating(ATTACHMENT_PROMPTS, 'attachment'), line, diagnosis?.trim(), nudge]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function withResultTrailer(confirmation: string, diagnosis?: string, nudge?: string): string {
   const diagnosed = diagnosis?.trim();
-  const fallback = confirmation.trim() ? RESULT_TRAILER : EMPTY_OUTPUT_TRAILER;
+  const fallback = confirmation.trim()
+    ? pickNonRepeating(RESULT_TRAILERS, 'result')
+    : pickNonRepeating(EMPTY_OUTPUT_TRAILERS, 'empty');
   return [confirmation, diagnosed || null, nudge || fallback].filter(Boolean).join('\n');
 }
