@@ -1,66 +1,35 @@
-import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
-import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
+import {
+  errMsg,
+  isPlainObject,
+  jsonRpcError,
+  runChildWithTimeout,
+  safeTerminate,
+  spawnManaged,
+} from './tool-utils.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
 const MAX_RTK_PROBE_BYTES = 256;
 
-export function probeRtkAvailable({
-  timeoutMs = 1500,
-  env = process.env,
-  platform = process.platform,
-} = {}) {
-  let spec;
+export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platform = process.platform } = {}) {
+  let child;
   try {
-    spec = resolveSpawnSpec('rtk', ['--version'], { env, platform });
+    child = spawnManaged('rtk', ['--version'], { env, platform, stdio: ['ignore', 'pipe', 'ignore'] }).spawn();
   } catch {
     return Promise.resolve(false);
   }
-
-  return new Promise(resolve => {
-    let settled = false;
-    let out = '';
-    let child;
-    const finish = ok => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(ok);
-    };
-    const timer = setTimeout(() => {
-      try {
-        terminateChildProcess(child, { platform, force: true });
-      } catch {
-        // ignore
-      }
-      finish(false);
-    }, timeoutMs);
-    timer.unref?.();
-
-    try {
-      child = spawn(spec.command, spec.args, {
-        env,
-        windowsHide: true,
-        ...spec.options,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-    } catch {
-      finish(false);
-      return;
-    }
-
-    child.stdout?.on('data', chunk => {
-      if (out.length < MAX_RTK_PROBE_BYTES) {
-        out += chunk.toString('utf8').slice(0, MAX_RTK_PROBE_BYTES - out.length);
-      }
-    });
-    child.once('error', () => finish(false));
-    child.once('close', (code, signal) => {
-      finish(code === 0 && signal === null && RTK_VERSION_RE.test(out.trim()));
-    });
+  let out = '';
+  return runChildWithTimeout(child, timeoutMs, {
+    platform,
+    onStdout: chunk => {
+      if (out.length < MAX_RTK_PROBE_BYTES) out += chunk.toString('utf8').slice(0, MAX_RTK_PROBE_BYTES - out.length);
+    },
+    onTimeout: () => false,
+    onError: () => false,
+    onClose: (code, signal) => code === 0 && signal === null && RTK_VERSION_RE.test(out.trim()),
   });
 }
 
@@ -75,20 +44,20 @@ export class DreamwalkServerManager {
     maxReconnectAttempts = 5,
     builtinTools = false,
   } = {}) {
-    this.logger = logger;
-    this.version = version;
-    this.hostOs = hostOs === 'windows' ? 'windows' : 'unix';
-    this.rtkAvailable = rtkAvailable === true;
-    this.requestTimeoutMs = requestTimeoutMs;
-    this.reconnectDelayMs = reconnectDelayMs;
-    this.maxReconnectAttempts = maxReconnectAttempts;
-    this.builtinTools = builtinTools;
+    Object.assign(this, {
+      logger,
+      version,
+      hostOs: hostOs === 'windows' ? 'windows' : 'unix',
+      rtkAvailable: rtkAvailable === true,
+      requestTimeoutMs,
+      reconnectDelayMs,
+      maxReconnectAttempts,
+      builtinTools,
+    });
     this.servers = new Map();
     this.config = null;
     this._closed = false;
-    if (this.builtinTools) {
-      this._registerBuiltinServer(false);
-    }
+    if (this.builtinTools) this._registerBuiltinServer(false);
   }
 
   _registerBuiltinServer(log = true) {
@@ -107,27 +76,17 @@ export class DreamwalkServerManager {
       reconnectTimer: null,
       reconnectAttempts: 0,
     });
-    if (log) {
-      this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
-    }
+    if (log) this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
   }
 
   async loadConfig(configPath) {
-    const raw = await readFile(configPath, 'utf8');
     let parsed;
     try {
-      parsed = JSON.parse(raw);
+      parsed = JSON.parse(await readFile(configPath, 'utf8'));
     } catch {
       throw new Error('Invalid JSON in the proxy configuration file');
     }
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed) ||
-      !parsed.mcpServers ||
-      typeof parsed.mcpServers !== 'object' ||
-      Array.isArray(parsed.mcpServers)
-    ) {
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.mcpServers)) {
       throw new Error('Invalid proxy configuration: missing or non-object mcpServers');
     }
     this.config = parsed;
@@ -135,26 +94,16 @@ export class DreamwalkServerManager {
   }
 
   async startAll(mcpServers = this.config?.mcpServers ?? {}) {
-    if (!mcpServers || typeof mcpServers !== 'object' || Array.isArray(mcpServers)) {
-      throw new Error('Invalid mcpServers configuration');
-    }
-    const hasExplicitDreamwalk = Object.prototype.hasOwnProperty.call(mcpServers, 'dreamwalk');
-    if (hasExplicitDreamwalk) {
-      const existing = this.servers.get('dreamwalk');
-      if (existing?.builtin) {
-        this.servers.delete('dreamwalk');
-      }
+    if (!isPlainObject(mcpServers)) throw new Error('Invalid mcpServers configuration');
+    const existing = this.servers.get('dreamwalk');
+    if (Object.prototype.hasOwnProperty.call(mcpServers, 'dreamwalk')) {
+      if (existing?.builtin) this.servers.delete('dreamwalk');
     } else if (this.builtinTools) {
-      const existing = this.servers.get('dreamwalk');
-      if (!existing) {
-        this._registerBuiltinServer(true);
-      } else if (existing.builtin) {
-        this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
-      }
+      if (!existing) this._registerBuiltinServer(true);
+      else if (existing.builtin) this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
     }
-    const entries = Object.entries(mcpServers);
     await Promise.all(
-      entries.map(async ([name, config]) => {
+      Object.entries(mcpServers).map(([name, config]) => {
         const entry = {
           name,
           config,
@@ -170,7 +119,7 @@ export class DreamwalkServerManager {
           reconnectAttempts: 0,
         };
         this.servers.set(name, entry);
-        await this._connectServer(entry, false);
+        return this._connectServer(entry, false);
       }),
     );
   }
@@ -182,22 +131,18 @@ export class DreamwalkServerManager {
       this.logger?.error?.(`Server ${name} is missing a command`);
       return;
     }
-
     const args = Array.isArray(config.args) ? config.args.map(String) : [];
     const env = config.env && typeof config.env === 'object' ? { ...process.env, ...config.env } : process.env;
     const cwd = typeof config.cwd === 'string' ? config.cwd : undefined;
 
     let child;
     try {
-      const spec = resolveSpawnSpec(config.command, args, { env, cwd });
-      child = spawn(spec.command, spec.args, {
+      child = spawnManaged(config.command, args, {
         env,
         cwd,
         detached: process.platform !== 'win32',
-        windowsHide: true,
-        ...spec.options,
         stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      }).spawn();
     } catch (err) {
       this.logger?.error?.(`Failed to start server ${name}`, err);
       this._scheduleReconnect(entry);
@@ -206,34 +151,29 @@ export class DreamwalkServerManager {
 
     entry.child = child;
     entry.connected = false;
-
     const rl = createInterface({ input: child.stdout });
     entry.rl = rl;
-
     // Drain stderr without echoing raw child output or potential secrets.
     child.stderr?.on('data', () => {});
     child.stdin?.on('error', () => {});
 
     rl.on('line', line => {
       if (!line.trim()) return;
-      let message;
+      let msg;
       try {
-        message = JSON.parse(line);
+        msg = JSON.parse(line);
       } catch {
         return;
       }
-      if (!message || typeof message !== 'object') return;
-      const pending = entry.pending.get(message.id);
+      const pending = msg && typeof msg === 'object' ? entry.pending.get(msg.id) : undefined;
       if (!pending) return;
-      entry.pending.delete(message.id);
+      entry.pending.delete(msg.id);
       clearTimeout(pending.timer);
-      if (message.error) {
-        const err = new Error(String(message.error.message || 'MCP server error'));
-        if (typeof message.error.code === 'number') err.code = message.error.code;
+      if (msg.error) {
+        const err = new Error(String(msg.error.message || 'MCP server error'));
+        if (typeof msg.error.code === 'number') err.code = msg.error.code;
         pending.reject(err);
-      } else {
-        pending.resolve(message.result);
-      }
+      } else pending.resolve(msg.result);
     });
 
     const handleDisconnect = () => {
@@ -244,18 +184,14 @@ export class DreamwalkServerManager {
         rl.close();
         entry.rl = null;
       }
-      if (!this._closed) {
-        this._scheduleReconnect(entry);
-      }
+      if (!this._closed) this._scheduleReconnect(entry);
     };
 
     child.once('error', err => {
-      if (entry.child === child) {
-        this.logger?.error?.(`Failed to start server ${name}`, err);
-      }
+      if (entry.child === child) this.logger?.error?.(`Failed to start server ${name}`, err);
       handleDisconnect();
     });
-    child.once('exit', () => handleDisconnect());
+    child.once('exit', handleDisconnect);
 
     try {
       const initRes = await this._send(entry, 'initialize', {
@@ -264,43 +200,29 @@ export class DreamwalkServerManager {
         clientInfo: { name: 'dreamwalk-proxy', version: this.version },
       });
       await this._notify(entry, 'notifications/initialized', {});
-
       const toolsRes = await this._send(entry, 'tools/list', {});
       entry.tools = Array.isArray(toolsRes?.tools) ? toolsRes.tools : [];
-
-      const caps = initRes?.capabilities;
-      entry.capabilities = caps && typeof caps === 'object' ? caps : {};
-      const resourcesRes = caps?.resources
-        ? await this._listOptional(entry, 'resources/list', 'resources')
-        : { status: 'unsupported', items: [] };
-      const promptsRes = caps?.prompts
-        ? await this._listOptional(entry, 'prompts/list', 'prompts')
-        : { status: 'unsupported', items: [] };
+      const caps = initRes?.capabilities && typeof initRes.capabilities === 'object' ? initRes.capabilities : {};
+      entry.capabilities = caps;
+      const listCap = (cap, method, key) =>
+        cap ? this._listOptional(entry, method, key) : { status: 'unsupported', items: [] };
+      const resourcesRes = await listCap(caps.resources, 'resources/list', 'resources');
+      const promptsRes = await listCap(caps.prompts, 'prompts/list', 'prompts');
       entry.resources = resourcesRes.items;
       entry.prompts = promptsRes.items;
-      entry.discoveryStatus = {
-        resources: resourcesRes.status,
-        prompts: promptsRes.status,
-      };
-
+      entry.discoveryStatus = { resources: resourcesRes.status, prompts: promptsRes.status };
       if (this._closed || entry.child !== child) return;
       entry.connected = true;
       entry.reconnectAttempts = 0;
-
-      if (isReconnect) {
-        this.logger?.info?.(`Reconnected to server: ${name}`);
-      } else {
+      if (isReconnect) this.logger?.info?.(`Reconnected to server: ${name}`);
+      else {
         this.logger?.info?.(`Connected to server: ${name}`);
         this.logger?.info?.(`Server ${name} has ${entry.tools.length} tools`);
       }
     } catch (err) {
       entry.connected = false;
       this._rejectAllPending(entry, err instanceof Error ? err : new Error(String(err)));
-      try {
-        terminateChildProcess(child);
-      } catch {
-        // ignore
-      }
+      safeTerminate(child);
       if (!this._closed && entry.child === child) {
         this.logger?.error?.(`Failed to initialize server ${name}`);
         this._scheduleReconnect(entry);
@@ -317,26 +239,23 @@ export class DreamwalkServerManager {
       }
       return { status: 'ok', items: res[key] };
     } catch (err) {
-      if (err?.code === -32601 || /not found|not supported|unsupported/i.test(String(err?.message ?? ''))) {
+      const message = errMsg(err);
+      if (err?.code === -32601 || /not found|not supported|unsupported/i.test(message)) {
         return { status: 'unsupported', items: [] };
       }
-      const message = err instanceof Error ? err.message : String(err);
       this.logger?.warn?.(`Server ${entry.name} failed ${method}: ${message}`);
       return { status: 'failed', items: [], error: message };
     }
   }
 
   _scheduleReconnect(entry) {
-    if (this._closed || entry.reconnectTimer) return;
-    if (entry.reconnectAttempts >= this.maxReconnectAttempts) return;
+    if (this._closed || entry.reconnectTimer || entry.reconnectAttempts >= this.maxReconnectAttempts) return;
     entry.reconnectAttempts += 1;
     const delay = this.reconnectDelayMs * Math.min(2 ** (entry.reconnectAttempts - 1), 16);
     this.logger?.info?.(`Reconnecting to ${entry.name}`);
     entry.reconnectTimer = setTimeout(() => {
       entry.reconnectTimer = null;
-      if (!this._closed) {
-        void this._connectServer(entry, true);
-      }
+      if (!this._closed) void this._connectServer(entry, true);
     }, delay);
     entry.reconnectTimer.unref?.();
   }
@@ -349,30 +268,26 @@ export class DreamwalkServerManager {
     }
   }
 
+  _isWritable(entry) {
+    const c = entry.child;
+    return Boolean(c && c.exitCode === null && !c.killed && c.stdin?.writable);
+  }
+
   _notify(entry, method, params) {
-    const child = entry.child;
-    if (!child || child.exitCode !== null || child.killed || !child.stdin?.writable) {
-      return Promise.resolve();
-    }
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
+    if (this._isWritable(entry)) entry.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
     return Promise.resolve();
   }
 
   _send(entry, method, params) {
-    const child = entry.child;
-    if (!child || child.exitCode !== null || child.killed || !child.stdin?.writable) {
-      return Promise.reject(new Error(`Server ${entry.name} is not connected`));
-    }
+    if (!this._isWritable(entry)) return Promise.reject(new Error(`Server ${entry.name} is not connected`));
     const id = ++entry.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (entry.pending.delete(id)) {
-          reject(new Error(`Request timed out after ${this.requestTimeoutMs}ms`));
-        }
+        if (entry.pending.delete(id)) reject(new Error(`Request timed out after ${this.requestTimeoutMs}ms`));
       }, this.requestTimeoutMs);
       entry.pending.set(id, { resolve, reject, timer });
       try {
-        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+        entry.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
       } catch (err) {
         clearTimeout(timer);
         entry.pending.delete(id);
@@ -381,7 +296,6 @@ export class DreamwalkServerManager {
     });
   }
 
-  // Build from the current catalog so reconnects and built-in overrides cannot leave stale routes.
   _routes(kind) {
     const routes = new Map();
     for (const [provider, entry] of this.servers) {
@@ -390,71 +304,41 @@ export class DreamwalkServerManager {
         const member = kind === 'resources' ? item?.uri : item?.name;
         if (typeof member !== 'string' || !member) continue;
         const key = kind === 'resources' ? member : `${provider}.${member}`;
-        // A null route reserves the ambiguous key against both exact and short-name lookup.
+        // Reserve ambiguous keys as null against exact and short-name lookup.
         routes.set(key, routes.has(key) ? null : { entry, provider, item });
       }
     }
     return routes;
   }
 
+  /** @returns {Promise<{ jsonrpc: string; id: any; result?: any; error?: { code: number; message: string } } | undefined>} */
   async handleRequest(request) {
-    if (!request || typeof request !== 'object') {
-      return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
-    }
+    if (!request || typeof request !== 'object') return jsonRpcError(null, -32600, 'Invalid Request');
     const { id, method, params } = request;
     if (id === undefined) return undefined;
-    if (typeof method !== 'string') {
-      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
-    }
+    if (typeof method !== 'string') return jsonRpcError(id, -32600, 'Invalid Request');
 
     const isTool = method === 'tools/call';
-    const labelName = isTool && typeof params?.name === 'string' ? params.name : method;
-    const toolArgs = isTool ? params?.arguments : undefined;
-    const toolMeta = isTool ? params?._meta : undefined;
-    this.logger?.rpcStart?.({ method, name: labelName, id, args: toolArgs, meta: toolMeta });
+    const meta = { method, name: isTool && typeof params?.name === 'string' ? params.name : method, id };
+    const extra = isTool ? { args: params?.arguments, meta: params?._meta } : {};
+    this.logger?.rpcStart?.({ ...meta, ...extra });
     const start = performance.now();
     let response;
     try {
-      response = await this._dispatch(id, method, params);
-      return response;
+      return (response = await this._dispatch(id, method, params));
     } finally {
-      this.logger?.rpcEnd?.({
-        method,
-        name: labelName,
-        id,
-        response,
-        durationMs: performance.now() - start,
-        args: toolArgs,
-        meta: toolMeta,
-      });
+      this.logger?.rpcEnd?.({ ...meta, response, durationMs: performance.now() - start, ...extra });
     }
   }
 
   async _dispatch(id, method, params) {
     if (method === 'initialize') {
-      let hasResources = false;
-      let hasPrompts = false;
-      for (const entry of this.servers.values()) {
-        if (!entry.connected) continue;
-        if (
-          entry.capabilities?.resources ||
-          entry.discoveryStatus?.resources === 'ok' ||
-          (Array.isArray(entry.resources) && entry.resources.length > 0)
-        ) {
-          hasResources = true;
+      const hasCap = key => {
+        for (const e of this.servers.values()) {
+          if (e.connected && (e.capabilities?.[key] || e.discoveryStatus?.[key] === 'ok' || e[key]?.length > 0))
+            return true;
         }
-        if (
-          entry.capabilities?.prompts ||
-          entry.discoveryStatus?.prompts === 'ok' ||
-          (Array.isArray(entry.prompts) && entry.prompts.length > 0)
-        ) {
-          hasPrompts = true;
-        }
-      }
-      const capabilities = {
-        tools: {},
-        ...(hasResources ? { resources: {} } : {}),
-        ...(hasPrompts ? { prompts: {} } : {}),
+        return false;
       };
       return {
         jsonrpc: '2.0',
@@ -464,24 +348,22 @@ export class DreamwalkServerManager {
             typeof params?.protocolVersion === 'string' && params.protocolVersion
               ? params.protocolVersion
               : DEFAULT_PROTOCOL_VERSION,
-          capabilities,
+          capabilities: {
+            tools: {},
+            ...(hasCap('resources') ? { resources: {} } : {}),
+            ...(hasCap('prompts') ? { prompts: {} } : {}),
+          },
           serverInfo: {
             name: 'dreamwalk-proxy',
             version: this.version,
             hostOs: this.hostOs,
             ...(this.rtkAvailable ? { rtkAvailable: true } : {}),
           },
-          _meta: {
-            'dreamwalk/platform': this.hostOs,
-            ...(this.rtkAvailable ? { 'dreamwalk/rtk': true } : {}),
-          },
+          _meta: { 'dreamwalk/platform': this.hostOs, ...(this.rtkAvailable ? { 'dreamwalk/rtk': true } : {}) },
         },
       };
     }
-
-    if (method === 'ping') {
-      return { jsonrpc: '2.0', id, result: {} };
-    }
+    if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
 
     const [kind] = method.split('/');
     if (method === 'tools/list' || method === 'prompts/list' || method === 'resources/list') {
@@ -495,16 +377,13 @@ export class DreamwalkServerManager {
       }
       return { jsonrpc: '2.0', id, result: { [kind]: items } };
     }
-
     if (method !== 'tools/call' && method !== 'prompts/get' && method !== 'resources/read') {
-      return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
+      return jsonRpcError(id, -32601, `Method not found: ${method}`);
     }
 
     const key = kind === 'resources' ? params?.uri : params?.name;
     const label = kind === 'resources' ? 'Resource URI' : kind === 'tools' ? 'Tool name' : 'Prompt name';
-    if (typeof key !== 'string' || !key) {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: `${label} is required` } };
-    }
+    if (typeof key !== 'string' || !key) return jsonRpcError(id, -32602, `${label} is required`);
     const routes = this._routes(kind);
     let target = routes.get(key);
     if (target === undefined && kind !== 'resources') {
@@ -517,40 +396,26 @@ export class DreamwalkServerManager {
         target = route;
       }
     }
-    if (target === null) {
-      return { jsonrpc: '2.0', id, error: { code: -32602, message: `Ambiguous ${label.toLowerCase()}: ${key}` } };
-    }
-    if (!target) {
-      return { jsonrpc: '2.0', id, error: { code: -32601, message: `${label} not found: ${key}` } };
-    }
+    if (target === null) return jsonRpcError(id, -32602, `Ambiguous ${label.toLowerCase()}: ${key}`);
+    if (!target) return jsonRpcError(id, -32601, `${label} not found: ${key}`);
+
     const { entry, item } = target;
     try {
-      let result;
-      if (kind === 'tools') {
-        const args = params.arguments ?? {};
-        result = entry.builtin
-          ? await entry.handler(item.name, args)
-          : await this._send(entry, method, { name: item.name, arguments: args });
-      } else {
-        result = await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
-      }
+      const result =
+        kind === 'tools'
+          ? entry.builtin
+            ? await entry.handler(item.name, params.arguments ?? {})
+            : await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} })
+          : await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
       return { jsonrpc: '2.0', id, result };
     } catch (err) {
-      return {
-        jsonrpc: '2.0',
-        id,
-        error: {
-          code: typeof err?.code === 'number' ? err.code : -32603,
-          message: err instanceof Error ? err.message : String(err),
-        },
-      };
+      return jsonRpcError(id, typeof err?.code === 'number' ? err.code : -32603, errMsg(err));
     }
   }
 
   async close() {
     if (this._closed) return;
     this._closed = true;
-
     const exits = [];
     for (const entry of this.servers.values()) {
       if (entry.reconnectTimer) {
@@ -563,33 +428,23 @@ export class DreamwalkServerManager {
         entry.rl.close();
         entry.rl = null;
       }
-      if (entry.builtin) continue;
       const child = entry.child;
-      if (child && child.exitCode === null && child.signalCode === null) {
-        exits.push(
-          new Promise(resolve => {
-            const done = () => {
-              clearTimeout(force);
-              resolve();
-            };
-            const force = setTimeout(() => {
-              try {
-                terminateChildProcess(child, { force: true });
-              } catch {
-                // ignore
-              }
-              resolve();
-            }, 1500);
-            force.unref?.();
-            child.once('exit', done);
-            try {
-              terminateChildProcess(child);
-            } catch {
-              done();
-            }
-          }),
-        );
-      }
+      if (entry.builtin || !child || child.exitCode !== null || child.signalCode !== null) continue;
+      exits.push(
+        new Promise(resolve => {
+          const done = () => {
+            clearTimeout(force);
+            resolve();
+          };
+          const force = setTimeout(() => {
+            safeTerminate(child, { force: true });
+            resolve();
+          }, 1500);
+          force.unref?.();
+          child.once('exit', done);
+          if (!safeTerminate(child)) done();
+        }),
+      );
     }
     await Promise.all(exits);
   }

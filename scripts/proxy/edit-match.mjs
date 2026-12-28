@@ -1,53 +1,32 @@
-const MAX_DIFF_LINES = 80;
-const MAX_FUZZY_FILE_BYTES = 1_048_576;
-const MAX_FUZZY_LINES = 20_000;
-const MAX_STALE_PREVIEW_LINES = 15;
-const MAX_AMBIGUOUS_LIST = 10;
-export const TIER_RANK = {
-  exact: 0,
-  'line-ending/whitespace': 1,
-  'indentation-preserving': 2,
-  fuzzy: 3,
-};
+import { textResult } from './tool-utils.mjs';
 
-function textResult(text, isError = false) {
-  return isError ? { content: [{ type: 'text', text }], isError: true } : { content: [{ type: 'text', text }] };
-}
+const [MAX_DIFF_LINES, MAX_FUZZY_FILE_BYTES, MAX_FUZZY_LINES, MAX_STALE_PREVIEW_LINES, MAX_AMBIGUOUS_LIST] = [
+  80, 1_048_576, 20_000, 15, 10,
+];
+export const TIER_RANK = { exact: 0, 'line-ending/whitespace': 1, 'indentation-preserving': 2, fuzzy: 3 };
 
 export function splitLinesPreserveCount(text) {
   if (text.length === 0) return [];
   const lines = text.split(/\r?\n/);
-  if (lines.length > 1 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }
 
 function findAllOccurrences(haystack, needle) {
-  const positions = [];
-  if (!needle) return positions;
-  let idx = haystack.indexOf(needle, 0);
-  while (idx !== -1) {
-    positions.push(idx);
-    idx = haystack.indexOf(needle, idx + needle.length);
-  }
-  return positions;
+  const pos = [];
+  if (needle)
+    for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) pos.push(i);
+  return pos;
 }
 
 export function isDominantCrlf(text) {
   const crlfCount = (text.match(/\r\n/g) ?? []).length;
-  if (crlfCount === 0) return false;
-  const lfOnlyCount = (text.match(/(?<!\r)\n/g) ?? []).length;
-  return crlfCount >= lfOnlyCount;
+  return crlfCount > 0 && crlfCount >= (text.match(/(?<!\r)\n/g) ?? []).length;
 }
 
 export function buildLineStartOffsets(text) {
   const offsets = [0];
-  let idx = text.indexOf('\n', 0);
-  while (idx !== -1) {
-    offsets.push(idx + 1);
-    idx = text.indexOf('\n', idx + 1);
-  }
+  for (let idx = text.indexOf('\n', 0); idx !== -1; idx = text.indexOf('\n', idx + 1)) offsets.push(idx + 1);
   return offsets;
 }
 
@@ -65,39 +44,24 @@ export function lineIndexAtOffset(offsets, lineCount, pos) {
 
 function buildLineIndex(text) {
   const lines = [];
-  let offset = 0;
-  let lineNum = 1;
-  while (offset < text.length) {
+  for (let offset = 0, lineNum = 1; offset < text.length; lineNum++) {
     const nl = text.indexOf('\n', offset);
-    if (nl === -1) {
-      const content = text.slice(offset);
-      lines.push({
-        lineNum,
-        startOffset: offset,
-        contentEndOffset: text.length,
-        fullEndOffset: text.length,
-        text: content,
-        trimmed: content.trim(),
-        rtrimmed: content.replace(/[ \t]+$/, ''),
-        eol: '',
-      });
-      break;
-    }
-    const hasCr = nl > offset && text[nl - 1] === '\r';
-    const contentEnd = hasCr ? nl - 1 : nl;
+    const hasNl = nl !== -1;
+    const hasCr = hasNl && nl > offset && text[nl - 1] === '\r';
+    const contentEnd = hasNl ? (hasCr ? nl - 1 : nl) : text.length;
     const content = text.slice(offset, contentEnd);
     lines.push({
       lineNum,
       startOffset: offset,
       contentEndOffset: contentEnd,
-      fullEndOffset: nl + 1,
+      fullEndOffset: hasNl ? nl + 1 : text.length,
       text: content,
       trimmed: content.trim(),
       rtrimmed: content.replace(/[ \t]+$/, ''),
-      eol: hasCr ? '\r\n' : '\n',
+      eol: hasNl ? (hasCr ? '\r\n' : '\n') : '',
     });
+    if (!hasNl) break;
     offset = nl + 1;
-    lineNum++;
   }
   return lines;
 }
@@ -122,82 +86,58 @@ function leadingWhitespace(line) {
   return line.slice(0, i);
 }
 
-function gcd(a, b) {
+const gcd = (a, b) => {
   let x = Math.abs(a);
   let y = Math.abs(b);
-  while (y !== 0) {
-    const t = x % y;
-    x = y;
-    y = t;
-  }
+  while (y !== 0) [x, y] = [y, x % y];
   return x;
-}
+};
 
 function detectFileIndentUnit(matchedLines, allLines) {
   const analyze = sample => {
-    let tabCount = 0;
-    let spaceCount = 0;
+    let [tabs, spaces] = [0, 0];
     const widths = new Set();
     for (const line of sample) {
-      if (!line.trim()) continue;
-      const ws = leadingWhitespace(line);
-      if (!ws) continue;
-      if (ws.includes('\t')) tabCount++;
-      else {
-        spaceCount++;
-        widths.add(ws.length);
-      }
+      const ws = line.trim() ? leadingWhitespace(line) : '';
+      if (ws) ws.includes('\t') ? tabs++ : (spaces++, widths.add(ws.length));
     }
-    if (tabCount > spaceCount) return '\t';
-    if (widths.size > 0) {
-      const sorted = [...widths].sort((a, b) => a - b);
-      let step = 0;
-      for (let i = 1; i < sorted.length; i++) {
-        const diff = sorted[i] - sorted[i - 1];
-        if (diff > 0) step = step ? gcd(step, diff) : diff;
-      }
-      if (!step) {
-        const g = sorted.reduce((acc, w) => gcd(acc, w), 0);
-        if (g >= 2 && g <= 8) step = g;
-      }
-      if (step >= 2 && step <= 8) return ' '.repeat(step);
-    }
-    return null;
+    if (tabs > spaces) return '\t';
+    if (!widths.size) return null;
+    const sorted = [...widths].sort((a, b) => a - b);
+    const step =
+      sorted.slice(1).reduce((s, w, i) => (w > sorted[i] ? (s ? gcd(s, w - sorted[i]) : w - sorted[i]) : s), 0) ||
+      sorted.reduce(gcd, 0);
+    return step >= 2 && step <= 8 ? ' '.repeat(step) : null;
   };
   return analyze(matchedLines) ?? analyze(allLines) ?? '    ';
 }
 
 function detectOldIndentStep(oldLines, oldBase) {
   let spaceStep = 0;
-  let usesTabStep = false;
-  const remainders = [];
+  let usesTab = false;
+  let minRem = Infinity;
   for (const line of oldLines) {
-    if (!line.trim()) continue;
-    const ws = leadingWhitespace(line);
-    if (!ws.startsWith(oldBase)) continue;
-    const rem = ws.slice(oldBase.length);
+    const ws = line.trim() ? leadingWhitespace(line) : '';
+    const rem = ws.startsWith(oldBase) ? ws.slice(oldBase.length) : '';
     if (!rem) continue;
-    if (rem.includes('\t')) usesTabStep = true;
+    if (rem.includes('\t')) usesTab = true;
     else {
-      remainders.push(rem.length);
+      minRem = Math.min(minRem, rem.length);
       spaceStep = spaceStep ? gcd(spaceStep, rem.length) : rem.length;
     }
   }
-  if (!usesTabStep && spaceStep >= 1) return { type: 'space', width: spaceStep };
-  if (usesTabStep && !spaceStep) return { type: 'tab', width: 1 };
-  if (remainders.length > 0) return { type: 'space', width: Math.min(...remainders) };
+  if (!usesTab && spaceStep >= 1) return { type: 'space', width: spaceStep };
+  if (usesTab && !spaceStep) return { type: 'tab', width: 1 };
+  if (minRem < Infinity) return { type: 'space', width: minRem };
   return { type: oldBase.includes('\t') ? 'tab' : 'space', width: oldBase.includes('\t') ? 1 : 2 };
 }
 
-function minBaseWhitespace(lines) {
-  let base = null;
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const ws = leadingWhitespace(line);
-    if (base === null || ws.length < base.length) base = ws;
-  }
-  return base ?? '';
-}
+const minBaseWhitespace = lines =>
+  lines.reduce((b, l) => {
+    if (!l.trim()) return b;
+    const ws = leadingWhitespace(l);
+    return b === null || ws.length < b.length ? ws : b;
+  }, null) ?? '';
 
 function reindentLines(newLines, oldLines, matchedLines, allFileTextLines) {
   const actualBase = minBaseWhitespace(matchedLines);
@@ -205,30 +145,22 @@ function reindentLines(newLines, oldLines, matchedLines, allFileTextLines) {
   const fileIndentUnit = detectFileIndentUnit(matchedLines, allFileTextLines);
   const oldStep = detectOldIndentStep(oldLines, oldBase);
   const oldBaseVisual = oldBase.replace(/\t/g, '    ').length;
-  const unitVisual = fileIndentUnit === '\t' ? 4 : fileIndentUnit.length;
+  const unitVisual = Math.max(1, fileIndentUnit === '\t' ? 4 : fileIndentUnit.length);
 
   return newLines.map(line => {
-    if (line.trim() === '') return '';
+    if (!line.trim()) return '';
     const ws = leadingWhitespace(line);
-    const content = line.slice(ws.length);
-    let steps = 0;
-    if (ws.startsWith(oldBase)) {
-      const rem = ws.slice(oldBase.length);
-      if (rem.length > 0) {
-        if (oldStep.type === 'tab') {
-          steps = Math.round(rem.replace(/ {2,4}/g, '\t').length / oldStep.width);
-        } else if (!rem.includes('\t')) {
-          steps = Math.round(rem.length / oldStep.width);
-        } else {
-          steps = Math.round(rem.replace(/\t/g, ' '.repeat(oldStep.width)).length / oldStep.width);
-        }
-      }
-    } else {
-      const wsVisual = ws.replace(/\t/g, '    ').length;
-      const diff = wsVisual - oldBaseVisual;
-      steps = diff > 0 ? Math.max(0, Math.round(diff / Math.max(1, unitVisual))) : 0;
-    }
-    return actualBase + fileIndentUnit.repeat(steps) + content;
+    const rem = ws.startsWith(oldBase) ? ws.slice(oldBase.length) : null;
+    const steps =
+      rem !== null
+        ? rem
+          ? Math.round(
+              (oldStep.type === 'tab' ? rem.replace(/ {2,4}/g, '\t') : rem.replace(/\t/g, ' '.repeat(oldStep.width)))
+                .length / oldStep.width,
+            )
+          : 0
+        : Math.max(0, Math.round((ws.replace(/\t/g, '    ').length - oldBaseVisual) / unitVisual));
+    return actualBase + fileIndentUnit.repeat(steps) + line.slice(ws.length);
   });
 }
 
@@ -241,11 +173,8 @@ let lbScratch = new Int32Array(64);
 function buildLineHistograms(getStr, count) {
   const hist = new Int32Array(count * HIST_BUCKETS);
   for (let i = 0; i < count; i++) {
-    const s = getStr(i);
-    const off = i * HIST_BUCKETS;
-    for (let p = 0; p < s.length; p++) {
+    for (let s = getStr(i), off = i * HIST_BUCKETS, p = 0; p < s.length; p++)
       hist[off + (s.charCodeAt(p) & HIST_MASK)]++;
-    }
   }
   return hist;
 }
@@ -263,82 +192,52 @@ function histLowerBound(oldHist, oldOff, lineHist, lineOff) {
 
 function levenshteinBounded(a, b, maxDist) {
   if (a === b) return 0;
-  if (maxDist <= 0) return maxDist + 1;
   const sentinel = maxDist + 1;
+  if (maxDist <= 0) return sentinel;
 
-  // Strip exact common prefix and suffix without allocating substrings.
-  let start = 0;
-  let aEnd = a.length;
-  let bEnd = b.length;
+  let [start, aEnd, bEnd] = [0, a.length, b.length];
   while (start < aEnd && start < bEnd && a.charCodeAt(start) === b.charCodeAt(start)) start++;
-  while (aEnd > start && bEnd > start && a.charCodeAt(aEnd - 1) === b.charCodeAt(bEnd - 1)) {
-    aEnd--;
-    bEnd--;
-  }
+  while (aEnd > start && bEnd > start && a.charCodeAt(aEnd - 1) === b.charCodeAt(bEnd - 1))
+    [aEnd, bEnd] = [aEnd - 1, bEnd - 1];
 
-  let s1 = a;
-  let s2 = b;
-  let m = aEnd - start;
-  let n = bEnd - start;
-  if (m > n) {
-    s1 = b;
-    s2 = a;
-    const tmpLen = m;
-    m = n;
-    n = tmpLen;
-  }
+  let [s1, s2, m, n] = [a, b, aEnd - start, bEnd - start];
+  if (m > n) [s1, s2, m, n] = [b, a, n, m];
   if (n - m > maxDist) return sentinel;
   if (m === 0) return n;
 
-  if (m + 1 > levPrev.length) {
-    const cap = Math.max(m + 1, levPrev.length * 2);
-    levPrev = new Int32Array(cap);
-    levCurr = new Int32Array(cap);
-  }
-  let prev = levPrev;
-  let curr = levCurr;
-
-  const initLimit = m < maxDist ? m : maxDist;
+  if (m + 1 > levPrev.length)
+    [levPrev, levCurr] = [
+      new Int32Array(Math.max(m + 1, levPrev.length * 2)),
+      new Int32Array(Math.max(m + 1, levPrev.length * 2)),
+    ];
+  let [prev, curr] = [levPrev, levCurr];
+  const initLimit = Math.min(m, maxDist);
   for (let i = 0; i <= initLimit; i++) prev[i] = i;
   if (initLimit < m) prev[initLimit + 1] = sentinel;
 
   for (let j = 1; j <= n; j++) {
-    const iMin = j - maxDist > 1 ? j - maxDist : 1;
-    const iMax = j + maxDist < m ? j + maxDist : m;
+    const [iMin, iMax, ch2] = [Math.max(1, j - maxDist), Math.min(m, j + maxDist), s2.charCodeAt(start + j - 1)];
     curr[iMin - 1] = iMin === 1 ? j : sentinel;
     if (j + maxDist <= m) prev[j + maxDist] = sentinel;
-
     let rowMin = curr[iMin - 1];
-    const ch2 = s2.charCodeAt(start + j - 1);
     for (let i = iMin; i <= iMax; i++) {
-      const cost = s1.charCodeAt(start + i - 1) === ch2 ? 0 : 1;
-      const del = prev[i] + 1;
-      const ins = curr[i - 1] + 1;
-      const sub = prev[i - 1] + cost;
-      const val = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
-      curr[i] = val;
-      if (val < rowMin) rowMin = val;
+      const val = Math.min(prev[i] + 1, curr[i - 1] + 1, prev[i - 1] + (s1.charCodeAt(start + i - 1) === ch2 ? 0 : 1));
+      if ((curr[i] = val) < rowMin) rowMin = val;
     }
     if (rowMin > maxDist) return sentinel;
-    const tmp = prev;
-    prev = curr;
-    curr = tmp;
+    [prev, curr] = [curr, prev];
   }
-  const res = prev[m];
-  return res > maxDist ? sentinel : res;
+  return prev[m] > maxDist ? sentinel : prev[m];
 }
 
 function windowSimilarity(trimmedOld, lineEntries, startIdx, minThreshold = 0, oldHist = null, lineHist = null) {
   const len = trimmedOld.length;
-  let totalWeight = 0;
-  let remLenDiff = 0;
+  let [totalWeight, remLenDiff] = [0, 0];
   for (let k = 0; k < len; k++) {
-    const a = trimmedOld[k];
-    const b = lineEntries[startIdx + k].trimmed;
-    const al = a.length;
-    const bl = b.length;
-    totalWeight += (al > bl ? al : bl) || 1;
-    remLenDiff += al > bl ? al - bl : bl - al;
+    const al = trimmedOld[k].length;
+    const bl = lineEntries[startIdx + k].trimmed.length;
+    totalWeight += Math.max(al, bl) || 1;
+    remLenDiff += Math.abs(al - bl);
   }
   if (totalWeight === 0) return 1;
 
@@ -347,15 +246,12 @@ function windowSimilarity(trimmedOld, lineEntries, startIdx, minThreshold = 0, o
 
   let remLb = remLenDiff;
   if (oldHist && lineHist) {
-    if (len > lbScratch.length) {
-      lbScratch = new Int32Array(Math.max(len, lbScratch.length * 2));
-    }
+    if (len > lbScratch.length) lbScratch = new Int32Array(Math.max(len, lbScratch.length * 2));
     remLb = 0;
     for (let k = 0; k < len; k++) {
       const lb = histLowerBound(oldHist, k * HIST_BUCKETS, lineHist, (startIdx + k) * HIST_BUCKETS);
       lbScratch[k] = lb;
-      remLb += lb;
-      if (remLb > maxTotalDist) return 0;
+      if ((remLb += lb) > maxTotalDist) return 0;
     }
   }
 
@@ -363,291 +259,212 @@ function windowSimilarity(trimmedOld, lineEntries, startIdx, minThreshold = 0, o
   for (let k = 0; k < len; k++) {
     const a = trimmedOld[k];
     const b = lineEntries[startIdx + k].trimmed;
-    const lenDiff = a.length > b.length ? a.length - b.length : b.length - a.length;
+    const lenDiff = Math.abs(a.length - b.length);
     remLb -= oldHist && lineHist ? lbScratch[k] : lenDiff;
     if (a === b) continue;
     const lineMaxDist = maxTotalDist - usedDist - remLb;
-    const dist = a.length === 0 || b.length === 0 ? lenDiff : levenshteinBounded(a, b, lineMaxDist);
+    const dist = !a.length || !b.length ? lenDiff : levenshteinBounded(a, b, lineMaxDist);
     if (dist > lineMaxDist) return 0;
     usedDist += dist;
   }
   return (totalWeight - usedDist) / totalWeight;
 }
 
+function scanFuzzyWindows(trimmedOld, lineEntries, minThreshold, keepAll) {
+  const oldHist = buildLineHistograms(k => trimmedOld[k], trimmedOld.length);
+  const lineHist = buildLineHistograms(k => lineEntries[k].trimmed, lineEntries.length);
+  const hits = [];
+  let best = { startIdx: -1, score: 0 };
+  for (let i = 0; i <= lineEntries.length - trimmedOld.length; i++) {
+    const score = windowSimilarity(
+      trimmedOld,
+      lineEntries,
+      i,
+      keepAll ? minThreshold : Math.max(minThreshold, best.score),
+      oldHist,
+      lineHist,
+    );
+    if (keepAll && score >= minThreshold) hits.push({ startIdx: i, score });
+    else if (score > best.score) best = { startIdx: i, score };
+  }
+  return keepAll ? hits : best;
+}
+
 function findClosestWindow(haystack, oldText) {
   if (haystack.length > MAX_FUZZY_FILE_BYTES) return null;
   const lineEntries = buildLineIndex(haystack);
-  if (!lineEntries.length || lineEntries.length > MAX_FUZZY_LINES) return null;
   const { lines: oldLines } = splitSearchLines(oldText);
-  if (!oldLines.length || oldLines.length > lineEntries.length) return null;
   const trimmedOld = oldLines.map(l => l.trim());
-  if (trimmedOld.every(l => l === '')) return null;
-
-  let bestScore = 0;
-  let bestStart = -1;
-  const limit = lineEntries.length - trimmedOld.length;
-  const oldHist = buildLineHistograms(k => trimmedOld[k], trimmedOld.length);
-  const lineHist = buildLineHistograms(k => lineEntries[k].trimmed, lineEntries.length);
-  for (let i = 0; i <= limit; i++) {
-    const score = windowSimilarity(trimmedOld, lineEntries, i, Math.max(0.45, bestScore), oldHist, lineHist);
-    if (score > bestScore) {
-      bestScore = score;
-      bestStart = i;
-    }
-  }
-  if (bestStart === -1 || bestScore < 0.45) return null;
-  const startLine = bestStart + 1;
-  const endLine = bestStart + trimmedOld.length;
-  const previewStart = Math.max(1, startLine - 2);
-  const previewEnd = Math.min(lineEntries.length, endLine + 2);
-  const cappedEnd = Math.min(previewEnd, previewStart + 9);
+  if (
+    !lineEntries.length ||
+    lineEntries.length > MAX_FUZZY_LINES ||
+    !oldLines.length ||
+    oldLines.length > lineEntries.length ||
+    trimmedOld.every(l => !l)
+  )
+    return null;
+  const best = scanFuzzyWindows(trimmedOld, lineEntries, 0.45, false);
+  if (best.startIdx === -1 || best.score < 0.45) return null;
+  const [startLine, endLine] = [best.startIdx + 1, best.startIdx + trimmedOld.length];
+  const pStart = Math.max(1, startLine - 2);
   const previewLines = [];
-  for (let ln = previewStart; ln <= cappedEnd; ln++) {
+  for (let ln = pStart; ln <= Math.min(lineEntries.length, endLine + 2, pStart + 9); ln++)
     previewLines.push(`${ln}: ${lineEntries[ln - 1].text}`);
-  }
-  return { startLine, endLine, score: bestScore, previewLines };
-}
-
-function buildReplacementForWindow(newText, oldLines, oldHadTrailingNewline, lineEntries, startIdx, endIdx, dominantCrlf, doReindent, allTextLines) {
-  const localEol = localEolForRange(lineEntries, startIdx, endIdx, dominantCrlf);
-  if (newText === '') return '';
-  const { lines: rawNewLines, hadTrailingNewline: newHadTrailingNewline } = splitSearchLines(newText);
-  const outLines = doReindent
-    ? reindentLines(rawNewLines, oldLines, lineEntries.slice(startIdx, endIdx).map(l => l.text), allTextLines)
-    : rawNewLines;
-  let joined = outLines.join(localEol);
-  if (newHadTrailingNewline && (oldHadTrailingNewline || lineEntries[endIdx - 1]?.eol)) {
-    joined += localEol;
-  }
-  return joined;
+  return { startLine, endLine, score: best.score, previewLines };
 }
 
 function endsWithTrailingWsBeforeEol(haystack, pos) {
   let i = pos;
   while (i < haystack.length && (haystack[i] === ' ' || haystack[i] === '\t')) i++;
-  if (i === pos) return false;
-  return i === haystack.length || haystack[i] === '\n' || haystack[i] === '\r';
+  return i > pos && (i === haystack.length || haystack[i] === '\n' || haystack[i] === '\r');
+}
+
+function tryEolMatch(haystack, oldText, newText, toCrlf) {
+  if (toCrlf ? !oldText.includes('\n') || oldText.includes('\r\n') : !oldText.includes('\r\n')) return null;
+  const altOld = toCrlf ? oldText.replace(/\n/g, '\r\n') : oldText.replace(/\r\n/g, '\n');
+  const positions = findAllOccurrences(haystack, altOld);
+  if (!positions.length) return null;
+  if (!altOld.endsWith('\n') && !positions.every(p => !endsWithTrailingWsBeforeEol(haystack, p + altOld.length))) {
+    return null;
+  }
+  const altNew = toCrlf
+    ? newText.includes('\r\n')
+      ? newText
+      : newText.replace(/\n/g, '\r\n')
+    : newText.replace(/\r\n/g, '\n');
+  return {
+    matches: positions.map(start => ({ start, end: start + altOld.length, replacement: altNew })),
+    tier: 'line-ending/whitespace',
+  };
+}
+
+function findWindowHits(lineEntries, field, targets) {
+  const hits = [];
+  for (let i = 0; i <= lineEntries.length - targets.length; i++) {
+    if (targets.every((t, k) => lineEntries[i + k][field] === t)) {
+      hits.push(i);
+      i += targets.length - 1;
+    }
+  }
+  return hits;
+}
+
+function materializeMatch(ctx, startIdx, doReindent, allTextLines) {
+  const { oldLines, oldHadTrailing, lineEntries, newText, dominantCrlf } = ctx;
+  const endIdx = startIdx + oldLines.length;
+  const [first, last] = [lineEntries[startIdx], lineEntries[endIdx - 1]];
+  const localEol = localEolForRange(lineEntries, startIdx, endIdx, dominantCrlf);
+  let replacement = '';
+  if (newText !== '') {
+    const { lines: rawNew, hadTrailingNewline: newHadTrailing } = splitSearchLines(newText);
+    const outLines = doReindent
+      ? reindentLines(
+          rawNew,
+          oldLines,
+          lineEntries.slice(startIdx, endIdx).map(l => l.text),
+          allTextLines,
+        )
+      : rawNew;
+    replacement = outLines.join(localEol) + (newHadTrailing && (oldHadTrailing || last?.eol) ? localEol : '');
+  }
+  return {
+    start: first.startOffset,
+    end: oldHadTrailing ? last.fullEndOffset : last.contentEndOffset,
+    replacement,
+    startLine: first.lineNum,
+    endLine: last.lineNum,
+  };
 }
 
 export function alignHunkToFile(haystack, oldText, newText, dominantCrlf, { allowFuzzy = true } = {}) {
-  // Tier 1: exact match fast path (handles 10 MiB files cleanly).
   const exactPositions = findAllOccurrences(haystack, oldText);
-  if (exactPositions.length > 0) {
+  if (exactPositions.length)
     return {
       matches: exactPositions.map(start => ({ start, end: start + oldText.length, replacement: newText })),
       tier: 'exact',
     };
-  }
+  const eolMatch = tryEolMatch(haystack, oldText, newText, dominantCrlf);
+  if (eolMatch) return eolMatch;
 
-  // Tier 2a: bidirectional EOL normalization fast path (LF<->CRLF).
-  // Skip if a match leaves trailing spaces/tabs before EOL so Tier 2b consumes the full line.
-  if (dominantCrlf && oldText.includes('\n') && !oldText.includes('\r\n')) {
-    const crlfOld = oldText.replace(/\n/g, '\r\n');
-    const crlfPositions = findAllOccurrences(haystack, crlfOld);
-    if (
-      crlfPositions.length > 0 &&
-      (crlfOld.endsWith('\n') || crlfPositions.every(pos => !endsWithTrailingWsBeforeEol(haystack, pos + crlfOld.length)))
-    ) {
-      const crlfNew = newText.includes('\r\n') ? newText : newText.replace(/\n/g, '\r\n');
-      return {
-        matches: crlfPositions.map(start => ({ start, end: start + crlfOld.length, replacement: crlfNew })),
-        tier: 'line-ending/whitespace',
-      };
-    }
-  }
-  if (!dominantCrlf && oldText.includes('\r\n')) {
-    const lfOld = oldText.replace(/\r\n/g, '\n');
-    const lfPositions = findAllOccurrences(haystack, lfOld);
-    if (
-      lfPositions.length > 0 &&
-      (lfOld.endsWith('\n') || lfPositions.every(pos => !endsWithTrailingWsBeforeEol(haystack, pos + lfOld.length)))
-    ) {
-      const lfNew = newText.replace(/\r\n/g, '\n');
-      return {
-        matches: lfPositions.map(start => ({ start, end: start + lfOld.length, replacement: lfNew })),
-        tier: 'line-ending/whitespace',
-      };
-    }
-  }
-
-  // Guard line-index scans on huge files only if needed; Tier 2b/3 scan linearly on <= 10 MiB.
   const lineEntries = buildLineIndex(haystack);
-  const { lines: oldLines, hadTrailingNewline: oldHadTrailingNewline } = splitSearchLines(oldText);
-  if (!oldLines.length || oldLines.length > lineEntries.length) {
-    return { matches: [], tier: 'exact' };
-  }
+  const { lines: oldLines, hadTrailingNewline: oldHadTrailing } = splitSearchLines(oldText);
+  if (!oldLines.length || oldLines.length > lineEntries.length) return { matches: [], tier: 'exact' };
+  const ctx = { oldLines, oldHadTrailing, lineEntries, newText, dominantCrlf };
+  const makeMatch = (idx, doReindent, allTextLines = null) => materializeMatch(ctx, idx, doReindent, allTextLines);
 
-  // Tier 2b: trailing-whitespace + EOL insensitive window match.
-  const oldRtrimmed = oldLines.map(l => l.replace(/[ \t]+$/, ''));
-  const wsMatches = [];
-  const winLimit = lineEntries.length - oldLines.length;
-  for (let i = 0; i <= winLimit; i++) {
-    let ok = true;
-    for (let k = 0; k < oldRtrimmed.length; k++) {
-      if (lineEntries[i + k].rtrimmed !== oldRtrimmed[k]) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) {
-      const endIdx = i + oldLines.length;
-      const start = lineEntries[i].startOffset;
-      const end = oldHadTrailingNewline ? lineEntries[endIdx - 1].fullEndOffset : lineEntries[endIdx - 1].contentEndOffset;
-      const replacement = buildReplacementForWindow(
-        newText,
-        oldLines,
-        oldHadTrailingNewline,
-        lineEntries,
-        i,
-        endIdx,
-        dominantCrlf,
-        false,
-        null,
-      );
-      wsMatches.push({ start, end, replacement, startLine: lineEntries[i].lineNum, endLine: lineEntries[endIdx - 1].lineNum });
-      i += oldLines.length - 1;
-    }
-  }
-  if (wsMatches.length > 0) {
-    return { matches: wsMatches, tier: 'line-ending/whitespace' };
-  }
+  const wsHits = findWindowHits(
+    lineEntries,
+    'rtrimmed',
+    oldLines.map(l => l.replace(/[ \t]+$/, '')),
+  );
+  if (wsHits.length) return { matches: wsHits.map(i => makeMatch(i, false)), tier: 'line-ending/whitespace' };
+  if (!allowFuzzy) return { matches: [], tier: 'exact' };
 
-  if (!allowFuzzy) {
-    return { matches: [], tier: 'exact' };
-  }
-
-  // Tier 3: indentation-preserving / relative-reindent match.
   const oldTrimmed = oldLines.map(l => l.trim());
-  const hasNonBlank = oldTrimmed.some(l => l !== '');
-  if (hasNonBlank) {
-    const indentHits = [];
-    for (let i = 0; i <= winLimit; i++) {
-      let ok = true;
-      for (let k = 0; k < oldTrimmed.length; k++) {
-        if (lineEntries[i + k].trimmed !== oldTrimmed[k]) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        indentHits.push(i);
-        i += oldLines.length - 1;
-      }
-    }
-    if (indentHits.length > 0) {
-      const allTextLines = indentHits.length === 1 ? lineEntries.map(l => l.text) : null;
-      const matches = indentHits.map(startIdx => {
-        const endIdx = startIdx + oldLines.length;
-        const start = lineEntries[startIdx].startOffset;
-        const end = oldHadTrailingNewline
-          ? lineEntries[endIdx - 1].fullEndOffset
-          : lineEntries[endIdx - 1].contentEndOffset;
-        const replacement = buildReplacementForWindow(
-          newText,
-          oldLines,
-          oldHadTrailingNewline,
-          lineEntries,
-          startIdx,
-          endIdx,
-          dominantCrlf,
-          indentHits.length === 1,
-          allTextLines,
-        );
-        return {
-          start,
-          end,
-          replacement,
-          startLine: lineEntries[startIdx].lineNum,
-          endLine: lineEntries[endIdx - 1].lineNum,
-        };
-      });
-      return { matches, tier: 'indentation-preserving' };
+  if (oldTrimmed.some(Boolean)) {
+    const indentHits = findWindowHits(lineEntries, 'trimmed', oldTrimmed);
+    if (indentHits.length) {
+      const reindent = indentHits.length === 1;
+      return {
+        matches: indentHits.map(i => makeMatch(i, reindent, reindent ? lineEntries.map(l => l.text) : null)),
+        tier: 'indentation-preserving',
+      };
     }
   }
-
-  // Tier 4: bounded fuzzy match.
   if (
-    haystack.length <= MAX_FUZZY_FILE_BYTES &&
-    lineEntries.length <= MAX_FUZZY_LINES &&
-    oldLines.length >= 3 &&
-    oldText.trim().length >= 30
-  ) {
-    const candidates = [];
-    const oldHist = buildLineHistograms(k => oldTrimmed[k], oldTrimmed.length);
-    const lineHist = buildLineHistograms(k => lineEntries[k].trimmed, lineEntries.length);
-    for (let i = 0; i <= winLimit; i++) {
-      const score = windowSimilarity(oldTrimmed, lineEntries, i, 0.80, oldHist, lineHist);
-      if (score >= 0.80) {
-        candidates.push({ startIdx: i, score });
-      }
-    }
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => b.score - a.score || a.startIdx - b.startIdx);
-      const best = candidates[0];
-      if (best.score >= 0.85) {
-        const nonOverlapping = [best];
-        for (let c = 1; c < candidates.length; c++) {
-          const cand = candidates[c];
-          if (nonOverlapping.every(n => cand.startIdx + oldLines.length <= n.startIdx || cand.startIdx >= n.startIdx + oldLines.length)) {
-            nonOverlapping.push(cand);
-          }
-        }
-        const secondBest = nonOverlapping[1];
-        if (secondBest && (secondBest.score >= 0.80 || best.score - secondBest.score < 0.08)) {
-          return {
-            matches: [],
-            tier: 'fuzzy',
-            ambiguousCandidates: nonOverlapping.map(c => ({
-              startLine: lineEntries[c.startIdx].lineNum,
-              endLine: lineEntries[c.startIdx + oldLines.length - 1].lineNum,
-              score: c.score,
-              preview: lineEntries[c.startIdx].trimmed,
-            })),
-          };
-        }
-        const endIdx = best.startIdx + oldLines.length;
-        const start = lineEntries[best.startIdx].startOffset;
-        const end = oldHadTrailingNewline
-          ? lineEntries[endIdx - 1].fullEndOffset
-          : lineEntries[endIdx - 1].contentEndOffset;
-        const replacement = buildReplacementForWindow(
-          newText,
-          oldLines,
-          oldHadTrailingNewline,
-          lineEntries,
-          best.startIdx,
-          endIdx,
-          dominantCrlf,
-          true,
-          lineEntries.map(l => l.text),
-        );
-        return {
-          matches: [
-            {
-              start,
-              end,
-              replacement,
-              startLine: lineEntries[best.startIdx].lineNum,
-              endLine: lineEntries[endIdx - 1].lineNum,
-            },
-          ],
-          tier: 'fuzzy',
-          score: best.score,
-        };
-      }
-    }
+    haystack.length > MAX_FUZZY_FILE_BYTES ||
+    lineEntries.length > MAX_FUZZY_LINES ||
+    oldLines.length < 3 ||
+    oldText.trim().length < 30
+  )
+    return { matches: [], tier: 'exact' };
+  const candidates = scanFuzzyWindows(oldTrimmed, lineEntries, 0.8, true);
+  candidates.sort((a, b) => b.score - a.score || a.startIdx - b.startIdx);
+  const best = candidates[0];
+  if (!best || best.score < 0.85) return { matches: [], tier: 'exact' };
+  const nonOverlapping = [best];
+  for (const cand of candidates.slice(1)) {
+    if (
+      nonOverlapping.every(
+        n => cand.startIdx + oldLines.length <= n.startIdx || cand.startIdx >= n.startIdx + oldLines.length,
+      )
+    )
+      nonOverlapping.push(cand);
   }
-
-  return { matches: [], tier: 'exact' };
+  if (nonOverlapping[1] && (nonOverlapping[1].score >= 0.8 || best.score - nonOverlapping[1].score < 0.08)) {
+    return {
+      matches: [],
+      tier: 'fuzzy',
+      ambiguousCandidates: nonOverlapping.map(c => ({
+        startLine: lineEntries[c.startIdx].lineNum,
+        endLine: lineEntries[c.startIdx + oldLines.length - 1].lineNum,
+        score: c.score,
+        preview: lineEntries[c.startIdx].trimmed,
+      })),
+    };
+  }
+  return {
+    matches: [
+      makeMatch(
+        best.startIdx,
+        true,
+        lineEntries.map(l => l.text),
+      ),
+    ],
+    tier: 'fuzzy',
+    score: best.score,
+  };
 }
 
 export function opsToDiffHunks(ops) {
   let delta = 0;
   return ops.map(op => {
-    const oldStartLine = op.start + 1;
-    const oldCount = op.end - op.start;
-    const newStartLine = op.start + 1 + delta;
-    const newCount = op.payload.length;
+    const [oldStartLine, oldCount, newStartLine, newCount] = [
+      op.start + 1,
+      op.end - op.start,
+      op.start + 1 + delta,
+      op.payload.length,
+    ];
     delta += newCount - oldCount;
     return { oldStartLine, oldCount, newStartLine, newCount };
   });
@@ -658,35 +475,30 @@ export function replaceSpansToDiffHunks(original, nextContent, sortedAsc) {
   const afterLines = splitLinesPreserveCount(nextContent);
   const beforeOffsets = buildLineStartOffsets(original);
   const afterOffsets = buildLineStartOffsets(nextContent);
-  let charDelta = 0;
-  let lineDelta = 0;
+  let [charDelta, lineDelta] = [0, 0];
   return sortedAsc.map(h => {
     const spanStart = h.start + charDelta;
     const spanEnd = spanStart + h.replacement.length;
     const oldFirstIdx = lineIndexAtOffset(beforeOffsets, beforeLines.length, h.start);
     let oldLastIdx = h.end > h.start ? lineIndexAtOffset(beforeOffsets, beforeLines.length, h.end - 1) : oldFirstIdx;
-    const oldLineStartChar = beforeOffsets[oldFirstIdx] ?? 0;
-    const oldLineFullEndChar = h.end > h.start ? (beforeOffsets[oldLastIdx + 1] ?? original.length) : oldLineStartChar;
-    const startsAtLineStart = h.start === oldLineStartChar;
-    const endsAtFullLineEnd = h.end === oldLineFullEndChar;
-    // If a trailing newline was deleted and the replacement fused the following line, include it in the old span.
+    const startsAtLineStart = h.start === (beforeOffsets[oldFirstIdx] ?? 0);
+    const endsAtFullLineEnd =
+      h.end ===
+      (h.end > h.start ? (beforeOffsets[oldLastIdx + 1] ?? original.length) : (beforeOffsets[oldFirstIdx] ?? 0));
     if (
       endsAtFullLineEnd &&
       h.end < original.length &&
-      h.replacement.length > 0 &&
+      h.replacement &&
       !h.replacement.endsWith('\n') &&
       oldLastIdx + 1 < beforeLines.length
-    ) {
+    )
       oldLastIdx += 1;
-    }
     const oldStartLine = oldFirstIdx + 1;
     const oldCount = h.end > h.start ? oldLastIdx - oldFirstIdx + 1 : 0;
 
     let newStartLine = oldStartLine + lineDelta;
     let newCount;
-    if (afterLines.length === 0) {
-      newCount = 0;
-    } else if (h.replacement === '' && startsAtLineStart && endsAtFullLineEnd) {
+    if (afterLines.length === 0 || (h.replacement === '' && startsAtLineStart && endsAtFullLineEnd)) {
       newCount = 0;
     } else {
       const nf = lineIndexAtOffset(afterOffsets, afterLines.length, spanStart);
@@ -703,181 +515,127 @@ export function replaceSpansToDiffHunks(original, nextContent, sortedAsc) {
 export function buildContextDiff(original, nextContent, hunks, contextRadius = 5) {
   const beforeLines = splitLinesPreserveCount(original);
   const afterLines = splitLinesPreserveCount(nextContent);
-  let added = 0;
-  let removed = 0;
-  for (const h of hunks) {
-    added += h.newCount;
-    removed += h.oldCount;
+  const added = hunks.reduce((n, h) => n + h.newCount, 0);
+  const removed = hunks.reduce((n, h) => n + h.oldCount, 0);
+  if (!afterLines.length) {
+    const out = [
+      `@@ deleted all ${beforeLines.length} lines @@`,
+      ...beforeLines.slice(0, MAX_DIFF_LINES - 1).map(l => ` |-${l}`),
+    ];
+    return {
+      diff: (beforeLines.length >= MAX_DIFF_LINES ? [...out, '... (diff truncated)'] : out).join('\n'),
+      added,
+      removed,
+      totalLines: 0,
+      shownIntervals: [],
+    };
   }
-
-  if (afterLines.length === 0) {
-    const out = [`@@ deleted all ${beforeLines.length} lines @@`];
-    let truncated = false;
-    for (const line of beforeLines) {
-      if (out.length >= MAX_DIFF_LINES) {
-        truncated = true;
-        break;
-      }
-      out.push(` |-${line}`);
-    }
-    if (truncated) out.push('... (diff truncated)');
-    return { diff: out.join('\n'), added, removed, totalLines: 0, shownIntervals: [] };
-  }
-
   const windows = [];
   for (const h of hunks) {
     const winStart = Math.max(1, h.newStartLine - contextRadius);
-    const winEndRaw =
-      h.newCount > 0 ? h.newStartLine + h.newCount - 1 + contextRadius : h.newStartLine + contextRadius - 1;
-    const winEnd = Math.min(afterLines.length, Math.max(winStart, winEndRaw));
+    const winEnd = Math.min(
+      afterLines.length,
+      Math.max(winStart, h.newStartLine + Math.max(0, h.newCount - 1) + contextRadius),
+    );
     const prev = windows[windows.length - 1];
-    if (prev && winStart <= prev.winEnd + 1) {
-      prev.winEnd = Math.max(prev.winEnd, winEnd);
-      prev.hunks.push(h);
-    } else {
-      windows.push({ winStart, winEnd, hunks: [h] });
-    }
+    if (prev && winStart <= prev.winEnd + 1)
+      [prev.winEnd, prev.hunks] = [Math.max(prev.winEnd, winEnd), [...prev.hunks, h]];
+    else windows.push({ winStart, winEnd, hunks: [h] });
   }
-
   const out = [];
   const shownIntervals = [];
   let truncated = false;
   for (const win of windows) {
-    const windowLines = [`@@ lines ${win.winStart}-${win.winEnd} @@`];
-    let cursorNew = win.winStart;
+    const lines = [`@@ lines ${win.winStart}-${win.winEnd} @@`];
+    let cursor = win.winStart;
     for (const h of win.hunks) {
-      for (let ln = cursorNew; ln < h.newStartLine; ln++) {
-        windowLines.push(`${ln}| ${afterLines[ln - 1]}`);
-      }
-      for (let k = 0; k < h.oldCount; k++) {
-        windowLines.push(` |-${beforeLines[h.oldStartLine - 1 + k]}`);
-      }
-      for (let k = 0; k < h.newCount; k++) {
-        const ln = h.newStartLine + k;
-        windowLines.push(`${ln}|+${afterLines[ln - 1]}`);
-      }
-      cursorNew = h.newStartLine + h.newCount;
+      for (let ln = cursor; ln < h.newStartLine; ln++) lines.push(`${ln}| ${afterLines[ln - 1]}`);
+      for (let k = 0; k < h.oldCount; k++) lines.push(` |-${beforeLines[h.oldStartLine - 1 + k]}`);
+      for (let k = 0; k < h.newCount; k++) lines.push(`${h.newStartLine + k}|+${afterLines[h.newStartLine + k - 1]}`);
+      cursor = h.newStartLine + h.newCount;
     }
-    for (let ln = cursorNew; ln <= win.winEnd; ln++) {
-      windowLines.push(`${ln}| ${afterLines[ln - 1]}`);
-    }
-
-    if (out.length + windowLines.length <= MAX_DIFF_LINES) {
-      out.push(...windowLines);
+    for (let ln = cursor; ln <= win.winEnd; ln++) lines.push(`${ln}| ${afterLines[ln - 1]}`);
+    if (out.length + lines.length <= MAX_DIFF_LINES) {
+      out.push(...lines);
       shownIntervals.push([win.winStart, win.winEnd]);
     } else {
-      const remaining = MAX_DIFF_LINES - out.length;
-      if (remaining > 0) out.push(...windowLines.slice(0, remaining));
+      out.push(...lines.slice(0, Math.max(0, MAX_DIFF_LINES - out.length)));
       truncated = true;
       break;
     }
   }
-
   if (truncated) out.push('... (diff truncated)');
   return { diff: out.join('\n'), added, removed, totalLines: afterLines.length, shownIntervals };
 }
 
 export function buildStaleSnapshotPreview(original, patch) {
+  const header = 'Current lines around target (preview only; reread with hashline: true for an active snapshot):';
   const lines = splitLinesPreserveCount(original);
-  if (lines.length === 0) {
-    return 'Current lines around target (preview only; reread with hashline: true for an active snapshot):\n(file is empty)';
-  }
+  if (!lines.length) return `${header}\n(file is empty)`;
+
   const ranges = [];
-  if (typeof patch === 'string') {
-    for (const row of patch.split(/\r?\n/)) {
-      const rangeMatch = /^(?:PUT|CUT) (\d+)\.=(\d+):?$/.exec(row);
-      const insertMatch = /^PUT ([<>])(\d+|\$):$/.exec(row);
-      if (rangeMatch) {
-        const a = Math.max(1, Number(rangeMatch[1]) - 3);
-        const b = Math.min(lines.length, Number(rangeMatch[2]) + 3);
-        if (a <= lines.length && b >= 1) ranges.push([a, b]);
-      } else if (insertMatch) {
-        const anchor = insertMatch[2] === '$' ? lines.length : Number(insertMatch[2]);
-        const a = Math.max(1, anchor - 3);
-        const b = Math.min(lines.length, anchor + 3);
-        if (a <= lines.length && b >= 1) ranges.push([a, b]);
-      }
-    }
+  for (const row of typeof patch === 'string' ? patch.split(/\r?\n/) : []) {
+    const m = /^(?:PUT|CUT) (\d+)\.=(\d+):?$|^PUT [<>](\d+|\$):$/.exec(row);
+    if (!m) continue;
+    const anchor = m[3] === '$' ? lines.length : Number(m[3]);
+    const [from, to] = m[1] ? [Number(m[1]), Number(m[2])] : [anchor, anchor];
+    const [a, b] = [Math.max(1, from - 3), Math.min(lines.length, to + 3)];
+    if (a <= lines.length && b >= 1) ranges.push([a, b]);
   }
-  if (!ranges.length) {
-    ranges.push([1, Math.min(lines.length, 10)]);
-  }
+  if (!ranges.length) ranges.push([1, Math.min(lines.length, 10)]);
   ranges.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-  const merged = [ranges[0]];
-  for (let i = 1; i < ranges.length; i++) {
-    const prev = merged[merged.length - 1];
-    const cur = ranges[i];
-    if (cur[0] <= prev[1] + 1) prev[1] = Math.max(prev[1], cur[1]);
-    else merged.push(cur);
-  }
-  const preview = [];
-  let truncated = false;
-  for (const [a, b] of merged) {
-    for (let ln = a; ln <= b; ln++) {
-      if (preview.length >= MAX_STALE_PREVIEW_LINES) {
-        truncated = true;
-        break;
-      }
-      preview.push(`${ln}: ${lines[ln - 1]}`);
-    }
-    if (truncated) break;
-  }
-  if (truncated) preview.push('... (preview truncated)');
-  return `Current lines around target (preview only; reread with hashline: true for an active snapshot):\n${preview.join('\n')}`;
+  const merged = ranges.reduce(
+    (acc, r) =>
+      acc.length && r[0] <= acc.at(-1)[1] + 1 ? ((acc.at(-1)[1] = Math.max(acc.at(-1)[1], r[1])), acc) : [...acc, r],
+    [],
+  );
+  const preview = merged.flatMap(([a, b]) =>
+    Array.from({ length: b - a + 1 }, (_, i) => `${a + i}: ${lines[a + i - 1]}`),
+  );
+  if (preview.length > MAX_STALE_PREVIEW_LINES)
+    preview.splice(MAX_STALE_PREVIEW_LINES, Infinity, '... (preview truncated)');
+  return `${header}\n${preview.join('\n')}`;
 }
 
-export function formatTierNote(tier, score) {
-  if (!tier || tier === 'exact') return '';
-  if (tier === 'fuzzy') return `, matched via fuzzy ${Math.round((score ?? 0) * 100)}%`;
-  return `, matched via ${tier}`;
-}
+export const formatTierNote = (tier, score) =>
+  !tier || tier === 'exact'
+    ? ''
+    : `, matched via ${tier === 'fuzzy' ? `fuzzy ${Math.round((score ?? 0) * 100)}%` : tier}`;
 
-function truncatePreview(text, maxLen = 80) {
+const truncatePreview = (text, maxLen = 80) => {
   const oneLine = text.replace(/\r?\n.*$/s, '');
   return oneLine.length > maxLen ? `${oneLine.slice(0, maxLen)}...` : oneLine;
-}
+};
+
+const editErr = (code, msg) => ({ ...textResult(`${code}: ${msg}`, true), structuredContent: { code } });
 
 export function formatTargetNotFound(original, oldText, hunkIndex = null) {
-  const prefix =
-    hunkIndex === null
-      ? 'EDIT_TARGET_NOT_FOUND: Target text (old) not found.'
-      : `EDIT_TARGET_NOT_FOUND: Target text (old) not found for hunk ${hunkIndex}.`;
   const closest = findClosestWindow(original, oldText);
   const body = closest
     ? `Closest match around lines ${closest.startLine}-${closest.endLine} (${Math.round(closest.score * 100)}% similar):\n${closest.previewLines.join('\n')}`
     : `File has ${splitLinesPreserveCount(original).length} lines.`;
-  return {
-    ...textResult(`${prefix}\n${body}\nHint: Read the target lines or use mode "hashline" to edit by line range.`, true),
-    structuredContent: { code: 'EDIT_TARGET_NOT_FOUND' },
-  };
+  return editErr(
+    'EDIT_TARGET_NOT_FOUND',
+    `Target text (old) not found${hunkIndex === null ? '' : ` for hunk ${hunkIndex}`}.\n${body}\nHint: Read the target lines or use mode "hashline" to edit by line range.`,
+  );
 }
 
 export function formatAmbiguousTarget(original, aligned, hunkIndex = null) {
   const totalLines = splitLinesPreserveCount(original).length;
   const lineOffsets = buildLineStartOffsets(original);
-  const isFuzzyAmb = Boolean(aligned.ambiguousCandidates?.length);
-  const entries = isFuzzyAmb
+  const entries = aligned.ambiguousCandidates?.length
     ? aligned.ambiguousCandidates.map(
         c => `  ${c.startLine}-${c.endLine} (${Math.round(c.score * 100)}% similar): ${truncatePreview(c.preview)}`,
       )
-    : aligned.matches.map(m => {
-        const lineNum = m.startLine ?? lineIndexAtOffset(lineOffsets, totalLines, m.start) + 1;
-        const preview = truncatePreview(original.slice(m.start, m.end));
-        return `  ${lineNum}: ${preview}`;
-      });
-  const count = entries.length;
+    : aligned.matches.map(
+        m =>
+          `  ${m.startLine ?? lineIndexAtOffset(lineOffsets, totalLines, m.start) + 1}: ${truncatePreview(original.slice(m.start, m.end))}`,
+      );
   const shown = entries.slice(0, MAX_AMBIGUOUS_LIST);
-  if (count > MAX_AMBIGUOUS_LIST) shown.push(`  ... and ${count - MAX_AMBIGUOUS_LIST} more`);
-  const header =
-    hunkIndex === null
-      ? `EDIT_AMBIGUOUS_TARGET: Target text (old) matched ${count} times:`
-      : `EDIT_AMBIGUOUS_TARGET: Target text (old) for hunk ${hunkIndex} matched ${count} times:`;
-  const hint =
-    hunkIndex === null
-      ? 'Hint: Provide more surrounding context, set replace_all: true, or use mode "hashline".'
-      : 'Hint: Provide more surrounding context or use mode "hashline".';
-  return {
-    ...textResult(`${header}\n${shown.join('\n')}\n${hint}`, true),
-    structuredContent: { code: 'EDIT_AMBIGUOUS_TARGET' },
-  };
+  if (entries.length > MAX_AMBIGUOUS_LIST) shown.push(`  ... and ${entries.length - MAX_AMBIGUOUS_LIST} more`);
+  const hint = `Hint: Provide more surrounding context${hunkIndex === null ? ', set replace_all: true,' : ''} or use mode "hashline".`;
+  return editErr(
+    'EDIT_AMBIGUOUS_TARGET',
+    `Target text (old)${hunkIndex === null ? '' : ` for hunk ${hunkIndex}`} matched ${entries.length} times:\n${shown.join('\n')}\n${hint}`,
+  );
 }
