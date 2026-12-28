@@ -283,15 +283,22 @@ export class McpClient {
     return result.items;
   }
 
-  async callToolRaw(name: string, args: Record<string, unknown>, trace = this.trace): Promise<RawToolResult> {
+  async callToolRaw(
+    name: string,
+    args: Record<string, unknown>,
+    trace = this.trace,
+    meta?: Record<string, unknown>,
+  ): Promise<RawToolResult> {
     if (!this.connected) throw new ProtocolError('Connect before executing tools');
-    const result = await this.request('tools/call', { name, arguments: args }, trace);
+    const params =
+      meta && Object.keys(meta).length ? { name, arguments: args, _meta: meta } : { name, arguments: args };
+    const result = await this.request('tools/call', params, trace);
     if (!Array.isArray(result.content)) throw new ProtocolError('Missing tool result content');
     return result as RawToolResult;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, trace = this.trace) {
-    const result = await this.callToolRaw(name, args, trace);
+  async callTool(name: string, args: Record<string, unknown>, trace = this.trace, meta?: Record<string, unknown>) {
+    const result = await this.callToolRaw(name, args, trace, meta);
     return { result, isToolError: result.isError === true };
   }
 }

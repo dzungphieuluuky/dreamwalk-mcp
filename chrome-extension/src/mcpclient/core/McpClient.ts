@@ -331,8 +331,9 @@ export class McpClient extends EventEmitter<AllEvents> {
   async callTool(
     toolName: string,
     args: Record<string, any>,
-    _adapterName?: string,
+    adapterName?: string,
     onStreamLoss?: () => void,
+    meta?: Record<string, unknown>,
   ): Promise<any> {
     if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport) {
       throw new Error('Not connected to any MCP server');
@@ -348,7 +349,11 @@ export class McpClient extends EventEmitter<AllEvents> {
 
     try {
       logger.debug(`Calling tool: ${toolName}`);
-      const result = await this.coreClient.callToolRaw(toolName, args);
+      const callMeta =
+        adapterName || meta
+          ? { ...(meta ?? {}), ...(adapterName ? { 'dreamwalk/adapter': adapterName } : {}) }
+          : undefined;
+      const result = await this.coreClient.callToolRaw(toolName, args, undefined, callMeta);
 
       const duration = Date.now() - startTime;
       this.emit('tool:call-completed', { toolName, result, duration });

@@ -1,9 +1,10 @@
 import { stripVTControlCharacters } from 'node:util';
+import { extractSite, summarizeToolCall } from './proxy/tool-log.mjs';
 
 const colors = { READY: 32, OK: 32, RUN: 36, CONNECT: 36, WARN: 33, RETRY: 33, ERROR: 31, RPC: 90 };
 const clean = value => stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
 
-export function createTerminal({ quiet = false, verbose = false } = {}) {
+export function createTerminal({ quiet = false, verbose = false, callLog } = {}) {
   const out = process.stderr;
   const paint = (code, text) =>
     code && out.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb' ? `\x1b[${code}m${text}\x1b[0m` : text;
@@ -64,18 +65,28 @@ export function createTerminal({ quiet = false, verbose = false } = {}) {
     event('ERROR', err?.code ? `${line} ${err.code}` : line);
   }
 
-  function rpcStart({ method, name }) {
-    if (method === 'tools/call') event('RUN', name);
+  const formatToolLabel = (name, args, meta) => {
+    if (!callLog) return name;
+    const site = extractSite(meta);
+    const preview = summarizeToolCall(name, args);
+    return [name, site ? `[${site}]` : '', preview].filter(Boolean).join('  ');
+  };
+
+  function rpcStart({ method, name, args, meta }) {
+    if (method === 'tools/call') event('RUN', formatToolLabel(name, args, meta));
   }
 
-  function rpcEnd({ method, name, id, response, durationMs = 0 }) {
+  function rpcEnd({ method, name, id, response, durationMs = 0, args, meta }) {
     const tool = method === 'tools/call';
+    if (tool && callLog) {
+      callLog.write({ name, args, meta, response, durationMs, preview: summarizeToolCall(name, args) });
+    }
     if (!tool && !verbose) return;
     const failed = !response || response.error || response.result?.isError;
     const reason = response?.error ? ` · RPC ${response.error.code}` : failed ? ' · check client for details' : '';
     const duration = durationMs < 1000 ? `${Math.round(durationMs)}ms` : `${(durationMs / 1000).toFixed(2)}s`;
     if (tool) {
-      event(failed ? 'ERROR' : 'OK', name + reason, duration);
+      event(failed ? 'ERROR' : 'OK', formatToolLabel(name, args, meta) + reason, duration);
       return;
     }
     const idLabel = Number.isSafeInteger(id) ? `#${id}  ` : '';

@@ -165,13 +165,14 @@ export async function callToolWithBackwardsCompatibility(
   adapterName?: string,
   transportType?: TransportType,
   onStreamLoss?: () => void,
+  meta?: Record<string, unknown>,
 ): Promise<any> {
   const client = await getGlobalClient();
   const type = resolveTransportType(uri, transportType);
 
   await client.connect({ uri, type });
 
-  return await client.callTool(toolName, args, adapterName, onStreamLoss);
+  return await client.callTool(toolName, args, adapterName, onStreamLoss, meta);
 }
 
 export async function getPrimitivesWithBackwardsCompatibility(

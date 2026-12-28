@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DreamwalkServerManager, probeRtkAvailable } from './proxy/server-manager.mjs';
 import { createProxyServer, isLoopbackHost } from './proxy/transports.mjs';
 import { createTerminal } from './terminal.mjs';
+import { createCallLogger, DEFAULT_LOG_CALLS_DIR, DEFAULT_MAX_OUTPUT_CHARS } from './proxy/tool-log.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -30,6 +31,8 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
+      '  --log-calls [path]         Log tool calls (site, preview, RL/SFT JSONL; default dir: ./log_calls)\n' +
+      '  --log-calls-max-chars <n>  Max observation chars per logged call (default: 8192)\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
       '  --quiet                    Only warnings and errors\n' +
       '  --version                  Show version\n',
@@ -59,6 +62,28 @@ function getFlagValue(argv, name) {
   return undefined;
 }
 
+function getOptionalFlagPath(argv, name, fallback) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === `--${name}`) {
+      const next = argv[i + 1];
+      return next && !next.startsWith('-') ? next : fallback;
+    }
+    if (arg.startsWith(`--${name}=`)) {
+      const value = arg.slice(name.length + 3);
+      return value || fallback;
+    }
+  }
+  return undefined;
+}
+
+const logCallsPath = getOptionalFlagPath(args, 'log-calls', DEFAULT_LOG_CALLS_DIR);
+const rawMaxLogChars = getFlagValue(args, 'log-calls-max-chars');
+const maxLogChars = rawMaxLogChars === undefined ? DEFAULT_MAX_OUTPUT_CHARS : Number(rawMaxLogChars);
+if (!Number.isInteger(maxLogChars) || maxLogChars < 0) {
+  console.error(`Invalid Argument: log-calls-max-chars (${rawMaxLogChars}).`);
+  process.exit(1);
+}
 const cors = getFlagValue(args, 'cors');
 const authToken = getFlagValue(args, 'token') ?? process.env.DREAMWALK_TOKEN;
 let configPath = getFlagValue(args, 'config');
@@ -108,7 +133,11 @@ if (!isLoopbackHost(host) && !hasAuthToken) {
   process.exit(1);
 }
 
-const logger = createTerminal({ quiet, verbose });
+let logger;
+const callLog = logCallsPath
+  ? createCallLogger(logCallsPath, { maxOutputChars: maxLogChars, onWarn: msg => logger?.warn(msg) })
+  : undefined;
+logger = createTerminal({ quiet, verbose, callLog });
 logger.info('Starting...');
 logger.info(`  - outputTransport: ${outputTransport}`);
 logger.info(`  - config: ${configPath}`);
@@ -116,6 +145,7 @@ logger.info(`  - host: ${host}`);
 logger.info(`  - port: ${port}`);
 if (cors !== undefined) logger.info(`  - CORS: ${cors}`);
 if (authToken) logger.info('  - auth: bearer token required');
+if (callLog) logger.info(`  - callLog: ${callLog.filePath}`);
 
 const manager = new DreamwalkServerManager({ logger, version: pkg.version });
 

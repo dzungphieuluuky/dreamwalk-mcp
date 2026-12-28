@@ -409,7 +409,9 @@ export class DreamwalkServerManager {
 
     const isTool = method === 'tools/call';
     const labelName = isTool && typeof params?.name === 'string' ? params.name : method;
-    this.logger?.rpcStart?.({ method, name: labelName, id });
+    const toolArgs = isTool ? params?.arguments : undefined;
+    const toolMeta = isTool ? params?._meta : undefined;
+    this.logger?.rpcStart?.({ method, name: labelName, id, args: toolArgs, meta: toolMeta });
     const start = performance.now();
     let response;
     try {
@@ -422,6 +424,8 @@ export class DreamwalkServerManager {
         id,
         response,
         durationMs: performance.now() - start,
+        args: toolArgs,
+        meta: toolMeta,
       });
     }
   }

@@ -1094,6 +1094,17 @@ async function handleMcpMessage(
               callResult = await executeBrowserTool(toolName, args || {}, sender);
             } else {
               logger.debug(`Calling tool: ${toolName} from adapter: ${adapterName || 'unknown'}`);
+              let site: string | undefined;
+              try {
+                site = sender?.tab?.url ? new URL(sender.tab.url).hostname : undefined;
+              } catch {
+                site = undefined;
+              }
+              // Hostname only (no path/query) keeps local call logs useful without leaking conversation URLs.
+              const callMeta: Record<string, unknown> = {
+                ...(site ? { 'dreamwalk/site': site } : {}),
+                ...(ledgerRecord?.recordId ? { 'dreamwalk/turn': ledgerRecord.recordId.slice(0, 12) } : {}),
+              };
               callResult = await callToolWithBackwardsCompatibility(
                 getServerUrl(),
                 toolName,
@@ -1104,6 +1115,7 @@ async function handleMcpMessage(
                   observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
                   void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
                 },
+                callMeta,
               );
             }
             logger.debug(`Tool call completed: ${toolName}`);
