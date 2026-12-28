@@ -4,8 +4,6 @@ import { chromeStateStorage, subscribeChromeStorageKey } from './chromeStateStor
 import { withDevtools } from './withDevtools';
 import { eventBus } from '../events';
 import type { UserPreferences, SidebarState, Notification, GlobalSettings } from '../types/stores';
-import { useConfigStore, type RemoteNotification, type NotificationAction } from './config.store';
-import { useAppStore, type AppState } from './app.store'; // Assuming AppState includes theme
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../utils/telemetry';
 
@@ -27,7 +25,6 @@ export interface UIState {
   setSidebarVisibility: (visible: boolean, reason?: string) => void;
   updatePreferences: (prefs: Partial<UserPreferences>) => void;
   addNotification: (notification: Omit<Notification, 'id' | 'timestamp'>) => string; // Returns notification ID
-  addRemoteNotification: (notification: RemoteNotification) => string; // Enhanced remote notification support
   removeNotification: (id: string) => void;
   dismissNotification: (id: string, reason?: string) => void;
   clearNotifications: () => void;
@@ -73,7 +70,6 @@ const initialState: Omit<
   | 'setSidebarVisibility'
   | 'updatePreferences'
   | 'addNotification'
-  | 'addRemoteNotification'
   | 'removeNotification'
   | 'dismissNotification'
   | 'clearNotifications'
@@ -157,92 +153,13 @@ export const useUIStore = create<UIState>()(
           return newNotification.id;
         },
 
-        addRemoteNotification: (notification: RemoteNotification): string => {
-          const configStore = useConfigStore.getState();
-
-          // Check if notifications are enabled
-          if (!configStore.notificationConfig.enabled) {
-            logger.debug('[UIStore] Remote notifications disabled, ignoring:', notification.id);
-            return '';
-          }
-
-          // Check frequency limits
-          const today = new Date().toDateString();
-          const todayNotifications = get().notifications.filter(
-            n => new Date(n.timestamp).toDateString() === today && (n as any).source === 'remote',
-          ).length;
-
-          if (todayNotifications >= configStore.notificationConfig.maxPerDay) {
-            logger.debug('[UIStore] Daily notification limit reached, ignoring:', notification.id);
-            eventBus.emit('notification:frequency-limited', {
-              notificationId: notification.id,
-              reason: 'Daily limit exceeded',
-            });
-            return '';
-          }
-
-          // Create enhanced notification
-          const newNotification: Notification & {
-            source: 'remote';
-            campaignId?: string;
-            actions?: NotificationAction[];
-            priority?: number;
-          } = {
-            id: notification.id || `remote_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-            type: notification.type,
-            title: notification.title,
-            message: notification.message,
-            duration: notification.duration,
-            timestamp: Date.now(),
-            source: 'remote',
-            campaignId: notification.campaignId,
-            actions: notification.actions,
-            priority: notification.priority || 1,
-          };
-
-          // Add to notifications list, sorting by priority
-          set(state => ({
-            notifications: [...state.notifications, newNotification].sort(
-              (a, b) => ((b as any).priority || 1) - ((a as any).priority || 1),
-            ),
-          }));
-
-          // Mark as shown in config store
-          configStore.markNotificationShown(newNotification.id);
-          configStore.addNotificationToHistory(newNotification.id);
-
-          // Emit events
-          eventBus.emit('ui:notification-added', { notification: newNotification });
-          eventBus.emit('notification:shown', {
-            notificationId: newNotification.id,
-            source: 'remote',
-            timestamp: Date.now(),
-          });
-
-          logger.debug('[UIStore] Remote notification added:', newNotification);
-          return newNotification.id;
-        },
-
         removeNotification: (id: string) => {
           set(state => ({ notifications: state.notifications.filter(n => n.id !== id) }));
           logger.debug(`Notification removed: ${id}`);
           eventBus.emit('ui:notification-removed', { id });
         },
 
-        dismissNotification: (id: string, reason?: string) => {
-          const notification = get().notifications.find(n => n.id === id);
-          if (notification) {
-            // Track dismissal for remote notifications
-            if ((notification as any).source === 'remote') {
-              eventBus.emit('notification:dismissed', {
-                notificationId: id,
-                reason: reason || 'user_dismissed',
-                timestamp: Date.now(),
-              });
-            }
-          }
-
-          // Remove the notification
+        dismissNotification: (id: string, _reason?: string) => {
           get().removeNotification(id);
         },
 
@@ -330,31 +247,7 @@ export const useUIStore = create<UIState>()(
   ),
 );
 
-// Sync theme from app.store's globalSettings if it changes there
-// This creates a two-way sync if app.store also updates its globalSettings.theme from ui.store.preferences.theme
-// Ensure this logic is robust or handled by a single source of truth for theme.
-useAppStore.subscribe((state: AppState, prevState: AppState) => {
-  const newTheme = state.globalSettings.theme;
-  const oldTheme = prevState.globalSettings.theme;
-  if (newTheme && newTheme !== oldTheme) {
-    // Check against current UIStore theme to prevent loops and unnecessary updates
-    if (newTheme !== useUIStore.getState().theme) {
-      logger.debug('[UIStore] Theme changed in AppStore, syncing to UIStore:', newTheme);
-      useUIStore.getState().setTheme(newTheme); // Use the existing setTheme action
-      // The setTheme action itself emits 'ui:theme-changed', so no need to emit here again.
-    }
-  }
-  if (state.globalSettings.sidebarWidth !== prevState.globalSettings.sidebarWidth) {
-    if (useUIStore.getState().sidebar.width !== state.globalSettings.sidebarWidth) {
-      logger.debug('[UIStore] Syncing sidebar width from AppStore globalSettings:', state.globalSettings.sidebarWidth);
-      useUIStore.getState().resizeSidebar(state.globalSettings.sidebarWidth);
-    }
-  }
-});
-
 // Sync external chrome.storage.local updates (e.g. from another tab) without echoing back.
 subscribeChromeStorageKey('dreamwalk-ui-store', () => {
   void useUIStore.persist.rehydrate();
 });
-
-// Consider calling unSubAppStore on cleanup if the content script can be unloaded/reloaded.

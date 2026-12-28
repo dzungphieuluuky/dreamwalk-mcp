@@ -17,11 +17,6 @@ import Icon from '../../pages/content/src/components/sidebar/ui/Icon';
 import Typography from '../../pages/content/src/components/sidebar/ui/Typography';
 import { Button, buttonVariants } from '../../pages/content/src/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader } from '../../pages/content/src/components/ui/card';
-import { eventBus } from '../../pages/content/src/events/event-bus';
-import {
-  cleanupGlobalEventHandlers,
-  initializeGlobalEventHandlers,
-} from '../../pages/content/src/events/event-handlers';
 import { cn } from '../../pages/content/src/lib/utils';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,7 +49,6 @@ afterEach(() => {
     root.unmount();
   });
   container.remove();
-  cleanupGlobalEventHandlers();
   vi.unstubAllEnvs();
 });
 
@@ -309,16 +303,6 @@ describe('Step 3 UI slimming: cn, Button, Card, Icon, Typography without tailwin
 
     render(h(Typography, { variant: 'caption', className: 'uppercase', children: 'Note' }));
     expect(container.querySelector('div')!.className).toContain('text-slate-500');
-  });
-});
-
-describe('Step 3 UI slimming: production event-handlers gating', () => {
-  it('registers only error:unhandled when NODE_ENV is production', () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    const onSpy = vi.spyOn(eventBus, 'on');
-    initializeGlobalEventHandlers();
-    expect(onSpy.mock.calls.map(c => c[0])).toEqual(['error:unhandled']);
-    onSpy.mockRestore();
   });
 });
 

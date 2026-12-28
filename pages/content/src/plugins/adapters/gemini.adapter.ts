@@ -107,15 +107,6 @@ export class GeminiAdapter extends BaseAdapterPlugin {
     } catch {
       this.config = null;
     }
-    this.context.eventBus.on('remote-config:updated', async data => {
-      if (!data.changes.includes('gemini_adapter_config')) return;
-      try {
-        adapterConfigManager.clearCache('gemini');
-        this.config = await adapterConfigManager.getAdapterConfig('gemini');
-      } catch {
-        // keep existing config
-      }
-    });
   }
 
   async activate(): Promise<void> {

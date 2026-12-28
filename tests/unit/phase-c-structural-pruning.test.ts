@@ -19,6 +19,7 @@ describe('Phase C: dead-file pruning', () => {
     'pages/content/src/hooks/useShadowDomStyles.ts',
     'pages/content/src/utils/performanceMonitor.ts',
     'pages/content/src/events/event-system.ts',
+    'pages/content/src/hooks/useEventBus.ts',
   ];
 
   it.each(DEAD_FILES)('removes dead file %s', relPath => {
@@ -30,7 +31,6 @@ describe('Phase C: slimming budgets', () => {
   const BUDGETS: Array<[string, number]> = [
     ['pages/content/src/utils/shadowDom.ts', 150],
     ['pages/content/src/hooks/useStores.ts', 230],
-    ['pages/content/src/hooks/useEventBus.ts', 140],
     ['pages/content/src/hooks/useAdapter.ts', 175],
   ];
 

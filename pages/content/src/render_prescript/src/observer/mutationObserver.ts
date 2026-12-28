@@ -141,59 +141,124 @@ export const processFunctionCalls = (): number => {
 // element -> textContent at which renderFunctionCall last declined it (not a tool call).
 const nonToolText = new WeakMap<Element, string>();
 
-/**
- * Check for unprocessed function calls in the document
- */
-export const checkForUnprocessedFunctionCalls = (): number => {
-  let processedCount = 0;
+let cachedTargetSelectorsRef: readonly string[] | null = null;
+let cachedTargetSelectorJoined = '';
+let cachedTargetSelectorsLen = -1;
 
-  // Sites that swap a code block's element after hydration (ChatGPT renders a placeholder, then the
-  // final data-code-block node) leave the first card behind with no source; the new node gets its own
-  // card below, so drop cards whose source is gone. Multi-call cards use `${blockId}-s${i}`.
-  document.querySelectorAll<HTMLElement>('.function-block[data-block-id^="block-"]').forEach(card => {
-    // Fast path: the card's own source is still attached. Only fall back to the document-wide
-    // query (O(DOM) per card) when it isn't, e.g. the site replaced it with a same-id node.
-    if (card._mcpSource?.isConnected) return;
-    const cardId = card.getAttribute('data-block-id')!;
+const getJoinedTargetSelector = (): string => {
+  const list = CONFIG.targetSelectors;
+  if (!list || list.length === 0) return '';
+  if (cachedTargetSelectorsRef !== list || cachedTargetSelectorsLen !== list.length) {
+    cachedTargetSelectorsRef = list;
+    cachedTargetSelectorsLen = list.length;
+    cachedTargetSelectorJoined = list.join(',');
+  }
+  return cachedTargetSelectorJoined;
+};
+
+/**
+ * Drop cards in renderedFunctionBlocks whose source node is detached and has no replacement.
+ */
+const pruneDetachedCards = (): void => {
+  if (renderedFunctionBlocks.size === 0) return;
+  for (const [cardId, card] of Array.from(renderedFunctionBlocks.entries())) {
+    if (!(card instanceof HTMLElement)) {
+      renderedFunctionBlocks.delete(cardId);
+      continue;
+    }
+    if (card._mcpSource?.isConnected) continue;
     const sourceId = cardId.replace(/-s\d+$/, '');
-    if (!document.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`)) {
+    if (!card.isConnected || !document.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`)) {
       card.remove();
       renderedFunctionBlocks.delete(cardId);
       cleanupBlockState(sourceId);
     }
-  });
+  }
+};
 
-  // Get all pre/code elements in the document that might contain function calls
-  const getTargetElements = (): HTMLElement[] => {
-    const elements: HTMLElement[] = [];
-    for (const selector of CONFIG.targetSelectors) {
-      const found = document.querySelectorAll<HTMLElement>(selector);
-      elements.push(...Array.from(found));
+const processCandidateElement = (element: HTMLElement): boolean => {
+  if (
+    processedElements.has(element) ||
+    element.closest('.function-block') ||
+    element.closest('[data-dw-merged-into]')
+  ) {
+    return false;
+  }
+  const text = element.textContent ?? '';
+  if (nonToolText.get(element) === text) return false;
+
+  const result = renderFunctionCall(element as HTMLPreElement, { current: false });
+  if (result) {
+    const resolvedBlockId =
+      element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    monitorNode(element, resolvedBlockId);
+    return true;
+  }
+  if (!processedElements.has(element) && !hasCallPattern(text)) {
+    nonToolText.set(element, text);
+  }
+  return false;
+};
+
+/**
+ * Check only added or changed DOM candidates for unprocessed function calls (O(mutated nodes)).
+ */
+export const checkMutatedCandidates = (addedNodes: Iterable<Node>, changedTargets: Iterable<Node> = []): number => {
+  const targetSelJoined = getJoinedTargetSelector();
+  if (!targetSelJoined) return 0;
+
+  const candidates = new Set<HTMLElement>();
+  const collectFromNode = (node: Node): void => {
+    const el =
+      node.nodeType === Node.ELEMENT_NODE
+        ? (node as HTMLElement)
+        : node.parentElement instanceof HTMLElement
+          ? node.parentElement
+          : null;
+    if (!el || el.classList.contains('function-block') || el.closest('.function-block')) return;
+
+    if (el.matches(targetSelJoined)) {
+      candidates.add(el);
+    } else {
+      const ancestor = el.closest(targetSelJoined);
+      if (ancestor instanceof HTMLElement) candidates.add(ancestor);
     }
-    return elements;
+
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const nested = el.querySelectorAll<HTMLElement>(targetSelJoined);
+      for (const match of nested) {
+        candidates.add(match);
+      }
+    }
   };
 
-  // Process each target element
-  const elements = getTargetElements();
-  for (const element of elements) {
-    if (
-      !processedElements.has(element) &&
-      !element.closest('.function-block') &&
-      !element.closest('[data-dw-merged-into]')
-    ) {
-      // Ordinary code blocks never enter processedElements; skip re-parsing them until their text changes.
-      const text = element.textContent ?? '';
-      if (nonToolText.get(element) === text) continue;
+  for (const node of addedNodes) collectFromNode(node);
+  for (const node of changedTargets) collectFromNode(node);
 
-      const result = renderFunctionCall(element as HTMLPreElement, { current: false });
-      if (result) {
-        processedCount++;
-        const resolvedBlockId =
-          element.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-        monitorNode(element, resolvedBlockId);
-      } else if (!processedElements.has(element) && !hasCallPattern(text)) {
-        nonToolText.set(element, text);
-      }
+  if (candidates.size === 0) return 0;
+
+  let processedCount = 0;
+  for (const element of candidates) {
+    if (processCandidateElement(element)) {
+      processedCount++;
+    }
+  }
+  return processedCount;
+};
+
+/**
+ * Check for unprocessed function calls in the document (used on initial load and explicit rescans).
+ */
+export const checkForUnprocessedFunctionCalls = (): number => {
+  pruneDetachedCards();
+  const targetSelJoined = getJoinedTargetSelector();
+  if (!targetSelJoined) return 0;
+
+  let processedCount = 0;
+  const elements = document.querySelectorAll<HTMLElement>(targetSelJoined);
+  for (const element of elements) {
+    if (processCandidateElement(element)) {
+      processedCount++;
     }
   }
 
@@ -226,13 +291,19 @@ export const startDirectMonitoring = (): void => {
     startStalledStreamDetection();
   }
 
-  // Define a function to observe DOM changes and process new function calls
+  const pendingAdded = new Set<Node>();
+  const pendingChanged = new Set<Node>();
+
+  // Debounced fallback flush when mutations arrive while already processing
   const handleDomChanges = debounce(() => {
-    if (!isProcessing) {
-      const processedCount = checkForUnprocessedFunctionCalls();
-      if (processedCount > 0 && CONFIG.debug) {
-        logger.debug(`Processed ${processedCount} new function blocks`);
-      }
+    if (isProcessing || (pendingAdded.size === 0 && pendingChanged.size === 0)) return;
+    const added = Array.from(pendingAdded);
+    const changed = Array.from(pendingChanged);
+    pendingAdded.clear();
+    pendingChanged.clear();
+    const processedCount = checkMutatedCandidates(added, changed);
+    if (processedCount > 0 && CONFIG.debug) {
+      logger.debug(`Processed ${processedCount} new function blocks`);
     }
   }, CONFIG.updateThrottle);
 
@@ -240,17 +311,15 @@ export const startDirectMonitoring = (): void => {
   unsubscribeFunctionCalls = subscribeDomHub(
     ({ records: mutations }) => {
       if (CONFIG.enableDirectMonitoring) {
-        const targetSel = CONFIG.targetSelectors;
-        const targetSelJoined = targetSel.join(',');
-        const streamSel = CONFIG.streamingContainerSelectors;
-        const streamSelJoined = streamSel.join(',');
-        let shouldProcess = false;
-        let potentialFunctionCall = false;
         const mutatedBlocks = new Set<string>();
+        const addedNodes: Node[] = [];
+        const changedTargets: Node[] = [];
+        let hasRemoved = false;
 
         for (const mutation of mutations) {
-          // Route mutations inside monitored nodes directly to their block handler instead of
-          // spawning per-block MutationObservers or triggering a full-document rescan.
+          if (mutation.type === 'childList' && mutation.removedNodes.length > 0) {
+            hasRemoved = true;
+          }
           const t: Node = mutation.target;
           const el = t.nodeType === Node.ELEMENT_NODE ? (t as Element) : t.parentElement;
           const monitored = el?.closest('[data-monitored-node]');
@@ -259,37 +328,20 @@ export const startDirectMonitoring = (): void => {
             if (blockId) mutatedBlocks.add(blockId);
             continue;
           }
-          if (shouldProcess) continue;
           if (el?.closest('.function-block')) continue;
 
-          // Check if any added nodes might contain function calls
           if (mutation.type === 'childList' && mutation.addedNodes.length > 0) {
             for (const node of Array.from(mutation.addedNodes)) {
               if (node.nodeType === Node.ELEMENT_NODE) {
                 const element = node as Element;
-                if (element.classList.contains('function-block')) continue; // our own card
-
-                // Cheapest checks first; querySelector stops at the first match (querySelectorAll walked all).
-                if (
-                  targetSel.some(sel => element.matches(sel)) ||
-                  element.querySelector(targetSelJoined) ||
-                  streamSel.some(sel => element.matches(sel)) ||
-                  element.querySelector(streamSelJoined) ||
-                  hasCallPattern(element.textContent || '')
-                ) {
-                  potentialFunctionCall = true;
-                  shouldProcess = true;
-                  break;
-                }
-              } else if (node.nodeType === Node.TEXT_NODE && hasCallPattern(node.textContent || '')) {
-                potentialFunctionCall = true;
-                shouldProcess = true;
-                break;
+                if (element.classList.contains('function-block')) continue;
+                addedNodes.push(element);
+              } else if (node.nodeType === Node.TEXT_NODE) {
+                changedTargets.push(node);
               }
             }
-          } else if (mutation.type === 'characterData' && hasCallPattern(mutation.target.textContent || '', true)) {
-            potentialFunctionCall = true;
-            shouldProcess = true;
+          } else if (mutation.type === 'characterData') {
+            changedTargets.push(mutation.target);
           }
         }
 
@@ -297,15 +349,18 @@ export const startDirectMonitoring = (): void => {
           notifyMonitoredMutation(blockId);
         }
 
-        if (shouldProcess) {
-          if (potentialFunctionCall && CONFIG.debug) {
-            logger.debug('Potential function call detected, processing DOM changes');
+        if (hasRemoved) {
+          pruneDetachedCards();
+        }
+
+        if (addedNodes.length > 0 || changedTargets.length > 0) {
+          if (!isProcessing) {
+            checkMutatedCandidates(addedNodes, changedTargets);
+          } else {
+            for (const n of addedNodes) pendingAdded.add(n);
+            for (const n of changedTargets) pendingChanged.add(n);
+            handleDomChanges();
           }
-          // MutationObserver callbacks run before the next paint: rendering here (not after a
-          // debounce) swaps raw call text for the card before it is ever painted. Already-rendered
-          // blocks are skipped above, so this only scans until a new block gets its card.
-          if (!isProcessing) checkForUnprocessedFunctionCalls();
-          else handleDomChanges();
         }
       }
 

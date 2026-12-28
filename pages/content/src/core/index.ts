@@ -16,16 +16,6 @@ export {
   initializationUtils,
 } from './main-initializer';
 
-// UI initialization utilities
-export {
-  initializeUIApplication,
-  initializePopupApp,
-  initializeOptionsApp,
-  setupUICleanup,
-  setupPopupApp,
-  setupOptionsApp,
-} from './ui-initializer';
-
 // Import for default export
 import { contextBridge } from './context-bridge';
 

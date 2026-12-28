@@ -3,7 +3,6 @@ import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('RenderPrescriptUtils');
 
-export * from './dom';
 export * from './performance';
 export * from './themeDetector';
 

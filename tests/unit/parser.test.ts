@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parseTurnCalls } from '../../packages/core-parser/src/xml-stream-parser';
+import { parseTurnCalls } from '../../packages/core-rust/src';
 import { DriftDetector } from '../../packages/core-parser/src/drift-detector';
 
 it('recognizes completion only at the final character across chunk boundaries', () => {

@@ -1,6 +1,13 @@
-import type { DetectedTool, ToolExecution, ConnectionStatus, UserPreferences, Notification, GlobalSettings, Tool } from '../types/stores';
+import type {
+  DetectedTool,
+  ToolExecution,
+  ConnectionStatus,
+  UserPreferences,
+  Notification,
+  GlobalSettings,
+  Tool,
+} from '../types/stores';
 import type { AdapterConfig } from '../plugins/plugin-types'; // Added for plugin:config-updated
-import type { RemoteNotification, FeatureFlag } from '../stores/config.store';
 
 export interface EventMap {
   // App lifecycle events
@@ -57,31 +64,10 @@ export interface EventMap {
   'plugin:deactivation-requested': { pluginName: string; timestamp: number };
   'plugin:config-updated': { name: string; config: AdapterConfig; timestamp: number };
 
-  // Remote Config events
-  'remote-config:fetched': { timestamp: number; success: boolean; configCount?: number };
-  'remote-config:fetch-failed': { error: string; timestamp: number; retryCount?: number };
-  'remote-config:updated': { changes: string[]; timestamp: number };
-  'remote-config:initialized': { timestamp: number; version: string };
-  'remote-config:adapter-configs-updated': { adapterConfigs: Record<string, any>; timestamp: number };
-  
-  // Feature Flag events
-  'feature-flags:updated': { flags: Record<string, FeatureFlag>; timestamp: number };
-  'feature-flags:evaluated': { flagName: string; enabled: boolean; userSegment: string };
-  'feature-flag:enabled': { flagName: string; config?: any; timestamp: number };
-  'feature-flag:disabled': { flagName: string; reason?: string; timestamp: number };
-  
-  // Notification events (enhanced)
-  'notification:remote-received': { notification: RemoteNotification; timestamp: number };
-  'notification:targeted': { notificationId: string; targeting: any; matched: boolean };
-  'notification:frequency-limited': { notificationId: string; reason: string };
-  'notification:shown': { notificationId: string; source: string; timestamp: number };
-  'notification:clicked': { notificationId: string; action?: string; timestamp: number };
-  'notification:dismissed': { notificationId: string; reason: string; timestamp: number };
-  
   // User Targeting events
   'user:segment-changed': { oldSegment: string; newSegment: string; timestamp: number };
   'user:properties-updated': { properties: Record<string, any>; timestamp: number };
-  
+
   // App version events
   'app:version-updated': { oldVersion: string; newVersion: string; timestamp: number };
   'app:changelog-requested': { version: string; timestamp: number };
@@ -95,7 +81,14 @@ export interface EventMap {
   // Error events
   'error:unhandled': { error: Error; context?: string | Record<string, any> };
   'error:recovery-attempted': { error: string | Error; strategy: string };
-  'error:circuit-breaker-opened': { operation: string; state: string; error: Error; failureCount: number; nextAttemptTime: number; stats: any };
+  'error:circuit-breaker-opened': {
+    operation: string;
+    state: string;
+    error: Error;
+    failureCount: number;
+    nextAttemptTime: number;
+    stats: any;
+  };
   'error:circuit-breaker-closed': { operation: string; state: string; stats: any };
   'error:circuit-breaker-blocked': { operation: string; state: string; nextAttemptTime: number; error: Error };
   'error:circuit-breaker-half-open': { operation: string; state: string };
@@ -115,7 +108,7 @@ export interface EventMap {
   'error:pattern-detected': { pattern: string; count: number; error: Error; context: any };
   'component:reset': { component?: string };
   'app:fallback-mode': { reason: string };
-  
+
   // Test event (example from migration guide)
   'test:event': Record<string, never> | object | undefined;
 }

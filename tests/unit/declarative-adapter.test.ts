@@ -164,7 +164,6 @@ function createMockContext(): PluginContext {
       }),
     },
     stores: {
-      app: { getState: () => ({}), subscribe: () => () => {} },
       connection: { getState: () => ({ status: 'disconnected' }), subscribe: () => () => {} },
       tool: { getState: () => ({ tools: [] }), subscribe: () => () => {} },
       ui: {
@@ -177,7 +176,6 @@ function createMockContext(): PluginContext {
         subscribe: () => () => {},
       },
       adapter: { getState: () => ({}), subscribe: () => () => {} },
-      config: { getState: () => ({}), subscribe: () => () => {} },
     },
     utils: {
       createElement: (tag, attrs, children) => {

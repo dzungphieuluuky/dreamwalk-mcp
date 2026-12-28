@@ -15,12 +15,10 @@ import {
   initializeFunctionResultObserver,
 } from './functionResultObserver';
 import {
-  checkStalledStreams,
   detectPreExistingIncompleteBlocks,
   preExistingIncompleteBlocks,
   startStalledStreamDetection,
   stopStalledStreamDetection,
-  updateStalledStreamTimeoutConfig,
 } from './stalledStreamHandler';
 import { checkStreamingUpdates } from './streamObserver';
 
@@ -45,10 +43,8 @@ export {
   checkStreamingUpdates,
 
   // Stalled streams
-  checkStalledStreams,
   detectPreExistingIncompleteBlocks,
   preExistingIncompleteBlocks,
   startStalledStreamDetection,
   stopStalledStreamDetection,
-  updateStalledStreamTimeoutConfig,
 };

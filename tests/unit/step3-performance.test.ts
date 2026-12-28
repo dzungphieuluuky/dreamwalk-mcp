@@ -546,14 +546,12 @@ describe('Pillar 4 — Conditional Zustand withDevtools middleware', () => {
     expect(withDevtools(initializer, { name: 'TestStore' }, true)).not.toBe(initializer);
   });
 
-  it('static check: all 6 content stores use withDevtools and do not call raw devtools(', () => {
+  it('static check: all 4 content stores use withDevtools and do not call raw devtools(', () => {
     const stores = [
       'pages/content/src/stores/ui.store.ts',
-      'pages/content/src/stores/app.store.ts',
       'pages/content/src/stores/adapter.store.ts',
       'pages/content/src/stores/connection.store.ts',
       'pages/content/src/stores/tool.store.ts',
-      'pages/content/src/stores/config.store.ts',
     ];
     for (const file of stores) {
       const src = readRepoFile(file);

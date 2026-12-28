@@ -5,7 +5,6 @@ import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-pr
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
-import { exampleThemeStorage } from '@extension/storage';
 import {
   isMcpServerConnected,
   forceReconnectToMcpServer,
@@ -141,14 +140,6 @@ function currentPrimitives(forceRefresh: boolean) {
  */
 async function initializeExtension() {
   logger.debug('Extension initializing...');
-
-  // Initialize theme
-  try {
-    const theme = await exampleThemeStorage.get();
-    logger.debug('Theme initialized:', theme);
-  } catch (error) {
-    logger.warn('Error initializing theme, continuing with defaults:', error);
-  }
 
   // Initialize server configuration from storage
   await initializeServerConfig();

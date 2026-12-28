@@ -1,4 +1,10 @@
-import { hasEnvelopeCall, hasLiteralCommand, literalRows, stripInjectedNoise } from './literalCommand';
+import {
+  hasEnvelopeCall,
+  hasLiteralCommand,
+  parseLiteralDirect,
+  stripInjectedNoise,
+  type ParsedLiteralRecord,
+} from './literalCommand';
 export {
   detectSplitLiteralBlock,
   hasEnvelopeCall,
@@ -44,8 +50,69 @@ interface Row {
   valid: boolean;
 }
 
-// The renderer asks for the raw display, segments, metadata and parameters
-// synchronously. Reuse one snapshot, releasing its strings after this task.
+interface IncrementalParseState {
+  format: 'v2' | 'jsonl' | 'unknown';
+  lastContent: string;
+  cursor: number;
+  completedRows: Row[];
+  lastRows: Row[];
+  functionName: string | null;
+  callId: string | null;
+  description: string | null;
+  params: Record<string, any>;
+  error?: string;
+  finalError?: boolean;
+  groups?: ReturnType<typeof callGroups>;
+}
+
+const parseRawRow = (raw: string): Row => {
+  const line = raw.includes('\n')
+    ? raw
+        .split('\n')
+        .map(part => part.trim())
+        .join(' ')
+    : raw;
+  try {
+    const value = JSON.parse(raw);
+    const isParam = value?.type === 'parameter';
+    const hasValidParam =
+      !isParam ||
+      (typeof value.key === 'string' &&
+        value.key.length > 0 &&
+        Object.prototype.hasOwnProperty.call(value, 'value') &&
+        value.value !== undefined);
+    return {
+      raw,
+      line,
+      parsed: typeof value?.type === 'string' ? value : null,
+      valid: (Array.isArray(value) || !!value?.type) && hasValidParam,
+    };
+  } catch {
+    return { raw, line, parsed: null, valid: false };
+  }
+};
+
+const rowFromLiteralRecord = (item: ParsedLiteralRecord): Row => {
+  let cachedRaw: string | undefined;
+  const getRaw = () => (cachedRaw ??= JSON.stringify(item));
+  const isParam = item.type === 'parameter';
+  const hasValidParam = !isParam || (typeof item.key === 'string' && item.key.length > 0 && item.value !== undefined);
+  return {
+    get raw() {
+      return getRaw();
+    },
+    get line() {
+      return getRaw();
+    },
+    parsed: item as JSONFunctionLine,
+    valid: hasValidParam,
+  };
+};
+
+// Bounded incremental cursor state for streaming JSONL appends.
+// When a chunk extends `lastContent`, only bytes after `cursor` (last complete newline)
+// are tokenized and JSON.parse'd, turning O(N^2) streaming parses into O(chunk).
+let incrementalState: IncrementalParseState | undefined;
 let snapshot:
   | {
       content: string;
@@ -55,40 +122,118 @@ let snapshot:
       groups?: ReturnType<typeof callGroups>;
     }
   | undefined;
+
+const lastBalancedBoundary = (text: string): number => {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let boundary = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92 /* \ */) {
+        escaped = true;
+      } else if (ch === 34 /* " */) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === 34 /* " */) {
+      inString = true;
+    } else if (ch === 123 /* { */ || ch === 91 /* [ */) {
+      depth++;
+    } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+      if (depth > 0) depth--;
+    } else if (ch === 10 /* \n */ && depth === 0) {
+      boundary = i + 1;
+    }
+  }
+  return boundary;
+};
+
+const applyRowToState = (state: IncrementalParseState, r: Row): void => {
+  if (r.parsed?.type === 'function_call_start') {
+    state.functionName = r.parsed.name || state.functionName;
+    state.callId = r.parsed.call_id?.toString() || state.callId;
+  } else if (r.parsed?.type === 'description') {
+    state.description = r.parsed.text || state.description;
+  } else if (r.parsed?.type === 'parameter' && r.parsed.key) {
+    const v = r.parsed.value ?? '';
+    state.params[r.parsed.key] = typeof v === 'object' ? structuredClone(v) : v;
+  }
+};
+
 function rowsFor(content: string): Row[] {
   if (snapshot?.content === content) return snapshot.rows;
-  const literal = hasLiteralCommand(content) ? literalRows(content) : undefined;
-  const rows = (literal?.records ?? jsonObjects(content, true)).map(raw => {
-    const line = raw.includes('\n')
-      ? raw
-          .split('\n')
-          .map(part => part.trim())
-          .join(' ')
-      : raw;
-    try {
-      const value = JSON.parse(raw);
-      const isParam = value?.type === 'parameter';
-      const hasValidParam =
-        !isParam ||
-        (typeof value.key === 'string' &&
-          value.key.length > 0 &&
-          Object.prototype.hasOwnProperty.call(value, 'value') &&
-          value.value !== undefined);
-      return {
-        raw,
-        line,
-        parsed: typeof value?.type === 'string' ? value : null,
-        valid: (Array.isArray(value) || !!value?.type) && hasValidParam,
-      };
-    } catch {
-      return { raw, line, parsed: null, valid: false };
+
+  const isLiteral = hasLiteralCommand(content);
+  let rows: Row[];
+  let error: string | undefined;
+  let finalError: boolean | undefined;
+
+  if (isLiteral) {
+    const literal = parseLiteralDirect(content);
+    rows = literal.items.map(rowFromLiteralRecord);
+    error = literal.error ?? undefined;
+    finalError = literal.finalError || undefined;
+    incrementalState = undefined;
+  } else if (
+    incrementalState &&
+    incrementalState.format === 'jsonl' &&
+    content.length > incrementalState.lastContent.length &&
+    content.startsWith(incrementalState.lastContent)
+  ) {
+    // Fast path: chunk appended to previous content. Scan only from cursor onward.
+    const state = incrementalState;
+    const tail = content.slice(state.cursor);
+    const boundary = lastBalancedBoundary(tail);
+    const completedRows = state.completedRows;
+    if (boundary > 0) {
+      const newlyCompleted = tail.slice(0, boundary);
+      const newParsed = jsonObjects(newlyCompleted, true).map(parseRawRow);
+      for (const r of newParsed) {
+        completedRows.push(r);
+        applyRowToState(state, r);
+      }
+      state.cursor += boundary;
     }
-  });
+    const partialSlice = content.slice(state.cursor);
+    const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
+    rows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
+    state.lastContent = content;
+    state.lastRows = rows;
+    state.groups = undefined;
+  } else {
+    const boundary = lastBalancedBoundary(content);
+    const completedRows = boundary > 0 ? jsonObjects(content.slice(0, boundary), true).map(parseRawRow) : [];
+    const partialSlice = boundary > 0 ? content.slice(boundary) : content;
+    const partialRows = partialSlice.length > 0 ? jsonObjects(partialSlice, true).map(parseRawRow) : [];
+    rows = partialRows.length > 0 ? completedRows.concat(partialRows) : completedRows;
+
+    const state: IncrementalParseState = {
+      format: 'jsonl',
+      lastContent: content,
+      cursor: boundary,
+      completedRows,
+      lastRows: rows,
+      functionName: null,
+      callId: null,
+      description: null,
+      params: Object.create(null),
+    };
+    for (const r of completedRows) {
+      applyRowToState(state, r);
+    }
+    incrementalState = state;
+  }
+
   if (!snapshot)
     queueMicrotask(() => {
       snapshot = undefined;
     });
-  snapshot = { content, rows, error: literal?.error, finalError: literal?.finalError };
+  snapshot = { content, rows, error, finalError };
   return rows;
 }
 

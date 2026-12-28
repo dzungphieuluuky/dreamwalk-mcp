@@ -57,199 +57,132 @@ export const checkForUnprocessedFunctionResults = (): number => {
   return processedCount;
 };
 
+let cachedResultSelectorsRef: readonly string[] | null = null;
+let cachedResultSelectorString = '';
+let cachedResultSelectorsLen = -1;
+
+const getJoinedResultSelector = (): string => {
+  const list = CONFIG.function_result_selector;
+  if (!list || list.length === 0) return '';
+  if (cachedResultSelectorsRef !== list || cachedResultSelectorsLen !== list.length) {
+    cachedResultSelectorsRef = list;
+    cachedResultSelectorsLen = list.length;
+    cachedResultSelectorString = list.join(',');
+  }
+  return cachedResultSelectorString;
+};
+
+const processResultElement = (element: HTMLElement): boolean => {
+  if (processedResultElements.has(element)) return false;
+  const isProcessingRef = { current: isProcessing };
+  return renderFunctionResult(element, isProcessingRef);
+};
+
 /**
  * Get all elements in the document that might contain function results
- * @returns Array of HTML elements
  */
 const getTargetElements = (): HTMLElement[] => {
-  if (!CONFIG.function_result_selector || CONFIG.function_result_selector.length === 0) {
-    return [];
+  const joined = getJoinedResultSelector();
+  if (!joined) return [];
+
+  const seen = new Set<HTMLElement>();
+  try {
+    const matches = document.querySelectorAll(joined);
+    for (const match of matches) {
+      if (match instanceof HTMLElement) seen.add(match);
+    }
+    return Array.from(seen);
+  } catch (e) {
+    logger.error(`Invalid joined selector: ${joined}`, e);
   }
 
-  const elements: HTMLElement[] = [];
-
-  // Get all elements matching the function result selectors
-  for (const selector of CONFIG.function_result_selector) {
+  for (const selector of CONFIG.function_result_selector ?? []) {
     try {
-      // Handle standard CSS selector
       const matches = document.querySelectorAll(selector);
       for (const match of matches) {
-        if (match instanceof HTMLElement) {
-          elements.push(match);
+        if (match instanceof HTMLElement) seen.add(match);
+      }
+    } catch (err) {
+      logger.error(`Invalid selector: ${selector}`, err);
+    }
+  }
+  return Array.from(seen);
+};
+
+/**
+ * Inspect only added or mutated nodes for unprocessed function results.
+ */
+export const checkAddedNodesForResults = (nodes: Iterable<Node>): number => {
+  const joined = getJoinedResultSelector();
+  if (!joined) return 0;
+
+  const candidates = new Set<HTMLElement>();
+  for (const node of nodes) {
+    const el =
+      node.nodeType === Node.ELEMENT_NODE
+        ? (node as HTMLElement)
+        : node.parentElement instanceof HTMLElement
+          ? node.parentElement
+          : null;
+    if (!el) continue;
+
+    try {
+      if (el.matches(joined)) {
+        candidates.add(el);
+      } else {
+        const closestMatch = el.closest(joined);
+        if (closestMatch instanceof HTMLElement) candidates.add(closestMatch);
+      }
+      const nested = el.querySelectorAll(joined);
+      for (const match of nested) {
+        if (match instanceof HTMLElement) candidates.add(match);
+      }
+    } catch {
+      for (const selector of CONFIG.function_result_selector ?? []) {
+        try {
+          if (el.matches(selector)) candidates.add(el);
+          const nested = el.querySelectorAll(selector);
+          for (const match of nested) {
+            if (match instanceof HTMLElement) candidates.add(match);
+          }
+        } catch {
+          // Ignore invalid individual selector
         }
       }
-
-      // If the selector contains multiple classes, also try to find elements by individual classes
-      if (selector.includes('.') && selector.includes(' ')) {
-        // This might be a complex selector with multiple classes
-        handleComplexSelector(selector, elements);
-      } else if (selector.startsWith('div.') && selector.split('.').length > 2) {
-        // This is a div with multiple classes like 'div.class1.class2.class3'
-        handleMultiClassSelector(selector, elements);
-      }
-    } catch (e) {
-      logger.error(`Invalid selector: ${selector}`, e);
-      // Try alternative approach for complex selectors
-      if (selector.includes('.')) {
-        handleFallbackSelector(selector, elements);
-      }
     }
   }
 
-  return elements;
-};
-
-/**
- * Handle a complex selector with multiple parts
- * @param selector The complex CSS selector
- * @param elements Array to add found elements to
- */
-const handleComplexSelector = (selector: string, elements: HTMLElement[]): void => {
-  // Split by spaces to get individual parts
-  const parts = selector.split(' ');
-
-  // Start with all elements matching the first part
-  let currentMatches: Element[] = Array.from(document.querySelectorAll(parts[0]));
-
-  // For each subsequent part, filter the matches
-  for (let i = 1; i < parts.length; i++) {
-    const nextPart = parts[i];
-    const nextMatches: Element[] = [];
-
-    for (const match of currentMatches) {
-      // Find children matching the next part
-      const children = match.querySelectorAll(nextPart);
-      children.forEach(child => nextMatches.push(child));
-    }
-
-    currentMatches = nextMatches;
-  }
-
-  // Add the final matches to the elements array
-  for (const match of currentMatches) {
-    if (match instanceof HTMLElement && !elements.includes(match)) {
-      elements.push(match);
+  let processedCount = 0;
+  for (const element of candidates) {
+    if (processResultElement(element)) {
+      processedCount++;
     }
   }
-};
 
-/**
- * Handle a selector with multiple classes on a single element
- * @param selector The multi-class selector (e.g., 'div.class1.class2.class3')
- * @param elements Array to add found elements to
- */
-const handleMultiClassSelector = (selector: string, elements: HTMLElement[]): void => {
-  // Parse the selector to get element type and classes
-  const [elementType, ...classNames] = selector.split('.');
-
-  // Find all elements of the specified type
-  const allElements = document.querySelectorAll(elementType);
-
-  // Filter elements that have all the specified classes
-  for (const element of allElements) {
-    if (classNames.every(className => element.classList.contains(className))) {
-      if (element instanceof HTMLElement && !elements.includes(element)) {
-        elements.push(element);
-      }
-    }
+  if (CONFIG.debug && processedCount > 0) {
+    logger.debug(`Processed ${processedCount} incremental function results`);
   }
-};
-
-/**
- * Fallback method for handling selectors that might be causing errors
- * @param selector The problematic selector
- * @param elements Array to add found elements to
- */
-const handleFallbackSelector = (selector: string, elements: HTMLElement[]): void => {
-  if (CONFIG.debug) {
-    logger.debug(`Using fallback method for selector: ${selector}`);
-  }
-
-  // Try to extract the element type and classes
-  const match = selector.match(/^([a-z]+)\.(.*)/i);
-  if (!match) return;
-
-  const [, elementType, classesStr] = match;
-  const classes = classesStr.split('.');
-
-  // Find all elements of the specified type
-  const allElements = document.querySelectorAll(elementType);
-
-  // Check each element for the required classes
-  for (const element of allElements) {
-    // For complex selectors, we'll be more lenient and match if ANY of the classes match
-    const hasAnyClass = classes.some(cls => element.classList.contains(cls));
-
-    if (hasAnyClass && element instanceof HTMLElement && !elements.includes(element)) {
-      elements.push(element);
-    }
-  }
-};
-
-/**
- * Handle DOM changes by checking for new function results
- */
-// Runs inside the MutationObserver callback (before paint) so raw text is never shown.
-const handleDomChanges = (): void => {
-  processFunctionResults();
+  return processedCount;
 };
 
 /**
  * Inspect mutations forwarded from the shared MutationObserver for function results
  */
 const handleFunctionResultMutations = (mutations: MutationRecord[]): void => {
-  let shouldProcess = false;
-  let potentialFunctionResult = false;
+  const changedNodes: Node[] = [];
 
   for (const mutation of mutations) {
     if (mutation.type === 'childList') {
       for (const node of Array.from(mutation.addedNodes)) {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          const element = node as Element;
-
-          // Short-circuit; querySelector stops at the first match and textContent is read once.
-          const matchesOrContains = (selector: string): boolean => {
-            try {
-              return element.matches(selector) || element.querySelector(selector) !== null;
-            } catch {
-              return false;
-            }
-          };
-          const text = element.textContent || '';
-          if (
-            CONFIG.function_result_selector?.some(matchesOrContains) ||
-            text.includes('<function_result') ||
-            text.includes('</function_result>')
-          ) {
-            potentialFunctionResult = true;
-            shouldProcess = true;
-            break;
-          }
-        } else if (node.nodeType === Node.TEXT_NODE) {
-          const textContent = node.textContent || '';
-          if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
-            potentialFunctionResult = true;
-            shouldProcess = true;
-            break;
-          }
-        }
+        changedNodes.push(node);
       }
     } else if (mutation.type === 'characterData') {
-      const textContent = mutation.target.textContent || '';
-      if (textContent.includes('<function_result') || textContent.includes('</function_result>')) {
-        potentialFunctionResult = true;
-        shouldProcess = true;
-      }
+      changedNodes.push(mutation.target);
     }
-
-    if (shouldProcess) break;
   }
 
-  if (shouldProcess) {
-    if (potentialFunctionResult && CONFIG.debug) {
-      logger.debug('Potential function result detected, processing DOM changes');
-    }
-    handleDomChanges();
+  if (changedNodes.length > 0) {
+    checkAddedNodesForResults(changedNodes);
   }
 };
 

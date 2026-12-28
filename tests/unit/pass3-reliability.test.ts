@@ -106,12 +106,10 @@ function makeFakePluginContext(): PluginContext {
       }),
     },
     stores: {
-      app: {},
       connection: {},
       tool: {},
       ui: useUIStore,
       adapter: useAdapterStore,
-      config: {},
     },
     utils: {} as PluginContext['utils'],
     chrome: (globalThis as any).chrome,

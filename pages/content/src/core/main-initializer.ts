@@ -7,18 +7,10 @@
  */
 
 import { eventBus, initializeEventBus } from '../events';
-import {
-  useAppStore,
-  useConnectionStore,
-  useToolStore,
-  useUIStore,
-  useAdapterStore,
-  initializeAllStores,
-} from '../stores';
+import { useConnectionStore, useToolStore, useUIStore, useAdapterStore, initializeAllStores } from '../stores';
 import { contextBridge } from '../core';
 import { pluginRegistry, cleanupPluginSystem, createPluginContext } from '../plugins';
 import { setCodeBlockTextExtractor } from '../render_prescript/src/parser/jsonFunctionParser';
-import { initializeGlobalEventHandlers, cleanupGlobalEventHandlers } from '../events/event-handlers';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('MainInitializer');
@@ -40,7 +32,6 @@ async function initializeCoreServices(): Promise<void> {
       (window as any)._appDebug = {
         eventBus,
         stores: {
-          app: useAppStore,
           connection: useConnectionStore,
           tool: useToolStore,
           ui: useUIStore,
@@ -61,10 +52,6 @@ async function initializeCoreServices(): Promise<void> {
   // 3. Core Architectural Components
   contextBridge.initialize();
   logger.debug('ContextBridge initialized.');
-
-  // 4. Global Event Handlers
-  initializeGlobalEventHandlers();
-  logger.debug('GlobalEventHandlers initialized.');
 
   // 5. Stores - Initialize all Zustand stores
   await initializeAllStores();
@@ -106,11 +93,6 @@ async function initializeApplicationState(): Promise<void> {
 
   logger.debug('Initializing application state...');
 
-  if (!useAppStore.getState().isInitialized) {
-    await useAppStore.getState().initialize();
-    logger.debug('AppStore initialized (settings loaded, etc.).');
-  }
-
   if (typeof window !== 'undefined' && window.location && window.location.hostname) {
     const hostname = window.location.hostname;
     const site = window.location.href;
@@ -119,7 +101,7 @@ async function initializeApplicationState(): Promise<void> {
     pluginRegistry.setInitialActivationFlag(true);
 
     try {
-      useAppStore.getState().setCurrentSite({ site, host: hostname });
+      eventBus.emit('app:site-changed', { site, hostname });
       logger.debug(`Current site set to: ${hostname}`);
 
       logger.debug(`Attempting to auto-activate adapter for hostname: ${hostname}`);
@@ -199,9 +181,6 @@ export async function applicationCleanup(): Promise<void> {
 
     contextBridge.cleanup();
     logger.debug('Core services cleaned up.');
-
-    cleanupGlobalEventHandlers();
-    logger.debug('Global event handlers cleaned up.');
 
     isInitialized = false;
     isApplicationStateInitialized = false;

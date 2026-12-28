@@ -14,7 +14,6 @@ import { eventBus } from './events/event-bus';
 import type { ConnectionStatus } from './types/stores';
 import { useConnectionStore } from './stores/connection.store';
 import { useUIStore } from './stores/ui.store';
-import { useConfigStore } from './stores/config.store';
 import { useToolStore } from './stores/tool.store';
 import { META_TOOLS } from './core/metaTools';
 import { useAdapterStore } from './stores/adapter.store';
@@ -375,13 +374,6 @@ function startChat() {
     try {
       const { oldVersion, newVersion, timestamp } = message.data;
       logger.debug(`Extension updated from ${oldVersion} to ${newVersion}`);
-
-      // Update config store with new version
-      const configStore = useConfigStore.getState();
-      configStore.setUserProperties({
-        extensionVersion: newVersion,
-        lastActiveDate: new Date().toISOString(),
-      });
 
       // Emit version update event
       eventBus.emit('app:version-updated', { oldVersion, newVersion, timestamp });

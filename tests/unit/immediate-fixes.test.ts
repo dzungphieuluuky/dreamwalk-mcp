@@ -42,29 +42,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('ui-initializer XSS / Trusted Types safety', () => {
-  it('renders malicious error.message and error.stack strictly as textContent', async () => {
-    const { initializeUIApplication } = await import('../../pages/content/src/core/ui-initializer');
-    const root = document.createElement('div');
-    root.id = 'xss-root';
-    document.body.appendChild(root);
-
-    const payload = '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
-    const boom = new Error(payload);
-    boom.stack = `Error: ${payload}\n    at fake:1:1`;
-    mockAppInit.mockRejectedValueOnce(boom);
-
-    await expect(initializeUIApplication(() => null, 'xss-root', 'TestUI')).rejects.toThrow(payload);
-
-    expect(root.querySelector('img')).toBeNull();
-    expect(root.querySelector('script')).toBeNull();
-    expect((window as { __xss?: unknown }).__xss).toBeUndefined();
-    expect(root.querySelector('h3')?.textContent).toBe('Application Initialization Error');
-    expect(root.querySelector('p')?.textContent).toBe(payload);
-    expect(root.querySelector('pre')?.textContent).toContain(payload);
-  });
-});
-
 describe('ResultDedup non-mutating peekStubFor and record', () => {
   it('does not record entries during peekStubFor until record() is called', () => {
     const dedup = new ResultDedup();

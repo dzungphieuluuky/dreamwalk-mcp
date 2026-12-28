@@ -15,10 +15,8 @@ import {
   initializeFunctionResultObserver,
   processUpdateQueue,
   checkStreamingUpdates,
-  checkStalledStreams,
   detectPreExistingIncompleteBlocks,
   startStalledStreamDetection,
-  updateStalledStreamTimeoutConfig,
 } from './observer/index';
 import { renderFunctionCall, renderedFunctionBlocks } from './renderer/index';
 import { runStorageCleanup } from './mcpexecute/storage';
@@ -44,185 +42,42 @@ const injectStyles = () => {
 let codeMirrorScriptInjected = false;
 let injectionAttempted = false;
 
-const injectCodeMirrorAccessor = () => {
-  // Prevent multiple injection attempts
-  if (codeMirrorScriptInjected || injectionAttempted) return;
-  if (typeof document === 'undefined') return; // Guard against non-browser env
+const CODEMIRROR_SCRIPT_IDS = [
+  'codemirror-accessor-script',
+  'codemirror-accessor-script-direct',
+  'codemirror-accessor-page-context',
+] as const;
 
+const injectCodeMirrorAccessor = (): void => {
+  if (codeMirrorScriptInjected || injectionAttempted || typeof document === 'undefined') return;
   injectionAttempted = true;
 
-  // Check if script is already present in DOM
-  if (document.getElementById('codemirror-accessor-script') ||
-    document.getElementById('codemirror-accessor-script-direct') ||
-    document.getElementById('codemirror-accessor-page-context')) {
-    if (CONFIG.debug) {
-      logger.debug('CodeMirror accessor script already present in DOM, skipping injection');
-    }
-    codeMirrorScriptInjected = true;
-    return;
-  }
-
-  // Check if window.CodeMirrorAccessor already exists
-  if (typeof (window as any).CodeMirrorAccessor !== 'undefined') {
-    if (CONFIG.debug) {
-      logger.debug('CodeMirrorAccessor already exists on window, skipping injection');
-    }
+  if (
+    CODEMIRROR_SCRIPT_IDS.some(id => document.getElementById(id)) ||
+    typeof (window as any).CodeMirrorAccessor !== 'undefined'
+  ) {
+    if (CONFIG.debug) logger.debug('CodeMirror accessor already present, skipping injection');
     codeMirrorScriptInjected = true;
     return;
   }
 
   try {
-    // Get the script URL from the chrome extension
-    const scriptUrl = chrome.runtime.getURL('codemirror-accessor.js');
-
-    // Use src attribute method (CSP-safe) instead of inline textContent
-    // This avoids CSP violations on strict sites like chat.qwen.ai
     const scriptElement = document.createElement('script');
     scriptElement.type = 'text/javascript';
-    scriptElement.id = 'codemirror-accessor-script';
-    scriptElement.src = scriptUrl; // Use src instead of textContent to avoid CSP issues
-
+    scriptElement.id = CODEMIRROR_SCRIPT_IDS[0];
+    scriptElement.src = chrome.runtime.getURL('codemirror-accessor.js');
     scriptElement.onload = () => {
       codeMirrorScriptInjected = true;
-      if (CONFIG.debug) {
-        logger.debug('CodeMirror accessor script loaded successfully via src attribute');
-      }
-
-      // Verify script is active after a short delay
-      setTimeout(() => {
-        if (typeof (window as any).CodeMirrorAccessor !== 'undefined') {
-          if (CONFIG.debug) {
-            logger.debug('CodeMirror accessor is active and accessible');
-          }
-        } else {
-          logger.debug('CodeMirror accessor script loaded but not accessible - may be in wrong context');
-          // Try alternative injection method only if not already attempted
-          if (!document.getElementById('codemirror-accessor-script-direct')) {
-            injectCodeMirrorAccessorAlternative();
-          }
-        }
-      }, 100);
+      if (CONFIG.debug) logger.debug('CodeMirror accessor script loaded via src attribute');
     };
-
-    scriptElement.onerror = (error) => {
+    scriptElement.onerror = error => {
       logger.debug('Failed to load CodeMirror accessor script via src:', error);
-      // Only try alternative if not already present
-      if (!document.getElementById('codemirror-accessor-script-direct')) {
-        injectCodeMirrorAccessorAlternative();
-      }
     };
-
-    // Inject into page context, not content script context
     (document.head || document.documentElement).appendChild(scriptElement);
-
   } catch (error) {
     logger.debug('Error during CodeMirror script injection:', error);
-    // Only try alternative if not already present
-    if (!document.getElementById('codemirror-accessor-script-direct')) {
-      injectCodeMirrorAccessorAlternative();
-    }
   }
 };
-
-// Alternative injection method for when content script context isolation prevents access
-const injectCodeMirrorAccessorAlternative = () => {
-  // Prevent multiple alternative injections
-  if (document.getElementById('codemirror-accessor-script-direct') ||
-    typeof (window as any).CodeMirrorAccessor !== 'undefined') {
-    if (CONFIG.debug) {
-      logger.debug('CodeMirror accessor already present, skipping alternative injection');
-    }
-    return;
-  }
-
-  try {
-    const scriptUrl = chrome.runtime.getURL('codemirror-accessor.js');
-
-    // Method 1: Direct script tag injection
-    const scriptElement = document.createElement('script');
-    scriptElement.src = scriptUrl;
-    scriptElement.id = 'codemirror-accessor-script-direct';
-    scriptElement.onload = () => {
-      if (CONFIG.debug) {
-        logger.debug('CodeMirror accessor script loaded via direct method');
-      }
-
-      // Verify accessibility
-      setTimeout(() => {
-        if (typeof (window as any).CodeMirrorAccessor !== 'undefined') {
-          if (CONFIG.debug) {
-            logger.debug('CodeMirror accessor is now active via direct injection');
-          }
-          codeMirrorScriptInjected = true;
-        } else {
-          logger.debug('CodeMirror accessor still not accessible - trying page context injection');
-          // Only try page context if not already present
-          if (!document.getElementById('codemirror-accessor-page-context')) {
-            injectCodeMirrorAccessorPageContext();
-          }
-        }
-      }, 50);
-    };
-    scriptElement.onerror = () => {
-      logger.error('Failed to load CodeMirror accessor script via direct method');
-      // Only try page context if not already present
-      if (!document.getElementById('codemirror-accessor-page-context')) {
-        injectCodeMirrorAccessorPageContext();
-      }
-    };
-
-    (document.head || document.documentElement).appendChild(scriptElement);
-  } catch (error) {
-    logger.debug('Alternative injection method failed:', error);
-    // Only try page context if not already present
-    if (!document.getElementById('codemirror-accessor-page-context')) {
-      injectCodeMirrorAccessorPageContext();
-    }
-  }
-};
-
-// Page context injection method - CSP-safe version
-const injectCodeMirrorAccessorPageContext = () => {
-  // Prevent multiple page context injections
-  if (document.getElementById('codemirror-accessor-page-context') ||
-    typeof (window as any).CodeMirrorAccessor !== 'undefined') {
-    if (CONFIG.debug) {
-      logger.debug('CodeMirror accessor already present, skipping page context injection');
-    }
-    return;
-  }
-
-  try {
-    const scriptUrl = chrome.runtime.getURL('codemirror-accessor.js');
-
-    // Use src attribute method (CSP-safe) instead of inline script
-    const scriptElement = document.createElement('script');
-    scriptElement.id = 'codemirror-accessor-page-context';
-    scriptElement.src = scriptUrl;
-
-    scriptElement.onload = () => {
-      if (CONFIG.debug) {
-        logger.debug('CodeMirror accessor injected into page context via src');
-      }
-      codeMirrorScriptInjected = true;
-    };
-
-    scriptElement.onerror = () => {
-      logger.error('Failed to inject CodeMirror accessor into page context');
-    };
-
-    (document.head || document.documentElement).appendChild(scriptElement);
-
-    if (CONFIG.debug) {
-      logger.debug('Attempting page context injection of CodeMirror accessor');
-    }
-  } catch (error) {
-    logger.error('Page context injection failed:', error);
-  }
-};
-
-// Initialize the stalled stream detection config early for faster detection
-updateStalledStreamTimeoutConfig();
 
 // Main initialization function
 const initializeRenderer = () => {
@@ -386,7 +241,6 @@ const configure = (options: Partial<FunctionCallRendererConfig>) => {
 //     (window as any).checkForFunctionCalls = checkForUnprocessedFunctionCalls;
 //     (window as any).forceStreamingUpdate = checkStreamingUpdates;
 //     (window as any).renderFunctionCalls = processFunctionCalls;
-//     (window as any).checkStalledStreams = checkStalledStreams;
 //     (window as any).detectPreExistingIncompleteBlocks = detectPreExistingIncompleteBlocks;
 
 //     // Initialize automatically when the script loads in a browser
@@ -426,7 +280,6 @@ export {
   configure as configureFunctionCallRenderer,
   initializeRenderer as initialize,
   processUpdateQueue as forceStreamingUpdate,
-  checkStalledStreams,
   detectPreExistingIncompleteBlocks,
 };
 

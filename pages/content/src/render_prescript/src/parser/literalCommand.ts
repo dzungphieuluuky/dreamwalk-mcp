@@ -62,6 +62,24 @@ function metadata(line: string) {
   }
 }
 
+export type ParsedLiteralRecord =
+  | { type: 'function_call_start'; name: string; call_id: number }
+  | { type: 'parameter'; key: string; value: unknown }
+  | { type: 'function_call_end'; call_id: number };
+
+export interface ParsedLiteralResult {
+  tool: string | null;
+  id: string | null;
+  args: Record<string, unknown>;
+  complete: boolean;
+  error: string | null;
+  finalError: boolean;
+  missingDelimiter?: string;
+  call?: { id: string; tool: string };
+  trailing?: { id: string; tool: string; repeated: boolean; kind?: 'duplicate' | 'conflicting' | 'unexpected' };
+  items: ParsedLiteralRecord[];
+}
+
 type LiteralRowsResult = {
   records: string[];
   error?: string;
@@ -326,12 +344,19 @@ function parseTrailingEnvelope(tailLines: string[]): {
   };
 }
 
-function parseEnvelopeRows(content: string): LiteralRowsResult {
-  const records: string[] = [];
-  const reject = (error: string, finalError = false): LiteralRowsResult => ({
-    records: records.slice(0, 1),
+function parseEnvelopeDirect(content: string): ParsedLiteralResult {
+  const items: ParsedLiteralRecord[] = [];
+  const args: Record<string, unknown> = {};
+  let tool: string | null = null;
+  let id: string | null = null;
+  const reject = (error: string, finalError = false): ParsedLiteralResult => ({
+    tool,
+    id,
+    args: {},
+    complete: false,
     error,
     finalError,
+    items: items.slice(0, 1),
   });
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
@@ -350,7 +375,9 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     return reject(header.error, isStreamingPartial ? false : header.finalError);
   }
 
-  records.push(JSON.stringify({ type: 'function_call_start', name: header.tool, call_id: header.id }));
+  tool = header.tool;
+  id = String(header.id);
+  items.push({ type: 'function_call_start', name: header.tool, call_id: header.id });
 
   let endIdx = -1;
   for (let i = 1; i < lines.length; i++) {
@@ -377,7 +404,7 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
   const tail = lines.slice(endIdx + 1);
   if (!tail.every(isHarmlessTrailingLine)) {
     const secondIdx = tail.findIndex(line => ENVELOPE_CALL_LINE_RE.test(line));
-    const call = { id: String(header.id), tool: header.tool };
+    const call = { id, tool };
     if (secondIdx >= 0) {
       const second = parseTrailingEnvelope(tail.slice(secondIdx));
       const isExactDuplicate =
@@ -402,15 +429,32 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     };
   }
 
+  const pushParam = (key: string, value: unknown) => {
+    args[key] = value;
+    items.push({ type: 'parameter', key, value });
+  };
+  const finish = (): ParsedLiteralResult => {
+    items.push({ type: 'function_call_end', call_id: header.id });
+    return {
+      tool,
+      id,
+      args,
+      complete: true,
+      error: null,
+      finalError: false,
+      call: { id: id!, tool: tool! },
+      items,
+    };
+  };
+
   if (header.kind === 'read' || header.kind === 'search') {
     if (bodyLines.some(l => l.trim().length > 0)) {
       return reject(`Unexpected body in ${header.kind} call.`, true);
     }
     for (const [key, value] of Object.entries(header.params)) {
-      records.push(JSON.stringify({ type: 'parameter', key, value }));
+      pushParam(key, value);
     }
-    records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
-    return { records, call: { id: String(header.id), tool: header.tool } };
+    return finish();
   }
 
   if (header.kind === 'edit') {
@@ -431,7 +475,7 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
     });
 
     for (const [key, value] of Object.entries(header.params)) {
-      records.push(JSON.stringify({ type: 'parameter', key, value }));
+      pushParam(key, value);
     }
 
     const mode = header.params.mode as string | undefined;
@@ -446,7 +490,7 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
       if (key === 'patch' && (!decoded.text.trim() || /^[ \t]*@@DW_(?:PART|CALL|END)\b/m.test(decoded.text))) {
         return reject('Empty patch or mismatched Hashline delimiter.', true);
       }
-      records.push(JSON.stringify({ type: 'parameter', key, value: decoded.text }));
+      pushParam(key, decoded.text);
     } else {
       if (sections.length < 2 || sections.length % 2 !== 0) {
         return reject('Expected paired old/new sections in edit call.', true);
@@ -468,37 +512,45 @@ function parseEnvelopeRows(content: string): LiteralRowsResult {
         pairs.push({ old: decodedOld.text, new: decodedNew.text });
       }
       if (pairs.length === 1) {
-        records.push(JSON.stringify({ type: 'parameter', key: 'old', value: pairs[0]!.old }));
-        records.push(JSON.stringify({ type: 'parameter', key: 'new', value: pairs[0]!.new }));
+        pushParam('old', pairs[0]!.old);
+        pushParam('new', pairs[0]!.new);
       } else {
-        records.push(JSON.stringify({ type: 'parameter', key: 'edits', value: pairs }));
+        pushParam('edits', pairs);
       }
     }
 
-    records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
-    return { records, call: { id: String(header.id), tool: header.tool } };
+    return finish();
   }
 
   const decodedCommand = decodeEnvelopeBody(rawBody, header.encoding);
   if (!decodedCommand.ok) return reject(decodedCommand.error, true);
   if (!decodedCommand.text.trim()) return reject('Empty command.', true);
   for (const [key, value] of Object.entries(header.params)) {
-    records.push(JSON.stringify({ type: 'parameter', key, value }));
+    pushParam(key, value);
   }
-  records.push(JSON.stringify({ type: 'parameter', key: 'command', value: decodedCommand.text }));
-  records.push(JSON.stringify({ type: 'function_call_end', call_id: header.id }));
-  return { records, call: { id: String(header.id), tool: header.tool } };
+  pushParam('command', decodedCommand.text);
+  return finish();
 }
 
-export function literalRows(content: string): LiteralRowsResult {
-  if (hasEnvelopeCall(content)) return parseEnvelopeRows(content);
-  const records: string[] = [];
-  const reject = (error: string, finalError = false) => ({ records: records.slice(0, 1), error, finalError });
+export function parseLiteralDirect(content: string): ParsedLiteralResult {
+  if (hasEnvelopeCall(content)) return parseEnvelopeDirect(content);
+  const items: ParsedLiteralRecord[] = [];
+  const args: Record<string, unknown> = {};
+  let tool: string | null = null;
+  let id: string | null = null;
+  const reject = (error: string, finalError = false): ParsedLiteralResult => ({
+    tool,
+    id,
+    args: {},
+    complete: false,
+    error,
+    finalError,
+    items: items.slice(0, 1),
+  });
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
   const lines = content.trim().split(/\r?\n/);
   const fence = OPENING_FENCE_RE.exec(lines[0] ?? '');
-  // A stray word after the closing fence can leave that line in the rendered code.
   const closing = lines.length > (fence ? 1 : 0) ? CLOSING_FENCE_RE.exec(lines.at(-1) ?? '') : null;
   if (fence && (!closing || closing[1]![0] !== fence[1]![0] || closing[1]!.length < fence[1]!.length)) {
     return reject('Missing closing code fence.');
@@ -519,11 +571,12 @@ export function literalRows(content: string): LiteralRowsResult {
   ) {
     return reject('Expected function_call_start with a name and positive integer call_id.');
   }
-  records.push(first);
+  tool = start.name;
+  id = String(start.call_id);
+  items.push({ type: 'function_call_start', name: start.name, call_id: start.call_id });
   const keys = new Set<string>();
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i]!;
-    // Ignore blank separators between metadata rows, never inside the literal body.
     if (!line.trim()) continue;
     const row = metadata(line);
     if (!row) return reject(`Invalid JSON metadata on line ${i + 1}.`);
@@ -535,7 +588,6 @@ export function literalRows(content: string): LiteralRowsResult {
       }
       const call = { id: String(start.call_id), tool: start.name };
       if (i !== lines.length - 1) {
-        // Compare entire records and literal lines without parsing the trailing text as a second call.
         const repeated =
           lines.length === 2 * (i + 1) + 1 &&
           /^`{3,}[ \t]+[^{}`]+$/.test(lines[i + 1]!) &&
@@ -545,8 +597,8 @@ export function literalRows(content: string): LiteralRowsResult {
           trailing: { ...call, repeated },
         };
       }
-      records.push(line);
-      return { records, call };
+      items.push({ type: 'function_call_end', call_id: start.call_id });
+      return { tool, id, args, complete: true, error: null, finalError: false, call, items };
     }
     if (keys.has(row.key)) return reject('Duplicate parameter.');
     if (Object.keys(row).length !== 3) return reject('Unexpected parameter fields.');
@@ -561,18 +613,35 @@ export function literalRows(content: string): LiteralRowsResult {
       if (end < 0) return { ...reject(`Missing exact delimiter line ${delimiter}.`), missingDelimiter: delimiter };
       const value = lines.slice(i + 1, end).join('\n');
       if (!value.trim()) return reject('Empty command.');
-      records.push(JSON.stringify({ type: 'parameter', key: 'command', value }));
+      args.command = value;
+      items.push({ type: 'parameter', key: 'command', value });
       i = end;
     } else if (
       row.type === 'parameter' &&
       ((row.key === 'timeout_ms' && Number.isSafeInteger(row.value) && row.value > 0) ||
         (row.key === 'shell' && typeof row.value === 'string' && row.value.trim()))
     ) {
-      records.push(line);
+      args[row.key] = row.value;
+      items.push({ type: 'parameter', key: row.key, value: row.value });
     } else return reject(`Invalid command parameter on line ${i + 1}.`);
     keys.add(row.key);
   }
   return reject('Missing function_call_end.');
+}
+
+export function literalRows(content: string): LiteralRowsResult {
+  const parsed = parseLiteralDirect(content);
+  const result: LiteralRowsResult = {
+    records: parsed.items.map(item => JSON.stringify(item)),
+  };
+  if (parsed.error) {
+    result.error = parsed.error;
+    result.finalError = parsed.finalError;
+  }
+  if (parsed.missingDelimiter) result.missingDelimiter = parsed.missingDelimiter;
+  if (parsed.call) result.call = parsed.call;
+  if (parsed.trailing) result.trailing = parsed.trailing;
+  return result;
 }
 
 export const ASSISTANT_TURN_SELECTOR = [

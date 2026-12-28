@@ -32,12 +32,10 @@ export interface PluginContext {
   stores: {
     // These 'any' types are placeholders as per original spec.
     // In a fully typed system, these would be specific store instances or slices.
-    app: any;
     connection: any;
     tool: any;
     ui: any;
     adapter: any;
-    config: any; // Added config store
   };
   utils: PluginUtils;
   chrome: {
