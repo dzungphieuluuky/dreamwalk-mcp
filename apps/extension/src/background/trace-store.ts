@@ -39,19 +39,40 @@ export class TraceStore {
     this.notice =
       'Session storage unavailable. History may be incomplete and changes may not survive a worker restart.';
   }
+  private static readonly REPEATABLE = new Set<StoredTrace['reason']>([
+    'busy',
+    'selectorFallback',
+    'selectorBroken',
+    'unconfirmed',
+    'attachmentFailed',
+    'insertError',
+    'noSubmit',
+    'stageTimeout',
+    'timeout',
+    'lost',
+    'request',
+    'reply',
+  ]);
   private add(e: StoredTrace) {
-    if (
-      this.events.some(
-        x =>
-          x.tabId === e.tabId &&
-          x.adapter === e.adapter &&
-          x.turnId === e.turnId &&
-          x.attemptId === e.attemptId &&
-          x.batchId === e.batchId &&
-          x.reason === e.reason,
-      )
-    )
+    const existing = this.events.find(
+      x =>
+        x.tabId === e.tabId &&
+        x.adapter === e.adapter &&
+        x.turnId === e.turnId &&
+        x.attemptId === e.attemptId &&
+        x.batchId === e.batchId &&
+        x.reason === e.reason &&
+        x.meta?.subReason === e.meta?.subReason &&
+        x.meta?.control === e.meta?.control,
+    );
+    if (existing) {
+      if (TraceStore.REPEATABLE.has(e.reason)) {
+        existing.count = Math.min(10000, (existing.count ?? 1) + (e.count ?? 1));
+        existing.lastTime = Math.max(existing.lastTime ?? existing.time, e.lastTime ?? e.time);
+        this.sequence = Math.max(this.sequence, e.sequence);
+      }
       return;
+    }
     this.events.push(e);
     this.sequence = e.sequence;
     while (this.events.length > 200 || JSON.stringify(this.events).length > 96000) {

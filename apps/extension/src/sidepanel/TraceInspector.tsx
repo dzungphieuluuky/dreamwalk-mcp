@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   callLabel,
+  formatDelta,
   key,
   line,
   report,
+  reportJson,
   restore,
   settings,
+  turnSummary,
   turns,
   type StoredTrace,
   type Turn,
@@ -91,7 +94,7 @@ function guidance(turn: Turn) {
   if (has('unchecked')) return 'Submission unconfirmed. Check the conversation before sending again.';
   if (has('unconfirmed'))
     return (
-      'Review needed. Check the attachment in the composer before sending.' +
+      'Attachment was not confirmed; Dreamwalk attempted inline fallback or blocked duplicate resend.' +
       (has('response') ? ' The tool already ran.' : '')
     );
   if (has('disabled')) return 'Check tool permissions in the sidebar.';
@@ -118,15 +121,24 @@ const delivery = (e: StoredTrace) =>
     e.stage,
   );
 function Timeline({ events, turn }: { events: StoredTrace[]; turn: Turn }) {
+  // Measure deltas against the unfiltered turn timeline so issue-only filtering doesn't skew step timings.
+  const prevBySeq = new Map<number, StoredTrace>();
+  for (let idx = 1; idx < turn.rows.length; idx++) {
+    prevBySeq.set(turn.rows[idx].sequence, turn.rows[idx - 1]);
+  }
   return (
     <ol>
-      {events.map((e, i) => (
-        <li key={e.sequence} data-outcome={e.outcome}>
-          {delivery(e) && e.attemptId && callLabel(turn, e) + ' · '}
-          {line(e)}
-          {settings(e) !== settings(events[i - 1] ?? turn.first) && <small>{settings(e)}</small>}
-        </li>
-      ))}
+      {events.map((e, i) => {
+        const prev = prevBySeq.get(e.sequence);
+        return (
+          <li key={e.sequence} data-outcome={e.outcome} style={{ overflowWrap: 'anywhere' }}>
+            {delivery(e) && e.attemptId && callLabel(turn, e) + ' · '}
+            {line(e)}
+            {prev && <small> · {formatDelta(e.time - prev.time)}</small>}
+            {settings(e) !== settings(events[i - 1] ?? turn.first) && <small>{settings(e)}</small>}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -152,6 +164,22 @@ function Details({ turn, filter }: { turn: Turn; filter: TraceFilter }) {
       );
     })
     .filter(Boolean);
+  const summary = turnSummary(turn);
+  const summaryBits = [
+    (summary.durationMs / 1000).toFixed(2) + 's',
+    summary.totalCalls
+      ? [
+          summary.succeeded ? `${summary.succeeded} ok` : '',
+          summary.failed ? `${summary.failed} err` : '',
+          summary.blocked ? `${summary.blocked} blocked` : '',
+          summary.unknown ? `${summary.unknown} unknown` : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : '',
+    summary.transport ? `transport=${summary.transport}` : '',
+    summary.hidden ? 'hidden tab' : '',
+  ].filter(Boolean);
   return (
     <>
       <p>{settings(turn.first)}</p>
@@ -159,6 +187,9 @@ function Details({ turn, filter }: { turn: Turn; filter: TraceFilter }) {
         {turn.first.adapter} · Tab {turn.first.tabId} · Turn {turn.first.sequence} ·{' '}
         {new Date(turn.last.time).toLocaleTimeString()}
       </small>
+      {summaryBits.length > 0 && (
+        <small style={{ display: 'block', marginTop: 4, overflowWrap: 'anywhere' }}>{summaryBits.join(' · ')}</small>
+      )}
       {turn.gap && <strong>⚠ Incomplete history</strong>}
       <aside role="status">{guidance(turn)}</aside>
       {visibleCalls.map((call, i) => (
@@ -234,6 +265,14 @@ export function TraceInspector() {
       setFeedback('Clipboard unavailable. Allow clipboard access and try again.');
     }
   };
+  const copyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(reportJson(current, chrome.runtime.getManifest().version));
+      setFeedback('JSON diagnostics copied.');
+    } catch {
+      setFeedback('Clipboard unavailable. Allow clipboard access and try again.');
+    }
+  };
   return (
     <main>
       <header>
@@ -285,9 +324,12 @@ export function TraceInspector() {
       ) : (
         <p>No recent activity. Tool calls will appear here.</p>
       )}
-      <footer>
+      <footer style={{ flexWrap: 'wrap' }}>
         <GlassButton material="tinted" size="sm" className={primaryGlassClass} disabled={!current} onClick={copy}>
           Copy diagnostics
+        </GlassButton>
+        <GlassButton material="tinted" size="sm" className={secondaryGlassClass} disabled={!current} onClick={copyJson}>
+          Copy JSON
         </GlassButton>
         <GlassButton
           material="tinted"

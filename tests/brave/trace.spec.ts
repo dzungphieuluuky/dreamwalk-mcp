@@ -49,6 +49,11 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   const report = await panel.evaluate(() => window.name);
   expect(report).toContain('Call 2');
   expect(report).not.toMatch(/SECRET_TRACE|SECOND|sample.echo|https?:|[a-f0-9]{8}-/);
+  await panel.getByRole('button', { name: 'Copy JSON' }).click();
+  await expect(panel.getByText('JSON diagnostics copied.')).toBeVisible();
+  const jsonReport = await panel.evaluate(() => window.name);
+  expect(JSON.parse(jsonReport).schema).toBe(2);
+  expect(jsonReport).not.toMatch(/SECRET_TRACE|SECOND|sample.echo|https?:|[a-f0-9]{8}-/);
   await panel.evaluate(() =>
     Object.defineProperty(navigator, 'clipboard', {
       value: {

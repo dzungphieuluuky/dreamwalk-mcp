@@ -880,15 +880,31 @@ async function handleMcpMessage(
           ? `${senderKey}:${providerKey}:${normalizedScope}:${toolName}:${idempotencyKey}:${canonicalJson(args || {})}`
           : null;
         const context = validate((payload as { diagnostic?: unknown }).diagnostic);
-        const observe = (reason: Reason, start?: number) => {
+        type DiagMeta = NonNullable<Parameters<typeof diagnostic>[3]>;
+        const toolKind: DiagMeta['toolKind'] = isBrowserTool
+          ? 'browser'
+          : toolName === 'dreamwalk.read'
+            ? 'builtin_read'
+            : toolName === 'dreamwalk.edit'
+              ? 'builtin_edit'
+              : toolName === 'dreamwalk.sh'
+                ? 'builtin_sh'
+                : 'external';
+        const connType = getConnectionType();
+        const transport: DiagMeta['transport'] = isBrowserTool
+          ? 'local'
+          : connType === 'sse' || connType === 'streamable-http' || connType === 'websocket'
+            ? connType
+            : undefined;
+        const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
           if (!context || sender.tab?.id === undefined) return;
           const elapsed = start === undefined ? undefined : Math.round(performance.now() - start);
-          traces.append(sender.tab.id, diagnostic(context, reason, elapsed));
+          traces.append(sender.tab.id, diagnostic(context, reason, elapsed, meta));
         };
         const revision = getConnectionRevision();
         const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
         if (manualApprovalToken !== undefined && !tokenInfo.valid) {
-          observe('denied');
+          observe('denied', undefined, { subReason: 'token_invalid', toolKind });
           throw new McpCallError(
             'invalid_manual_approval',
             'Invalid or expired manual approval. Review the call and click Run again.',
@@ -1059,19 +1075,19 @@ async function handleMcpMessage(
           const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
           if (!isBrowserTool && revision !== getConnectionRevision()) {
             await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-            observe('denied');
+            observe('denied', undefined, { subReason: 'connection_changed', toolKind, transport, revision });
             throw new Error('Connection changed. Review the call and click Run again.');
           }
           if (!persisted && mutating && derivedAutomated) {
             await executionLedger.markFailedBeforeDispatch(ledgerRecord.recordId);
-            observe('denied');
+            observe('denied', undefined, { subReason: 'ledger_unavailable', toolKind, transport });
             throw new Error('Execution ledger storage unavailable; refusing automatic mutating dispatch.');
           }
 
-          observe('allowed');
+          observe('allowed', undefined, { toolKind });
           let callResult: any;
           const dispatchStart = performance.now();
-          observe(isBrowserTool ? 'local' : 'dispatch');
+          observe(isBrowserTool ? 'local' : 'dispatch', undefined, { toolKind, transport, revision });
           try {
             if (isBrowserTool) {
               logger.debug(`Executing local browser tool: ${toolName}`);
@@ -1085,7 +1101,7 @@ async function handleMcpMessage(
                 adapterName,
                 getConnectionType(),
                 () => {
-                  observe('lost', dispatchStart);
+                  observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
                   void executionLedger.markUnknown(ledgerRecord.recordId, 'transport_lost');
                 },
               );
@@ -1102,7 +1118,24 @@ async function handleMcpMessage(
             await executionLedger.markUnknown(ledgerRecord.recordId, unknownReason);
             const failure =
               unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
-            observe(isBrowserTool ? 'localError' : failure, dispatchStart);
+            const errorCode: DiagMeta['errorCode'] =
+              unknownReason === 'timeout'
+                ? 'TIMEOUT'
+                : unknownReason === 'transport_lost'
+                  ? 'TRANSPORT_LOST'
+                  : /\b401\b/.test(errMessage)
+                    ? 'HTTP_401'
+                    : /\b404\b/.test(errMessage)
+                      ? 'HTTP_404'
+                      : /\b5\d\d\b/.test(errMessage)
+                        ? 'HTTP_5XX'
+                        : 'UNKNOWN';
+            observe(isBrowserTool ? 'localError' : failure, dispatchStart, {
+              toolKind,
+              transport,
+              errorCode,
+              revision,
+            });
             if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
             void telemetry
               .toolRun(isBrowserTool, false, where)
@@ -1111,16 +1144,30 @@ async function handleMcpMessage(
           }
           const toolOk = callResult?.isError !== true;
           await executionLedger.markSettled(ledgerRecord.recordId, toolOk ? 'succeeded' : 'tool_error');
+          // Skip joining large tool content on local browser tools; EDIT_* codes only come from MCP tools.
+          const resultText =
+            !isBrowserTool && !toolOk && Array.isArray(callResult?.content)
+              ? callResult.content.map((c: { text?: string }) => c?.text ?? '').join('\n')
+              : '';
+          const toolErrorCode: DiagMeta['errorCode'] | undefined = toolOk
+            ? undefined
+            : resultText.includes('EDIT_UNKNOWN_SNAPSHOT')
+              ? 'EDIT_UNKNOWN_SNAPSHOT'
+              : resultText.includes('EDIT_STALE_SNAPSHOT')
+                ? 'EDIT_STALE_SNAPSHOT'
+                : resultText.includes('EDIT_UNSEEN_RANGE')
+                  ? 'EDIT_UNSEEN_RANGE'
+                  : 'TOOL_ERROR';
           observe(
             isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError',
             dispatchStart,
+            { toolKind, transport, ...(toolErrorCode ? { errorCode: toolErrorCode } : {}) },
           );
-          if (!isBrowserTool)
-            void telemetry.conn.toolCall({
-              ok: toolOk,
-              reason: toolOk ? undefined : 'tool_error',
-              ms: Date.now() - callStart,
-            });
+          void telemetry.conn.toolCall({
+            ok: toolOk,
+            reason: toolOk ? undefined : 'tool_error',
+            ms: Date.now() - callStart,
+          });
           void telemetry
             .toolRun(isBrowserTool, toolOk, where)
             .then(() =>

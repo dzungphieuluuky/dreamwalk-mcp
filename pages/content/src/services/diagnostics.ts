@@ -1,5 +1,10 @@
-import { diagnostic, type Context, type Reason } from '../../../../packages/core-automation/src/diagnostics';
-export type { Context };
+import {
+  diagnostic,
+  type Context,
+  type DiagnosticMeta,
+  type Reason,
+} from '../../../../packages/core-automation/src/diagnostics';
+export type { Context, DiagnosticMeta };
 const hosts: Record<string, Context['adapter']> = {
   'chatgpt.com': 'ChatGPT',
   'gemini.google.com': 'Gemini',
@@ -35,17 +40,21 @@ function snapshot(context: Context): Context {
     connection: status === 'connected' || status === 'disconnected' ? status : 'unknown',
   };
 }
-export function record(context: Context | undefined, reason: Reason, start?: number) {
+export function record(context: Context | undefined, reason: Reason, start?: number, meta?: DiagnosticMeta) {
   if (!context) return;
   try {
     if (reason === 'invalid') {
       if (rejected.has(context)) return;
       rejected.add(context);
     }
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const enrichedMeta: DiagnosticMeta | undefined =
+      meta || hidden ? { ...meta, ...(hidden && !meta?.visibility ? { visibility: 'hidden' } : {}) } : undefined;
     const event = diagnostic(
       snapshot(context),
       reason,
       start === undefined ? undefined : Math.round(performance.now() - start),
+      enrichedMeta,
     );
     void chrome.runtime.sendMessage({ type: 'mcp:trace', event }).catch(() => {});
     return event;

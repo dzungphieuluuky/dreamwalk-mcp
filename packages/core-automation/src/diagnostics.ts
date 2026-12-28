@@ -79,6 +79,66 @@ const adapters = [
   'RPC',
   'Other',
 ] as const;
+const META_ENUMS = {
+  subReason: [
+    'malformed_jsonl',
+    'missing_name',
+    'duplicate_call_id',
+    'token_invalid',
+    'connection_changed',
+    'ledger_unavailable',
+    'policy_denied',
+    'missing_picker',
+    'dispatch_failed',
+    'busy_timeout',
+    'no_chip_timeout',
+    'inline_blocked',
+    'not_armed',
+    'composer_not_cleared',
+    'receipt_unconfirmed',
+    'edit_loop_nudge',
+    'attachment_slot_held',
+    'user_abort',
+    'user_edit',
+    'stage_timeout',
+    'submit_unavailable',
+    'submit_failed',
+    'submit_error',
+    'insert_unavailable',
+    'adapter_unready',
+  ],
+  control: ['input', 'send', 'fileInput', 'preview', 'composer'],
+  transport: ['sse', 'streamable-http', 'websocket', 'local'],
+  toolKind: ['builtin_read', 'builtin_edit', 'builtin_sh', 'browser', 'external'],
+  errorCode: [
+    'EDIT_UNKNOWN_SNAPSHOT',
+    'EDIT_STALE_SNAPSHOT',
+    'EDIT_UNSEEN_RANGE',
+    'TIMEOUT',
+    'TRANSPORT_LOST',
+    'HTTP_401',
+    'HTTP_404',
+    'HTTP_5XX',
+    'RPC_ERROR',
+    'TOOL_ERROR',
+    'UNKNOWN',
+  ],
+  deliveryMode: ['file', 'inline', 'inline_fallback', 'stub', 'delta'],
+  visibility: ['visible', 'hidden'],
+  stage: ['parsing', 'executing', 'attaching', 'inserting', 'submitting'],
+} as const;
+
+const META_INT_BOUNDS = {
+  payloadChars: [0, 10_000_000],
+  revision: [0, 1_000_000],
+} as const;
+
+export type DiagnosticMeta = {
+  [K in keyof typeof META_ENUMS]?: (typeof META_ENUMS)[K][number];
+} & {
+  [K in keyof typeof META_INT_BOUNDS]?: number;
+};
+
 export type Context = {
   turnId: string;
   callId?: string;
@@ -90,14 +150,58 @@ export type Context = {
   autoSubmit: boolean | null;
   autoInsert: boolean | null;
 };
-export type Diagnostic = Context & { version: 1; elapsed?: number } & {
+export type Diagnostic = Context & { version: 2; elapsed?: number; meta?: DiagnosticMeta } & {
     [K in Reason]: { reason: K; stage: (typeof stages)[K][0]; outcome: (typeof stages)[K][1] };
   }[Reason];
-export type StoredTrace = Diagnostic & { tabId: number; sequence: number; time: number; truncated?: true };
+export type StoredTrace = Diagnostic & {
+  tabId: number;
+  sequence: number;
+  time: number;
+  truncated?: true;
+  count?: number;
+  lastTime?: number;
+};
 
-export function diagnostic(context: Context, reason: Reason, elapsed?: number): Diagnostic {
+function inRange(v: unknown, min: number, max: number): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+}
+
+function sanitizeMeta(raw: unknown): DiagnosticMeta | undefined | null {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  // Closed allowlist: only known enum values enter traces (no free-form strings).
+  for (const [field, allowed] of Object.entries(META_ENUMS)) {
+    const value = src[field];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) return null;
+    out[field] = value;
+  }
+
+  for (const [field, [min, max]] of Object.entries(META_INT_BOUNDS)) {
+    const value = src[field];
+    if (value === undefined) continue;
+    if (!inRange(value, min, max)) return null;
+    out[field] = value;
+  }
+
+  return Object.keys(out).length ? (out as DiagnosticMeta) : undefined;
+}
+
+export function diagnostic(context: Context, reason: Reason, elapsed?: number, meta?: DiagnosticMeta): Diagnostic {
   const [stage, outcome] = stages[reason];
-  return { ...context, version: 1, reason, stage, outcome, elapsed } as Diagnostic;
+  const cleanMeta = meta ? sanitizeMeta(meta) : undefined;
+  return {
+    ...context,
+    version: 2,
+    reason,
+    stage,
+    outcome,
+    elapsed,
+    ...(cleanMeta ? { meta: cleanMeta } : {}),
+  } as Diagnostic;
 }
 const uuid = (v: unknown) =>
   typeof v === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
@@ -118,9 +222,10 @@ export function validate(value: unknown) {
     reason,
     stage,
     outcome,
-  } = value as Diagnostic;
+    meta,
+  } = value as Omit<Diagnostic, 'version'> & { version: unknown };
   if (
-    version !== 1 ||
+    (version !== 1 && version !== 2) ||
     !uuid(turnId) ||
     (callId !== undefined && !uuid(callId)) ||
     (attemptId !== undefined && !uuid(attemptId)) ||
@@ -135,6 +240,8 @@ export function validate(value: unknown) {
     stages[reason][1] !== outcome
   )
     return;
+  const cleanMeta = sanitizeMeta(meta);
+  if (cleanMeta === null) return;
   const rpc = reason === 'request' || reason === 'reply';
   if (rpc !== (adapter === 'RPC')) return;
   if (
@@ -147,12 +254,13 @@ export function validate(value: unknown) {
     { turnId, callId, attemptId, batchId, adapter, connection, autoExecute, autoInsert, autoSubmit },
     reason,
     elapsed,
+    cleanMeta,
   );
 }
 export function restore(value: unknown) {
   const event = validate(value);
   if (!event) return;
-  const { tabId, time, sequence, truncated } = value as StoredTrace;
+  const { tabId, time, sequence, truncated, count, lastTime } = value as StoredTrace;
   if (
     !Number.isInteger(tabId) ||
     tabId < 0 ||
@@ -161,10 +269,20 @@ export function restore(value: unknown) {
     sequence < 1 ||
     !Number.isSafeInteger(time) ||
     time < 0 ||
-    time > 8640000000000000
+    time > 8640000000000000 ||
+    (count !== undefined && !inRange(count, 2, 10000)) ||
+    (lastTime !== undefined && (!Number.isSafeInteger(lastTime) || lastTime < time || lastTime > 8640000000000000))
   )
     return;
-  return { ...event, tabId, time, sequence, ...(truncated === true ? { truncated: true as const } : {}) };
+  return {
+    ...event,
+    tabId,
+    time,
+    sequence,
+    ...(truncated === true ? { truncated: true as const } : {}),
+    ...(count !== undefined ? { count } : {}),
+    ...(lastTime !== undefined ? { lastTime } : {}),
+  };
 }
 export const key = (e: StoredTrace) => [e.tabId, e.adapter, e.turnId].join('/');
 function group(events: StoredTrace[], by: (e: StoredTrace) => string) {
@@ -225,9 +343,59 @@ export function callLabel(turn: Turn, row: Pick<StoredTrace, 'callId' | 'attempt
   const attemptIndex = attempts.findIndex(c => c[0]?.attemptId === row.attemptId);
   return attemptIndex === -1 ? label : `${label} · Attempt ${attemptIndex + 1}`;
 }
+export function formatMeta(meta?: DiagnosticMeta): string[] {
+  if (!meta) return [];
+  const parts: string[] = [];
+  if (meta.subReason) parts.push(meta.subReason);
+  if (meta.control) parts.push('control=' + meta.control);
+  if (meta.stage) parts.push('stage=' + meta.stage);
+  if (meta.transport) parts.push('transport=' + meta.transport);
+  if (meta.toolKind) parts.push('tool=' + meta.toolKind);
+  if (meta.errorCode) parts.push('code=' + meta.errorCode);
+  if (meta.deliveryMode) parts.push('mode=' + meta.deliveryMode);
+  if (meta.payloadChars !== undefined) {
+    parts.push(meta.payloadChars >= 1024 ? (meta.payloadChars / 1024).toFixed(1) + ' KB' : meta.payloadChars + ' B');
+  }
+  if (meta.revision !== undefined) parts.push('rev=' + meta.revision);
+  if (meta.visibility === 'hidden') parts.push('hidden tab');
+  return parts;
+}
+export function formatDelta(ms: number): string {
+  if (ms <= 0) return '+0ms';
+  return ms >= 1000 ? '+' + (ms / 1000).toFixed(2) + 's' : '+' + ms + 'ms';
+}
 export function line(e: StoredTrace) {
   const detail: readonly string[] = stages[e.reason];
-  return detail.join(' · ') + (e.elapsed === undefined ? '' : ' · ' + (e.elapsed / 1000).toFixed(2) + ' s');
+  const metaParts = formatMeta(e.meta);
+  return (
+    detail.join(' · ') +
+    (e.elapsed === undefined ? '' : ' · ' + (e.elapsed / 1000).toFixed(2) + ' s') +
+    (e.count && e.count > 1 ? ' · ×' + e.count : '') +
+    (metaParts.length ? ' · [' + metaParts.join(', ') + ']' : '')
+  );
+}
+export function turnSummary(turn: Turn) {
+  // Coalesced repeatable events advance lastTime on their first row, so scan every row for the true end.
+  const endTime = Math.max(...turn.rows.map(e => e.lastTime ?? e.time));
+  const durationMs = Math.max(0, endTime - turn.first.time);
+  let succeeded = 0;
+  let failed = 0;
+  let blocked = 0;
+  let unknown = 0;
+  for (const call of turn.calls) {
+    const exec = call.find(e => ['response', 'toolError', 'localOk', 'localError'].includes(e.reason));
+    if (exec) {
+      if (exec.outcome === 'Succeeded') succeeded++;
+      else failed++;
+    } else if (call.some(e => e.outcome === 'Blocked' && e.reason !== 'busy')) {
+      blocked++;
+    } else if (call.some(e => ['bridgeError', 'unknown', 'timeout', 'lost'].includes(e.reason))) {
+      unknown++;
+    }
+  }
+  const hidden = turn.rows.some(e => e.meta?.visibility === 'hidden');
+  const transport = turn.rows.find(e => e.meta?.transport)?.meta?.transport;
+  return { durationMs, totalCalls: turn.calls.length, succeeded, failed, blocked, unknown, hidden, transport };
 }
 export function settings(e: Context) {
   const flag = (v: boolean | null) => (v === null ? 'unknown' : v ? 'on' : 'off');
@@ -244,22 +412,68 @@ export function settings(e: Context) {
 }
 export function report(turn: Turn, version: string) {
   const ids = [...new Set(turn.rows.map(e => e.batchId).filter(Boolean))];
+  const summary = turnSummary(turn);
+  const summaryLine = [
+    'Duration ' + (summary.durationMs / 1000).toFixed(2) + 's',
+    summary.totalCalls
+      ? `Calls ${summary.totalCalls} (${summary.succeeded} ok, ${summary.failed} err, ${summary.blocked} blocked, ${summary.unknown} unknown)`
+      : '',
+    summary.transport ? 'Transport ' + summary.transport : '',
+    summary.hidden ? 'Hidden tab' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return [
-    'Dreamwalk ' + version + ' · Schema 1',
+    'Dreamwalk ' + version + ' · Schema 2',
     turn.first.adapter + ' · Tab 1 · Turn 1',
+    summaryLine,
     turn.gap ? 'History incomplete' : '',
-    ...turn.rows.map(e =>
-      [
+    ...turn.rows.map((e, i) => {
+      const delta = i === 0 ? '' : formatDelta(e.time - turn.rows[i - 1].time);
+      return [
         new Date(e.time).toISOString(),
+        delta,
         e.attemptId ? callLabel(turn, e) : '',
         e.batchId ? 'Batch ' + (1 + ids.indexOf(e.batchId)) : '',
         line(e),
         settings(e),
       ]
         .filter(Boolean)
-        .join(' · '),
-    ),
+        .join(' · ');
+    }),
   ]
     .filter(Boolean)
     .join('\n');
+}
+export function reportJson(turn: Turn, version: string) {
+  const ids = [...new Set(turn.rows.map(e => e.batchId).filter(Boolean))];
+  return JSON.stringify(
+    {
+      schema: 2,
+      version,
+      adapter: turn.first.adapter,
+      gap: turn.gap,
+      summary: turnSummary(turn),
+      events: turn.rows.map((e, i) => ({
+        time: new Date(e.time).toISOString(),
+        deltaMs: i === 0 ? 0 : Math.max(0, e.time - turn.rows[i - 1].time),
+        ...(e.attemptId ? { call: callLabel(turn, e) } : {}),
+        ...(e.batchId ? { batch: 1 + ids.indexOf(e.batchId) } : {}),
+        reason: e.reason,
+        stage: e.stage,
+        outcome: e.outcome,
+        ...(e.elapsed !== undefined ? { elapsedMs: e.elapsed } : {}),
+        ...(e.count !== undefined ? { count: e.count } : {}),
+        ...(e.meta ? { meta: e.meta } : {}),
+        settings: {
+          autoExecute: e.autoExecute,
+          autoInsert: e.autoInsert,
+          autoSubmit: e.autoSubmit,
+          connection: e.connection,
+        },
+      })),
+    },
+    null,
+    2,
+  );
 }

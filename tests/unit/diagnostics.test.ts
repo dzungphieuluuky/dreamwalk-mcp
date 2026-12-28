@@ -1,6 +1,13 @@
 import { expect, test, vi } from 'vitest';
 import { TraceStore } from '../../apps/extension/src/background/trace-store';
-import { diagnostic, report, turns } from '../../packages/core-automation/src/diagnostics';
+import {
+  diagnostic,
+  report,
+  reportJson,
+  restore,
+  turnSummary,
+  turns,
+} from '../../packages/core-automation/src/diagnostics';
 
 const context = {
   turnId: crypto.randomUUID(),
@@ -123,4 +130,98 @@ test('evicts the oldest finished turn before a pending turn', () => {
   expect(store.snapshot().some(e => e.tabId === 2)).toBe(false);
   expect(store.snapshot()[0].tabId).toBe(1);
   expect(JSON.stringify(store.snapshot()).length).toBeLessThanOrEqual(96000);
+});
+
+test('validates schema v2 meta, restores v1 snapshots, strips unknown meta keys, and rejects invalid meta', () => {
+  const store = new TraceStore();
+  // v1 snapshot restores cleanly and upgrades to v2
+  const restoredV1 = restore({ ...first, version: 1, tabId: 1, time: 1000, sequence: 1 });
+  expect(restoredV1?.version).toBe(2);
+
+  // valid v2 meta with unknown secret key stripped
+  store.append(1, {
+    ...diagnostic(context, 'dispatch', 45, {
+      transport: 'sse',
+      toolKind: 'builtin_edit',
+      visibility: 'hidden',
+      payloadChars: 2048,
+      revision: 3,
+    }),
+    meta: {
+      transport: 'sse',
+      toolKind: 'builtin_edit',
+      visibility: 'hidden',
+      payloadChars: 2048,
+      revision: 3,
+      secretField: 'SECRET_LEAK',
+    },
+  });
+  // invalid meta values rejected completely
+  for (const badMeta of [
+    'SECRET',
+    ['bad'],
+    { subReason: 'SECRET_REASON' },
+    { transport: 'ftp' },
+    { revision: -1 },
+    { payloadChars: -5 },
+  ]) {
+    store.append(1, { ...diagnostic(context, 'toolError'), meta: badMeta });
+  }
+  const snap = store.snapshot();
+  expect(snap).toHaveLength(1);
+  expect(snap[0].meta).toEqual({
+    transport: 'sse',
+    toolKind: 'builtin_edit',
+    visibility: 'hidden',
+    payloadChars: 2048,
+    revision: 3,
+  });
+  expect(JSON.stringify(snap)).not.toContain('SECRET');
+});
+
+test('coalesces repeatable events with count, preserves distinct subReason/control, and exports rich text + JSON', () => {
+  const store = new TraceStore();
+  store.append(1, diagnostic(context, 'candidate', undefined, { visibility: 'hidden' }));
+  store.append(1, diagnostic(context, 'dispatch', undefined, { transport: 'streamable-http', toolKind: 'builtin_sh' }));
+  store.append(1, diagnostic(context, 'busy', undefined, { control: 'send' }));
+  store.append(1, diagnostic(context, 'busy', undefined, { control: 'send' }));
+  store.append(1, diagnostic(context, 'selectorFallback', undefined, { control: 'input' }));
+  store.append(1, diagnostic(context, 'selectorFallback', undefined, { control: 'send' }));
+  store.append(1, diagnostic(context, 'response', 120, { transport: 'streamable-http', toolKind: 'builtin_sh' }));
+
+  const snap = store.snapshot();
+  const busyRow = snap.find(e => e.reason === 'busy');
+  expect(busyRow?.count).toBe(2);
+  expect(snap.filter(e => e.reason === 'selectorFallback')).toHaveLength(2);
+
+  const [turn] = turns(snap);
+  const summary = turnSummary(turn);
+  expect(summary.totalCalls).toBe(1);
+  expect(summary.succeeded).toBe(1);
+  expect(summary.hidden).toBe(true);
+  expect(summary.transport).toBe('streamable-http');
+
+  const text = report(turn, '0.10.1');
+  expect(text).toContain('Schema 2');
+  expect(text).toContain('×2');
+  expect(text).toContain('control=input');
+  expect(text).toContain('control=send');
+  expect(text).toContain('Hidden tab');
+  expect(text).not.toContain(context.turnId);
+
+  const jsonText = reportJson(turn, '0.10.1');
+  const parsed = JSON.parse(jsonText);
+  expect(parsed.schema).toBe(2);
+  expect(parsed.summary.hidden).toBe(true);
+  expect(parsed.events.find((e: { reason: string }) => e.reason === 'busy')?.count).toBe(2);
+  expect(jsonText).not.toContain(context.turnId);
+});
+
+test('turnSummary uses the latest lastTime across coalesced rows for durationMs', () => {
+  const [turn] = turns([
+    { ...first, tabId: 1, time: 1000, sequence: 1 },
+    { ...diagnostic(context, 'busy'), tabId: 1, time: 1100, lastTime: 4500, count: 3, sequence: 2 },
+    { ...diagnostic(context, 'response', 120), tabId: 1, time: 2000, sequence: 3 },
+  ]);
+  expect(turnSummary(turn).durationMs).toBe(3500);
 });

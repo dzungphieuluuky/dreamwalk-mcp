@@ -116,7 +116,12 @@ export async function bridgeRequest(
       autoInsert: null,
       autoSubmit: null,
     } as const;
-    traces.append(sender.tab.id, diagnostic(context, kind === 'request' ? 'request' : 'reply'));
+    traces.append(
+      sender.tab.id,
+      diagnostic(context, kind === 'request' ? 'request' : 'reply', undefined, {
+        transport: mode === 'native' ? 'local' : 'streamable-http',
+      }),
+    );
     if (kind === 'response') turnId = undefined;
   };
   connection ??= open(mode, modeGeneration, trace).catch(error => {

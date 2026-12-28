@@ -462,7 +462,7 @@ export class AutomationService {
       const state = this.getAutomationState();
       if (!state) return;
       if (!isAutomationArmed() && !detail.forceManualInsert) {
-        record(trace, 'noInsert');
+        record(trace, 'noInsert', undefined, { subReason: 'not_armed' });
         return;
       }
       if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
@@ -483,10 +483,10 @@ export class AutomationService {
         if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
         if (inserted && state.autoSubmit) {
           this.submission = trace && { ...trace, attemptId: undefined };
-          record(this.submission, 'pending');
+          record(this.submission, 'pending', undefined, editLoopTripped ? { subReason: 'edit_loop_nudge' } : undefined);
           this.scheduleCoalescedSubmit(state.autoSubmitDelay);
         } else {
-          record(trace, 'noSubmit');
+          record(trace, 'noSubmit', undefined, { subReason: inserted ? undefined : 'insert_unavailable' });
         }
       } else {
         record(trace, 'noInsert');
@@ -525,7 +525,7 @@ export class AutomationService {
     try {
       const { plugin, insertText, attachFile, isReady } = this.getActiveAdapter();
       if (!isReady || !plugin) {
-        record(trace, 'insertError');
+        record(trace, 'insertError', undefined, { subReason: 'adapter_unready' });
         this.machine.settleTurn('failed', 'adapter_not_ready');
         return false;
       }
@@ -540,7 +540,7 @@ export class AutomationService {
           return false;
         }
         if (!health.effectiveAutomation.allowAutoInsert) {
-          record(trace, 'selectorBroken');
+          record(trace, 'selectorBroken', undefined, { control: 'input' });
           this.machine.settleTurn('failed', 'selector_broken');
           retireAutomationBatch();
           return false;
@@ -559,23 +559,29 @@ export class AutomationService {
           ? attachFile
           : null;
       if (attachmentSupported && attachFile && attachmentBroken) {
-        record(trace, 'selectorBroken');
+        record(trace, 'selectorBroken', undefined, { control: 'fileInput' });
       }
 
       const guidance = () =>
         turnNudge(turn, detail.nudge, this.pendingCompletions > 1 || this.machine.hasPendingCalls());
-      const insertInline = async (text: string) => {
+      const insertInline = async (text: string, mode: 'inline' | 'inline_fallback' = 'inline') => {
         const nudge = guidance();
         if (!insertText) return false;
         const inserted = await insertText(withResultTrailer(text, this.trailerDiagnosis(detail), nudge), {
           source: 'tool-result',
         });
         if (inserted && nudge) markNudged(turn);
-        record(trace, inserted ? 'inserted' : 'insertError');
+        record(trace, inserted ? 'inserted' : 'insertError', undefined, {
+          deliveryMode: mode,
+          payloadChars: text.length,
+          ...(inserted
+            ? {}
+            : { control: 'input', ...(mode === 'inline_fallback' ? { subReason: 'inline_blocked' } : {}) }),
+        });
         if (!inserted) this.probeAdapterHealth();
         return inserted;
       };
-      const insertReceipt = async (name: string) => {
+      const insertReceipt = async (name: string, deliveryMode: 'file' | 'stub' | 'delta' = 'file') => {
         if (!insertText) return false;
         await new Promise(resolve => setTimeout(resolve, 100));
         if (stale() || (batch?.validTurn && !batch.current)) return false;
@@ -589,7 +595,10 @@ export class AutomationService {
           this.promptedTurn = turn.turnId;
           if (nudge) markNudged(turn);
         }
-        record(trace, inserted ? 'inserted' : 'insertError');
+        record(trace, inserted ? 'inserted' : 'insertError', undefined, {
+          deliveryMode,
+          ...(inserted ? {} : { control: 'input' }),
+        });
         if (!inserted) this.probeAdapterHealth();
         return inserted;
       };
@@ -598,13 +607,15 @@ export class AutomationService {
         const tryFileFallback = async (failReason: string): Promise<boolean> => {
           const fallbackText = await this.extractFileFallbackText(detail);
           if (fallbackText && insertText) {
-            const inserted = await insertInline(fallbackText);
+            const inserted = await insertInline(fallbackText, 'inline_fallback');
             if (inserted && !stale()) {
               this.machine.advanceDelivery('verified');
               return true;
             }
+          } else {
+            // insertInline() records its own insertError; only log here when fallback couldn't run.
+            record(trace, 'insertError');
           }
-          record(trace, 'insertError');
           this.machine.settleTurn('failed', failReason);
           retireAutomationBatch();
           return false;
@@ -624,7 +635,9 @@ export class AutomationService {
         return ok;
       }
 
+      let attemptedFileAttachment = false;
       if (detail.result && effectiveAttachFile && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
+        attemptedFileAttachment = true;
         const callId = detail.callId ?? 'result';
         const fileName =
           detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
@@ -657,7 +670,11 @@ export class AutomationService {
           // Local range retrieval works for manual sends too. References require a confirmed host receipt.
           if (delta || capped) resultArtifacts.register(callId, fileName, full);
           tokenLedger.addChars(body.length);
-          if (insertText && !(await insertReceipt(file.name)) && batch?.validTurn) {
+          if (
+            insertText &&
+            !(await insertReceipt(file.name, stub ? 'stub' : delta ? 'delta' : 'file')) &&
+            batch?.validTurn
+          ) {
             batch.failed = true;
             return false;
           }
@@ -671,7 +688,7 @@ export class AutomationService {
 
       if (detail.result && insertText) {
         if (stale()) return false;
-        const inserted = await insertInline(detail.result);
+        const inserted = await insertInline(detail.result, attemptedFileAttachment ? 'inline_fallback' : 'inline');
         if (inserted && !stale()) {
           this.machine.advanceDelivery('verified');
           return true;
@@ -686,7 +703,7 @@ export class AutomationService {
         }
         return false;
       }
-      record(trace, 'insertError');
+      record(trace, 'insertError', undefined, { subReason: 'insert_unavailable' });
       this.probeAdapterHealth();
       return false;
     } catch (error) {
@@ -916,12 +933,12 @@ export class AutomationService {
     const gemini = location.hostname === 'gemini.google.com';
     const timeoutMs = gemini ? 32_000 : 15_000;
     if (this.machine.isAttachmentSlotHeld) {
-      record(trace, 'unconfirmed');
+      record(trace, 'unconfirmed', undefined, { subReason: 'attachment_slot_held', control: 'fileInput' });
       return 'unknown';
     }
     const start = performance.now();
     this.machine.advanceDelivery('attaching');
-    record(trace, 'attachment');
+    record(trace, 'attachment', undefined, { deliveryMode: 'file', payloadChars: file.size });
     const stageResult = await this.machine.enqueueAttachment(
       callKey,
       async () => {
@@ -950,7 +967,26 @@ export class AutomationService {
         : outcome === 'failed'
           ? 'attachmentFailed'
           : 'unconfirmed';
-    record(trace, reason, start);
+    const attachDetail = attachmentOutcomes.get(file)?.reason;
+    const subReason =
+      stageResult.status === 'timed_out'
+        ? 'stage_timeout'
+        : stageResult.status !== 'ok' && stageResult.reason === 'attachment_slot_held'
+          ? 'attachment_slot_held'
+          : attachDetail === 'missing_picker'
+            ? 'missing_picker'
+            : attachDetail === 'dispatch_failed'
+              ? 'dispatch_failed'
+              : attachDetail === 'busy_timeout'
+                ? 'busy_timeout'
+                : attachDetail === 'no_chip_timeout'
+                  ? 'no_chip_timeout'
+                  : undefined;
+    record(trace, reason, start, {
+      deliveryMode: 'file',
+      ...(subReason ? { subReason } : {}),
+      ...(reason !== 'preview' ? { control: 'fileInput' } : {}),
+    });
     return outcome;
   }
 
@@ -964,7 +1000,7 @@ export class AutomationService {
     try {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
       if (!isReady || !submitForm) {
-        record(trace, 'noSubmit');
+        record(trace, 'noSubmit', undefined, { subReason: 'submit_unavailable' });
         this.machine.settleTurn('failed', 'submit_unavailable');
         retireAutomationBatch();
         return;
@@ -979,7 +1015,7 @@ export class AutomationService {
           return;
         }
         if (!health.effectiveAutomation.allowAutoSubmit) {
-          record(trace, 'selectorBroken');
+          record(trace, 'selectorBroken', undefined, { control: 'send' });
           this.machine.settleTurn('failed', 'selector_broken');
           retireAutomationBatch();
           return;
@@ -1002,7 +1038,7 @@ export class AutomationService {
       const submitted = await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm');
       if (stale()) return;
       if (!submitted) {
-        record(trace, 'unchecked', start);
+        record(trace, 'unchecked', start, { subReason: 'submit_failed', control: 'send' });
         this.probeAdapterHealth();
         this.machine.settleTurn('failed', 'submit_failed');
         retireAutomationBatch();
@@ -1023,11 +1059,13 @@ export class AutomationService {
         observeTarget: document.body,
       });
       if (stale()) {
-        if (turn.reason === 'receipt_unconfirmed') record(trace, 'unchecked', start);
+        if (turn.reason === 'receipt_unconfirmed') {
+          record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
+        }
         return;
       }
       if (receipt !== 'met' && !isComposerClear(plugin)) {
-        record(trace, 'unchecked', start);
+        record(trace, 'unchecked', start, { subReason: 'composer_not_cleared', control: 'composer' });
         this.probeAdapterHealth();
         this.machine.settleTurn('failed', 'composer_not_cleared');
         retireAutomationBatch();
@@ -1040,7 +1078,7 @@ export class AutomationService {
           this.resultDelta.record(callId, fileName, markdown);
         }
       } else {
-        record(trace, 'unchecked', start);
+        record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
       }
       this.machine.advanceDelivery('completed');
       this.machine.settleTurn('completed');
