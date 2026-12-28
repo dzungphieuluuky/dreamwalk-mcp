@@ -1,5 +1,14 @@
 # Dreamwalk MCP changelog
 
+## v0.10.2 (2026-12-28)
+
+- **Performance, RAM & codebase slimming (PR-1–PR-7).** Reduced tracked production code by **17,412 lines (−28.2%)** across 232 files and tightened bundle budgets (`dist/content/index.iife.js` ~566 KB, lazy-loaded `sidebar.js` ~254 KB + `sidebar.css` ~78 KB, `dist/background.js` ~151 KB, `dist/google-bootstrap.js` ~3.6 KB). Fixed Preact ESM alias deduplication, pruned unused devDependencies and HOCs, and slimmed `Logger`, `storage/base.ts`, `automation.service.ts`, `input-chips.ts`, and `packages/core-rust`.
+- **Direct Shadow DOM cards & incremental parsing.** Migrated execution cards to direct Shadow DOM hosts sharing a single `CSSStyleSheet` with compacted card styles, renderers, and execution history storage. Added per-element `WeakMap` incremental parsing with an 8-entry LRU cache and cursor-based JSONL scanning.
+- **Unified content plumbing & Gemini declarative profiles.** Removed legacy store, bridge, event bus, and sidebar shims in favor of direct `appState`, `runtimeBridge`, and `adapterController` imports, and unified Gemini into declarative `site-profiles.ts`.
+- **Slimmer background worker & zero-dep proxy.** Collapsed `McpClient` into `McpSession`, modularized background routing via `MCP_ROUTES`, slimmed `browser-tools` and `executionLedger`, extracted shared `scripts/proxy/tool-utils.mjs` across built-in tools, and added opt-in `--log-calls` with site, command preview, and RL/SFT JSONL logging.
+- **Diagnostics v2, parse-error retry guidance & varied trailers.** Added diagnostics schema v2 metadata, coalescing, and JSON export; appended compact MCP format instructions inline on every parse-error retry; and diversified tool-output announcement pools with non-repeating random picks.
+- **Reliability & Google AI Mode fixes.** Guarded Zustand `persist` against pre-hydration default clobbering (`guardedUiStorage` + awaited store hydration), added synchronous `DomMutationHub` delivery (`immediate: true`) for Google AI Mode toolbar restoration, switched to timer-based DOM flushing while dropping `review_needed` pauses, and resolved Shadow DOM trace and Gemini auto-submit edge cases.
+
 ## v0.10.0 (2026-12-26)
 
 - **Performance, Preact & pure-CSS UI.** Replaced the WebGL `ui-glass` engine with pure CSS, switched production extension UI builds to Preact (`dist/content/index.iife.js` down **44.3%** to ~715 KB; Options shared chunk down **83.6%**), dropped `@ui-sdk`, `tailwind-merge`, and `class-variance-authority`, collapsed 13 declarative site adapters into `site-profiles.ts`, consolidated streaming observers and watchdog timers, and ported the Rust/WASM scanner to pure TypeScript (`dist/background.js` down **16.8%** to ~222 KB, `'wasm-unsafe-eval'` removed from extension CSP, no Rust toolchain required).
