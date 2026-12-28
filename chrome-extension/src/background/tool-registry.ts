@@ -1,5 +1,5 @@
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
-import { getPrimitivesWithBackwardsCompatibility, type TransportType } from '../mcpclient/index';
+import { getMcpSession, resolveTransportType, type TransportType } from '../mcpclient/index';
 import { getBrowserToolAnnotations } from './browser-tools';
 import { canonicalJson } from './executionLedger';
 import { toolHints, type ToolHints } from './processCommand';
@@ -44,9 +44,15 @@ export function hintsFor(name: string): ToolHints {
 
 export async function currentPrimitives(forceRefresh: boolean, serverUrl: string, connectionType: TransportType) {
   const revision = connectionRevision;
-  const result = await getPrimitivesWithBackwardsCompatibility(serverUrl, forceRefresh, connectionType);
+  const session = getMcpSession();
+  await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, connectionType) });
+  const response = await session.getPrimitives(forceRefresh);
   if (revision !== connectionRevision) throw new Error('Connection changed during tool discovery');
-  return result;
+  return [
+    ...response.tools.map(value => ({ type: 'tool', value })),
+    ...response.resources.map(value => ({ type: 'resource', value })),
+    ...response.prompts.map(value => ({ type: 'prompt', value })),
+  ];
 }
 
 export function consumeManualApprovalToken(

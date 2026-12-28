@@ -191,7 +191,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       expect(resolveTransportType!('wss://example.com/ws')).toBe('websocket');
     });
 
-    it('getPrimitivesWithBackwardsCompatibility reconnects when called with a different (uri, type)', async () => {
+    it('McpSession.connect with resolveTransportType reconnects when called with a different (uri, type)', async () => {
       const uriA = 'http://127.0.0.1:3006/sse';
       const uriB = 'http://127.0.0.1:3007/mcp';
 
@@ -204,7 +204,9 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
         timestamp: Date.now(),
       });
 
-      await mcpClientIndex.getPrimitivesWithBackwardsCompatibility(uriB, false, 'streamable-http');
+      const session = mcpClientIndex.getMcpSession();
+      await session.connect({ uri: uriB, type: mcpClientIndex.resolveTransportType(uriB, 'streamable-http') });
+      await session.getPrimitives(false);
       expect(connectSpy).toHaveBeenCalledWith({ uri: uriB, type: 'streamable-http' });
       expect(connectSpy).not.toHaveBeenCalledWith({ uri: uriA, type: 'sse' });
     });
@@ -803,7 +805,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       }
     });
 
-    it('getPrimitivesWithBackwardsCompatibility(uri, false, type) calls listTools once on fresh connect and caches back-to-back calls', async () => {
+    it('McpSession.getPrimitives(false) calls listTools once on fresh connect and caches back-to-back calls', async () => {
       vi.stubGlobal('chrome', {
         storage: {
           session: { get: vi.fn(async () => ({})) },
@@ -847,11 +849,13 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       const listToolsSpy = vi.spyOn(CoreMcpClient.prototype, 'listTools');
 
       const uri = 'http://127.0.0.1:4301/mcp';
-      const first = await mcpClientIndex.getPrimitivesWithBackwardsCompatibility(uri, false, 'streamable-http');
-      expect(first.some(p => p.type === 'tool' && p.value.name === 'ping')).toBe(true);
+      const session = mcpClientIndex.getMcpSession();
+      await session.connect({ uri, type: mcpClientIndex.resolveTransportType(uri, 'streamable-http') });
+      const first = await session.getPrimitives(false);
+      expect(first.tools.some(t => t.name === 'ping')).toBe(true);
       expect(listToolsSpy).toHaveBeenCalledTimes(1);
 
-      const second = await mcpClientIndex.getPrimitivesWithBackwardsCompatibility(uri, false, 'streamable-http');
+      const second = await session.getPrimitives(false);
       expect(second).toEqual(first);
       expect(listToolsSpy).toHaveBeenCalledTimes(1);
 

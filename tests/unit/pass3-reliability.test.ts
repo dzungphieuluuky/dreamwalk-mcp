@@ -688,7 +688,7 @@ describe('7. Dead code removal', () => {
     expect(existsSync(resolve(relPath))).toBe(false);
   });
 
-  it('removes 6 dead legacy wrappers from chrome-extension/src/mcpclient/index.ts while preserving active helpers', () => {
+  it('removes dead legacy wrappers from chrome-extension/src/mcpclient/index.ts while preserving active helpers', () => {
     const exportedKeys = new Set(Object.keys(mcpClientIndex));
     const removedExports = [
       'callToolWithSSE',
@@ -697,12 +697,18 @@ describe('7. Dead code removal', () => {
       'connectWithWebSocket',
       'callToolWithWebSocket',
       'getPrimitivesWithWebSocket',
+      'callToolWithBackwardsCompatibility',
+      'getPrimitivesWithBackwardsCompatibility',
+      'runWithBackwardsCompatibility',
+      'McpClient',
+      'resetMcpConnectionStateForRecovery',
+      'abortMcpConnection',
     ];
     for (const name of removedExports) {
       expect(exportedKeys.has(name), `${name} should no longer be exported`).toBe(false);
     }
 
-    expect(typeof mcpClientIndex.resetMcpConnectionStateForRecovery).toBe('function');
-    expect(typeof mcpClientIndex.abortMcpConnection).toBe('function');
+    expect(typeof mcpClientIndex.getMcpSession).toBe('function');
+    expect(typeof mcpClientIndex.resetMcpConnectionState).toBe('function');
   });
 });

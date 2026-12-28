@@ -4,178 +4,39 @@ import { isLoopback, StreamableHttpTransport } from '../../../packages/core-prot
 import { WebSocketTransport } from '../../../packages/core-protocol/src/ws-transport';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
-import type {
-  DiscoveryCategoryStatus,
-  DiscoveryStatus,
-  NormalizedTool,
-  PrimitivesResponse,
-} from './types/primitives.js';
+import type { DiscoveryCategoryStatus, DiscoveryStatus, NormalizedTool, PrimitivesResponse } from './types/primitives.js';
 
 const logger = createLogger('McpSession');
 
 export type TransportType = 'sse' | 'websocket' | 'streamable-http';
-export interface PluginConfig {
-  [key: string]: any;
-}
-export interface PluginMetadata {
-  readonly name: string;
-  readonly version: string;
-  readonly transportType: TransportType;
-  readonly description?: string;
-  readonly author?: string;
-}
-export interface ITransportPlugin {
-  readonly metadata: PluginMetadata;
-}
-export interface GlobalConfig {
-  timeout: number;
-  maxRetries: number;
-  reconnectDelay: number;
-  logLevel: 'debug' | 'info' | 'warn' | 'error';
-}
-export interface SSEPluginConfig extends PluginConfig {
-  keepAlive?: boolean;
-  connectionTimeout?: number;
-  readTimeout?: number;
-  headers?: Record<string, string>;
-}
-export interface WebSocketPluginConfig extends PluginConfig {
-  protocols?: string[];
-  pingInterval?: number;
-  pongTimeout?: number;
-  maxReconnectAttempts?: number;
-  binaryType?: 'blob' | 'arraybuffer';
-}
-export interface StreamableHttpPluginConfig extends PluginConfig {
-  keepAlive?: boolean;
-  connectionTimeout?: number;
-  readTimeout?: number;
-  headers?: Record<string, string>;
-  fallbackToSSE?: boolean;
-  maxRetries?: number;
-}
+export interface ConnectionRequest { uri: string; type: TransportType; config?: Record<string, any>; }
 export interface ClientConfig {
-  defaultTransport: TransportType;
-  defaultUri: string;
-  plugins: { sse?: SSEPluginConfig; websocket?: WebSocketPluginConfig; 'streamable-http'?: StreamableHttpPluginConfig };
-  global: GlobalConfig;
-}
-export interface ConnectionRequest {
-  uri: string;
-  type: TransportType;
-  config?: PluginConfig;
-}
-
-export const DEFAULT_CLIENT_CONFIG: ClientConfig = {
-  defaultTransport: 'sse',
-  defaultUri: 'http://localhost:3006/sse',
-  plugins: {
-    sse: { keepAlive: true, connectionTimeout: 5000, readTimeout: 30000 },
-    websocket: {
-      protocols: ['mcp-v1'],
-      pingInterval: 30000,
-      pongTimeout: 5000,
-      maxReconnectAttempts: 3,
-      binaryType: 'arraybuffer',
-    },
-    'streamable-http': {
-      keepAlive: true,
-      connectionTimeout: 5000,
-      readTimeout: 30000,
-      fallbackToSSE: false,
-      maxRetries: 2,
-    },
-  },
-  global: { timeout: 30000, maxRetries: 3, reconnectDelay: 2000, logLevel: 'info' },
-};
-
-export interface AllEvents {
-  'client:initialized': { config: any };
-  'client:connecting': { uri: string; type: TransportType };
-  'client:connected': { uri: string; type: TransportType };
-  'client:disconnecting': { type: TransportType };
-  'client:disconnected': { type: TransportType };
-  'client:error': { error: Error; context?: string };
-  'client:plugin-switched': { from: TransportType | null; to: TransportType };
-  'registry:plugin-registered': { plugin: ITransportPlugin };
-  'registry:plugin-unregistered': { type: TransportType };
-  'registry:plugins-loaded': { count: number };
-  'connection:status-changed': {
-    isConnected: boolean;
-    type: TransportType | null;
-    error?: string;
-    dropped?: boolean;
-    detail?: string;
+  plugins?: {
+    sse?: { connectionTimeout?: number };
+    websocket?: { protocols?: string[]; connectionTimeout?: number; binaryType?: 'blob' | 'arraybuffer' };
+    'streamable-http'?: { connectionTimeout?: number };
   };
-  'connection:health-check': { healthy: boolean; type: TransportType; timestamp: number };
-  'connection:reconnecting': { attempt: number; maxAttempts: number; type: TransportType };
-  'tool:call-started': { toolName: string; args: any };
-  'tool:call-completed': { toolName: string; result: any; duration: number };
-  'tool:call-failed': { toolName: string; error: Error; duration: number };
-  'tools:list-updated': { tools: any[]; type: TransportType };
+}
+export interface AllEvents {
+  'client:error': { error: Error; context?: string };
+  'connection:status-changed': { isConnected: boolean; type: TransportType | null; error?: string; dropped?: boolean; detail?: string };
 }
 
 type Listener<T> = (event: T) => void;
 type ManagedTransport = SseTransport | WebSocketTransport | StreamableHttpTransport;
 
-const AVAILABLE_TRANSPORTS: TransportType[] = ['sse', 'websocket', 'streamable-http'];
 const PRIMITIVES_CACHE_TTL_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const HEALTH_PING_TIMEOUT_MS = 8_000;
+const DEFAULT_PLUGINS: NonNullable<ClientConfig['plugins']> = {
+  sse: { connectionTimeout: 5000 },
+  websocket: { protocols: ['mcp-v1'], binaryType: 'arraybuffer' },
+  'streamable-http': { connectionTimeout: 5000 },
+};
 
-export class EventEmitter<TEvents extends Record<string, any> = AllEvents> {
-  private listeners = new Map<keyof TEvents, Set<Listener<any>>>();
-  on<K extends keyof TEvents>(event: K, listener: Listener<TEvents[K]>): this {
-    let set = this.listeners.get(event);
-    if (!set) {
-      set = new Set();
-      this.listeners.set(event, set);
-    }
-    set.add(listener);
-    return this;
-  }
-  off<K extends keyof TEvents>(event: K, listener: Listener<TEvents[K]>): this {
-    this.listeners.get(event)?.delete(listener);
-    return this;
-  }
-  once<K extends keyof TEvents>(event: K, listener: Listener<TEvents[K]>): this {
-    const wrap: Listener<TEvents[K]> = payload => {
-      this.off(event, wrap);
-      listener(payload);
-    };
-    return this.on(event, wrap);
-  }
-  emit<K extends keyof TEvents>(event: K, payload: TEvents[K]): boolean {
-    const set = this.listeners.get(event);
-    if (!set || set.size === 0) return false;
-    for (const fn of Array.from(set)) {
-      try {
-        fn(payload);
-      } catch (err) {
-        logger.error(`Error in listener for ${String(event)}:`, err);
-      }
-    }
-    return true;
-  }
-  removeAllListeners<K extends keyof TEvents>(event?: K): this {
-    if (event === undefined) this.listeners.clear();
-    else this.listeners.delete(event);
-    return this;
-  }
-  listenerCount<K extends keyof TEvents>(event: K): number {
-    return this.listeners.get(event)?.size ?? 0;
-  }
-}
-
-const mergeConfig = (base: ClientConfig, patch: Partial<ClientConfig>): ClientConfig => ({
-  ...base,
-  ...patch,
-  global: { ...base.global, ...patch.global },
-  plugins: { ...base.plugins, ...patch.plugins },
-});
-
-export class McpSession extends EventEmitter<AllEvents> {
-  private config: ClientConfig;
+export class McpSession {
+  private listeners = new Map<keyof AllEvents, Set<Listener<any>>>();
+  private config: NonNullable<ClientConfig['plugins']>;
   private coreClient: CoreMcpClient | null = null;
   private activeTransport: ManagedTransport | null = null;
   private activeType: TransportType | null = null;
@@ -190,39 +51,36 @@ export class McpSession extends EventEmitter<AllEvents> {
   private primitivesCacheTime = 0;
   private lastDiscoveryStatus: DiscoveryStatus | null = null;
 
-  constructor(config: Partial<ClientConfig> = {}) {
-    super();
-    this.config = mergeConfig(DEFAULT_CLIENT_CONFIG, config);
-    this.emit('client:initialized', { config: this.config });
+  constructor(config: ClientConfig = {}) {
+    this.config = { ...DEFAULT_PLUGINS, ...config.plugins };
   }
 
-  async initialize(): Promise<void> {}
+  on<K extends keyof AllEvents>(event: K, listener: Listener<AllEvents[K]>): this {
+    let set = this.listeners.get(event);
+    if (!set) this.listeners.set(event, (set = new Set()));
+    set.add(listener);
+    return this;
+  }
+
+  private emit<K extends keyof AllEvents>(event: K, payload: AllEvents[K]): void {
+    for (const fn of Array.from(this.listeners.get(event) ?? [])) {
+      try { fn(payload); } catch (err) { logger.error(`Listener error (${event}):`, err); }
+    }
+  }
 
   private isAlreadyConnectedTo(request: ConnectionRequest): boolean {
-    return (
-      this.isConnectedFlag &&
-      this.activeType === request.type &&
-      this.activeUri === request.uri &&
-      this.activeTransport?.isConnected() === true
-    );
+    return this.isConnectedFlag && this.activeType === request.type && this.activeUri === request.uri && this.activeTransport?.isConnected() === true;
   }
 
   async connect(request: ConnectionRequest): Promise<void> {
     for (;;) {
       if (this.isAlreadyConnectedTo(request)) return;
-      const inflight = this.connectionPromise;
-      if (inflight) {
-        try {
-          await inflight;
-        } catch {
-          /* retry with new request */
-        }
+      if (this.connectionPromise) {
+        await this.connectionPromise.catch(() => {});
         continue;
       }
       const promise = (async () => {
-        if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri)) {
-          await this.disconnect();
-        }
+        if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri)) await this.disconnect();
         await this.performConnection(request);
       })();
       this.connectionPromise = promise;
@@ -236,41 +94,31 @@ export class McpSession extends EventEmitter<AllEvents> {
   }
 
   private createTransport(request: ConnectionRequest, token?: string): ManagedTransport {
-    const { uri, type, config: pluginConfig } = request;
-    const merged = { ...this.config.plugins[type], ...pluginConfig };
+    const { uri, type, config } = request;
     if (type === 'websocket') {
-      const ws = merged as WebSocketPluginConfig & { connectionTimeout?: number };
+      const ws = { ...this.config.websocket, ...config };
       const endpoint = new URL(uri);
       if (token) endpoint.searchParams.set('token', token);
-      return new WebSocketTransport(endpoint.href, {
-        protocols: ws.protocols,
-        connectTimeoutMs: ws.connectionTimeout,
-        binaryType: ws.binaryType,
-      });
+      return new WebSocketTransport(endpoint.href, { protocols: ws.protocols, connectTimeoutMs: ws.connectionTimeout, binaryType: ws.binaryType });
     }
     if (type === 'streamable-http') return new StreamableHttpTransport(uri, token ? async () => token : undefined);
-    return new SseTransport(uri, { token, connectTimeoutMs: (merged as SSEPluginConfig).connectionTimeout });
+    const sse = { ...this.config.sse, ...config };
+    return new SseTransport(uri, { token, connectTimeoutMs: sse.connectionTimeout });
   }
 
   private async performConnection(request: ConnectionRequest): Promise<void> {
     const { uri, type } = request;
     try {
-      this.emit('client:connecting', { uri, type });
       if (this.isConnectedFlag) await this.disconnect();
       this.disconnecting = false;
       const endpoint = new URL(uri);
       let token: string | undefined;
       if (isLoopback(endpoint)) {
-        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
-          'mcpProxyAuth',
-        );
+        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>('mcpProxyAuth');
         if (mcpProxyAuth?.uri === endpoint.href) token = mcpProxyAuth.token;
       }
       const transport = this.createTransport(request, token);
-      const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, {
-        acceptCompatVersions: true,
-        skipDiscover: true,
-      });
+      const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, { acceptCompatVersions: true, skipDiscover: true });
       this.activeTransport = transport;
       this.activeType = type;
       this.coreClient = client;
@@ -284,9 +132,7 @@ export class McpSession extends EventEmitter<AllEvents> {
       if (transport instanceof SseTransport) {
         this.transportUnsubscribers.push(transport.onStreamLoss(() => onDrop('sse', 'SSE stream disconnected')));
       } else if (transport instanceof WebSocketTransport) {
-        this.transportUnsubscribers.push(
-          transport.onClose(() => onDrop('websocket', 'WebSocket disconnected: connection closed')),
-        );
+        this.transportUnsubscribers.push(transport.onClose(() => onDrop('websocket', 'WebSocket disconnected: connection closed')));
       }
 
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -297,10 +143,7 @@ export class McpSession extends EventEmitter<AllEvents> {
             await client.connect();
           })(),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error(`MCP client connection timeout after ${CONNECT_TIMEOUT_MS}ms`)),
-              CONNECT_TIMEOUT_MS,
-            );
+            timer = setTimeout(() => reject(new Error(`MCP client connection timeout after ${CONNECT_TIMEOUT_MS}ms`)), CONNECT_TIMEOUT_MS);
           }),
         ]);
       } finally {
@@ -310,15 +153,13 @@ export class McpSession extends EventEmitter<AllEvents> {
       this.isConnectedFlag = true;
       this.activeUri = uri;
       this.clearPrimitivesCache();
-      this.emit('client:connected', { uri, type });
       this.emit('connection:status-changed', { isConnected: true, type, error: undefined });
     } catch (error) {
       const diagnosis = classifyConnectionError(error, { uri, transport: type });
-      const wrapped =
-        error instanceof Error && (error.message.includes('timeout') || error.message.includes('HTTPS'))
-          ? error
-          : new Error(`${type}: ${diagnosis.title}. ${diagnosis.cause}`);
-      logger.error(`Connection failed:`, error);
+      const wrapped = error instanceof Error && (error.message.includes('timeout') || error.message.includes('HTTPS'))
+        ? error
+        : new Error(`${type}: ${diagnosis.title}. ${diagnosis.cause}`);
+      logger.error('Connection failed:', error);
       await this.cleanup();
       this.emit('client:error', { error: wrapped, context: 'connection' });
       this.emit('connection:status-changed', { isConnected: false, type, error: wrapped.message });
@@ -331,25 +172,18 @@ export class McpSession extends EventEmitter<AllEvents> {
     const currentType = this.activeType;
     this.disconnecting = true;
     this.activeUri = '';
-    if (currentType) this.emit('client:disconnecting', { type: currentType });
     try {
       await this.cleanup();
-      if (currentType) this.emit('client:disconnected', { type: currentType });
       this.emit('connection:status-changed', { isConnected: false, type: currentType || null });
     } catch (error) {
-      this.emit('client:error', {
-        error: error instanceof Error ? error : new Error(String(error)),
-        context: 'disconnect',
-      });
+      this.emit('client:error', { error: error instanceof Error ? error : new Error(String(error)), context: 'disconnect' });
     } finally {
       this.disconnecting = false;
     }
   }
 
   private async cleanup(): Promise<void> {
-    const unsubs = this.transportUnsubscribers;
-    this.transportUnsubscribers = [];
-    for (const u of unsubs) u();
+    for (const u of this.transportUnsubscribers.splice(0)) u();
     const transport = this.activeTransport;
     this.activeTransport = null;
     this.coreClient = null;
@@ -357,11 +191,15 @@ export class McpSession extends EventEmitter<AllEvents> {
     this.isConnectedFlag = false;
     this.clearPrimitivesCache();
     if (transport) {
-      try {
-        await transport.close();
-      } catch (err) {
-        logger.warn('Error closing transport:', err);
-      }
+      try { await transport.close(); } catch (err) { logger.warn('Error closing transport:', err); }
+    }
+  }
+
+  private async handleFailureIfUnhealthy(detail: string): Promise<void> {
+    const currentType = this.activeType;
+    if (!(await this.isHealthy())) {
+      this.isConnectedFlag = false;
+      this.emit('connection:status-changed', { isConnected: false, type: currentType, dropped: true, detail });
     }
   }
 
@@ -372,40 +210,35 @@ export class McpSession extends EventEmitter<AllEvents> {
     onStreamLoss?: () => void,
     meta?: Record<string, unknown>,
   ): Promise<any> {
-    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport)
-      throw new Error('Not connected to any MCP server');
-    const unsubLoss =
-      this.activeTransport instanceof SseTransport && onStreamLoss
-        ? this.activeTransport.onStreamLoss(onStreamLoss)
-        : undefined;
-    const start = Date.now();
-    this.emit('tool:call-started', { toolName, args });
+    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport) throw new Error('Not connected to any MCP server');
+    const unsubLoss = this.activeTransport instanceof SseTransport && onStreamLoss ? this.activeTransport.onStreamLoss(onStreamLoss) : undefined;
     this.inflightToolCalls++;
     try {
-      const callMeta =
-        adapterName || meta
-          ? { ...(meta ?? {}), ...(adapterName ? { 'dreamwalk/adapter': adapterName } : {}) }
-          : undefined;
-      const result = await this.coreClient.callToolRaw(toolName, args, undefined, callMeta);
-      this.emit('tool:call-completed', { toolName, result, duration: Date.now() - start });
-      return result;
+      const callMeta = adapterName || meta ? { ...(meta ?? {}), ...(adapterName ? { 'dreamwalk/adapter': adapterName } : {}) } : undefined;
+      return await this.coreClient.callToolRaw(toolName, args, undefined, callMeta);
     } catch (error) {
-      const toolError = error instanceof Error ? error : new Error(String(error));
-      this.emit('tool:call-failed', { toolName, error: toolError, duration: Date.now() - start });
-      const currentType = this.activeType;
-      if (!(await this.isHealthy())) {
-        this.isConnectedFlag = false;
-        this.emit('connection:status-changed', {
-          isConnected: false,
-          type: currentType,
-          dropped: true,
-          detail: 'Connection lost during tool call',
-        });
-      }
-      throw toolError;
+      await this.handleFailureIfUnhealthy('Connection lost during tool call');
+      throw error instanceof Error ? error : new Error(String(error));
     } finally {
       unsubLoss?.();
       this.inflightToolCalls--;
+    }
+  }
+
+  private async fetchOptional(kind: 'resources' | 'prompts'): Promise<{ status: DiscoveryCategoryStatus; items: any[]; warning?: string }> {
+    const core = this.coreClient;
+    if (!core) return { status: 'failed', items: [], warning: 'MCP client unavailable' };
+    const withStatus = kind === 'resources' ? core.listResourcesWithStatus : core.listPromptsWithStatus;
+    try {
+      if (typeof withStatus === 'function') {
+        const res = await withStatus.call(core);
+        return { status: res.status, items: Array.isArray(res.items) ? res.items : [], ...(res.warning ? { warning: res.warning } : {}) };
+      }
+      const items = kind === 'resources' ? await core.listResources() : await core.listPrompts();
+      return { status: 'ok', items: Array.isArray(items) ? items : [] };
+    } catch (err) {
+      if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0)) return { status: 'unsupported', items: [] };
+      return { status: 'failed', items: [], warning: `${kind}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
 
@@ -414,34 +247,11 @@ export class McpSession extends EventEmitter<AllEvents> {
     if (!forceRefresh && this.primitivesCache && Date.now() - this.primitivesCacheTime < PRIMITIVES_CACHE_TTL_MS) {
       return this.primitivesCache;
     }
-    const fetchOptional = async (
-      kind: 'resources' | 'prompts',
-    ): Promise<{ status: DiscoveryCategoryStatus; items: any[]; warning?: string }> => {
-      const core = this.coreClient;
-      if (!core) return { status: 'failed', items: [], warning: 'MCP client unavailable' };
-      const withStatus = kind === 'resources' ? core.listResourcesWithStatus : core.listPromptsWithStatus;
-      try {
-        if (typeof withStatus === 'function') {
-          const res = await withStatus.call(core);
-          return {
-            status: res.status,
-            items: Array.isArray(res.items) ? res.items : [],
-            ...(res.warning ? { warning: res.warning } : {}),
-          };
-        }
-        const items = kind === 'resources' ? await core.listResources() : await core.listPrompts();
-        return { status: 'ok', items: Array.isArray(items) ? items : [] };
-      } catch (err) {
-        if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0))
-          return { status: 'unsupported', items: [] };
-        return { status: 'failed', items: [], warning: `${kind}: ${err instanceof Error ? err.message : String(err)}` };
-      }
-    };
     try {
       const [{ catalog, warnings: toolWarnings }, resourcesResult, promptsResult] = await Promise.all([
         this.coreClient.listTools(),
-        fetchOptional('resources'),
-        fetchOptional('prompts'),
+        this.fetchOptional('resources'),
+        this.fetchOptional('prompts'),
       ]);
       const warnings = [
         ...(Array.isArray(toolWarnings) ? toolWarnings : []),
@@ -467,28 +277,11 @@ export class McpSession extends EventEmitter<AllEvents> {
           schema: JSON.stringify(def.inputSchema),
         };
       });
-      const response: PrimitivesResponse = {
-        tools,
-        resources: resourcesResult.items,
-        prompts: promptsResult.items,
-        discoveryStatus,
-        timestamp: Date.now(),
-      };
-      this.primitivesCache = response;
+      this.primitivesCache = { tools, resources: resourcesResult.items, prompts: promptsResult.items, discoveryStatus, timestamp: Date.now() };
       this.primitivesCacheTime = Date.now();
-      if (this.activeType) this.emit('tools:list-updated', { tools, type: this.activeType });
-      return response;
+      return this.primitivesCache;
     } catch (error) {
-      const currentType = this.activeType;
-      if (!(await this.isHealthy())) {
-        this.isConnectedFlag = false;
-        this.emit('connection:status-changed', {
-          isConnected: false,
-          type: currentType,
-          dropped: true,
-          detail: 'Connection lost while getting primitives',
-        });
-      }
+      await this.handleFailureIfUnhealthy('Connection lost while getting primitives');
       throw error;
     }
   }
@@ -506,8 +299,7 @@ export class McpSession extends EventEmitter<AllEvents> {
       await this.cleanup();
       return false;
     }
-    const transport = this.activeTransport,
-      client = this.coreClient;
+    const { activeTransport: transport, coreClient: client } = this;
     try {
       await client.ping(HEALTH_PING_TIMEOUT_MS);
       this.lastHealthFailure = null;
@@ -526,18 +318,10 @@ export class McpSession extends EventEmitter<AllEvents> {
     }
   }
 
-  isConnected(): boolean {
-    return this.isConnectedFlag && this.activeTransport?.isConnected() === true;
-  }
-  getServerInfo(): ServerInfo | undefined {
-    return this.coreClient?.getServerInfo();
-  }
-  getLastDiscoveryStatus(): DiscoveryStatus | null {
-    return this.lastDiscoveryStatus ? { ...this.lastDiscoveryStatus } : null;
-  }
-  get toolCallsInFlight(): number {
-    return this.inflightToolCalls;
-  }
+  isConnected(): boolean { return this.isConnectedFlag && this.activeTransport?.isConnected() === true; }
+  getServerInfo(): ServerInfo | undefined { return this.coreClient?.getServerInfo(); }
+  getLastDiscoveryStatus(): DiscoveryStatus | null { return this.lastDiscoveryStatus ? { ...this.lastDiscoveryStatus } : null; }
+  get toolCallsInFlight(): number { return this.inflightToolCalls; }
   getConnectionInfo() {
     return {
       isConnected: this.isConnectedFlag,
@@ -546,20 +330,4 @@ export class McpSession extends EventEmitter<AllEvents> {
       pluginInfo: this.activeType ? { transportType: this.activeType } : null,
     };
   }
-  getAvailableTransports(): TransportType[] {
-    return [...AVAILABLE_TRANSPORTS];
-  }
-  async switchTransport(request: ConnectionRequest): Promise<void> {
-    if (this.activeType !== request.type)
-      this.emit('client:plugin-switched', { from: this.activeType, to: request.type });
-    await this.connect(request);
-  }
-  getConfig(): ClientConfig {
-    return { ...this.config };
-  }
-  updateConfig(newConfig: Partial<ClientConfig>): void {
-    this.config = mergeConfig(this.config, newConfig);
-  }
 }
-
-export { McpSession as McpClient };

@@ -7,7 +7,7 @@ import { assertValidToken, authenticatedProxy } from '../../apps/native-host/src
 import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { resolveEnablement, resolveToolName } from '../../pages/content/src/stores/toolEnablement';
 import { sanitizeTools } from '../../packages/core-protocol/src/schema-sanitizer';
-import { McpClient, normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
+import { McpSession, normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
 
 const VALID_TOKEN = 'k9p2m7x4q1v6b5n0c8d2e9r7t3y1w4z6a8f3';
 
@@ -283,7 +283,7 @@ describe('Core Rust WASM & enablement regressions', () => {
   });
 
   it('keeps destructive hints through discovery and blocks automatic execution on a fresh install', async () => {
-    const client = new McpClient();
+    const client = new McpSession();
     const annotations = { destructiveHint: true, readOnlyHint: false };
     const { ToolCatalog } = await import('../../packages/core-protocol/src/meta-tools');
     Object.assign(client, {
