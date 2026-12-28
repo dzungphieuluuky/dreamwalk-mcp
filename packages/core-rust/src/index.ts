@@ -1,5 +1,3 @@
-import * as restricted from './restricted';
-
 const utf8Encoder = new TextEncoder();
 
 export function isWasmLoaded(): boolean {
@@ -7,7 +5,40 @@ export function isWasmLoaded(): boolean {
 }
 
 export function jsonObjects(text: string, partial = false): string[] {
-  return restricted.jsonObjects(text, partial);
+  const objects: string[] = [];
+  for (let i = 0; i < text.length;) {
+    const start = i;
+    const open = text[i++];
+    if (open !== '{' && open !== '[') continue;
+    const close = open === '{' ? '}' : ']';
+    let depth = 1;
+    let quoted = false;
+    while (depth && i < text.length) {
+      const c = text[i++];
+      if (quoted && c === '\\') i++;
+      else if (c === '"') quoted = !quoted;
+      else if (!quoted && c === open) depth++;
+      else if (!quoted && c === close) depth--;
+    }
+    if (!depth || partial) objects.push(text.slice(start, i));
+  }
+  return objects;
+}
+
+function groupSpans(rows: Uint16Array): number[] {
+  const spans: number[] = [];
+  let start = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i] === 1) {
+      if (start >= 0) spans.push(start, i, 0);
+      start = i;
+    } else if (rows[i] === 2 && start >= 0) {
+      spans.push(start, i + 1, 1);
+      start = -1;
+    }
+  }
+  if (start >= 0) spans.push(start, rows.length, 0);
+  return spans;
 }
 
 export interface CallGroup {
@@ -48,7 +79,7 @@ export function callGroups(
     }
   }
 
-  const spans = restricted.groups(input);
+  const spans = groupSpans(input);
   const groups: CallGroup[] = [];
   for (let i = 0; i < spans.length; i += 3) {
     const gStart = spans[i]!;
@@ -265,12 +296,33 @@ export function parseTurnCalls(text: string, options: { includeFenced?: boolean 
   return calls;
 }
 
+// Brave can apply a page's script policy to WASM in isolated content scripts.
 export function parameterScanner(text: string, inInvoke: boolean) {
-  return restricted.parameterScanner(text, inInvoke);
+  return (start: number) => {
+    let depth = 1;
+    let firstClose = -1;
+    for (let i = text.indexOf('<', start); i >= 0; i = text.indexOf('<', i + 1)) {
+      if (text.startsWith('</parameter>', i)) {
+        if (--depth === 0) return i;
+        if (firstClose < 0) firstClose = i;
+      } else if (text.startsWith('<parameter', i)) {
+        const next = text[i + 10];
+        if (next === ' ' || next === '>' || (inInvoke && (next === '\t' || next === '\n' || next === '\r'))) depth++;
+      } else if (inInvoke && text.startsWith('</invoke>', i)) {
+        const rest = text.slice(i + 9).trimStart();
+        if (!rest || rest.startsWith('<invoke') || rest.startsWith('</function_calls>')) break;
+      }
+    }
+    return firstClose;
+  };
 }
 
 export function toolHash(text: string) {
-  return restricted.toolHash(text);
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(i))) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, '0');
 }
 
 export function lcsTable(oldLines: string[], newLines: string[]) {
@@ -305,67 +357,9 @@ export function stableHash(text: string) {
 
 export function autoRun(name: string | null | undefined, execute?: boolean, discovery?: boolean) {
   const meta = name === 'get_tool_schema' || name === 'tool_lookup' || name === 'get_tool_result_range';
-  return restricted.autoRun(execute === true, discovery === true, meta);
+  return execute === true || (discovery === true && meta);
 }
 
 export function approve(trusted: boolean, allowed?: boolean, readOnly?: boolean, destructive?: boolean) {
-  return restricted.approve(trusted === true, allowed === true, readOnly === true, destructive === true);
-}
-
-export const RESET = -1;
-export const EXPIRED = -2;
-export const CANCELLED = -3;
-
-export interface SubmissionState {
-  readySince?: number;
-  waitingSince?: number;
-}
-
-function submission(
-  enabled: boolean,
-  interrupted: boolean,
-  busy: boolean,
-  complete: boolean,
-  ready: boolean,
-  quietRemaining: number,
-  waitingMs: number,
-  readyMs: number,
-  delayMs: number,
-): number {
-  if (!enabled || interrupted) return CANCELLED;
-  if (busy || !complete) return RESET;
-  if (!ready) return waitingMs >= 60_000 ? EXPIRED : RESET;
-  if (quietRemaining > 0) return quietRemaining;
-  if (!Number.isFinite(delayMs) || !Number.isFinite(readyMs)) return CANCELLED;
-  return Math.max(0, delayMs - readyMs);
-}
-
-export function submissionStep(
-  state: SubmissionState,
-  snapshot: {
-    enabled: boolean;
-    interrupted: boolean;
-    busy: boolean;
-    complete: boolean;
-    ready: boolean;
-    quietRemaining?: number;
-    delayMs: number;
-  },
-  now = performance.now(),
-) {
-  const { enabled, interrupted, busy, complete, ready, quietRemaining = 0, delayMs } = snapshot;
-  const wait = submission(
-    enabled,
-    interrupted,
-    busy,
-    complete,
-    ready,
-    quietRemaining,
-    now - (state.waitingSince ?? now),
-    now - (state.readySince ?? now),
-    delayMs,
-  );
-  state.waitingSince = wait === RESET && !busy && complete ? (state.waitingSince ?? now) : undefined;
-  state.readySince = wait >= 0 && quietRemaining <= 0 ? (state.readySince ?? now) : undefined;
-  return wait;
+  return allowed === true || (trusted === true && readOnly === true && destructive !== true);
 }

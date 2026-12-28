@@ -1,15 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
-import {
-  autoRun,
-  CANCELLED,
-  EXPIRED,
-  jsonObjects,
-  parseTurnCalls,
-  RESET,
-  stableHash,
-  submissionStep,
-} from '../../packages/core-rust/src';
+import { autoRun, jsonObjects, parseTurnCalls, stableHash } from '../../packages/core-rust/src';
 import {
   analyzeJSONSegment,
   extractJSONParameters,
@@ -53,16 +44,7 @@ it('groups adjacent, pretty and incomplete calls without splitting quoted braces
   expect(isJSONFunctionStreaming(start + end)).toBe(false);
 });
 
-it('resets the send delay when readiness changes and never sends on timeout or interruption', () => {
-  const timer = {};
-  const gates = { enabled: true, interrupted: false, busy: false, complete: true, ready: true, delayMs: 100 };
-  expect(submissionStep(timer, gates, 0)).toBe(100);
-  expect(submissionStep(timer, { ...gates, busy: true }, 99)).toBe(RESET);
-  expect(submissionStep(timer, gates, 500)).toBe(100);
-  expect(submissionStep(timer, gates, 600)).toBe(0);
-  expect(submissionStep(timer, { ...gates, interrupted: true }, 601)).toBe(CANCELLED);
-  expect(submissionStep(timer, { ...gates, ready: false }, 700)).toBe(RESET);
-  expect(submissionStep(timer, { ...gates, ready: false }, 60700)).toBe(EXPIRED);
+it('gates autoRun strictly by execute, discovery, and meta tool name', () => {
   expect(autoRun('tool_lookup', false, true)).toBe(true);
   expect(autoRun('batch_call', false, true)).toBe(false);
   expect(autoRun('batch_call', true, false)).toBe(true);

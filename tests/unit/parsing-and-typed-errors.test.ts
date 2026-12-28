@@ -2,8 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { diagnoseDrift } from '../../packages/core-parser/src/drift-detector';
-import { callGroups, parameterScanner as wasmParameterScanner } from '../../packages/core-rust/src';
-import { parameterScanner as restrictedParameterScanner } from '../../packages/core-rust/src/restricted';
+import { callGroups, parameterScanner } from '../../packages/core-rust/src';
 import { extractFunctionParameters } from '../../pages/content/src/render_prescript/src/renderer/components';
 import { describeCallError } from '../../pages/content/src/render_prescript/src/renderer/functionHistory';
 import { ToolResultError } from '../../pages/content/src/types/mcp';
@@ -103,24 +102,30 @@ describe('Phase 7 · #20 Scanner/parser parity & non-wildcard call_id', () => {
     expect(groups[0]!.complete).toBe(true);
   });
 
-  it('keeps WASM parameterScanner and restricted fallback in exact parity', () => {
-    const samples = [
-      'hello <parameter name="inner">nested</parameter> after</parameter>',
-      'val <parameter\tname="tab">t</parameter> end</parameter>',
-      'val <parameter\nname="nl">n</parameter> end</parameter>',
-      'val <parameter\r\nname="crlf">c</parameter> end</parameter>',
-      'partial </invoke><invoke name="next"></invoke>',
-      'inside </invoke>   </function_calls>',
-      'mid </invoke> literal prose remains',
-      'first </parameter> second <parameter name="x">y</parameter></parameter>',
+  it('scans nested and whitespace-delimited parameter tags consistently for both inInvoke modes', () => {
+    const cases: Array<[string, boolean, 'first' | 'last' | 'none']> = [
+      ['hello <parameter name="inner">nested</parameter> after</parameter>', true, 'last'],
+      ['hello <parameter name="inner">nested</parameter> after</parameter>', false, 'last'],
+      ['val <parameter\tname="tab">t</parameter> end</parameter>', true, 'last'],
+      ['val <parameter\tname="tab">t</parameter> end</parameter>', false, 'first'],
+      ['val <parameter\nname="nl">n</parameter> end</parameter>', true, 'last'],
+      ['val <parameter\nname="nl">n</parameter> end</parameter>', false, 'first'],
+      ['val <parameter\r\nname="crlf">c</parameter> end</parameter>', true, 'last'],
+      ['val <parameter\r\nname="crlf">c</parameter> end</parameter>', false, 'first'],
+      ['partial </invoke><invoke name="next"></invoke>', true, 'none'],
+      ['partial </invoke><invoke name="next"></invoke>', false, 'none'],
+      ['inside </invoke>   </function_calls>', true, 'none'],
+      ['inside </invoke>   </function_calls>', false, 'none'],
+      ['mid </invoke> literal prose remains', true, 'none'],
+      ['mid </invoke> literal prose remains', false, 'none'],
+      ['first </parameter> second <parameter name="x">y</parameter></parameter>', true, 'first'],
+      ['first </parameter> second <parameter name="x">y</parameter></parameter>', false, 'first'],
     ];
 
-    for (const sample of samples) {
-      for (const inInvoke of [true, false] as const) {
-        const wasmScan = wasmParameterScanner(sample, inInvoke);
-        const jsScan = restrictedParameterScanner(sample, inInvoke);
-        expect(wasmScan(0), `parity mismatch for inInvoke=${inInvoke} on ${JSON.stringify(sample)}`).toBe(jsScan(0));
-      }
+    for (const [sample, inInvoke, kind] of cases) {
+      const expected =
+        kind === 'none' ? -1 : kind === 'first' ? sample.indexOf('</parameter>') : sample.lastIndexOf('</parameter>');
+      expect(parameterScanner(sample, inInvoke)(0), `inInvoke=${inInvoke} on ${JSON.stringify(sample)}`).toBe(expected);
     }
   });
 });

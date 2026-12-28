@@ -39,16 +39,7 @@ import {
   handleDuplicateLedgerError,
 } from '../../pages/content/src/render_prescript/src/renderer/executionRunner';
 import { isAutomationArmed, automationMachine } from '../../pages/content/src/services/automation-batch';
-import {
-  CANCELLED,
-  EXPIRED,
-  RESET,
-  isWasmLoaded,
-  lcsTable,
-  parseTurnCalls,
-  stableHash,
-  submissionStep,
-} from '../../packages/core-rust/src';
+import { isWasmLoaded, lcsTable, parseTurnCalls, stableHash } from '../../packages/core-rust/src';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -315,39 +306,7 @@ describe('Step 4D: pure TypeScript core-rust parity', () => {
     expect(table[3 * 4 + 3]).toBe(0);
   });
 
-  it('computes stableHash and submissionStep consistently', () => {
+  it('computes stableHash consistently', () => {
     expect(stableHash('')).toBe('cbf29ce484222325');
-    expect(
-      submissionStep(
-        {},
-        { enabled: false, interrupted: false, busy: false, complete: true, ready: true, delayMs: 0 },
-        0,
-      ),
-    ).toBe(CANCELLED);
-    expect(
-      submissionStep({}, { enabled: true, interrupted: false, busy: true, complete: true, ready: true, delayMs: 0 }, 0),
-    ).toBe(RESET);
-    expect(
-      submissionStep(
-        { waitingSince: 0 },
-        { enabled: true, interrupted: false, busy: false, complete: true, ready: false, delayMs: 0 },
-        60_000,
-      ),
-    ).toBe(EXPIRED);
-    expect(
-      submissionStep(
-        {},
-        {
-          enabled: true,
-          interrupted: false,
-          busy: false,
-          complete: true,
-          ready: true,
-          quietRemaining: 250,
-          delayMs: 100,
-        },
-        0,
-      ),
-    ).toBe(250);
   });
 });
