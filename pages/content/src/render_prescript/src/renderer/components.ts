@@ -466,7 +466,9 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
             if (!isAutomated) automationMachine.reopenSkippedCall(callKey);
             automationMachine.advanceCallTo(callKey, 'approved');
             if (request) {
-              const turn = fnBlock?.closest('[data-container-id="main-col"]');
+              const fnRoot = fnBlock?.getRootNode();
+              const fnAnchor = fnRoot instanceof ShadowRoot ? fnRoot.host : fnBlock;
+              const turn = fnAnchor?.closest('[data-container-id="main-col"]');
               if (turn) request.reviewed.add(turn);
               request.calls.set(callId, 'pending');
             }
@@ -943,7 +945,9 @@ export const displayResult = (
 
   if (!deliver) return;
   const wrappedResult = `<function_result call_id="${callId}">\n${rawResultText}\n</function_result>`;
-  const turnElement = resultsPanel.closest(
+  const panelRoot = resultsPanel.getRootNode();
+  const panelAnchor = panelRoot instanceof ShadowRoot ? panelRoot.host : resultsPanel;
+  const turnElement = panelAnchor.closest(
     'model-response, [data-role="assistant"], [data-message-author-role="assistant"]',
   );
   let diagnosis: string | undefined;

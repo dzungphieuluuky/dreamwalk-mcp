@@ -1,11 +1,18 @@
 import { DeclarativeHostAdapter, type ButtonInsertionPoint, type HostAdapterProfile } from './declarative.adapter';
 import { inputChips } from '../../services/input-chips';
 import { previews } from '../../services/diagnostics';
+import { clickWhenReady } from '../../services/automation-batch';
+import { useAppState } from '../../stores/appState';
 import {
+  attachmentsReady,
   countVisiblePreviews,
+  hasVisibleUploadBusy,
+  hasVisibleUploadError,
+  inputHasFile,
   recordAttachmentOutcome,
   uploadToInput,
   waitForAttachmentResult,
+  type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
 import { resolveFirstHealthyElement } from '../../../../../packages/host-adapters/src/health';
 
@@ -24,6 +31,19 @@ const GEMINI_SEND_SELECTOR =
   'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
 
 let geminiDropBridgeToken: string | null = null;
+const geminiConfirmedAttachments = new Map<string, AttachmentConfirmMode>();
+
+function geminiConfirmedFilesReady(names: string[], container: HTMLElement | null, input: HTMLElement): boolean {
+  if (!names.length) return true;
+  if (hasVisibleUploadError(container) || hasVisibleUploadBusy(container)) return false;
+  const picker = input.closest('form')?.querySelector<HTMLInputElement>('input[type="file"]');
+  return names.every(name => {
+    const mode = geminiConfirmedAttachments.get(name);
+    if (mode === 'count') return countVisiblePreviews(container) >= names.length;
+    if (mode === 'input') return inputHasFile(picker, name) || attachmentsReady([name]);
+    return attachmentsReady([name]);
+  });
+}
 
 function findGeminiInsertionPoint(doc: Document): ButtonInsertionPoint | null {
   const wrapper = doc.querySelector('.leading-actions-wrapper, .input-area .actions, .chat-input-actions');
@@ -1200,6 +1220,7 @@ export const SITE_PROFILES = {
         'input[type="file"][multiple]:not([accept]):not([webkitdirectory])',
       );
       const baselineCount = countVisiblePreviews(container);
+      geminiConfirmedAttachments.delete(file.name);
       let usedInput = false;
       if (editor?.matches('[data-test-id="prompt-input"]') && picker) {
         usedInput = true;
@@ -1243,10 +1264,40 @@ export const SITE_PROFILES = {
       });
       recordAttachmentOutcome(file, res);
       if (res.status === 'attached') {
+        if (res.confirmedBy) geminiConfirmedAttachments.set(file.name, res.confirmedBy);
         previews.add(file);
         return true;
       }
       return false;
+    },
+    submitForm: async (adapter, options) => {
+      const anchors = adapter.getChipAnchors();
+      if (!anchors) return false;
+      const input = (anchors.input.closest('[contenteditable="true"]') as HTMLElement | null) ?? anchors.input;
+      const container = anchors.container;
+      const path = location.pathname;
+      const auto = options?.automatic;
+      if (!(await inputChips.flushBeforeSubmit(adapter)) || location.pathname !== path) return false;
+
+      const files = auto ? (input.innerText.match(/dw-result-[\w-]+\.txt/g) ?? []) : [];
+      if (auto && !files.length && !input.innerText.trim()) return false;
+
+      const findSend = () => findGeminiSendButton(input);
+      try {
+        const sent = await clickWhenReady(findSend, input, 10_000, () => {
+          const state = useAppState.getState();
+          return (
+            adapter.getStatus() === 'active' &&
+            (!auto ||
+              (state.mcpEnabled && state.preferences.autoSubmit && geminiConfirmedFilesReady(files, container, input)))
+          );
+        });
+        if (!sent) return false;
+        for (const name of files) geminiConfirmedAttachments.delete(name);
+        return true;
+      } catch {
+        return false;
+      }
     },
   },
 } satisfies Record<string, HostAdapterProfile>;

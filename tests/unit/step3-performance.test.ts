@@ -305,7 +305,16 @@ describe('Pillar 2 — Lazy-mounted Sidebar', () => {
     const { SidebarManager } = await import('../../pages/content/src/components/sidebar/SidebarManager');
     const mgr = SidebarManager.getInstance('chatgpt');
     mgr.destroy();
-    return SidebarManager.getInstance('chatgpt');
+    const fresh = SidebarManager.getInstance('chatgpt');
+    (fresh as any)._chunk = {
+      mountSidebar: (_container: HTMLElement, _deps: unknown, existingRoot?: any) => {
+        const root = existingRoot ?? mockCreateRoot();
+        root.render(null);
+        return root;
+      },
+      unmountSidebar: (root: any) => root.unmount(),
+    };
+    return fresh;
   }
 
   it('does NOT call initialize() or mount a React root when showWithToolOutputs() runs with default isVisible: false', async () => {
@@ -420,9 +429,11 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
 
     const { ContextBridge } = await import('../../pages/content/src/core/runtime-bridge');
     const bridge = new ContextBridge();
+    intervalSpy.mockClear();
     bridge.initialize();
 
-    expect(intervalSpy).not.toHaveBeenCalled();
+    // After PR-4 merged ContextBridge + McpClient into RuntimeBridge, initialize() starts only the single visibility-gated heartbeat interval.
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
     expect(docAddSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
     expect(winAddSpy).toHaveBeenCalledWith('focus', expect.any(Function));
 
@@ -506,6 +517,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     } as any;
 
     await adapter.initialize(ctx);
+    await adapter.activate();
     expect(intervalSpy).not.toHaveBeenCalled();
 
     window.history.pushState({}, '', '/app/chat-1');

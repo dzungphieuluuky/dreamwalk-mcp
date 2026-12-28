@@ -258,7 +258,7 @@ describe('review follow-up regression tests', () => {
       readonly name = 'wildcard-test';
       readonly version = '1.0.0';
       readonly hostnames = ['*'];
-      readonly capabilities = [] as const;
+      readonly capabilities = [];
       protected async initializePlugin(): Promise<void> {}
       protected async activatePlugin(): Promise<void> {}
       protected async deactivatePlugin(): Promise<void> {}

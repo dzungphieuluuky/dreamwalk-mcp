@@ -14,7 +14,7 @@ const test = base.extend<{}, { extensionDir: string }>({
         cpSync(resolve('dist'), dir, { recursive: true });
         execFileSync(
           resolve('node_modules/.bin/vite'),
-          ['build', '--mode', 'studio-fixture', '--outDir', join(dir, 'content')],
+          ['build', '--mode', 'studio-fixture', '--outDir', join(dir, 'content'), '--emptyOutDir', 'false'],
           { cwd: 'pages/content' },
         );
         await use(dir);

@@ -37,7 +37,7 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   const warning = page.getByText(/Destructive commands may run/);
   await expect(warning).toBeVisible();
   await expect(page.locator('.mcp-close-button')).toBeFocused();
-  for (const id of ['mcp-toggle', 'auto-insert-toggle', 'auto-execute-toggle', 'command-guardrail-toggle']) {
+  for (const id of ['mcp-toggle', 'auto-execute-toggle', 'command-guardrail-toggle']) {
     await page.keyboard.press('Tab');
     await expect(page.locator('#' + id)).toBeFocused();
   }
@@ -51,8 +51,8 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   await expect(toggle).toBeChecked();
   await expect(warning).toHaveCount(0);
   await expect(toggle).toBeEnabled();
-  page.once('dialog', dialog => dialog.accept());
   await toggle.press('Space');
+  await page.getByRole('button', { name: 'Disable guardrail' }).click();
   await expect(warning).toBeVisible();
   const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ url: 'https://chatgpt.com/*' }))[0].id!);
   const sizes = process.env.DW_MATRIX
@@ -98,6 +98,7 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   await toggle.press('Space');
   await expect(toggle).toBeChecked();
   await expect(warning).toHaveCount(0);
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
   const instructions = page.getByRole('region', { name: 'Instructions' });
   await expect.poll(() => instructions.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await instructions.press('PageDown');

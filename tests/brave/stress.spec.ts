@@ -8,11 +8,12 @@ if (process.env.DW_STRESS) {
     await page.getByRole('button', { name: /MCP Settings -/ }).click();
     const label = page.getByText('Command Guardrail', { exact: true });
     const box = page.getByRole('checkbox', { name: 'Command Guardrail' });
-    page.on('dialog', dialog => dialog.accept());
+    const disableBtn = page.getByRole('button', { name: 'Disable guardrail', exact: true });
     for (let i = 0; i < 50; i++) {
       await label.click();
       await expect(box).toBeChecked();
       await label.click();
+      await disableBtn.click();
       await expect(box).not.toBeChecked();
     }
     await page.screenshot({ path: info.outputPath('protected.png'), animations: 'disabled' });
@@ -74,8 +75,8 @@ if (process.env.DW_STRESS) {
     await extension.close();
     await trigger.click();
     await expect(box).toBeChecked();
-    page.once('dialog', dialog => dialog.accept());
     await page.getByText('Command Guardrail', { exact: true }).click();
+    await page.getByRole('button', { name: 'Disable guardrail', exact: true }).click();
     await expect(box).not.toBeChecked();
     await page.locator('.mcp-close-button').click();
     const card = await turn(page, call('slow', 1, 'once'));

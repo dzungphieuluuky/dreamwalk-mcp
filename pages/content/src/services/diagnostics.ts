@@ -65,12 +65,13 @@ export function record(context: Context | undefined, reason: Reason, start?: num
 export function cardTrace(card: Element | null, run?: 'automatic' | 'manual' | 'rerun') {
   if (!card) return;
   try {
+    const anchor = card.getRootNode() instanceof ShadowRoot ? (card.getRootNode() as ShadowRoot).host : card;
     const reply =
-      card.closest(
+      anchor.closest(
         '[data-message-author-role="assistant"], [data-turn-role="Model"], ms-chat-turn, model-response, [data-role="assistant"], [data-container-id="main-col"]',
       ) ??
-      card.parentElement ??
-      card;
+      anchor.parentElement ??
+      anchor;
     let context = cards.get(card);
     if (!context || (run && started.has(context))) {
       if (context) record(context, 'superseded');

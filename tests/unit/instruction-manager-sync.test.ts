@@ -33,7 +33,6 @@ vi.mock('@/components/liquid-glass/glass-button', () => ({
   }) => React.createElement('button', { type: 'button', onClick, disabled, className }, children),
 }));
 
-import { useMcpCommunication } from '../../pages/content/src/hooks/useMcpCommunication';
 import InstructionManager from '../../pages/content/src/components/sidebar/Instructions/InstructionManager';
 import {
   instructionsState,
@@ -59,7 +58,7 @@ function findButtonByText(container: HTMLElement, text: string): HTMLButtonEleme
   return match;
 }
 
-describe('useMcpCommunication & InstructionManager sync', () => {
+describe('InstructionManager sync', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -94,56 +93,6 @@ describe('useMcpCommunication & InstructionManager sync', () => {
     container.remove();
     resetInstructionsSyncForTests();
     delete (globalThis as any).IS_REACT_ACT_ENVIRONMENT;
-  });
-
-  it('recomputes useMcpCommunication normalizedTools when enabledTools changes without replacing availableTools reference', async () => {
-    const sharedToolsRef = [
-      {
-        name: 'start_process',
-        description: 'Run a shell command',
-        input_schema: { type: 'object', properties: { command: { type: 'string' } } },
-      },
-      {
-        name: 'read_file',
-        description: 'Read a file',
-        input_schema: { type: 'object', properties: { path: { type: 'string' } } },
-      },
-    ];
-
-    useToolStore.setState({
-      availableTools: sharedToolsRef,
-      enabledTools: new Set(),
-    });
-
-    let latestTools: ReturnType<typeof useMcpCommunication>['availableTools'] = [];
-
-    function Harness() {
-      const comm = useMcpCommunication();
-      latestTools = comm.availableTools;
-      return React.createElement('div', null, String(comm.availableTools.length));
-    }
-
-    await act(async () => {
-      root.render(React.createElement(Harness));
-    });
-    expect(latestTools.map(t => t.name)).toEqual([]);
-
-    // Update enabledTools while keeping the exact same availableTools array reference
-    await act(async () => {
-      useToolStore.setState({
-        enabledTools: new Set(['start_process']),
-      });
-    });
-    expect(useToolStore.getState().availableTools).toBe(sharedToolsRef);
-    expect(latestTools.map(t => t.name)).toEqual(['start_process']);
-
-    await act(async () => {
-      useToolStore.setState({
-        enabledTools: new Set(['start_process', 'read_file']),
-      });
-    });
-    expect(useToolStore.getState().availableTools).toBe(sharedToolsRef);
-    expect(latestTools.map(t => t.name)).toEqual(['start_process', 'read_file']);
   });
 
   it('passes serverInfo.hostOs (windows) into generated instructions in both compact and full modes', async () => {

@@ -287,6 +287,8 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
     await (await openHoverItem(page, 'Configure')).click({ timeout: 5_000 });
     const popover = page.locator('#mcp-popover-portal .mcp-popover');
     await expect(popover).toBeVisible({ timeout: 5_000 });
+    await expect(popover).toContainText('Instructions ready', { timeout: 5_000 });
+    await popover.getByRole('button', { name: 'Preview', exact: true }).click({ timeout: 5_000 });
     await expect(popover).toContainText('HOW TO CALL THE TOOL', { timeout: 5_000 });
     await expect(popover).not.toContainText('Loading instructions...', { timeout: 5_000 });
     await page.screenshot({ path: info.outputPath('hidden-sidebar-popover.png'), animations: 'disabled' });

@@ -62,6 +62,7 @@ describe('tool-log', () => {
       meta: { 'dreamwalk/site': 'gemini.google.com', 'dreamwalk/adapter': 'Gemini', 'dreamwalk/turn': 't_abc' },
       response: { result: { content: [{ text: '[exit 0 · 50ms]\n12 passed' }] } },
       durationMs: 52.4,
+      preview: undefined,
     });
     callLog.write({
       name: 'dreamwalk.sh',
@@ -69,6 +70,7 @@ describe('tool-log', () => {
       meta: { 'dreamwalk/site': 'chatgpt.com', 'dreamwalk/adapter': 'ChatGPT' },
       response: { result: { isError: true, content: [{ text: '[exit 2 · 5ms]\nmissing' }] } },
       durationMs: 5.1,
+      preview: undefined,
     });
 
     const mode = statSync(callLog.filePath).mode & 0o777;
@@ -102,7 +104,7 @@ describe('tool-log', () => {
   it('passes _meta to logger hooks without forwarding it to upstream servers', async () => {
     const rpcStart = vi.fn();
     const rpcEnd = vi.fn();
-    const manager = new DreamwalkServerManager({ logger: { rpcStart, rpcEnd } });
+    const manager = new DreamwalkServerManager({ logger: { rpcStart, rpcEnd } } as any);
     const send = vi.spyOn(manager, '_send').mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
     manager.servers.set('srv', {
       name: 'srv',
@@ -161,7 +163,7 @@ describe('tool-log', () => {
 
       writes.length = 0;
       const writeLog = vi.fn();
-      const on = createTerminal({ callLog: { write: writeLog } });
+      const on = createTerminal({ callLog: { write: writeLog } } as any);
       on.rpcStart({
         method: 'tools/call',
         name: 'dreamwalk.sh',
@@ -170,6 +172,7 @@ describe('tool-log', () => {
       });
       on.rpcEnd({
         method: 'tools/call',
+        id: 1,
         name: 'dreamwalk.sh',
         args: { command: 'rm -rf tmp' },
         meta: { 'dreamwalk/site': 'gemini.google.com' },

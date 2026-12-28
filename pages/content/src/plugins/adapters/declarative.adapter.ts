@@ -82,6 +82,10 @@ export interface HostAdapterProfile {
     file: File,
     options?: { inputElement?: HTMLInputElement },
   ) => Promise<boolean>;
+  submitForm?: (
+    adapter: DeclarativeHostAdapter,
+    options?: { formElement?: HTMLFormElement; automatic?: boolean },
+  ) => Promise<boolean>;
   popoverButton?: PopoverButtonStyleConfig;
   customCss?: { id: string; css: string };
 }
@@ -455,7 +459,10 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     }
   }
 
-  async submitForm(_options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean> {
+  async submitForm(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean> {
+    if (this.profile.submitForm) {
+      return this.profile.submitForm(this, options);
+    }
     if (this.profile.enableInputChips !== false && !(await inputChips.flushBeforeSubmit(this))) {
       return false;
     }

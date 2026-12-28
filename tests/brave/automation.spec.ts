@@ -18,13 +18,6 @@ test('only a real approval writes the file, and the next write needs its own app
     await expect(card).toContainText('requires manual approval');
     const run = card.getByRole('button', { name: 'Run', exact: true });
     await run.evaluate(button => (button as HTMLButtonElement).click());
-    await page
-      .locator('main > div')
-      .last()
-      .locator('.function-block:not(:visible)')
-      .evaluate(model => {
-        model.querySelector<HTMLButtonElement>('.execute-button')!.click();
-      });
     await expect(card).toContainText('requires manual approval');
     expect(nonArmCalls()).toHaveLength(index);
     expect(note()).toBe(index ? 'first draft' : undefined);
@@ -318,8 +311,8 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await expect(toggle).not.toBeChecked();
   await label.click();
   await expect(toggle).toBeChecked();
-  page.once('dialog', dialog => dialog.dismiss());
   await label.click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(toggle).toBeChecked();
   await page.reload();
   await expect(await open()).toBeChecked();
@@ -354,8 +347,8 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await expect(await turn(page, command(1))).toContainText('requires manual approval');
   await expect(await turn(page, call('write', 2, 'blocked'))).toContainText('requires manual approval');
   await open();
-  page.once('dialog', dialog => dialog.accept());
   await label.click();
+  await page.getByRole('button', { name: 'Disable guardrail', exact: true }).click();
   await expect(toggle).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
   await expect((await turn(page, command(3))).getByRole('status')).toHaveText('sample.start_process finished');

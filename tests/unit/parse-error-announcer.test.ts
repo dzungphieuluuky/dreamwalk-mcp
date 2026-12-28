@@ -212,7 +212,7 @@ describe('parse-error-announcer', () => {
       });
       useToolStore.setState({
         availableTools: [
-          { name: 'dreamwalk.sh', description: 'Run shell', schema: '{}', inputSchema: { type: 'object' } },
+          { name: 'dreamwalk.sh', description: 'Run shell', schema: '{}', input_schema: { type: 'object' } },
         ],
         isToolEnabled: () => true,
       });

@@ -274,7 +274,11 @@ test('a wrong literal closing ID shows a final error and only a fresh corrected 
   assert.equal(await invalid.locator('.execute-button').count(), 0);
   assert.equal(await invalid.evaluate(el => el.classList.contains('function-loading')), false);
   await page.evaluate(() => addTurnWithCalls([13]));
-  await page.waitForFunction(() => window.completedEvents.length === 1, null, { timeout: 5000 });
+  await page.waitForFunction(
+    () => window.runs.length === 1 && window.completedEvents.some(e => String(e.result || '').includes('ok-13')),
+    null,
+    { timeout: 5000 },
+  );
   assert.deepEqual(await page.evaluate(() => window.runs), [
     { name: 'desktop-commander.start_process', params: { command: 'printf fixture', timeout_ms: 1000 }, callId: '13' },
   ]);

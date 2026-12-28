@@ -477,7 +477,7 @@ describe('browser-tools denylist enforcement and per-tab snapshot cache', () => 
         url: tabId === 42 ? senderUrl : focusedUrl,
         status: 'complete',
       }),
-      tabsQueryImpl,
+      tabsQueryImpl: tabsQueryImpl as any,
       executeScriptImpl: async (details: any) => {
         const isSender = details.target.tabId === 42;
         return [

@@ -176,7 +176,7 @@ function createMockContext(): PluginContext {
         subscribe: () => () => {},
       },
       adapter: { getState: () => ({}), subscribe: () => () => {} },
-    },
+    } as any,
     utils: {
       createElement: (tag, attrs, children) => {
         const el = document.createElement(tag);

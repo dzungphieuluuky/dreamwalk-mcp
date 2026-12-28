@@ -32,13 +32,8 @@ test.describe('manual-start gate for automation chain', () => {
 
     await page.screenshot({ path: info.outputPath('disarmed-old-calls.png') });
 
-    // Programmatic untrusted click on card 1 (visible Shadow DOM button AND hidden light DOM button) must NOT run or arm
+    // Programmatic untrusted click on card 1 must NOT run or arm
     await card1.getByRole('button', { name: 'Run', exact: true }).evaluate(btn => (btn as HTMLButtonElement).click());
-    await page
-      .locator('main > div')
-      .first()
-      .locator('.function-block:not(:visible) .execute-button')
-      .evaluate(btn => (btn as HTMLButtonElement).click());
     await page.waitForTimeout(800);
     expect(calls()).toEqual([]);
     expect(await submissions(page)).toEqual([]);

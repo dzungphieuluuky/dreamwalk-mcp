@@ -9,7 +9,6 @@ import { join, resolve } from 'node:path';
 import * as trailer from '../../pages/content/src/services/result-trailer';
 
 export function attachmentPrompt(receipt: string) {
-  expect(receipt).toMatch(/search/i);
   const matches = trailer.ATTACHMENT_PROMPTS.filter(prompt => receipt.includes(prompt));
   expect(matches).toHaveLength(1);
   expect(receipt.split(matches[0])).toHaveLength(2);

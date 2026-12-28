@@ -106,8 +106,8 @@ function makeFakePluginContext(): PluginContext {
       }),
     },
     stores: {
-      connection: {},
-      tool: {},
+      connection: {} as any,
+      tool: {} as any,
       ui: useUIStore,
       adapter: useAdapterStore,
     },
@@ -340,7 +340,7 @@ describe('1. MCPPopover 10 ms click-outside timer leak', () => {
 
 describe('2. GeminiAdapter React root unmount & async mount race', () => {
   let restoreGlobals: () => void;
-  let adapter: GeminiAdapter;
+  let adapter: InstanceType<typeof GeminiAdapter>;
 
   beforeEach(async () => {
     restoreGlobals = stubBrowserGlobals();
