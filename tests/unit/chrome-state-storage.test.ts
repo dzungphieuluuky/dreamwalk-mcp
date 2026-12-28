@@ -326,4 +326,163 @@ describe('chromeStateStorage', () => {
     expect(listener).toHaveBeenCalledWith('{"from":"tab-b"}');
     unsub();
   });
+
+  describe('initializeAllStores', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it('resolves immediately when useAppState.persist.hasHydrated() is already true', async () => {
+      const { initializeAllStores, useAppState } = await import('../../pages/content/src/stores/appState');
+      vi.spyOn(useAppState.persist, 'hasHydrated').mockReturnValue(true);
+      const onFinishSpy = vi.spyOn(useAppState.persist, 'onFinishHydration');
+
+      await initializeAllStores();
+
+      expect(onFinishSpy).not.toHaveBeenCalled();
+    });
+
+    it('awaits onFinishHydration when not hydrated and resolves as soon as it fires', async () => {
+      vi.useFakeTimers();
+      const { initializeAllStores, useAppState } = await import('../../pages/content/src/stores/appState');
+      let hydrated = false;
+      let finishCb: (() => void) | undefined;
+      const unsubscribe = vi.fn();
+
+      vi.spyOn(useAppState.persist, 'hasHydrated').mockImplementation(() => hydrated);
+      vi.spyOn(useAppState.persist, 'onFinishHydration').mockImplementation(cb => {
+        finishCb = () => cb(useAppState.getState());
+        return unsubscribe;
+      });
+
+      let resolved = false;
+      const initPromise = initializeAllStores().then(() => {
+        resolved = true;
+      });
+
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      expect(finishCb).toBeDefined();
+
+      hydrated = true;
+      finishCb!();
+      await initPromise;
+
+      expect(resolved).toBe(true);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves via 1500ms fallback timer and unsubscribes when hydration never finishes', async () => {
+      vi.useFakeTimers();
+      const { initializeAllStores, useAppState } = await import('../../pages/content/src/stores/appState');
+      const unsubscribe = vi.fn();
+
+      vi.spyOn(useAppState.persist, 'hasHydrated').mockReturnValue(false);
+      vi.spyOn(useAppState.persist, 'onFinishHydration').mockImplementation(() => unsubscribe);
+
+      let resolved = false;
+      const initPromise = initializeAllStores().then(() => {
+        resolved = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(resolved).toBe(false);
+      expect(unsubscribe).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      await initPromise;
+
+      expect(resolved).toBe(true);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('guardedUiStorage pre-hydration clobber guard', () => {
+    afterEach(() => {
+      vi.resetModules();
+      vi.restoreAllMocks();
+    });
+
+    it('skips persist writes for pre-hydration and post-hydration non-UI updates, but persists UI updates', async () => {
+      vi.resetModules();
+      const persistedPayload = JSON.stringify({
+        state: {
+          sidebar: { width: 320, position: 'left', isVisible: true, isMinimized: false },
+          preferences: {
+            autoInsert: true,
+            autoExecute: true,
+            autoSubmit: true,
+          },
+          theme: 'host',
+          mcpEnabled: true,
+        },
+        version: 0,
+      });
+      backing.set('dreamwalk-ui-store', persistedPayload);
+
+      let resolveGet: (value: unknown) => void = () => {};
+      const pendingGet = new Promise(resolve => {
+        resolveGet = resolve;
+      });
+      const setSpy = vi.fn(async (items: Record<string, unknown>) => {
+        for (const [k, v] of Object.entries(items)) backing.set(k, v);
+      });
+      (globalThis as any).chrome.runtime = {
+        sendMessage: vi.fn(async () => ({ enabled: ['echo'] })),
+      };
+      (globalThis as any).chrome.storage.local.get = vi.fn(() => pendingGet);
+      (globalThis as any).chrome.storage.local.set = setSpy;
+
+      const { useAppState } = await import('../../pages/content/src/stores/appState');
+      const hydrated = new Promise<void>(resolve => useAppState.persist.onFinishHydration(() => resolve()));
+
+      // Pre-hydration non-UI writes must not write defaults or clobber persisted storage.
+      useAppState.getState().setBridgeValid(true, null);
+      useAppState.getState().setStatus('connecting');
+      window.dispatchEvent(new Event('pagehide'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(backing.get('dreamwalk-ui-store') as string).state.sidebar.isVisible).toBe(true);
+      expect(JSON.parse(backing.get('dreamwalk-ui-store') as string).state.preferences).toMatchObject({
+        autoInsert: true,
+        autoExecute: true,
+        autoSubmit: true,
+      });
+
+      // Resolve async hydration and verify persisted values land intact.
+      resolveGet({ 'dreamwalk-ui-store': persistedPayload });
+      await hydrated;
+      expect(useAppState.getState().sidebar.isVisible).toBe(true);
+      expect(useAppState.getState().preferences.autoInsert).toBe(true);
+      expect(useAppState.getState().preferences.autoExecute).toBe(true);
+      expect(useAppState.getState().preferences.autoSubmit).toBe(true);
+      expect(setSpy).not.toHaveBeenCalled();
+
+      // Post-hydration non-UI updates must also not trigger chrome.storage.local.set.
+      useAppState.getState().setHeartbeat(12345);
+      useAppState.getState().setAvailableTools([{ name: 'echo', description: 'Echo', inputSchema: {} } as any]);
+      window.dispatchEvent(new Event('pagehide'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(setSpy).not.toHaveBeenCalled();
+
+      // Genuine UI updates must persist to chrome.storage.local.set.
+      useAppState.getState().updatePreferences({ autoSubmit: false });
+      useAppState.getState().resizeSidebar(420);
+      window.dispatchEvent(new Event('pagehide'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(setSpy).toHaveBeenCalled();
+      const finalPersisted = JSON.parse(backing.get('dreamwalk-ui-store') as string);
+      expect(finalPersisted.state.sidebar.width).toBe(420);
+      expect(finalPersisted.state.sidebar.isVisible).toBe(true);
+      expect(finalPersisted.state.preferences.autoInsert).toBe(true);
+      expect(finalPersisted.state.preferences.autoExecute).toBe(true);
+      expect(finalPersisted.state.preferences.autoSubmit).toBe(false);
+    });
+  });
 });

@@ -180,6 +180,43 @@ describe('DomMutationHub', () => {
     expect(goodListener).toHaveBeenCalledTimes(1);
   });
 
+  it('invokes immediate subscribers synchronously while default subscribers wait for the 16ms flush without double-firing', () => {
+    const immediateCalls: DomHubEvent[] = [];
+    const bufferedCalls: DomHubEvent[] = [];
+    subscribeDomHub(event => immediateCalls.push(event), {
+      types: ['childList'],
+      immediate: true,
+    });
+    subscribeDomHub(event => bufferedCalls.push(event));
+
+    const obs = createdObservers[0]!;
+    const target = document.createElement('div');
+    const child = document.createElement('span');
+
+    obs.callback(
+      [makeRecord({ type: 'childList', target, addedNodes: [child] })],
+      obs as unknown as MutationObserver,
+    );
+
+    expect(immediateCalls).toHaveLength(1);
+    expect(immediateCalls[0]!.addedNodes.has(child)).toBe(true);
+    expect(bufferedCalls).toHaveLength(0);
+
+    // Non-matching type does not fire immediate subscriber
+    obs.callback(
+      [makeRecord({ type: 'attributes', target, attributeName: 'class' })],
+      obs as unknown as MutationObserver,
+    );
+    expect(immediateCalls).toHaveLength(1);
+    expect(bufferedCalls).toHaveLength(0);
+
+    flushPending();
+
+    expect(immediateCalls).toHaveLength(1);
+    expect(bufferedCalls).toHaveLength(1);
+    expect(bufferedCalls[0]!.records).toHaveLength(2);
+  });
+
   it('flushes within 30ms when tab becomes hidden mid-flush with frozen requestAnimationFrame', () => {
     let hidden = false;
     const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');

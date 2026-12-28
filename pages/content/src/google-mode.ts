@@ -340,6 +340,12 @@ function observeAnswers(
         });
     }, 350);
   }
+  const unsubscribeToolbarMount = subscribeDomHub(
+    () => {
+      if (input === googleInput() && inScope()) adapter.mount(input);
+    },
+    { types: ['childList'], immediate: true },
+  );
   const unsubscribeDomHub = subscribeDomHub(scan, {
     types: ['childList', 'characterData', 'attributes'],
     attributeFilter: ['data-complete'],
@@ -414,6 +420,7 @@ function observeAnswers(
     clearTimeout(confirmation);
     clearTimeout(noResponseTimer);
     noResponseTimer = undefined;
+    unsubscribeToolbarMount();
     unsubscribeDomHub();
     clearTimeout(timer);
     clearCards();

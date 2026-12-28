@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist, subscribeWithSelector } from 'zustand/middleware';
+import { createJSONStorage, persist, subscribeWithSelector, type StateStorage } from 'zustand/middleware';
 import { useShallow } from 'zustand/shallow';
 import { chromeStateStorage, subscribeChromeStorageKey } from './chromeStateStorage';
 import { withDevtools } from './withDevtools';
@@ -184,6 +184,43 @@ export const initialUserPreferences: UserPreferences = {
 };
 
 const initialSidebarState: SidebarState = { isVisible: false, isMinimized: false, position: 'left', width: 320 };
+
+function serializeUiSlice(s: Pick<AppState, 'sidebar' | 'preferences' | 'theme' | 'mcpEnabled'>): string {
+  return JSON.stringify({
+    state: {
+      sidebar: {
+        width: s.sidebar.width,
+        position: s.sidebar.position,
+        isVisible: s.sidebar.isVisible,
+        isMinimized: s.sidebar.isMinimized,
+      },
+      preferences: s.preferences,
+      theme: s.theme,
+      mcpEnabled: s.mcpEnabled,
+    },
+    version: 0,
+  });
+}
+
+let lastPersistedUiJson: string | null = serializeUiSlice({
+  sidebar: initialSidebarState,
+  preferences: initialUserPreferences,
+  theme: initialUserPreferences.theme,
+  mcpEnabled: true,
+});
+
+const guardedUiStorage: StateStorage = {
+  getItem: async name => chromeStateStorage.getItem(name),
+  setItem: async (name, value) => {
+    if (value === lastPersistedUiJson) return;
+    lastPersistedUiJson = value;
+    await chromeStateStorage.setItem(name, value);
+  },
+  removeItem: async name => {
+    lastPersistedUiJson = null;
+    await chromeStateStorage.removeItem(name);
+  },
+};
 
 function publishAdapterHealth(report: AdapterHealthReport | null): void {
   if (typeof window !== 'undefined')
@@ -580,7 +617,7 @@ export const useAppState = create<AppState>()(
         }),
         {
           name: 'dreamwalk-ui-store',
-          storage: createJSONStorage(() => chromeStateStorage),
+          storage: createJSONStorage(() => guardedUiStorage),
           partialize: s => ({
             sidebar: {
               width: s.sidebar.width,
@@ -595,6 +632,9 @@ export const useAppState = create<AppState>()(
           merge: (persisted, current) => {
             const p = (persisted ?? {}) as Partial<UiSlice>;
             return { ...current, ...p, preferences: { ...current.preferences, ...(p.preferences ?? {}) } };
+          },
+          onRehydrateStorage: () => state => {
+            if (state) lastPersistedUiJson = serializeUiSlice(state);
           },
         },
       ),
@@ -713,4 +753,30 @@ export const useCurrentAdapter = () => {
 
 export async function initializeAllStores(): Promise<void> {
   useAppState.getState();
+  const persistApi = useAppState.persist;
+  if (!persistApi?.hasHydrated || persistApi.hasHydrated() || !persistApi.onFinishHydration) {
+    return;
+  }
+
+  await new Promise<void>(resolve => {
+    let settled = false;
+    let unsubscribe: (() => void) | undefined;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe?.();
+      unsubscribe = undefined;
+      resolve();
+    };
+
+    const timer = setTimeout(finish, 1500);
+    unsubscribe = persistApi.onFinishHydration(finish);
+    if (settled) {
+      unsubscribe?.();
+      unsubscribe = undefined;
+    } else if (persistApi.hasHydrated()) {
+      finish();
+    }
+  });
 }

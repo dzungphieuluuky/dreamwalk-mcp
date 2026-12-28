@@ -11,6 +11,8 @@ export type DomHubOptions = {
   types?: Array<'childList' | 'characterData' | 'attributes'>;
   /** Optional attribute filter for attribute-only subscribers. */
   attributeFilter?: string[];
+  /** Invoke matching mutations synchronously in the MutationObserver callback instead of the 16ms flush. */
+  immediate?: boolean;
 };
 
 interface Subscriber {
@@ -18,6 +20,7 @@ interface Subscriber {
   throttleMs: number;
   types: Set<'childList' | 'characterData' | 'attributes'> | null;
   attributeFilter: Set<string> | null;
+  immediate: boolean;
   lastFired: number;
   pendingTimer: ReturnType<typeof setTimeout> | null;
   pendingEvent: DomHubEvent | null;
@@ -144,7 +147,7 @@ function flushBuffer(): void {
   if (subscribers.size === 0) return;
   const event = buildEvent(records);
   for (const sub of Array.from(subscribers)) {
-    if (!subscribers.has(sub)) continue;
+    if (sub.immediate || !subscribers.has(sub)) continue;
     dispatchToSubscriber(sub, event);
   }
 }
@@ -155,8 +158,24 @@ function ensureObserver(): void {
   if (!root) return;
   observer = new MutationObserver(records => {
     if (records.length === 0) return;
-    for (let i = 0; i < records.length; i++) buffer.push(records[i]);
-    scheduleFlush();
+    let hasImmediate = false;
+    let hasBuffered = false;
+    for (const sub of subscribers) {
+      if (sub.immediate) hasImmediate = true;
+      else hasBuffered = true;
+      if (hasImmediate && hasBuffered) break;
+    }
+    if (hasImmediate) {
+      const event = buildEvent(records);
+      for (const sub of Array.from(subscribers)) {
+        if (!sub.immediate || !subscribers.has(sub)) continue;
+        if (matchesSubscriber(sub, event)) invokeSubscriber(sub, event);
+      }
+    }
+    if (hasBuffered) {
+      for (let i = 0; i < records.length; i++) buffer.push(records[i]);
+      scheduleFlush();
+    }
   });
   observer.observe(root, {
     childList: true,
@@ -187,6 +206,7 @@ export function subscribeDomHub(listener: (event: DomHubEvent) => void, options?
     throttleMs: Math.max(0, options?.throttleMs ?? 0),
     types: options?.types ? new Set(options.types) : null,
     attributeFilter: options?.attributeFilter ? new Set(options.attributeFilter) : null,
+    immediate: Boolean(options?.immediate),
     lastFired: 0,
     pendingTimer: null,
     pendingEvent: null,
