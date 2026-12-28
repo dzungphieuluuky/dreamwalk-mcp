@@ -19,6 +19,7 @@ import { renderFunctionCall } from '../renderer/index';
 import { scheduleWork } from '../utils/index';
 import { detectSplitLiteralBlock, isJSONFunctionStreaming } from '../parser/jsonFunctionParser';
 import { hostBusy } from '../../../services/automation-batch';
+import { getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 
 // Maps to store observers and state for streaming content
 export const streamingObservers = new Map<string, MutationObserver>();
@@ -220,7 +221,8 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   let cachedBlockEl: Element | null = null;
   const getFunctionBlock = (): Element | null => {
     if (!cachedBlockEl?.isConnected) {
-      cachedBlockEl = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
+      cachedBlockEl =
+        getCardHost(blockId)?.card ?? document.querySelector(`.function-block[data-block-id="${blockId}"]`);
     }
     return cachedBlockEl;
   };

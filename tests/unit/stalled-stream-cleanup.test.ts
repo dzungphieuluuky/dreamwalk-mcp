@@ -11,6 +11,7 @@ import {
   streamingTimers,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { renderFunctionCall } from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
+import { destroyAllCardHosts, getCardHost } from '../../packages/ui-cards/src/card-host';
 
 const INCOMPLETE_JSONL = [
   '{"type":"function_call_start","name":"sample.echo","call_id":1}',
@@ -32,6 +33,7 @@ function makeAssistantPre(text: string): HTMLPreElement {
 describe('stalled stream indicator guards and cleanup', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
+    destroyAllCardHosts();
     stalledHandler.stalledStreams.clear();
     stalledHandler.stalledStreamRetryCount.clear();
     stalledHandler.preExistingIncompleteBlocks.clear();
@@ -50,6 +52,7 @@ describe('stalled stream indicator guards and cleanup', () => {
     streamingObservers.forEach(observer => observer.disconnect());
     streamingObservers.clear();
     document.body.innerHTML = '';
+    destroyAllCardHosts();
   });
 
   it.each([
@@ -121,7 +124,8 @@ describe('stalled stream indicator guards and cleanup', () => {
     const blockId = pre.getAttribute('data-block-id');
     expect(blockId).toBeTruthy();
 
-    const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLElement | null;
+    const card = (getCardHost(blockId!)?.card ??
+      document.querySelector(`.function-block[data-block-id="${blockId}"]`)) as HTMLElement | null;
     expect(card).toBeTruthy();
 
     stalledHandler.createStalledIndicator(blockId!, card!, true);
@@ -154,7 +158,8 @@ describe('stalled stream indicator guards and cleanup', () => {
       const pre = makeAssistantPre(INCOMPLETE_JSONL);
       expect(renderFunctionCall(pre, { current: false })).toBe(true);
       const blockId = pre.getAttribute('data-block-id')!;
-      const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLElement;
+      const card = (getCardHost(blockId)?.card ??
+        document.querySelector(`.function-block[data-block-id="${blockId}"]`)) as HTMLElement;
       expect(card).toBeTruthy();
 
       const stopBtn = document.createElement('button');

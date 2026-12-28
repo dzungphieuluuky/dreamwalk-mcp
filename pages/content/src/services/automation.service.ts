@@ -40,6 +40,7 @@ import {
   renderLifecyclePill,
   showCardCountdown,
 } from '../render_prescript/src/renderer/cardTransparency';
+import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
 
 const logger = createLogger('AutomationService');
 
@@ -128,10 +129,21 @@ export class AutomationService {
   }
 
   private findLatestCompletedCard(): HTMLElement | null {
-    const completed = document.querySelectorAll<HTMLElement>('.function-block.exec-success');
-    if (completed.length > 0) return completed[completed.length - 1] ?? null;
-    const all = document.querySelectorAll<HTMLElement>('.function-block');
-    return all.length > 0 ? (all[all.length - 1] ?? null) : null;
+    const cards: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    for (const h of getAllCardHosts()) {
+      if (h.host.isConnected) {
+        cards.push(h.card);
+        seen.add(h.card);
+      }
+    }
+    document.querySelectorAll<HTMLElement>('.function-block').forEach(el => {
+      if (!seen.has(el)) cards.push(el);
+    });
+    for (let i = cards.length - 1; i >= 0; i--) {
+      if (cards[i]!.classList.contains('exec-success')) return cards[i]!;
+    }
+    return cards.length > 0 ? (cards[cards.length - 1] ?? null) : null;
   }
 
   private clearSubmitCountdown(): void {
@@ -731,7 +743,21 @@ export class AutomationService {
     turn?.signal.addEventListener('abort', onTurnAbort, { once: true });
 
     const isWaitingOrBusy = () => {
-      const running = !!document.querySelector('.function-block.exec-running');
+      const cardEntries: Array<{ card: HTMLElement; anchor: Element }> = [];
+      const seenCards = new Set<HTMLElement>();
+      for (const h of getAllCardHosts()) {
+        if (!h.host.isConnected) continue;
+        cardEntries.push({ card: h.card, anchor: h.host });
+        seenCards.add(h.card);
+      }
+      document.querySelectorAll<HTMLElement>('.function-block').forEach(el => {
+        if (!seenCards.has(el)) {
+          cardEntries.push({ card: el, anchor: el });
+          seenCards.add(el);
+        }
+      });
+
+      const running = cardEntries.some(({ card }) => card.classList.contains('exec-running'));
       const pending =
         (activeAutomationBatch()?.pending ?? 0) > 0 ||
         this.machine.hasPendingCalls() ||
@@ -739,13 +765,14 @@ export class AutomationService {
         this.attachInFlight ||
         this.pendingCompletions > 0;
       const inTurn = currentTurnFilter();
-      const streaming = Array.from(document.querySelectorAll('.function-block.function-loading')).some(inTurn);
+      const streaming = cardEntries.some(
+        ({ card, anchor }) => card.classList.contains('function-loading') && inTurn(anchor),
+      );
       let expected = 0;
       let done = 0;
-      document.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
-        if (!inTurn(p)) return;
+      const inspectPanel = (p: Element, anchor: Element, block: HTMLElement | null) => {
+        if (!inTurn(anchor)) return;
         const hasBody = !!p.querySelector('.function-result-success, .function-result-error');
-        const block = p.closest<HTMLElement>('.function-block');
         if (!hasBody && block && !block.classList.contains('exec-running') && Boolean(block.dataset.ledgerStatus)) {
           return;
         }
@@ -757,6 +784,17 @@ export class AutomationService {
             block.classList.contains('function-loading'));
         if (hasBody) done++;
         if (active || hasBody) expected++;
+      };
+      const seenPanels = new Set<Element>();
+      for (const { card, anchor } of cardEntries) {
+        card.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
+          seenPanels.add(p);
+          inspectPanel(p, anchor, card);
+        });
+      }
+      document.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
+        if (seenPanels.has(p)) return;
+        inspectPanel(p, p, p.closest<HTMLElement>('.function-block'));
       });
       const waiting = running || pending || streaming || done < expected;
       const busy = !waiting && hostBusy();

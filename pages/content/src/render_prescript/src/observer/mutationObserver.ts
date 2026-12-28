@@ -21,6 +21,7 @@ import {
 } from './stalledStreamHandler';
 import { createLogger } from '@extension/shared/lib/logger';
 import { subscribeDomHub } from '../../../core/dom-hub';
+import { getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 
 // State for processing and observers
 let isProcessing = false;
@@ -169,7 +170,9 @@ const pruneDetachedCards = (): void => {
     if (card._mcpSource?.isConnected) continue;
     const sourceId = cardId.replace(/-s\d+$/, '');
     if (!card.isConnected || !document.querySelector(`[data-block-id="${sourceId}"]:not(.function-block)`)) {
-      card.remove();
+      const cardHost = getCardHost(cardId);
+      if (cardHost) cardHost.destroy();
+      else card.remove();
       renderedFunctionBlocks.delete(cardId);
       cleanupBlockState(sourceId);
     }
@@ -215,7 +218,13 @@ export const checkMutatedCandidates = (addedNodes: Iterable<Node>, changedTarget
         : node.parentElement instanceof HTMLElement
           ? node.parentElement
           : null;
-    if (!el || el.classList.contains('function-block') || el.closest('.function-block')) return;
+    if (
+      !el ||
+      el.classList.contains('function-block') ||
+      el.classList.contains('dw-card-host') ||
+      el.closest('.function-block')
+    )
+      return;
 
     if (el.matches(targetSelJoined)) {
       candidates.add(el);
@@ -334,7 +343,8 @@ export const startDirectMonitoring = (): void => {
             for (const node of Array.from(mutation.addedNodes)) {
               if (node.nodeType === Node.ELEMENT_NODE) {
                 const element = node as Element;
-                if (element.classList.contains('function-block')) continue;
+                if (element.classList.contains('function-block') || element.classList.contains('dw-card-host'))
+                  continue;
                 addedNodes.push(element);
               } else if (node.nodeType === Node.TEXT_NODE) {
                 changedTargets.push(node);

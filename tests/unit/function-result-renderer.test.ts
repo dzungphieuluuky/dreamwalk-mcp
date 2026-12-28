@@ -11,6 +11,7 @@ vi.mock('@extension/shared/lib/logger', () => ({
 }));
 
 import { renderFunctionResult } from '../../pages/content/src/render_prescript/src/renderer/functionResult';
+import { destroyAllCardHosts, getCardHost } from '../../packages/ui-cards/src/card-host';
 
 function renderBlock(raw: string): HTMLDivElement {
   const block = document.createElement('div');
@@ -21,7 +22,8 @@ function renderBlock(raw: string): HTMLDivElement {
   const rendered = renderFunctionResult(block, isProcessingRef);
   expect(rendered).toBe(true);
   expect(isProcessingRef.current).toBe(false);
-  return block;
+  const blockId = block.getAttribute('data-block-id');
+  return (blockId ? getCardHost(blockId)?.card : undefined) ?? block;
 }
 
 function wrapResult(payload: string, callId = 'call-1'): string {
@@ -30,6 +32,7 @@ function wrapResult(payload: string, callId = 'call-1'): string {
 
 beforeEach(() => {
   document.body.innerHTML = '';
+  destroyAllCardHosts();
 });
 
 describe('renderFunctionResult image URL validation', () => {

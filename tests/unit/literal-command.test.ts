@@ -23,6 +23,10 @@ import {
   streamingLastUpdated,
   streamingObservers,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
+import { getCardHost } from '../../packages/ui-cards/src/card-host';
+const findCardById = (blockId: string): HTMLDivElement =>
+  (getCardHost(blockId)?.card ??
+    document.querySelector(`.function-block[data-block-id="${blockId}"]`)) as HTMLDivElement;
 import {
   performanceCleanup,
   renderFunctionCall,
@@ -372,7 +376,7 @@ describe('split literal block detection and renderer integration', () => {
 
     expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
     const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
+    const card = findCardById(blockId);
     expect(card).toBeTruthy();
     expect(card.dataset.splitFence).toBe('true');
     expect(card.classList.contains('function-loading')).toBe(false);
@@ -404,7 +408,7 @@ describe('split literal block detection and renderer integration', () => {
 
     expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
     const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
+    const card = findCardById(blockId);
     expect(card.dataset.splitFence).toBe('true');
     expect(card.querySelector('.literal-error[data-split-fence="true"]')?.textContent).toContain('~~~text');
     expect(card.querySelector('.execute-button')).toBeNull();
@@ -450,7 +454,7 @@ describe('split literal block detection and renderer integration', () => {
       const stopBtn = makeStopButton();
       expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
       const blockId = firstPre.getAttribute('data-block-id')!;
-      const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
+      const card = findCardById(blockId);
 
       // While host is busy, split-fence diagnostic must NOT be rendered yet.
       expect(card.dataset.splitFence).toBeUndefined();
@@ -538,7 +542,7 @@ describe('split literal block detection and renderer integration', () => {
 
     expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
     const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
+    const card = findCardById(blockId);
     expect(card.dataset.splitFence).toBe('true');
     expect(card.querySelector('.literal-error[data-split-fence="true"]')).toBeTruthy();
     expect(card.querySelector('.execute-button')).toBeNull();
@@ -579,9 +583,7 @@ describe('split literal block detection and renderer integration', () => {
     turn.appendChild(dupPre);
 
     expect(renderFunctionCall(dupPre, { current: false })).toBe(true);
-    const dupCard = document.querySelector(
-      `.function-block[data-block-id="${dupPre.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const dupCard = findCardById(dupPre.getAttribute('data-block-id')!);
     expect(dupCard.querySelector('.execute-button')).toBeNull();
     expect(dupCard.querySelector('.literal-error')?.textContent).toContain('Expected only one call in this block.');
     const dupExpandable = dupCard.querySelector('.expandable-content')!;
@@ -597,9 +599,7 @@ describe('split literal block detection and renderer integration', () => {
     turn.appendChild(badPre);
 
     expect(renderFunctionCall(badPre, { current: false })).toBe(true);
-    const badCard = document.querySelector(
-      `.function-block[data-block-id="${badPre.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const badCard = findCardById(badPre.getAttribute('data-block-id')!);
     expect(badCard.querySelector('.execute-button')).toBeNull();
     const badToggle = badCard.querySelector('.expandable-content .raw-toggle');
     expect(badToggle?.textContent).toContain('View raw');
@@ -622,9 +622,7 @@ describe('split literal block detection and renderer integration', () => {
     splitTurn.append(splitPre, midParagraph);
 
     expect(renderFunctionCall(splitPre, { current: false })).toBe(true);
-    const splitCard = document.querySelector(
-      `.function-block[data-block-id="${splitPre.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const splitCard = findCardById(splitPre.getAttribute('data-block-id')!);
     expect(splitCard.dataset.splitFence).toBe('true');
     expect(splitCard.querySelector('.execute-button')).toBeNull();
     expect(splitCard.querySelector('.expandable-content .raw-toggle')?.textContent).toContain('View raw');
@@ -1096,9 +1094,7 @@ describe('v2 @@DW_CALL / @@DW_END envelope format', () => {
     document.body.appendChild(turn);
 
     expect(renderFunctionCall(preEl, { current: false })).toBe(true);
-    const card = document.querySelector(
-      `.function-block[data-block-id="${preEl.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const card = findCardById(preEl.getAttribute('data-block-id')!);
     expect(card).toBeTruthy();
     expect(card.querySelector('.execute-button')).toBeNull();
     expect(card.querySelector('.literal-error')?.textContent).toContain('Conflicting calls detected in this block.');

@@ -64,6 +64,7 @@ import {
 } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
+import { createCardHost, getAllCardHosts, getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 
 const logger = createLogger('FunctionBlockRenderer');
 
@@ -242,17 +243,19 @@ const scheduleAutoExecution = (
   let cancelledByUser = false;
 
   const findCard = (): HTMLElement | undefined => {
-    const matches = Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]')).filter(
-      card => {
-        const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
-        return (
-          card.dataset.callSignature === contentSignature &&
-          panel?.dataset.functionName === functionName &&
-          (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) &&
-          !isInUserMessage(card._mcpSource || card)
-        );
-      },
-    );
+    const candidates = [
+      ...getAllCardHosts().map(h => h.card),
+      ...Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]')),
+    ];
+    const matches = Array.from(new Set(candidates)).filter(card => {
+      const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
+      return (
+        card.dataset.callSignature === contentSignature &&
+        panel?.dataset.functionName === functionName &&
+        (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) &&
+        !isInUserMessage(card._mcpSource || card)
+      );
+    });
     return matches.find(el => el.dataset.blockId === blockId) ?? (matches.length === 1 ? matches[0] : undefined);
   };
 
@@ -488,7 +491,10 @@ const renderCard = (
   let existingDiv = renderedFunctionBlocks.get(cardId);
   if (existingDiv && !existingDiv.isConnected) existingDiv = undefined;
   if (!existingDiv) {
-    existingDiv = document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${cardId}"]`) || undefined;
+    existingDiv =
+      getCardHost(cardId)?.card ??
+      document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${cardId}"]`) ??
+      undefined;
     if (existingDiv) renderedFunctionBlocks.set(cardId, existingDiv);
   }
 
@@ -617,7 +623,8 @@ const renderCard = (
 
   if (isNewRender) {
     if (!block.parentNode) return false;
-    block.parentNode.insertBefore(blockDiv, block);
+    const cardHost = createCardHost(cardId, block, blockDiv);
+    block.parentNode.insertBefore(cardHost.host, block);
     blockDiv._mcpSource = block;
     telemetry('card');
     block.style.display = 'none';
@@ -866,13 +873,11 @@ export const renderFunctionCall = (
     if (segments.length > 1) {
       const allComplete =
         functionInfo.isComplete &&
-        segments.every((_, i) =>
-          Boolean(
-            document
-              .querySelector(`.function-block[data-block-id="${i === 0 ? blockId : `${blockId}-s${i}`}"]`)
-              ?.classList.contains('function-complete'),
-          ),
-        );
+        segments.every((_, i) => {
+          const id = i === 0 ? blockId : `${blockId}-s${i}`;
+          const card = getCardHost(id)?.card ?? renderedFunctionBlocks.get(id);
+          return Boolean(card?.classList.contains('function-complete'));
+        });
       if (allComplete) return false;
       processedElements.add(block);
       block.setAttribute('data-block-id', blockId);
@@ -898,7 +903,10 @@ export const renderFunctionCall = (
     }
   }
 
-  const existing = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
+  const existing =
+    getCardHost(blockId)?.card ??
+    renderedFunctionBlocks.get(blockId) ??
+    document.querySelector(`.function-block[data-block-id="${blockId}"]`);
   if (existing?.classList.contains('function-complete') && functionInfo.isComplete) return false;
 
   processedElements.add(block);
@@ -944,7 +952,10 @@ export const renderFunctionCall = (
     allowAuto,
   );
   if (rendered && mergedSiblings) {
-    const card = document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
+    const card =
+      getCardHost(blockId)?.card ??
+      renderedFunctionBlocks.get(blockId) ??
+      document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
     if (card) {
       card._mcpMergedSiblings = mergedSiblings;
       card.dataset.splitReassembled = 'true';
@@ -1028,6 +1039,9 @@ export const createOrUpdateParamElement = (
 
 export const performanceCleanup = {
   clearAllCaches: (): void => {
+    for (const h of getAllCardHosts()) {
+      if (!h.host.isConnected) h.destroy();
+    }
     pruneDetachedFunctionBlocks();
     renderedFunctionBlocks.clear();
     streamingPendingOps.clear();

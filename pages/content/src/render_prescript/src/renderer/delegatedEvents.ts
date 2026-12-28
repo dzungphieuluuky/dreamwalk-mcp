@@ -1,5 +1,3 @@
-import { setDelegatedClickBridge } from '../../../../../../packages/ui-cards/src/legacy-card-view';
-
 type DelegatedClickHandler = (ev: MouseEvent) => void | Promise<void>;
 type DelegatedScrollHandler = (ev: Event) => void;
 
@@ -9,9 +7,28 @@ const scrollHandlers = new WeakMap<Element, DelegatedScrollHandler>();
 let clickAttached = false;
 let scrollAttached = false;
 
-function dispatchDelegatedClickFrom(startEl: Element, event: MouseEvent): boolean {
-  let el: Element | null = startEl;
-  let handled = false;
+function collectClickElements(event: MouseEvent): Element[] {
+  const elements: Element[] = [];
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  if (path.length > 0) {
+    for (const node of path) {
+      if (node instanceof Element) elements.push(node);
+    }
+    return elements;
+  }
+  let el: Element | null =
+    event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+  while (el) {
+    elements.push(el);
+    el = el.parentElement;
+  }
+  return elements;
+}
+
+function dispatchDelegatedClick(event: MouseEvent): void {
+  const elements = collectClickElements(event);
+  if (elements.length === 0) return;
+
   let stopped = false;
   const nativeStopPropagation = event.stopPropagation;
   const nativeStopImmediatePropagation = event.stopImmediatePropagation;
@@ -35,38 +52,30 @@ function dispatchDelegatedClickFrom(startEl: Element, event: MouseEvent): boolea
   });
 
   try {
-    while (el && !stopped) {
+    for (const el of elements) {
+      if (stopped) break;
       const handler = clickHandlers.get(el);
       if (handler) {
-        handled = true;
         void handler(event);
       }
-      el = el.parentElement;
     }
   } finally {
     delete (event as { stopPropagation?: unknown }).stopPropagation;
     delete (event as { stopImmediatePropagation?: unknown }).stopImmediatePropagation;
   }
-  return handled;
-}
-
-function dispatchDelegatedClick(event: MouseEvent): void {
-  const el: Element | null =
-    event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
-  if (!el) return;
-  dispatchDelegatedClickFrom(el, event);
 }
 
 function dispatchDelegatedScroll(event: Event): void {
-  if (event.target instanceof Element) {
-    scrollHandlers.get(event.target)?.(event);
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+  const target = path[0] instanceof Element ? path[0] : event.target instanceof Element ? event.target : null;
+  if (target) {
+    scrollHandlers.get(target)?.(event);
   }
 }
 
 export function onDelegatedClick(el: Element, handler: DelegatedClickHandler): void {
   if (!clickAttached && typeof document !== 'undefined') {
     document.addEventListener('click', dispatchDelegatedClick);
-    setDelegatedClickBridge(dispatchDelegatedClickFrom);
     clickAttached = true;
   }
   clickHandlers.set(el, handler);

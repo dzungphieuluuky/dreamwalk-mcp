@@ -1,4 +1,4 @@
-import { cardStyle, startLegacyViews, stopLegacyViews } from '../../../packages/ui-cards/src/legacy-card-view';
+import { cardStyle, destroyAllCardHosts, getCardHostByElement } from '../../../packages/ui-cards/src/card-host';
 import { subscribeDomHub } from './core/dom-hub';
 import { applicationInit, applicationCleanup } from './core/main-initializer';
 import { mcpClient } from './core/mcp-client';
@@ -132,7 +132,9 @@ function clearCards() {
       source.style.removeProperty('display');
       source.removeAttribute('data-block-id');
     }
-    card.remove();
+    const cardHost = getCardHostByElement(card);
+    if (cardHost) cardHost.destroy();
+    else card.remove();
   }
   renderedFunctionBlocks.clear();
 }
@@ -541,7 +543,7 @@ export function watchGoogleMode() {
       .then(async () => {
         if (previous) {
           stopThemeMonitoring();
-          stopLegacyViews();
+          destroyAllCardHosts();
           await cleanupAllServices();
           await applicationCleanup();
           mcpClient.cleanup();
@@ -570,7 +572,6 @@ export function watchGoogleMode() {
         if (preserveArmed) armAutomationSession(liveHref);
         startThemeMonitoring();
         cardStyle('base', styles);
-        startLegacyViews();
         stop = observeAnswers(next, liveHref, history, adapter, session, renderedSources);
       })
       .catch(error => console.error('Google AI Mode setup failed', error));

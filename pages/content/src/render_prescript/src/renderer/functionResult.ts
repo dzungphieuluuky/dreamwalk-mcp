@@ -2,6 +2,7 @@ import { CONFIG } from '../core/config';
 import { applyThemeClass } from '../utils/themeDetector';
 import { onDelegatedClick } from './delegatedEvents';
 import { createLogger } from '@extension/shared/lib/logger';
+import { createCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 
 // State management for rendered elements
 
@@ -241,15 +242,16 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
     systemContainer.appendChild(header);
     systemContainer.appendChild(expandableContent);
 
+    const systemHost = createCardHost(blockId, block, systemContainer).host;
     if (userText) {
       const wrapper = document.createElement('div');
       const text = document.createElement('div');
       text.className = 'system-message-user-text';
       text.textContent = userText;
-      wrapper.append(text, systemContainer);
+      wrapper.append(text, systemHost);
       replaceBlockContent(block, wrapper);
     } else {
-      replaceBlockContent(block, systemContainer);
+      replaceBlockContent(block, systemHost);
     }
   } catch (e) {
     logger.error('[renderSystemMessageBox] Error rendering system message:', e);
@@ -447,7 +449,7 @@ export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { curr
       const resultContainer = createExpandableBlock(config, contentArea);
 
       // Replace the original block with our rendered version
-      replaceBlockContent(block, resultContainer);
+      replaceBlockContent(block, createCardHost(blockId, block, resultContainer).host);
 
       // Store the rendered block for future reference
       renderedFunctionResults.set(blockId, resultContainer);

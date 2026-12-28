@@ -1,4 +1,4 @@
-import { cardStyle, startLegacyViews } from '../../../../../packages/ui-cards/src/legacy-card-view';
+import { cardStyle } from '../../../../../packages/ui-cards/src/card-host';
 import type { FunctionCallRendererConfig } from './core/config';
 import { CONFIG } from './core/config';
 import { styles } from './renderer/styles';
@@ -34,7 +34,6 @@ const injectStyles = () => {
   if (stylesInjected) return;
   if (typeof document === 'undefined') return; // Guard against non-browser env
   cardStyle('base', styles);
-  startLegacyViews();
   stylesInjected = true;
 };
 

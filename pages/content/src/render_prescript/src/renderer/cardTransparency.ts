@@ -6,6 +6,7 @@ import type {
 } from '../../../../../../packages/core-automation/src/automation-machine';
 import { automationMachine } from '../../../services/automation-batch';
 import { onDelegatedClick } from './delegatedEvents';
+import { getAllCardHosts } from '../../../../../../packages/ui-cards/src/card-host';
 
 export type CardRiskLevel = 'readonly' | 'mutating' | 'shell';
 
@@ -404,7 +405,14 @@ export function ensureLifecycleCardSync(): void {
   automationMachine.subscribe(snapshot => {
     if (!snapshot || typeof document === 'undefined') return;
     for (const call of snapshot.calls) {
-      const cards = document.querySelectorAll<HTMLElement>(`.function-block[data-call-key="${call.callKey}"]`);
+      const cards = Array.from(
+        new Set<HTMLElement>([
+          ...getAllCardHosts()
+            .map(h => h.card)
+            .filter(c => c.dataset.callKey === call.callKey),
+          ...Array.from(document.querySelectorAll<HTMLElement>(`.function-block[data-call-key="${call.callKey}"]`)),
+        ]),
+      );
       if (cards.length === 0) continue;
       const display = formatLifecycleStatus(call, snapshot);
       for (const card of cards) {

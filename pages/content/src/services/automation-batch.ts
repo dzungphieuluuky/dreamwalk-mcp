@@ -11,6 +11,7 @@ import {
 import { record, type Context } from './diagnostics';
 import type { GoogleRequest } from '../google-request';
 import type { AdapterPlugin } from '../plugins/plugin-types';
+import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
 
 export const automationMachine = new AutomationStateMachine();
 
@@ -142,16 +143,36 @@ export async function clickWhenReady(
   return outcome === 'met' && clicked && !stopped;
 }
 
+const lightAnchor = (node: Element): Element => {
+  const root = node.getRootNode();
+  return root instanceof ShadowRoot ? root.host : node;
+};
+
 export function currentTurnFilter() {
   const turns = document.querySelectorAll(ASSISTANT_TURN_SELECTOR);
   const latest = turns[turns.length - 1];
-  if (latest) return (node: Element) => latest.contains(node);
+  if (latest) return (node: Element) => latest.contains(lightAnchor(node));
 
   // On flat hosts the last completed card is the only available boundary.
-  const completed = document.querySelectorAll('.function-block.exec-success, .function-block.exec-error');
+  const completed: Element[] = [];
+  const seen = new Set<HTMLElement>();
+  for (const h of getAllCardHosts()) {
+    if (!h.host.isConnected) continue;
+    seen.add(h.card);
+    if (h.card.classList.contains('exec-success') || h.card.classList.contains('exec-error')) {
+      completed.push(h.host);
+    }
+  }
+  document.querySelectorAll<HTMLElement>('.function-block.exec-success, .function-block.exec-error').forEach(el => {
+    if (!seen.has(el)) completed.push(el);
+  });
   const last = completed[completed.length - 1];
-  return (node: Element) =>
-    !last || last.contains(node) || Boolean(last.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+  return (node: Element) => {
+    const target = lightAnchor(node);
+    return (
+      !last || last.contains(target) || Boolean(last.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING)
+    );
+  };
 }
 
 export class AutomationBatch {
@@ -207,8 +228,18 @@ export class AutomationBatch {
 
   get busy() {
     if (this.pending || hostBusy()) return true;
+    const inTurn = currentTurnFilter();
+    const seen = new Set<HTMLElement>();
+    for (const h of getAllCardHosts()) {
+      if (!h.host.isConnected) continue;
+      seen.add(h.card);
+      if (h.card.classList.contains('exec-running')) return true;
+      if (h.card.classList.contains('function-loading') && inTurn(h.host)) return true;
+    }
     if (document.querySelector('.function-block.exec-running')) return true;
-    return Array.from(document.querySelectorAll('.function-block.function-loading')).some(currentTurnFilter());
+    return Array.from(document.querySelectorAll<HTMLElement>('.function-block.function-loading')).some(
+      el => !seen.has(el) && inTurn(el),
+    );
   }
 }
 

@@ -16,6 +16,7 @@ import {
   resetSessionDelimiterForTests,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { BUILTIN_TOOLS } from '../../scripts/proxy/builtin-tools.mjs';
+import { getCardHost } from '../../packages/ui-cards/src/card-host';
 
 const TOKEN = 'ABC234';
 
@@ -449,7 +450,8 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
 
     expect(renderFunctionCall(pre1, { current: false })).toBe(true);
     const blockId = pre1.getAttribute('data-block-id')!;
-    const card = document.querySelector(`.function-block[data-block-id="${blockId}"]`) as HTMLDivElement;
+    const card = (getCardHost(blockId)?.card ??
+      document.querySelector(`.function-block[data-block-id="${blockId}"]`)) as HTMLDivElement;
     expect(card).toBeTruthy();
     expect(card.classList.contains('function-complete')).toBe(true);
     expect(card.dataset.splitReassembled).toBe('true');
@@ -485,9 +487,9 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
     tTail.append(preTail, mid, endPre);
 
     expect(renderFunctionCall(preTail, { current: false })).toBe(true);
-    const tailCard = document.querySelector(
-      `.function-block[data-block-id="${preTail.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const tailBlockId = preTail.getAttribute('data-block-id')!;
+    const tailCard = (getCardHost(tailBlockId)?.card ??
+      document.querySelector(`.function-block[data-block-id="${tailBlockId}"]`)) as HTMLDivElement;
     const tailWarn = tailCard.querySelector('.literal-error[data-split-fence="true"]')?.textContent ?? '';
     expect(tailCard.querySelector('.execute-button')).toBeNull();
     expect(tailWarn).toContain('5');
@@ -505,9 +507,9 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
     tSib.append(preSib, prose);
 
     expect(renderFunctionCall(preSib, { current: false })).toBe(true);
-    const sibCard = document.querySelector(
-      `.function-block[data-block-id="${preSib.getAttribute('data-block-id')}"]`,
-    ) as HTMLDivElement;
+    const sibBlockId = preSib.getAttribute('data-block-id')!;
+    const sibCard = (getCardHost(sibBlockId)?.card ??
+      document.querySelector(`.function-block[data-block-id="${sibBlockId}"]`)) as HTMLDivElement;
     const sibWarn = sibCard.querySelector('.literal-error[data-split-fence="true"]')?.textContent ?? '';
     expect(sibCard.querySelector('.execute-button')).toBeNull();
     expect(sibWarn).toContain('END_13');

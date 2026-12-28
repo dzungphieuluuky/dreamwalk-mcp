@@ -1,5 +1,6 @@
 import { renderedFunctionBlocks } from '../renderer/functionBlock';
 import { subscribeDomHub } from '../../../core/dom-hub';
+import { getAllCardHosts } from '../../../../../../packages/ui-cards/src/card-host';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 type ThemeChangeCallback = (isDark: boolean) => void;
@@ -103,6 +104,12 @@ export function updateAllFunctionBlockThemes(): void {
     if (el instanceof HTMLElement) {
       seen.add(el);
       applyThemeClass(el);
+    }
+  }
+  for (const h of getAllCardHosts()) {
+    if (!seen.has(h.card)) {
+      seen.add(h.card);
+      applyThemeClass(h.card);
     }
   }
   if (typeof document !== 'undefined') {

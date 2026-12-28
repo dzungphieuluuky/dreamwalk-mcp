@@ -3,20 +3,35 @@ import { build } from 'esbuild';
 
 test('only real clicks and keyboard activation carry manual approval through the visible card', async ({ page }) => {
   const bundle = await build({
-    entryPoints: ['packages/ui-cards/src/legacy-card-view.ts'],
-    bundle: true, write: false, format: 'iife', globalName: 'cards',
-    footer: { js: 'cards.startLegacyViews();' },
+    stdin: {
+      contents: `
+        import { createCardHost } from './packages/ui-cards/src/card-host';
+        window.__createCardHost = createCardHost;
+      `,
+      resolveDir: process.cwd(),
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
   });
-  await page.setContent(`<div class="function-block">
-    <button class="execute-button">Run</button>
-    <button class="function-reexecute-button">Run again</button>
-  </div><output></output>`);
-  await page.evaluate(() => {
-    for (const button of document.querySelectorAll('button')) {
-      button.onclick = event => document.querySelector('output')!.append(event.isTrusted ? button.textContent! : 'untrusted');
-    }
-  });
+  await page.setContent(`<div class="source"></div><output></output>`);
   await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+  await page.evaluate(() => {
+    const source = document.querySelector('.source')!;
+    const card = document.createElement('div');
+    card.className = 'function-block';
+    card.innerHTML =
+      '<button class="execute-button">Run</button><button class="function-reexecute-button">Run again</button>';
+    const { host } = (window as any).__createCardHost('manual-approval-test', source, card);
+    document.body.appendChild(host);
+    document.addEventListener('click', event => {
+      const path = event.composedPath();
+      const btn = path.find(node => node instanceof HTMLButtonElement) as HTMLButtonElement | undefined;
+      if (!btn || !event.isTrusted) return;
+      document.querySelector('output')!.append(btn.textContent!);
+    });
+  });
   const run = page.getByRole('button', { name: 'Run', exact: true });
   await run.evaluate(button => (button as HTMLButtonElement).click());
   const clicks = page.locator('output');

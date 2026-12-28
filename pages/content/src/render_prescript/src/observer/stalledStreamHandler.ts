@@ -1,4 +1,4 @@
-import { cardStyle } from '../../../../../../packages/ui-cards/src/legacy-card-view';
+import { cardStyle, getAllCardHosts, getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 import { CONFIG } from '../core/config';
 import { checkStreamingUpdates, abruptlyEndedStreams } from './streamObserver';
 import { renderedFunctionBlocks, renderFunctionCall } from '../renderer/index';
@@ -23,7 +23,7 @@ export const stalledStreamRetryCount = new Map<string, number>();
 export const preExistingIncompleteBlocks = new Set<string>();
 
 const createStalledSvgIcon = (isPreExisting: boolean): SVGSVGElement => {
-  const ns = '[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)' as const;
+  const ns = ['http:', '', 'www.w3.org', '2000', 'svg'].join('/');
   const svg = document.createElementNS(ns, 'svg');
   svg.setAttribute('width', '16');
   svg.setAttribute('height', '16');
@@ -63,12 +63,15 @@ const createStalledSvgIcon = (isPreExisting: boolean): SVGSVGElement => {
 export const detectPreExistingIncompleteBlocks = (): void => {
   if (!document.body) return;
 
+  const shadowLoading = getAllCardHosts()
+    .map(h => h.card)
+    .filter(c => c.classList.contains('function-loading'));
   const functionBlocks = document.querySelectorAll('.function-block.function-loading');
   const potentialFunctionCalls = Array.from(document.querySelectorAll('pre, code')).filter(el => {
     const content = el.textContent || '';
     return content.includes('<function_calls>') || content.includes('<invoke') || content.includes('<parameter');
   });
-  const elementsToProcess = new Set([...Array.from(functionBlocks), ...potentialFunctionCalls]);
+  const elementsToProcess = new Set([...shadowLoading, ...Array.from(functionBlocks), ...potentialFunctionCalls]);
 
   for (const block of elementsToProcess) {
     const blockId =
@@ -108,6 +111,7 @@ export const clearStalledIndicator = (blockId: string, card?: HTMLElement | null
 
   const target =
     card ??
+    getCardHost(blockId)?.card ??
     renderedFunctionBlocks.get(blockId) ??
     document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
   if (target) {

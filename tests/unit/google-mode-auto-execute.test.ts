@@ -64,18 +64,20 @@ const mocks = vi.hoisted(() => {
     },
     startThemeMonitoring: vi.fn(),
     stopThemeMonitoring: vi.fn(),
-    startLegacyViews: vi.fn(),
-    stopLegacyViews: vi.fn(),
+    destroyAllCardHosts: vi.fn(),
     cardStyle: vi.fn(),
     cancelTurn: vi.fn(),
   };
 });
 
-vi.mock('../../packages/ui-cards/src/legacy-card-view', () => ({
+vi.mock('../../packages/ui-cards/src/card-host', () => ({
   cardStyle: mocks.cardStyle,
-  startLegacyViews: mocks.startLegacyViews,
-  stopLegacyViews: mocks.stopLegacyViews,
-  setDelegatedClickBridge: vi.fn(),
+  createCardHost: vi.fn(),
+  getCardHost: vi.fn(),
+  getCardHostByElement: vi.fn(),
+  getAllCardHosts: vi.fn(() => []),
+  destroyCardHost: vi.fn(),
+  destroyAllCardHosts: mocks.destroyAllCardHosts,
 }));
 
 vi.mock('../../pages/content/src/core/main-initializer', () => ({
@@ -300,8 +302,7 @@ describe('Google AI Mode auto-execute lifecycle', () => {
     mocks.mcpClient.callTool.mockClear();
     mocks.startThemeMonitoring.mockClear();
     mocks.stopThemeMonitoring.mockClear();
-    mocks.startLegacyViews.mockClear();
-    mocks.stopLegacyViews.mockClear();
+    mocks.destroyAllCardHosts.mockClear();
     mocks.cardStyle.mockClear();
     mocks.cancelTurn.mockClear();
     disarmAutomationSession();
