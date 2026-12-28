@@ -3,8 +3,7 @@
  * them into the active AI adapter's chat input. If no adapter is active yet the
  * payload is buffered and flushed when one activates.
  */
-import { eventBus } from '../events/event-bus';
-import { useAdapterStore } from '../stores/adapter.store';
+import { useAppState } from '../stores/appState';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('CaptureReceiver');
@@ -35,7 +34,7 @@ export function resetCaptureReceiverForTests(): void {
 
 /** Handle an incoming capture (from a targeted message or the pending queue). */
 export async function receiveCapture(payload: CapturePayload): Promise<CaptureReceipt> {
-  const plugin = useAdapterStore.getState().getActiveAdapter()?.plugin;
+  const plugin = useAppState.getState().getActiveAdapter()?.plugin;
   if (!plugin?.insertText) {
     bufferedQueue.push(payload);
     if (bufferedQueue.length > MAX_BUFFERED_CAPTURES) {
@@ -50,19 +49,22 @@ export async function receiveCapture(payload: CapturePayload): Promise<CaptureRe
 
 function attachFlushListener(): void {
   if (flushListenerUnsubscribe) return;
-  flushListenerUnsubscribe = eventBus.on('adapter:activated', () => {
-    if (flushing || bufferedQueue.length === 0) return;
-    const plugin = useAdapterStore.getState().getActiveAdapter()?.plugin;
-    if (!plugin?.insertText) return;
-    void flushBufferedCaptures();
-  });
+  flushListenerUnsubscribe = useAppState.subscribe(
+    s => s.activeAdapterName,
+    name => {
+      if (!name || flushing || bufferedQueue.length === 0) return;
+      const plugin = useAppState.getState().getActiveAdapter()?.plugin;
+      if (!plugin?.insertText) return;
+      void flushBufferedCaptures();
+    },
+  );
 }
 
 async function flushBufferedCaptures(): Promise<void> {
   flushing = true;
   try {
     while (bufferedQueue.length > 0) {
-      const plugin = useAdapterStore.getState().getActiveAdapter()?.plugin;
+      const plugin = useAppState.getState().getActiveAdapter()?.plugin;
       if (!plugin?.insertText) break;
       const next = bufferedQueue.shift()!;
       await insertCapture(next);
@@ -79,7 +81,7 @@ async function insertCapture(payload: CapturePayload): Promise<'inserted' | 'fai
   // On a freshly-opened AI tab the adapter activates before the site's SPA has
   // rendered its chat input, so insertText can fail at first — retry briefly.
   for (let attempt = 0; attempt < INSERT_RETRIES; attempt++) {
-    const plugin = useAdapterStore.getState().getActiveAdapter()?.plugin;
+    const plugin = useAppState.getState().getActiveAdapter()?.plugin;
     try {
       if (plugin?.insertText && (await plugin.insertText(payload.text, { source: 'capture' })) !== false) {
         logger.debug('[CaptureReceiver] Capture inserted');

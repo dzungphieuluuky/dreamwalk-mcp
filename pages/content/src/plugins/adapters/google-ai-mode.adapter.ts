@@ -13,10 +13,9 @@ import {
   type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
 import { activeAutomationBatch, clickWhenReady, hostBusy } from '../../services/automation-batch';
-import { useUIStore } from '../../stores/ui.store';
+import { useAppState } from '../../stores/appState';
 import { MCPPopover } from '../../components/mcpPopover/mcpPopover';
-import type { AdapterCapability } from '../plugin-types';
-import { BaseAdapterPlugin } from './base.adapter';
+import { BaseAdapterPlugin, type AdapterCapability } from '../adapter-controller';
 import { resolveFirstHealthyElement, type AdapterHealthSpec } from '../../../../../packages/host-adapters/src/health';
 
 const menuSelector = '[data-is-aim-input-menu="true"]';
@@ -42,7 +41,7 @@ export function googleInput() {
 // MCPPopover writes directly to these stores. This adapter has no legacy state to synchronize.
 const toggles = {
   getState() {
-    const { mcpEnabled, preferences } = useUIStore.getState();
+    const { mcpEnabled, preferences } = useAppState.getState();
     return {
       mcpEnabled,
       autoInsert: !!preferences.autoInsert,
@@ -176,7 +175,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       return false;
     const value = input.value ? input.value + '\n' + text : text;
     if (value.length > Math.min(30000, input.maxLength < 0 ? 30000 : input.maxLength)) {
-      useUIStore.getState().addNotification({
+      useAppState.getState().addNotification({
         type: 'warning',
         title: 'Result too long',
         message: 'Google AI Mode accepts up to 30,000 characters. Use Attach File.',
@@ -264,7 +263,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     if (!input || !batch?.validTurn) return false;
     const composer = input.closest<HTMLElement>('.esoFne')!;
     const ready = () => {
-      const { mcpEnabled, preferences } = useUIStore.getState();
+      const { mcpEnabled, preferences } = useAppState.getState();
       return (
         batch.current &&
         !batch.interrupted &&
@@ -279,7 +278,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
       );
     };
     if (input.value || !ready()) return false;
-    await new Promise(resolve => setTimeout(resolve, 1000 + 1000 * useUIStore.getState().preferences.autoSubmitDelay));
+    await new Promise(resolve => setTimeout(resolve, 1000 + 1000 * useAppState.getState().preferences.autoSubmitDelay));
     const reminder =
       'The previous tool call was not run. Resend it once with the same call ID in one fenced jsonl block. Put the closing backticks alone on a line and stop.';
     if (input.value || !ready() || !(await this.insertText(reminder))) return false;
@@ -295,14 +294,14 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   async resendPrompt(prompt: string): Promise<boolean> {
     const input = googleInput();
     if (!input || input.value.trim() !== '' || hostBusy()) return false;
-    const { mcpEnabled, preferences } = useUIStore.getState();
+    const { mcpEnabled, preferences } = useAppState.getState();
     if (!mcpEnabled || !preferences.autoSubmit) return false;
     if (!(await this.insertText(prompt))) return false;
     const sent = await clickWhenReady(
       () => this.findSendButton(input),
       input,
       5000,
-      () => !hostBusy() && input.value === prompt && useUIStore.getState().preferences.autoSubmit,
+      () => !hostBusy() && input.value === prompt && useAppState.getState().preferences.autoSubmit,
     );
     return sent && !input.value;
   }
@@ -334,7 +333,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
           input.value !== batch.receipt ||
           (batch.files.length > 0 && !this.confirmedFilesReady(batch.files, composer)) ||
           !send ||
-          !useUIStore.getState().preferences.autoSubmit
+          !useAppState.getState().preferences.autoSubmit
         )
           return null;
         return send;

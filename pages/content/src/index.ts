@@ -8,19 +8,18 @@
 import './tailwind-input.css';
 import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
-import { mcpClient } from './core/mcp-client';
+import { runtimeBridge as mcpClient } from './core/runtime-bridge';
 import { subscribeDomHub } from './core/dom-hub';
-import { eventBus } from './events/event-bus';
-import type { ConnectionStatus } from './types/stores';
-import { useConnectionStore } from './stores/connection.store';
-import { useUIStore } from './stores/ui.store';
-import { useToolStore } from './stores/tool.store';
+import {
+  useAppState,
+  useAppState as useConnectionStore,
+  useAppState as useUIStore,
+  useAppState as useToolStore,
+  useAppState as useAdapterStore,
+} from './stores/appState';
 import { META_TOOLS } from './core/metaTools';
-import { useAdapterStore } from './stores/adapter.store';
 import { initializeLogger } from '@extension/shared/lib/logger';
-
-// Import the new initialization system
-import { applicationInit, applicationCleanup, initializationUtils } from './core/main-initializer';
+import { applicationInit, applicationCleanup, initializationUtils } from './core';
 
 // Import the render script functions
 import {
@@ -274,11 +273,11 @@ function startChat() {
 
       // Expose plugin registry globally for adapter access
       try {
-        const { pluginRegistry } = await import('./plugins/plugin-registry');
-        (window as any).pluginRegistry = pluginRegistry;
-        logMessage('Plugin registry exposed on window.pluginRegistry');
+        const { adapterController } = await import('./plugins/adapter-controller');
+        (window as any).pluginRegistry = adapterController;
+        logMessage('Adapter controller exposed on window.pluginRegistry');
       } catch (pluginError) {
-        logger.warn('Failed to expose plugin registry globally:', pluginError);
+        logger.warn('Failed to expose adapter controller globally:', pluginError);
       }
 
       // Expose initialization utilities for debugging
@@ -301,23 +300,17 @@ function startChat() {
     }
   })();
 
-  // Listen for connection status changes via the global event bus
-  eventBus.on('connection:status-changed', ({ status }: { status: ConnectionStatus }) => {
-    const isConnected = status === 'connected';
-    logMessage(`[Content Script] MCP connection status changed: ${isConnected ? 'Connected' : 'Disconnected'}`);
-
-    // Update the current adapter via the new plugin system
-    const adapterStore = useAdapterStore.getState();
-    const currentAdapterReg = adapterStore.getActiveAdapter();
-    if (currentAdapterReg && currentAdapterReg.instance) {
-      // Emit adapter connection status update event
-      eventBus.emit('adapter:connection-status-changed', {
-        isConnected,
-        adapterId: adapterStore.activeAdapterName,
-      });
-      (window as any).mcpAdapter = currentAdapterReg.instance;
-    }
-  });
+  useAppState.subscribe(
+    s => s.status,
+    status => {
+      const isConnected = status === 'connected';
+      logMessage(`[Content Script] MCP connection status changed: ${isConnected ? 'Connected' : 'Disconnected'}`);
+      const currentAdapterReg = useAdapterStore.getState().getActiveAdapter();
+      if (currentAdapterReg?.instance) {
+        (window as any).mcpAdapter = currentAdapterReg.instance;
+      }
+    },
+  );
 
   // Improved initialization strategy for the function call renderer
   let rendererInitialized = false;
@@ -375,8 +368,7 @@ function startChat() {
       const { oldVersion, newVersion, timestamp } = message.data;
       logger.debug(`Extension updated from ${oldVersion} to ${newVersion}`);
 
-      // Emit version update event
-      eventBus.emit('app:version-updated', { oldVersion, newVersion, timestamp });
+      logger.debug(`Version updated from ${oldVersion} to ${newVersion} at ${timestamp}`);
 
       sendResponse({ success: true, timestamp: Date.now() });
     } catch (error) {
@@ -406,12 +398,12 @@ function startChat() {
         },
       });
     } else if (message.command === 'toggleSidebar') {
-      // Use the sidebar plugin events since adapters may not have direct sidebar methods
-      eventBus.emit('sidebar:toggle-requested', {});
+      const mgr = (window as any).activeSidebarManager;
+      if (mgr?.toggle) mgr.toggle();
+      else useUIStore.getState().toggleSidebar('command');
       sendResponse({ success: true });
     } else if (message.command === 'showSidebarWithToolOutputs') {
-      // Use the sidebar plugin events since adapters may not have direct sidebar methods
-      eventBus.emit('sidebar:show-with-outputs', {});
+      (window as any).activeSidebarManager?.showWithToolOutputs?.();
       sendResponse({ success: true });
     } else if (message.command === 'callMcpTool') {
       // Handle MCP tool call requests from popup
@@ -438,8 +430,7 @@ function startChat() {
         sendResponse({ success: false, error: 'Invalid tool call request' });
       }
     } else if (message.command === 'refreshSidebarContent') {
-      // Use the sidebar plugin events since adapters may not have direct sidebar methods
-      eventBus.emit('sidebar:refresh-content', {});
+      (window as any).activeSidebarManager?.refreshContent?.();
       sendResponse({ success: true });
     } else if (message.command === 'setFunctionCallRendering') {
       // Handle toggling function call rendering

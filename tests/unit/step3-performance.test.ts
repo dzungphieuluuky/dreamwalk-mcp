@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { eventBus } from '../../pages/content/src/events/event-bus';
+const eventBus = { on: () => () => {}, off: () => {}, once: () => () => {}, emit: () => {} } as any;
 
 const mockCreateRoot = vi.hoisted(() =>
   vi.fn(() => ({
@@ -42,23 +42,28 @@ vi.mock('@src/stores/chromeStateStorage', () => ({
     setItem: vi.fn(async () => {}),
     removeItem: vi.fn(async () => {}),
   },
+  subscribeChromeStorageKey: () => () => {},
 }));
 
-vi.mock('@src/stores/ui.store', () => ({
-  initialUserPreferences: {
-    isMinimized: false,
-    isPushMode: false,
-    sidebarWidth: 320,
-    autoExecute: false,
-    autoInsert: false,
-    autoSubmit: false,
-  },
-  useUIStore: {
-    getState: () => ({
-      setSidebarVisibility: mockSetSidebarVisibility,
-    }),
-  },
-}));
+vi.mock('@src/stores/appState', async importOriginal => {
+  const actual = await importOriginal<typeof import('@src/stores/appState')>();
+  return {
+    ...actual,
+    initialUserPreferences: {
+      isMinimized: false,
+      isPushMode: false,
+      sidebarWidth: 320,
+      autoExecute: false,
+      autoInsert: false,
+      autoSubmit: false,
+    },
+    useUIStore: {
+      getState: () => ({
+        setSidebarVisibility: mockSetSidebarVisibility,
+      }),
+    },
+  };
+});
 
 vi.mock('../../pages/content/src/components/sidebar/Sidebar', () => ({
   default: () => React.createElement('div', { 'data-testid': 'mock-sidebar' }, 'sidebar'),
@@ -413,7 +418,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     Object.defineProperty(chromeRuntime, 'id', { configurable: true, get: runtimeIdGetter });
     vi.stubGlobal('chrome', { runtime: chromeRuntime });
 
-    const { ContextBridge } = await import('../../pages/content/src/core/context-bridge');
+    const { ContextBridge } = await import('../../pages/content/src/core/runtime-bridge');
     const bridge = new ContextBridge();
     bridge.initialize();
 
@@ -458,9 +463,9 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
         sendMessage: vi.fn(),
       },
     });
-    const { contextBridge } = await import('../../pages/content/src/core/context-bridge');
+    const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
     const sendSpy = vi.spyOn(contextBridge, 'sendMessage').mockResolvedValue({});
-    const { mcpClient } = await import('../../pages/content/src/core/mcp-client');
+    const { mcpClient } = await import('../../pages/content/src/core/runtime-bridge');
 
     (mcpClient as any).stopHeartbeat();
     sendSpy.mockClear();
@@ -489,7 +494,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
     const navTarget = new EventTarget();
     (window as any).navigation = navTarget;
 
-    const { GeminiAdapter } = await import('../../pages/content/src/plugins/adapters/gemini.adapter');
+    const { GeminiAdapter } = await import('../../pages/content/src/plugins/adapters/site-profiles');
     const adapter = new GeminiAdapter();
     const onPageChanged = vi.fn();
     adapter.onPageChanged = onPageChanged;
@@ -526,7 +531,7 @@ describe('Pillar 3 — Eliminate idle setInterval polling', () => {
   it('static check: mcpPopover uses useUIStore without polling and index.ts gates scopeWatchTimer to ephemeral paths', () => {
     const popoverSrc = readRepoFile('pages/content/src/components/mcpPopover/mcpPopover.tsx');
     expect(popoverSrc).not.toMatch(/setInterval\s*\(\s*checkSidebarVisibility/);
-    expect(popoverSrc).toContain('useUIStore');
+    expect(popoverSrc).toContain('useAppState');
 
     const indexSrc = readRepoFile('pages/content/src/index.ts');
     expect(indexSrc).not.toMatch(
@@ -548,10 +553,10 @@ describe('Pillar 4 — Conditional Zustand withDevtools middleware', () => {
 
   it('static check: all 4 content stores use withDevtools and do not call raw devtools(', () => {
     const stores = [
-      'pages/content/src/stores/ui.store.ts',
-      'pages/content/src/stores/adapter.store.ts',
-      'pages/content/src/stores/connection.store.ts',
-      'pages/content/src/stores/tool.store.ts',
+      'pages/content/src/stores/appState.ts',
+      'pages/content/src/stores/appState.ts',
+      'pages/content/src/stores/appState.ts',
+      'pages/content/src/stores/appState.ts',
     ];
     for (const file of stores) {
       const src = readRepoFile(file);

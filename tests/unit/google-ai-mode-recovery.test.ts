@@ -11,7 +11,7 @@ import {
   EMPTY_OUTPUT_TRAILERS,
   RESULT_TRAILERS,
 } from '../../pages/content/src/services/result-trailer';
-import { useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useUIStore } from '../../pages/content/src/stores/appState';
 
 function makeTurn(text: string): HTMLDivElement {
   const el = document.createElement('div');

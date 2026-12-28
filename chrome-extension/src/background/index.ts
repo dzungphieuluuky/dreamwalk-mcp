@@ -94,23 +94,51 @@ import {
 import { categorizeToolError, inFlightToolCalls } from './tool-errors';
 
 // Import message types for type safety
-import type {
-  BaseMessage,
-  RequestMessage,
-  ResponseMessage,
-  McpMessageType,
-  CallToolRequest,
-  GetConnectionStatusRequest,
-  GetToolsRequest,
-  ForceReconnectRequest,
-  GetServerConfigRequest,
-  UpdateServerConfigRequest,
-  HeartbeatRequest,
-  ConnectionStatusChangedBroadcast,
-  ToolUpdateBroadcast,
-  ServerConfigUpdatedBroadcast,
-  HeartbeatResponseBroadcast,
-} from '../../../pages/content/src/types/messages';
+interface BaseMessage {
+  type: string;
+  payload?: any;
+  origin: 'content' | 'background' | 'popup' | 'options';
+  timestamp: number;
+  id?: string;
+}
+type RequestMessage = BaseMessage & { expectResponse?: boolean; target?: string };
+interface ResponseMessage {
+  type?: string;
+  origin?: 'content' | 'background' | 'popup' | 'options';
+  success?: boolean;
+  payload?: any;
+  error?: string;
+  errorCode?: string;
+  timestamp?: number;
+  processingTime?: number;
+  received?: boolean;
+  id?: string;
+}
+type McpMessageType = string;
+interface CallToolRequest {
+  toolName: string;
+  args: Record<string, any>;
+}
+interface GetToolsRequest {
+  forceRefresh?: boolean;
+}
+interface ConnectionStatusChangedBroadcast {
+  status: 'connected' | 'disconnected' | 'connecting' | 'error' | 'reconnecting';
+  isConnected: boolean;
+  revision?: number;
+  uri?: string;
+  transport?: string;
+  error?: string;
+  serverInfo?: any;
+  discoveryStatus?: any;
+  timestamp: number;
+}
+interface ToolUpdateBroadcast {
+  tools: any[];
+}
+interface ServerConfigUpdatedBroadcast {
+  config: any;
+}
 import { createLogger } from '@extension/shared/lib/logger';
 
 // Default MCP server URLs

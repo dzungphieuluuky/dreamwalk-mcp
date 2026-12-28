@@ -9,8 +9,8 @@ import {
   resetParseErrorState,
   resetParseErrorStreak,
 } from '../../pages/content/src/services/parse-error-announcer';
-import { useToolStore } from '../../pages/content/src/stores/tool.store';
-import { useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useToolStore } from '../../pages/content/src/stores/appState';
+import { useUIStore } from '../../pages/content/src/stores/appState';
 
 describe('parse-error-announcer', () => {
   let received: CustomEvent[];

@@ -6,7 +6,7 @@ import { isDarkTheme } from '../../render_prescript/src/utils/themeDetector';
 import '@src/components/sidebar/styles/sidebar.css';
 import Sidebar from './Sidebar';
 import type { UserPreferences } from '@src/types/stores';
-import { initialUserPreferences, useUIStore } from '@src/stores/ui.store';
+import { initialUserPreferences, useAppState as useUIStore } from '@src/stores/appState';
 import { chromeStateStorage, peekPersistedState } from '@src/stores/chromeStateStorage';
 
 export type SiteType =

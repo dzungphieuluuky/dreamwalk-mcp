@@ -54,8 +54,8 @@ import {
   renderLifecyclePill,
   showActionStrip,
 } from './cardTransparency';
-import { useAdapterStore } from '../../../stores/adapter.store';
-import { useToolStore } from '../../../stores/tool.store';
+import { useAppState as useAdapterStore } from '../../../stores/appState';
+import { useAppState as useToolStore } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { createLogger } from '@extension/shared/lib/logger';
 

@@ -10,7 +10,7 @@ import {
 } from '../../../../packages/core-automation/src/automation-machine';
 import { record, type Context } from './diagnostics';
 import type { GoogleRequest } from '../google-request';
-import type { AdapterPlugin } from '../plugins/plugin-types';
+import type { AdapterPlugin } from '../plugins/adapter-controller';
 import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
 
 export const automationMachine = new AutomationStateMachine();

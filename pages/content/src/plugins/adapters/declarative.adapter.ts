@@ -1,9 +1,8 @@
-import { BaseAdapterPlugin } from './base.adapter';
+import { BaseAdapterPlugin, type AdapterCapability, type ChipAnchors, type PluginContext } from '../adapter-controller';
 import { subscribeDomHub } from '../../core/dom-hub';
 import { clickWhenReady } from '../../services/automation-batch';
 import { inputChips } from '../../services/input-chips';
-import { useUIStore } from '../../stores/ui.store';
-import type { AdapterCapability, ChipAnchors, PluginContext } from '../plugin-types';
+import { useAppState } from '../../stores/appState';
 import { previews } from '../../services/diagnostics';
 import { canPromoteConversation } from '../../../../../packages/core-automation/src/conversation-scope';
 import {
@@ -68,6 +67,21 @@ export interface HostAdapterProfile {
   isUrlSupported?: (url: URL) => boolean;
   findButtonInsertionPoint?: (doc: Document) => ButtonInsertionPoint | null;
   findSubmitButton?: (doc: Document) => HTMLElement | null;
+  insertText?: (
+    adapter: DeclarativeHostAdapter,
+    text: string,
+    options?: {
+      targetElement?: HTMLElement;
+      source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
+      label?: string;
+      raw?: boolean;
+    },
+  ) => Promise<boolean>;
+  attachFile?: (
+    adapter: DeclarativeHostAdapter,
+    file: File,
+    options?: { inputElement?: HTMLInputElement },
+  ) => Promise<boolean>;
   popoverButton?: PopoverButtonStyleConfig;
   customCss?: { id: string; css: string };
 }
@@ -78,7 +92,7 @@ const DEFAULT_CONTAINER_ID = 'mcp-popover-container';
 
 const sharedToggleStateManager = {
   getState: () => {
-    const { mcpEnabled, preferences } = useUIStore.getState();
+    const { mcpEnabled, preferences } = useAppState.getState();
     return {
       mcpEnabled,
       autoInsert: !!preferences.autoInsert,
@@ -276,7 +290,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     if (this.profile.enableInputChips !== false) {
       void inputChips.restoreForAdapter(this);
     }
-    this.context.eventBus.emit('adapter:activated', { pluginName: this.name, timestamp: Date.now() });
+    this.context?.eventBus?.emit('adapter:activated', { pluginName: this.name, timestamp: Date.now() });
   }
 
   async deactivate(): Promise<void> {
@@ -285,7 +299,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     this.teardownObservers();
     this.unmountPopover();
     inputChips.teardown();
-    this.context.eventBus.emit('adapter:deactivated', { pluginName: this.name, timestamp: Date.now() });
+    this.context?.eventBus?.emit('adapter:deactivated', { pluginName: this.name, timestamp: Date.now() });
   }
 
   async cleanup(): Promise<void> {
@@ -373,6 +387,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
       raw?: boolean;
     },
   ): Promise<boolean> {
+    if (this.profile.insertText) {
+      return this.profile.insertText(this, text, options);
+    }
     if (this.profile.enableInputChips !== false && inputChips.tryCapture(this, text, options)) {
       this.emitExecutionCompleted('insertText', { text }, { success: true, method: 'input-chip' });
       return true;
@@ -489,6 +506,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   async attachFile(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean> {
+    if (this.profile.attachFile) {
+      return this.profile.attachFile(this, file, options);
+    }
     if (!file || file.size === 0) {
       if (file) recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
       this.emitExecutionFailed('attachFile', 'Invalid file: file is empty or null');
@@ -844,7 +864,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private emitExecutionCompleted(toolName: string, parameters: Record<string, unknown>, result: unknown): void {
-    this.context?.eventBus.emit('tool:execution-completed', {
+    this.context?.eventBus?.emit('tool:execution-completed', {
       execution: {
         id: `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
         toolName,
@@ -857,7 +877,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private emitExecutionFailed(toolName: string, error: string): void {
-    this.context?.eventBus.emit('tool:execution-failed', {
+    this.context?.eventBus?.emit('tool:execution-failed', {
       toolName,
       error,
       callId: `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,

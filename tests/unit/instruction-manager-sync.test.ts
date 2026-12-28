@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../pages/content/src/core/mcp-client', () => ({
+vi.mock('../../pages/content/src/core/runtime-bridge', () => ({
   mcpClient: {
     isReady: () => true,
     callTool: vi.fn(),
@@ -39,9 +39,9 @@ import {
   instructionsState,
   resetInstructionsSyncForTests,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionsService';
-import { useConnectionStore } from '../../pages/content/src/stores/connection.store';
-import { useToolStore } from '../../pages/content/src/stores/tool.store';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useConnectionStore } from '../../pages/content/src/stores/appState';
+import { useToolStore } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
 
 function setTextareaValue(el: HTMLTextAreaElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;

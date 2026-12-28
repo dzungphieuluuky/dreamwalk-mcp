@@ -720,10 +720,10 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
       querySelectorAll: () => [],
     };
     try {
-      const mod = await import('../../pages/content/src/core/mcp-client');
-      const { useConnectionStore } = await import('../../pages/content/src/stores/connection.store');
-      const { useToolStore } = await import('../../pages/content/src/stores/tool.store');
-      const { contextBridge } = await import('../../pages/content/src/core/context-bridge');
+      const mod = await import('../../pages/content/src/core/runtime-bridge');
+      const { useConnectionStore } = await import('../../pages/content/src/stores/appState');
+      const { useToolStore } = await import('../../pages/content/src/stores/appState');
+      const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
       const { ToolResultError } = await import('../../pages/content/src/types/mcp');
       const client = (
         mod as unknown as {

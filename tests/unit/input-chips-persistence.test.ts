@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inputChips } from '../../pages/content/src/services/input-chips';
 import { loadChromeJson, saveChromeJsonImmediate } from '../../pages/content/src/stores/chromeStateStorage';
-import type { AdapterPlugin } from '../../pages/content/src/plugins/plugin-types';
+import type { AdapterPlugin } from '../../pages/content/src/plugins/adapter-controller';
 
 const STORAGE_KEY = 'dreamwalk.stagedChips.v1';
 

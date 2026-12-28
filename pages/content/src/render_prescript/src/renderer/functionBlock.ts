@@ -1,5 +1,5 @@
 import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
-import { useToolStore } from '../../../stores/tool.store';
+import { useToolStore } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';

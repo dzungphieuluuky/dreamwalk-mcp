@@ -1,4 +1,4 @@
-import { useUIStore } from '../stores/ui.store';
+import { useUIStore } from '../stores/appState';
 import { ATTACHMENT_PROMPTS, EMPTY_OUTPUT_TRAILERS, RESULT_TRAILERS } from './result-trailer';
 
 export const AI_MODE_NO_RESPONSE_RE =

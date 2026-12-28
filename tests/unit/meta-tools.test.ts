@@ -63,7 +63,7 @@ const fakeTools = [
   },
 ];
 
-vi.mock('../../pages/content/src/stores/tool.store', () => ({
+vi.mock('../../pages/content/src/stores/appState', () => ({
   useToolStore: { getState: () => ({ availableTools: fakeTools }) },
 }));
 

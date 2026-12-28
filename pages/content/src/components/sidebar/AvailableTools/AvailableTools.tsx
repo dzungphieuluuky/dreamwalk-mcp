@@ -2,7 +2,7 @@ import { isLocalBrowserTool, toolParts } from '../../../../../../packages/core-p
 import type React from 'react';
 import { useState, useEffect, useMemo } from 'react';
 import type { Tool } from '@src/types/mcp';
-import { useAvailableTools, useToolExecution, useToolEnablement } from '../../../hooks';
+import { useAvailableTools, useToolExecution, useToolEnablement } from '../../../stores/appState';
 import { logMessage } from '@src/utils/helpers';
 import { Icon } from '../ui';
 import { cn } from '@src/lib/utils';

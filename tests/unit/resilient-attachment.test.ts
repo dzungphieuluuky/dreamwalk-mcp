@@ -348,8 +348,8 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     insertText?: (text: string) => Promise<boolean>;
     submitForm?: (opts?: { automatic?: boolean }) => Promise<boolean>;
   }) {
-    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
+    const { useUIStore } = await import('../../pages/content/src/stores/appState');
+    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
     const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
 
@@ -358,6 +358,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
     const submitForm = vi.fn(options?.submitForm ?? (async () => true));
     const addNotification = vi.fn();
 
+    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
     vi.spyOn(useUIStore, 'getState').mockReturnValue({
       preferences: {
         autoExecute: true,
@@ -369,9 +370,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
         autoDiscovery: true,
       },
       addNotification,
-    } as any);
-    vi.spyOn(useUIStore, 'subscribe').mockReturnValue(() => {});
-    vi.spyOn(useAdapterStore, 'getState').mockReturnValue({
+
       lastAdapterError: null,
       getActiveAdapter: () => ({
         status: 'active',

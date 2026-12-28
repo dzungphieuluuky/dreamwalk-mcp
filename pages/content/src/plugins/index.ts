@@ -1,49 +1,43 @@
-import { createLogger } from '@extension/shared/lib/logger';
-
-const logger = createLogger('Index');
-
-export * from './plugin-types';
-export { pluginRegistry, initializePluginRegistry, cleanupPluginRegistry } from './plugin-registry';
-export { BaseAdapterPlugin } from './adapters/base.adapter';
-export { DefaultAdapter } from './adapters/default.adapter';
-export { GoogleAIModeAdapter } from './adapters/google-ai-mode.adapter';
-export { GeminiAdapter } from './adapters/gemini.adapter';
 export {
+  adapterController,
+  pluginRegistry,
+  initializePluginRegistry,
+  cleanupPluginRegistry,
+  cleanupPluginSystem,
+  createPluginContext,
+  determineSiteType,
+  BaseAdapterPlugin,
+  resolveAdapterCapability,
+} from './adapter-controller';
+export type {
+  AdapterCapability,
+  AdapterCapabilityStatus,
+  AdapterConfig,
+  AdapterPlugin,
+  ChipAnchors,
+  DetectedTool,
+  PluginContext,
+  PluginEventBus,
+  PluginRegistration,
+  PluginType,
+  PluginUtils,
+} from './adapter-controller';
+export {
+  DeclarativeHostAdapter,
+  GoogleAIModeAdapter,
+  GeminiAdapter,
+  SITE_PROFILES,
+  ChatGPTAdapter,
   GrokAdapter,
   PerplexityAdapter,
+  AIStudioAdapter,
   OpenRouterAdapter,
   DeepSeekAdapter,
   T3ChatAdapter,
-  AIStudioAdapter,
   MistralAdapter,
   GitHubCopilotAdapter,
+  KimiAdapter,
+  QwenAdapter,
+  ZAdapter,
   ClaudeAdapter,
-} from './adapters/site-profiles';
-export { SidebarPlugin } from './sidebar.plugin';
-export { createPluginContext } from './plugin-context';
-
-// Plugin cleanup function
-export async function cleanupPluginSystem(): Promise<void> {
-  try {
-    const { pluginRegistry } = await import('./plugin-registry');
-    await pluginRegistry.cleanup();
-    logger.debug('[Plugin System] Cleaned up successfully');
-  } catch (error) {
-    logger.error('[Plugin System] Failed to cleanup:', error);
-  }
-}
-
-// Development utilities
-if (process.env.NODE_ENV === 'development') {
-  (window as any).__pluginSystem = {
-    async getRegistry() {
-      const { pluginRegistry } = await import('./plugin-registry');
-      return pluginRegistry;
-    },
-    cleanup: cleanupPluginSystem,
-    async initialize() {
-      const { initializePluginRegistry } = await import('./plugin-registry');
-      return initializePluginRegistry();
-    },
-  };
-}
+} from './adapters';

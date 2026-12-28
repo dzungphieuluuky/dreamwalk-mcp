@@ -9,19 +9,19 @@ import * as mcpClientIndex from '../../chrome-extension/src/mcpclient/index';
 import { LEGACY, ProtocolError } from '../../packages/core-protocol/src/client';
 import { SseTransport } from '../../packages/core-protocol/src/sse-transport';
 import { MCPPopover, type MCPToggleState } from '../../pages/content/src/components/mcpPopover/mcpPopover';
-import { GeminiAdapter } from '../../pages/content/src/plugins/adapters/gemini.adapter';
-import type { PluginContext } from '../../pages/content/src/plugins/plugin-types';
+import { GeminiAdapter } from '../../pages/content/src/plugins/adapters/site-profiles';
+import type { PluginContext } from '../../pages/content/src/plugins/adapter-controller';
 import {
   clearAllStreamTimers,
   progressiveUpdateTimer,
   startProgressiveUpdates,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { AutomationService } from '../../pages/content/src/services/automation.service';
-import { useAdapterStore } from '../../pages/content/src/stores/adapter.store';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useAdapterStore } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
 
 // Mock mcp-client singleton to prevent ContextBridge initialization and background intervals at import time.
-vi.mock('../../pages/content/src/core/mcp-client', () => ({
+vi.mock('../../pages/content/src/core/runtime-bridge', () => ({
   mcpClient: {
     getConnectionStatus: () => 'disconnected',
     isConnected: () => false,

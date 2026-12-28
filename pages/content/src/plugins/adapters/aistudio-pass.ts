@@ -1,7 +1,6 @@
 import { activeAutomationBatch, hostBusy } from '../../services/automation-batch';
 import { AutomationService } from '../../services/automation.service';
-import { useAdapterStore } from '../../stores/adapter.store';
-import { useUIStore } from '../../stores/ui.store';
+import { useAppState } from '../../stores/appState';
 import type { StudioWork } from '../../components/mcpPopover/StudioContext';
 import {
   inventory,
@@ -43,7 +42,7 @@ export function startPass(initial: Preview, limits: Limits, automatic: boolean, 
   for (const event of ['pagehide', 'popstate', 'visibilitychange', 'input', 'paste', 'drop', 'wheel', 'touchstart']) {
     window.addEventListener(event, stop, { capture: true, signal });
   }
-  const unsubscribe = useUIStore.subscribe(state => {
+  const unsubscribe = useAppState.subscribe(state => {
     if (!state.mcpEnabled || JSON.stringify(state.preferences.studioLimits) !== JSON.stringify(limits)) stop();
   });
   signal.addEventListener(
@@ -65,11 +64,11 @@ export function startPass(initial: Preview, limits: Limits, automatic: boolean, 
     signal.throwIfAborted();
     const batch = activeAutomationBatch();
     requireSafe(
-      useAdapterStore.getState().activeAdapterName === 'AIStudioAdapter' &&
+      useAppState.getState().activeAdapterName === 'AIStudioAdapter' &&
         location.href === url &&
         root.isConnected &&
         !document.hidden &&
-        useUIStore.getState().mcpEnabled &&
+        useAppState.getState().mcpEnabled &&
         input?.isConnected &&
         !input.value &&
         !batch?.busy &&

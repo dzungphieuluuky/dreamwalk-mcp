@@ -7,9 +7,9 @@ import {
   generateInstructionsJson,
   resetSessionDelimiterForTests,
 } from './instructionGeneratorCompact';
-import { useConnectionStore } from '../../../stores/connection.store';
-import { useToolStore } from '../../../stores/tool.store';
-import { useUIStore } from '../../../stores/ui.store';
+import { useAppState as useConnectionStore } from '../../../stores/appState';
+import { useAppState as useToolStore } from '../../../stores/appState';
+import { useAppState as useUIStore } from '../../../stores/appState';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('instructionsService');

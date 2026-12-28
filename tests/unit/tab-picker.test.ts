@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TabPicker, type TabPickerTheme } from '../../pages/content/src/components/mcpPopover/TabPicker';
-import { useAdapterStore } from '../../pages/content/src/stores/adapter.store';
+import { useAdapterStore } from '../../pages/content/src/stores/appState';
 
 const TEST_THEME: TabPickerTheme = {
   mainBackground: '#ffffff',

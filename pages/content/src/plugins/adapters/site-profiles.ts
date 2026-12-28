@@ -1,4 +1,79 @@
 import { DeclarativeHostAdapter, type ButtonInsertionPoint, type HostAdapterProfile } from './declarative.adapter';
+import { inputChips } from '../../services/input-chips';
+import { previews } from '../../services/diagnostics';
+import {
+  countVisiblePreviews,
+  recordAttachmentOutcome,
+  uploadToInput,
+  waitForAttachmentResult,
+} from '../../../../../packages/host-adapters/src/result-attachments';
+import { resolveFirstHealthyElement } from '../../../../../packages/host-adapters/src/health';
+
+const GEMINI_BUTTON_CSS = [
+  '.mcp-gemini-button-base{display:inline-flex;align-items:center;justify-content:center;position:relative;height:40px;min-width:40px;padding:0 12px;gap:6px;border:none;border-radius:20px;background:transparent;color:var(--gem-sys-color--on-surface-variant,#5f6368);font-family:"Google Sans",Roboto,sans-serif;font-size:14px;font-weight:500;cursor:pointer;user-select:none;white-space:nowrap;transition:background-color 150ms ease,color 150ms ease}',
+  '.mcp-gemini-button-base:hover{background:rgba(60,64,67,0.08);color:var(--gem-sys-color--on-surface,#202124)}',
+  '.mcp-gemini-button-base:focus-visible{outline:2px solid #1a73e8;outline-offset:2px}',
+  '.mcp-gemini-button-base.mcp-button-active{background:#e8f0fe;color:#1967d2}',
+  '.mcp-gemini-button-content{display:inline-flex;align-items:center;gap:6px}',
+  '.mcp-gemini-button-text{font-size:14px;font-weight:500}',
+  '@media (prefers-color-scheme:dark){.mcp-gemini-button-base{color:var(--gem-sys-color--on-surface-variant,#e8eaed)}.mcp-gemini-button-base:hover{background:rgba(232,234,237,0.08)}.mcp-gemini-button-base.mcp-button-active{background:rgba(138,180,248,0.16);color:#8ab4f8}}',
+  '@media (prefers-reduced-motion:reduce){.mcp-gemini-button-base{transition:none}}',
+].join('');
+
+const GEMINI_SEND_SELECTOR =
+  'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
+
+let geminiDropBridgeToken: string | null = null;
+
+function findGeminiInsertionPoint(doc: Document): ButtonInsertionPoint | null {
+  const wrapper = doc.querySelector('.leading-actions-wrapper, .input-area .actions, .chat-input-actions');
+  if (wrapper) {
+    const btns = wrapper.querySelectorAll('button');
+    return { container: wrapper, insertAfter: btns[1] ?? btns[0] ?? null };
+  }
+  const fallback = doc.querySelector('.input-area .actions, .chat-input-actions, .conversation-input .actions');
+  return fallback ? { container: fallback, insertAfter: null } : null;
+}
+
+function findGeminiSendButton(input: HTMLElement): HTMLButtonElement | null {
+  const root = input.closest('form, .input-area-container, .input-area') ?? document;
+  for (const el of root.querySelectorAll(GEMINI_SEND_SELECTOR)) {
+    const button = el instanceof HTMLButtonElement ? el : el.querySelector('button');
+    if (!button?.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) continue;
+    if (
+      button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
+      button.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
+    ) {
+      continue;
+    }
+    return button;
+  }
+  return null;
+}
+
+async function injectGeminiFileDropListener(): Promise<boolean> {
+  try {
+    geminiDropBridgeToken ??= crypto.randomUUID();
+    const scriptEl = document.createElement('script');
+    scriptEl.src = chrome.runtime.getURL('dragDropListener.js');
+    scriptEl.dataset.mcpDropToken = geminiDropBridgeToken;
+    await new Promise<void>((resolve, reject) => {
+      scriptEl.onload = () => {
+        delete scriptEl.dataset.mcpDropToken;
+        resolve();
+      };
+      scriptEl.onerror = () => {
+        delete scriptEl.dataset.mcpDropToken;
+        reject(new Error('Failed to load drop listener script'));
+      };
+      (document.head || document.documentElement).appendChild(scriptEl);
+    });
+    scriptEl.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const CHATGPT_SUBMIT_SELECTORS =
   'button[data-testid="send-button"], button#composer-submit-button, button[aria-label="Send"], button[aria-label="Send prompt"], button[aria-label*="Send"]';
@@ -993,6 +1068,187 @@ export const SITE_PROFILES = {
     },
     findButtonInsertionPoint: findT3ChatInsertionPoint,
   },
+  gemini: {
+    name: 'GeminiAdapter',
+    version: '2.0.0',
+    hostnames: ['gemini.google.com'],
+    capabilities: ['text-insertion', 'form-submission', 'file-attachment', 'dom-manipulation'],
+    submitMode: 'click-when-ready',
+    attachMode: 'drop-then-file-input',
+    selectors: {
+      chatInput: 'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
+      submitButton: GEMINI_SEND_SELECTOR,
+      fileUploadButton: 'button[aria-label="Add files"], button[aria-label*="attach"]',
+      fileInput: 'input[type="file"]',
+      mainPanel: '.chat-web, .main-content, .conversation-container',
+      dropZone: 'div[xapfileselectordropzone], .text-input-field, .input-area, .ql-editor, .chat-input-container',
+      filePreview:
+        'uploader-file-preview, .file-preview-container, [data-test-id*="file-preview"], .file-preview, .xap-filed-upload-preview, .attachment-preview',
+      buttonInsertionContainer: '.leading-actions-wrapper, .input-area .actions, .chat-input-actions',
+      fallbackInsertion: '.input-area, .chat-input-container, .conversation-input',
+    },
+    healthSpec: {
+      selectors: {
+        composer: [
+          {
+            selector: 'div.ql-editor.textarea.new-input-ui, [data-test-id="prompt-input"][contenteditable="true"]',
+            tier: 'primary',
+          },
+          {
+            selector: '.ql-editor[contenteditable="true"], div[contenteditable="true"][role="textbox"]',
+            tier: 'fallback',
+          },
+          { selector: 'form [contenteditable="true"]', tier: 'legacy' },
+        ],
+        attachment: [
+          { selector: 'input[type="file"]', tier: 'primary', allowHidden: true },
+          { selector: 'div[xapfileselectordropzone]', tier: 'primary' },
+          {
+            selector: 'button[aria-label="Add files"], button[aria-label*="attach"], .text-input-field',
+            tier: 'fallback',
+          },
+          { selector: '.input-area', tier: 'legacy' },
+        ],
+        submit: [
+          {
+            selector:
+              'button[data-test-id="send-button"], button[data-testid="send-button"], button:has(mat-icon[fonticon="arrow_upward"])',
+            tier: 'primary',
+          },
+          {
+            selector:
+              'button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"]',
+            tier: 'fallback',
+          },
+          { selector: 'form button[type="submit"]', tier: 'legacy' },
+        ],
+      },
+    },
+    resolveChipContainer: input =>
+      (input.closest('.text-input-field') ??
+        input.closest('.input-area-container') ??
+        input.closest('.input-area') ??
+        input.closest('form') ??
+        input.parentElement) as HTMLElement | null,
+    isUrlSupported: url => url.protocol === 'https:' && url.hostname === 'gemini.google.com',
+    findButtonInsertionPoint: findGeminiInsertionPoint,
+    findSubmitButton: doc => {
+      const editor = doc.querySelector<HTMLElement>(
+        '[data-test-id="prompt-input"][contenteditable="true"], .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"]',
+      );
+      return editor ? findGeminiSendButton(editor) : null;
+    },
+    popoverButton: {
+      className: 'mcp-gemini-button-base',
+      contentClassName: 'mcp-gemini-button-content',
+      textClassName: 'mcp-gemini-button-text',
+      activeClassName: 'mcp-button-active',
+      styleId: 'mcp-gemini-button-styles',
+      customStyles: GEMINI_BUTTON_CSS,
+    },
+    insertText: async (adapter, text, options) => {
+      if (inputChips.tryCapture(adapter, text, options)) return true;
+      const target =
+        options?.targetElement ??
+        adapter.getChipAnchors()?.input ??
+        (resolveFirstHealthyElement(adapter.getHealthSpec().selectors.composer ?? [])?.element as
+          HTMLElement | undefined) ??
+        document.querySelector<HTMLElement>(
+          'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
+        );
+      if (!target) return false;
+      try {
+        const original = target.textContent || '';
+        target.focus();
+        const selection = window.getSelection();
+        if (selection) {
+          const range = document.createRange();
+          range.selectNodeContents(target);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        const prefix = original.trim() ? '\n' : '';
+        const inserted =
+          typeof document.execCommand === 'function' && document.execCommand('insertText', false, prefix + text);
+        if (!inserted) {
+          const p = document.createElement('p');
+          p.textContent = text;
+          target.append(p);
+          target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    attachFile: async (adapter, file) => {
+      if (!file || file.size === 0) {
+        if (file) recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
+        return false;
+      }
+      if (!adapter.supportsFileUpload()) {
+        recordAttachmentOutcome(file, { status: 'failed', reason: 'missing_picker' });
+        return false;
+      }
+      const path = location.pathname;
+      const anchors = adapter.getChipAnchors();
+      const editor = anchors?.input;
+      const form = editor?.closest('form');
+      const container = (anchors?.container ?? form ?? document.body) as HTMLElement;
+      const picker = form?.querySelector<HTMLInputElement>(
+        'input[type="file"][multiple]:not([accept]):not([webkitdirectory])',
+      );
+      const baselineCount = countVisiblePreviews(container);
+      let usedInput = false;
+      if (editor?.matches('[data-test-id="prompt-input"]') && picker) {
+        usedInput = true;
+        uploadToInput(picker, file);
+      } else {
+        if (!(await injectGeminiFileDropListener())) {
+          recordAttachmentOutcome(file, { status: 'failed', reason: 'dispatch_failed' });
+          return false;
+        }
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as string);
+          reader.onerror = () => reject(new Error('Failed to read file as data URL'));
+          reader.readAsDataURL(file);
+        });
+        if (location.pathname !== path) {
+          recordAttachmentOutcome(file, { status: 'unknown', reason: 'aborted' });
+          return false;
+        }
+        window.postMessage(
+          {
+            type: 'MCP_DROP_FILE',
+            token: geminiDropBridgeToken,
+            fileName: file.name,
+            fileType: file.type,
+            fileSize: file.size,
+            lastModified: file.lastModified,
+            fileData: dataUrl,
+          },
+          window.location.origin,
+        );
+      }
+      const res = await waitForAttachmentResult(file.name, () => location.pathname === path, {
+        container,
+        fileInput: usedInput ? picker : null,
+        baselineCount,
+        findSubmitButton: () => (editor ? findGeminiSendButton(editor) : null),
+        inputSettleMs: 600,
+        noChipTimeoutMs: 6_000,
+        busyTimeoutMs: 30_000,
+      });
+      recordAttachmentOutcome(file, res);
+      if (res.status === 'attached') {
+        previews.add(file);
+        return true;
+      }
+      return false;
+    },
+  },
 } satisfies Record<string, HostAdapterProfile>;
 
 export function createSiteAdapterClass(profile: HostAdapterProfile): new () => DeclarativeHostAdapter {
@@ -1018,3 +1274,4 @@ export const GitHubCopilotAdapter = createSiteAdapterClass(SITE_PROFILES.ghcopil
 export const ZAdapter = createSiteAdapterClass(SITE_PROFILES.z);
 export const MistralAdapter = createSiteAdapterClass(SITE_PROFILES.mistral);
 export const T3ChatAdapter = createSiteAdapterClass(SITE_PROFILES.t3chat);
+export const GeminiAdapter = createSiteAdapterClass(SITE_PROFILES.gemini);

@@ -28,11 +28,7 @@ describe('Phase C: dead-file pruning', () => {
 });
 
 describe('Phase C: slimming budgets', () => {
-  const BUDGETS: Array<[string, number]> = [
-    ['pages/content/src/utils/shadowDom.ts', 150],
-    ['pages/content/src/hooks/useStores.ts', 230],
-    ['pages/content/src/hooks/useAdapter.ts', 175],
-  ];
+  const BUDGETS: Array<[string, number]> = [['pages/content/src/utils/shadowDom.ts', 150]];
 
   it.each(BUDGETS)('%s stays within %i lines', (relPath, maxLines) => {
     const lines = readFileSync(resolve(process.cwd(), relPath), 'utf8').split('\n').length;

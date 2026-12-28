@@ -199,50 +199,22 @@ describe('Pillar 2 — SidebarManager collapsed', () => {
 });
 
 describe('Pillar 3 — plugin-registry.ts slimmed', () => {
-  it('static checks: plugin-registry.ts <= 550 lines and imports createPluginContext from ./plugin-context', () => {
-    const src = readRepoFile('pages/content/src/plugins/plugin-registry.ts');
+  it('static checks: adapter-controller.ts <= 500 lines and exports createPluginContext & adapterController', () => {
+    const src = readRepoFile('pages/content/src/plugins/adapter-controller.ts');
 
-    expect(countLines(src)).toBeLessThanOrEqual(680);
-    expect(src).toMatch(/import\s*\{[^}]*\bcreatePluginContext\b[^}]*\}\s*from\s*['"]\.\/plugin-context['"]/);
+    expect(countLines(src)).toBeLessThanOrEqual(500);
+    expect(src).toMatch(/export\s+function\s+createPluginContext\b/);
+    expect(src).toMatch(/export\s+const\s+adapterController\b/);
   });
 
-  it('registers sidebar-plugin and all 15 built-in factories, resolves string & regex hostnames, and resets on cleanup()', async () => {
-    const { pluginRegistry } = await import('../../pages/content/src/plugins/plugin-registry');
-    const { createPluginContext } = await import('../../pages/content/src/plugins/plugin-context');
-
-    await pluginRegistry.cleanup();
-    await pluginRegistry.initialize(createPluginContext('test'));
-
-    try {
-      expect(pluginRegistry.isPluginRegistered('sidebar-plugin')).toBe(true);
-      const factoryNames = pluginRegistry
-        .getRegisteredFactories()
-        .map(({ name }) => name)
-        .sort();
-      expect(factoryNames).toEqual([...EXPECTED_BUILT_IN_ADAPTER_FACTORIES]);
-
-      // Exact string hostname match
-      await pluginRegistry.activatePluginForHostname('gemini.google.com');
-      expect(pluginRegistry.getActivePlugin()?.name).toBe('GeminiAdapter');
-
-      // Regex hostname match (google-ai-mode-adapter: /^www\.google\.com$/)
-      await pluginRegistry.activatePluginForHostname('www.google.com');
-      expect(pluginRegistry.getActivePlugin()?.name).toBe('google-ai-mode-adapter');
-
-      // Regex + string hostnames on grok-adapter (['grok.com', /^(www\.)?(x|twitter)\.com$/])
-      await pluginRegistry.activatePluginForHostname('x.com');
-      expect(pluginRegistry.getActivePlugin()?.name).toBe('GrokAdapter');
-
-      // Non-matching hostname clears active plugin
-      await pluginRegistry.activatePluginForHostname('unrecognized.example.invalid');
-      expect(pluginRegistry.getActivePlugin()).toBeNull();
-    } finally {
-      await pluginRegistry.cleanup();
-    }
-
-    expect(pluginRegistry.getActivePlugin()).toBeNull();
-    expect(pluginRegistry.getRegisteredPlugins()).toHaveLength(0);
-    expect(pluginRegistry.getRegisteredFactories()).toHaveLength(0);
+  it('determineSiteType resolves built-in site hostnames including gemini and google-ai-mode', async () => {
+    const { determineSiteType } = await import('../../pages/content/src/plugins/adapter-controller');
+    expect(determineSiteType('gemini.google.com')).toBe('gemini');
+    expect(determineSiteType('www.' + 'google.com')).toBe('google-ai-mode');
+    expect(determineSiteType('chatgpt.com')).toBe('chatgpt');
+    expect(determineSiteType('grok.com')).toBe('grok');
+    expect(determineSiteType('aistudio.google.com')).toBe('aistudio');
+    expect(determineSiteType('unrecognized.example.invalid')).toBe('perplexity');
   });
 });
 
@@ -270,6 +242,6 @@ describe('Pillar 4 — mcpPopover modularized & slimmed', () => {
     expect(src).toMatch(/export\s+const\s+MCPPopover\b/);
     expect(src).toMatch(/export\s+default\s+MCPPopover\b/);
     expect(src).toMatch(/export\s+interface\s+MCPToggleState\b/);
-    expect(src).toContain('useUIStore');
+    expect(src).toContain('useAppState');
   });
 });

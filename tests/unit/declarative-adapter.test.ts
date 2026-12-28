@@ -5,7 +5,7 @@ import type {
   AdapterHealthSpec,
   SelectorCandidate,
 } from '../../packages/host-adapters/src/health';
-import type { AdapterCapability, ChipAnchors, PluginContext } from '../../pages/content/src/plugins/plugin-types';
+import type { AdapterCapability, ChipAnchors, PluginContext } from '../../pages/content/src/plugins/adapter-controller';
 import { attachmentOutcomes } from '../../packages/host-adapters/src/result-attachments';
 import { inputChips } from '../../pages/content/src/services/input-chips';
 

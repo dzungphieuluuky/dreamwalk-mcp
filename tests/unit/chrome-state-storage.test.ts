@@ -187,7 +187,7 @@ describe('chromeStateStorage', () => {
   });
 
   it('rehydrates useUIStore on external onChanged without clobbering newer prefs on subsequent action', async () => {
-    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
+    const { useUIStore } = await import('../../pages/content/src/stores/appState');
     const setSpy = vi.spyOn((globalThis as any).chrome.storage.local, 'set');
 
     // Start with automation flags enabled in this tab and flush pending writes

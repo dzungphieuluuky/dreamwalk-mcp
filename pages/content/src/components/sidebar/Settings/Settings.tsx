@@ -1,5 +1,5 @@
 import React from 'react';
-import { useUserPreferences } from '@src/hooks';
+import { useUserPreferences } from '@src/stores/appState';
 import { ToggleWithoutLabel, Button } from '../ui';
 import { AutomationService } from '@src/services/automation.service';
 import { cn } from '@src/lib/utils';

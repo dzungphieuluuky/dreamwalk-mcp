@@ -17,7 +17,7 @@ import {
   storeExecutedFunction,
 } from '../../pages/content/src/render_prescript/src/mcpexecute/storage';
 import { checkAndDisplayFunctionHistory } from '../../pages/content/src/render_prescript/src/renderer/functionHistory';
-import type { AdapterPlugin } from '../../pages/content/src/plugins/plugin-types';
+import type { AdapterPlugin } from '../../pages/content/src/plugins/adapter-controller';
 
 function setHref(href: string): void {
   const next = new URL(href);

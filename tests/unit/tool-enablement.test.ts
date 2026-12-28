@@ -17,20 +17,28 @@ beforeEach(() => {
           changed?.({ mcp_tool_enablement: { newValue: values.mcp_tool_enablement } }, 'local');
         }),
       },
-      onChanged: { addListener: (listener: typeof changed) => { changed = listener; } },
+      onChanged: {
+        addListener: (listener: typeof changed) => {
+          changed = listener;
+        },
+      },
     },
     runtime: {
-      sendMessage: ({ change }: { change: unknown }) => updateToolEnablement(change).then(
-        enabled => ({ enabled }), error => ({ error: String(error) }),
-      ),
+      sendMessage: ({ change }: { change: unknown }) =>
+        updateToolEnablement(change).then(
+          enabled => ({ enabled }),
+          error => ({ error: String(error) }),
+        ),
     },
   });
 });
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 it('serializes edits from stale tabs and a concurrent catalog refresh', async () => {
-  const { useToolStore } = await import('../../pages/content/src/stores/tool.store');
+  const { useToolStore } = await import('../../pages/content/src/stores/appState');
   await Promise.all([
     updateToolEnablement({ names: ['a'], enabled: false }),
     updateToolEnablement({ hashes: { a: 'a'.repeat(16), b: 'b'.repeat(16), c: 'c'.repeat(16) } }),
@@ -50,7 +58,7 @@ it('keeps explicit disables before discovery and rejects malformed edits', async
 });
 
 it('keeps the saved checkbox state on write failure and accepts the next edit', async () => {
-  const { useToolStore } = await import('../../pages/content/src/stores/tool.store');
+  const { useToolStore } = await import('../../pages/content/src/stores/appState');
   useToolStore.setState({ enabledTools: new Set(['a']) });
   vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('Quota exceeded'));
   const saving = useToolStore.getState().setToolsEnabled(['a'], false);

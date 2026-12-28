@@ -47,7 +47,7 @@ describe('AutomationService state exposure after async hydration', () => {
       },
     };
 
-    const { useUIStore } = await import('../../pages/content/src/stores/ui.store');
+    const { useUIStore } = await import('../../pages/content/src/stores/appState');
     const hydrated = new Promise<void>(resolve => useUIStore.persist.onFinishHydration(() => resolve()));
 
     const { AutomationService } = await import('../../pages/content/src/services/automation.service');
@@ -78,7 +78,7 @@ describe('AutomationService state exposure after async hydration', () => {
         onChanged: { addListener: () => {} },
       },
     };
-    const { useUIStore, initialUserPreferences } = await import('../../pages/content/src/stores/ui.store');
+    const { useUIStore, initialUserPreferences } = await import('../../pages/content/src/stores/appState');
     expect(useUIStore.getState().sidebar.isVisible).toBe(false);
     expect(initialUserPreferences.autoInsert).toBe(false);
     expect(initialUserPreferences.autoSubmit).toBe(false);

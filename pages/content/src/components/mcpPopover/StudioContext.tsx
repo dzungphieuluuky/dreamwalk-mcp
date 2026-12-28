@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { subscribeDomHub } from '../../core/dom-hub';
-import { useUserPreferences } from '../../hooks';
+import { useUserPreferences } from '../../stores/appState';
 import {
   review,
   shouldClean,

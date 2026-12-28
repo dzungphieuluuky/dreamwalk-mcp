@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diagnoseDrift } from '../../packages/core-parser/src/drift-detector';
 import * as literalCommand from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import * as jsonFunctionParser from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
-import { BaseAdapterPlugin } from '../../pages/content/src/plugins/adapters/base.adapter';
+import { BaseAdapterPlugin } from '../../pages/content/src/plugins/adapter-controller';
 import { classifyCallRisk } from '../../pages/content/src/render_prescript/src/renderer/cardTransparency';
 import { canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
 import {

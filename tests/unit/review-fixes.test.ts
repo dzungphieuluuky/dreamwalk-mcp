@@ -12,7 +12,7 @@ import { containsJSONFunctionCalls } from '../../pages/content/src/render_prescr
 import { extractFunctionParameters } from '../../pages/content/src/render_prescript/src/renderer/components';
 import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
 import { snapshotInteractive, doInteract } from '../../chrome-extension/src/background/browser-tools/extractor';
-import { DefaultAdapter } from '../../pages/content/src/plugins/adapters/default.adapter';
+import { BaseAdapterPlugin } from '../../pages/content/src/plugins/adapter-controller';
 
 describe('review follow-up regression tests', () => {
   it('callGate fails closed on missing storedEnablement and permits enabled browser_* reads', () => {
@@ -214,7 +214,17 @@ describe('review follow-up regression tests', () => {
       <input id="hid" type="hidden" value="tok" />
       <input id="ghost" type="text" style="opacity: 0" value="invisible" />
     `;
-    const rect = { width: 100, height: 20, top: 10, left: 10, right: 110, bottom: 30, x: 10, y: 10, toJSON: () => ({}) };
+    const rect = {
+      width: 100,
+      height: 20,
+      top: 10,
+      left: 10,
+      right: 110,
+      bottom: 30,
+      x: 10,
+      y: 10,
+      toJSON: () => ({}),
+    };
     for (const el of Array.from(document.querySelectorAll('input'))) {
       el.getBoundingClientRect = () => rect as DOMRect;
     }
@@ -243,8 +253,18 @@ describe('review follow-up regression tests', () => {
     expect(pressFocusedPw.ok).toBe(false);
   });
 
-  it('DefaultAdapter wildcard hostnames=["*"] reports isSupported() === true', () => {
-    const adapter = new DefaultAdapter();
+  it('BaseAdapterPlugin wildcard hostnames=["*"] reports isSupported() === true', () => {
+    class WildcardAdapter extends BaseAdapterPlugin {
+      readonly name = 'wildcard-test';
+      readonly version = '1.0.0';
+      readonly hostnames = ['*'];
+      readonly capabilities = [] as const;
+      protected async initializePlugin(): Promise<void> {}
+      protected async activatePlugin(): Promise<void> {}
+      protected async deactivatePlugin(): Promise<void> {}
+      protected async cleanupPlugin(): Promise<void> {}
+    }
+    const adapter = new WildcardAdapter();
     expect(adapter.isSupported()).toBe(true);
   });
 });

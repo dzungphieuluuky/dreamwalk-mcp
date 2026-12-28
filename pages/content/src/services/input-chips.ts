@@ -3,9 +3,9 @@ import {
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
 import { hostBusy } from './automation-batch';
-import type { AdapterPlugin, ChipAnchors } from '../plugins/plugin-types';
+import type { AdapterPlugin, ChipAnchors } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
-import { useToolStore } from '../stores/tool.store';
+import { useAppState as useToolStore } from '../stores/appState';
 import { generateBrowserPrimer } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { telemetry } from '../utils/telemetry';
 import { loadChromeJson, saveChromeJsonImmediate } from '../stores/chromeStateStorage';

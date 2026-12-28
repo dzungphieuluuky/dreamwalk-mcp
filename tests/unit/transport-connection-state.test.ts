@@ -14,9 +14,9 @@ import {
   type Version,
 } from '../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../packages/core-protocol/src/streamable-http';
-import * as connectionStoreModule from '../../pages/content/src/stores/connection.store';
-import { useToolStore } from '../../pages/content/src/stores/tool.store';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
+import * as connectionStoreModule from '../../pages/content/src/stores/appState';
+import { useToolStore } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
 import {
   buildCurrentInstructions,
   resetInstructionsSyncForTests,
@@ -758,7 +758,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
         vi.stubGlobal('location', { ...prevLocation, hostname: 'www.google.com', href: 'https://www.google.com/' });
       }
 
-      const mod = await import('../../pages/content/src/core/mcp-client');
+      const mod = await import('../../pages/content/src/core/runtime-bridge');
       const client = mod.mcpClient as unknown as {
         applyStatusSnapshot: (
           snapshot: Partial<Phase5ConnectionSnapshot> & { status: string; isConnected?: boolean },

@@ -80,8 +80,8 @@ describe('Step 4A: site-profiles.ts adapter unification', () => {
     ['t3chat', T3ChatAdapter],
   ] as const;
 
-  it('exports all 13 declarative adapters with matching names, hostnames, and SITE_PROFILES parity', () => {
-    expect(Object.keys(SITE_PROFILES)).toHaveLength(13);
+  it('exports all 14 declarative adapters (including gemini) with matching names, hostnames, and SITE_PROFILES parity', () => {
+    expect(Object.keys(SITE_PROFILES)).toHaveLength(14);
 
     const names = new Set<string>();
     const allHostnames = new Set<string>();

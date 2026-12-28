@@ -195,7 +195,7 @@ describe('request lifecycle (#4, #5, #9)', () => {
   });
 
   it('McpClient does not treat per-call timeouts as server disconnects and ContextBridge never retries ambiguous errors', async () => {
-    const { ContextBridge } = await import('../../pages/content/src/core/context-bridge');
+    const { ContextBridge } = await import('../../pages/content/src/core/runtime-bridge');
     const bridge = new ContextBridge();
     expect((bridge as any).isNonRetryableError(new Error('Ambiguous error (outcome unknown; do not retry)'))).toBe(
       true,
@@ -230,14 +230,15 @@ describe('request lifecycle (#4, #5, #9)', () => {
       querySelectorAll: () => [],
     };
     try {
-      const mod = await import('../../pages/content/src/core/mcp-client');
-      const { useConnectionStore } = await import('../../pages/content/src/stores/connection.store');
-      const { useToolStore } = await import('../../pages/content/src/stores/tool.store');
-      const { contextBridge } = await import('../../pages/content/src/core/context-bridge');
+      const mod = await import('../../pages/content/src/core/runtime-bridge');
+      const { useConnectionStore } = await import('../../pages/content/src/stores/appState');
+      const { useToolStore } = await import('../../pages/content/src/stores/appState');
+      const { contextBridge } = await import('../../pages/content/src/core/runtime-bridge');
       const client = (mod as any).mcpClient ?? (mod as any).default;
 
       useConnectionStore.getState().setConnected(Date.now());
       useToolStore.setState({ availableTools: [], isLoadingEnablement: true });
+      client.isInitialized = true;
       const sendSpy = vi
         .spyOn(contextBridge, 'sendMessage')
         .mockRejectedValueOnce(new Error('Message timeout after 305000ms for mcp:call-tool to background'));

@@ -1,11 +1,14 @@
 import type React from 'react';
 import { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { useCurrentAdapter, useUserPreferences, useMCPState, useConnectionStatus } from '../../hooks';
-import { useAdapterStore } from '../../stores/adapter.store';
-import { useToolStore } from '../../stores/tool.store';
-import { useUIStore } from '../../stores/ui.store';
-import { mcpClient } from '../../core/mcp-client';
+import {
+  useCurrentAdapter,
+  useUserPreferences,
+  useMCPState,
+  useConnectionStatus,
+  useAppState,
+} from '../../stores/appState';
+import { runtimeBridge as mcpClient } from '../../core/runtime-bridge';
 import { openTraceViewer } from '../../render_prescript/src/renderer/cardTransparency';
 import { StudioContext, type StudioWork } from './StudioContext';
 import PopoverPortal from './PopoverPortal';
@@ -67,14 +70,14 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   useInjectStyles(isDarkMode);
 
   const { plugin: activePlugin, insertText, attachFile, isReady: isAdapterActive } = useCurrentAdapter();
-  const adapterHealth = useAdapterStore(s => s.adapterHealth);
-  const recheckAdapterHealth = useAdapterStore(s => s.recheckAdapterHealth);
+  const adapterHealth = useAppState(s => s.adapterHealth);
+  const recheckAdapterHealth = useAppState(s => s.recheckAdapterHealth);
   const { preferences, updatePreferences } = useUserPreferences();
   const { mcpEnabled: mcpEnabledFromStore, setMCPEnabled } = useMCPState();
   const { isConnected, isConnecting, isReconnecting, serverConfig } = useConnectionStatus();
-  const toolCount = useToolStore(s => s.availableTools.length);
-  const enabledToolCount = useToolStore(s => s.enabledTools.size);
-  const isSidebarVisible = useUIStore(s => s.sidebar.isVisible);
+  const toolCount = useAppState(s => s.availableTools.length);
+  const enabledToolCount = useAppState(s => s.enabledTools.size);
+  const isSidebarVisible = useAppState(s => s.sidebar.isVisible);
 
   const [isManualReconnecting, setIsManualReconnecting] = useState(false);
   const [state, setState] = useState<MCPToggleState>(() => ({
@@ -264,7 +267,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     try {
       const manager = (window as any).activeSidebarManager;
       if (manager) await (isSidebarVisible ? manager.hide() : manager.show());
-      else useUIStore.getState().setSidebarVisibility(!isSidebarVisible, 'mcp-popover-toggle');
+      else useAppState.getState().setSidebarVisibility(!isSidebarVisible, 'mcp-popover-toggle');
     } catch (error) {
       logger.error('[MCPPopover] Error toggling sidebar:', error);
     }
@@ -273,7 +276,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     try {
       const manager = (window as any).activeSidebarManager;
       if (manager) await manager.show();
-      else useUIStore.getState().setSidebarVisibility(true, 'mcp-popover-server-settings');
+      else useAppState.getState().setSidebarVisibility(true, 'mcp-popover-server-settings');
     } catch (error) {
       logger.error('[MCPPopover] Error opening server settings:', error);
     }

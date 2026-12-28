@@ -9,10 +9,10 @@ import {
 import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
 import { deliveries, previews, record, type Context } from './diagnostics';
 import { resultFilename } from './result-filename';
-import { resolveAdapterCapability } from '../plugins/adapters/base.adapter';
+import { resolveAdapterCapability } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
-import { useUIStore } from '../stores/ui.store';
-import { useAdapterStore } from '../stores/adapter.store';
+import { useAppState as useUIStore } from '../stores/appState';
+import { useAppState as useAdapterStore } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
 import { ResultDedup, toResultMarkdown } from './result-markdown';

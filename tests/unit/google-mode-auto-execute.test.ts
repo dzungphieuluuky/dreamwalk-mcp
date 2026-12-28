@@ -80,18 +80,25 @@ vi.mock('../../packages/ui-cards/src/card-host', () => ({
   destroyAllCardHosts: mocks.destroyAllCardHosts,
 }));
 
-vi.mock('../../pages/content/src/core/main-initializer', () => ({
+vi.mock('../../pages/content/src/core/index', () => ({
   applicationInit: mocks.applicationInit,
   applicationCleanup: mocks.applicationCleanup,
 }));
 
-vi.mock('../../pages/content/src/core/mcp-client', () => ({
+vi.mock('../../pages/content/src/core/runtime-bridge', () => ({
+  runtimeBridge: mocks.mcpClient,
+  contextBridge: mocks.mcpClient,
   mcpClient: mocks.mcpClient,
 }));
 
-vi.mock('../../pages/content/src/plugins/plugin-registry', () => ({
-  pluginRegistry: mocks.pluginRegistry,
-}));
+vi.mock('../../pages/content/src/plugins/adapter-controller', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../pages/content/src/plugins/adapter-controller')>();
+  return {
+    ...actual,
+    adapterController: mocks.pluginRegistry,
+    pluginRegistry: mocks.pluginRegistry,
+  };
+});
 
 vi.mock('../../pages/content/src/services', () => ({
   initializeAllServices: mocks.initializeAllServices,

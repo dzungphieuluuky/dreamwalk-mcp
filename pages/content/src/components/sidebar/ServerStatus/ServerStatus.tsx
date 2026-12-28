@@ -2,10 +2,9 @@ import type { ConnectionType } from '../../../types/stores';
 import SetupHelp, { proxyCommand } from './SetupHelp';
 import type React from 'react';
 import { useState, useEffect, useCallback } from 'react';
-import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
-import { useConnectionStatus, useServerConfig, useAvailableTools } from '../../../hooks';
+import { useAppState, useConnectionStatus, useServerConfig, useAvailableTools } from '../../../stores/appState';
+import { runtimeBridge } from '@src/core/runtime-bridge';
 import { logMessage } from '@src/utils/helpers';
-import { eventBus } from '@src/events/event-bus';
 import { Icon } from '../ui';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
@@ -72,7 +71,17 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
   const [detailsAnimating, setDetailsAnimating] = useState(false);
 
   // Get communication methods with error handling (still needed for some operations)
-  const communicationMethods = useMcpCommunication();
+  const communicationMethods = {
+    serverStatus: useAppState(s => s.status),
+    lastConnectionError: useAppState(s => s.error) || '',
+    forceReconnect: () => runtimeBridge.forceReconnect(),
+    refreshTools: (forceRefresh = false) => runtimeBridge.getAvailableTools(forceRefresh),
+    getServerConfig: () => runtimeBridge.getServerConfig(),
+    updateServerConfig: (cfg: any) => runtimeBridge.updateServerConfig(cfg),
+    forceConnectionStatusCheck: () => runtimeBridge.forceConnectionStatusCheck(),
+    sendMessage: (tool: { name: string; args?: Record<string, unknown> }) =>
+      runtimeBridge.callTool(tool.name, tool.args ?? {}),
+  };
 
   // Use connection status from store, fallback to prop
   const status = connectionStatus || initialStatus || 'unknown';
@@ -211,45 +220,30 @@ const ServerStatus: React.FC<ServerStatusProps> = ({ status: initialStatus }) =>
   useEffect(() => {
     const unsubscribeCallbacks: (() => void)[] = [];
 
-    // Listen for connection status changes from the event bus
-    const unsubscribeConnection = eventBus.on('connection:status-changed', data => {
-      logMessage(`[ServerStatus] Connection status event: ${data.status}${data.error ? ` (${data.error})` : ''}`);
-
-      // Update local error state if there's an error
-      if (data.error) {
-        setLastErrorMessage(data.error);
-      } else {
-        setLastErrorMessage('');
-      }
-
-      // Update last reconnect time for successful connections
-      if (data.status === 'connected') {
-        setLastReconnectTime(new Date().toLocaleTimeString());
-      }
-    });
-    unsubscribeCallbacks.push(unsubscribeConnection);
-
-    // Listen for context bridge events
-    const unsubscribeBridgeInvalidated = eventBus.on('context:bridge-invalidated', data => {
-      logMessage(`[ServerStatus] Context bridge invalidated: ${data.error}`);
-      setHasBackgroundError(true);
-      setStatusMessage(`Extension context invalidated: ${data.error}`);
-    });
-    unsubscribeCallbacks.push(unsubscribeBridgeInvalidated);
-
-    const unsubscribeBridgeRestored = eventBus.on('context:bridge-restored', () => {
-      logMessage('[ServerStatus] Context bridge restored');
-      setHasBackgroundError(false);
-      // Don't automatically reconnect here - let user decide
-    });
-    unsubscribeCallbacks.push(unsubscribeBridgeRestored);
-
-    // Listen for heartbeat events to monitor connection health
-    const unsubscribeHeartbeat = eventBus.on('connection:heartbeat', data => {
-      // Update connection health indicator if needed
-      logMessage(`[ServerStatus] Heartbeat received: ${data.timestamp}`);
-    });
-    unsubscribeCallbacks.push(unsubscribeHeartbeat);
+    unsubscribeCallbacks.push(
+      useAppState.subscribe(
+        s => ({ status: s.status, error: s.error }),
+        data => {
+          setLastErrorMessage(data.error || '');
+          if (data.status === 'connected') setLastReconnectTime(new Date().toLocaleTimeString());
+        },
+        { equalityFn: (a, b) => a.status === b.status && a.error === b.error },
+      ),
+    );
+    unsubscribeCallbacks.push(
+      useAppState.subscribe(
+        s => ({ valid: s.bridgeValid, error: s.bridgeError }),
+        data => {
+          if (!data.valid) {
+            setHasBackgroundError(true);
+            setStatusMessage(`Extension context invalidated: ${data.error ?? 'unknown'}`);
+          } else {
+            setHasBackgroundError(false);
+          }
+        },
+        { equalityFn: (a, b) => a.valid === b.valid && a.error === b.error },
+      ),
+    );
 
     // Cleanup all event listeners
     return () => {

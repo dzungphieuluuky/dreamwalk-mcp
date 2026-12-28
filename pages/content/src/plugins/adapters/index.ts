@@ -1,16 +1,9 @@
-/**
- * Adapter Plugins Export Module
- *
- * This file exports all available adapter plugins for the Dreamwalk MCP.
- */
-
-export { BaseAdapterPlugin } from './base.adapter';
+export { BaseAdapterPlugin } from '../adapter-controller';
 export { DeclarativeHostAdapter } from './declarative.adapter';
-export { DefaultAdapter } from './default.adapter';
 export { GoogleAIModeAdapter } from './google-ai-mode.adapter';
-export { GeminiAdapter } from './gemini.adapter';
 export {
   SITE_PROFILES,
+  GeminiAdapter,
   ChatGPTAdapter,
   GrokAdapter,
   PerplexityAdapter,
@@ -26,7 +19,6 @@ export {
   ClaudeAdapter,
 } from './site-profiles';
 
-// Export types
 export type {
   ButtonInsertionPoint,
   HostAdapterProfile,
@@ -42,4 +34,4 @@ export type {
   PluginRegistration,
   AdapterCapability,
   PluginContext,
-} from '../plugin-types';
+} from '../adapter-controller';

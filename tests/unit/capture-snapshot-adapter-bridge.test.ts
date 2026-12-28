@@ -131,8 +131,7 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
       createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
     }));
 
-    const { eventBus } = await import('../../pages/content/src/events/event-bus');
-    const { useAdapterStore } = await import('../../pages/content/src/stores/adapter.store');
+    const { useAdapterStore } = await import('../../pages/content/src/stores/appState');
     const { receiveCapture } = await import('../../pages/content/src/services/capture-receiver');
 
     const insertedTexts: string[] = [];
@@ -161,7 +160,7 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
         }) as unknown as ReturnType<ReturnType<typeof useAdapterStore.getState>['getActiveAdapter']>,
     });
 
-    eventBus.emit('adapter:activated', { pluginName: 'mock-adapter', timestamp: Date.now() });
+    useAdapterStore.setState({ activeAdapterName: 'mock-adapter' });
 
     await vi.waitFor(() => {
       expect(insertedTexts).toEqual(['first-capture', 'second-capture']);
@@ -277,13 +276,13 @@ describe('Phase 8 · #31 Browser snapshot baseline scoping', () => {
 
 describe('Phase 8 · #27 Adapter capability taxonomy', () => {
   it('returns unsupported for un-overridden BaseAdapterPlugin stubs and supported for overridden declared capabilities', async () => {
-    const baseAdapterModule = (await import('../../pages/content/src/plugins/adapters/base.adapter')) as Record<
+    const baseAdapterModule = (await import('../../pages/content/src/plugins/adapter-controller')) as Record<
       string,
       unknown
     >;
 
     const BaseAdapterPlugin =
-      baseAdapterModule.BaseAdapterPlugin as typeof import('../../pages/content/src/plugins/adapters/base.adapter').BaseAdapterPlugin;
+      baseAdapterModule.BaseAdapterPlugin as typeof import('../../pages/content/src/plugins/adapter-controller').BaseAdapterPlugin;
     const resolveAdapterCapability = baseAdapterModule.resolveAdapterCapability as
       ((plugin: unknown, capability: string) => string) | undefined;
 

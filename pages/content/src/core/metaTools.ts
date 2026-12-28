@@ -1,4 +1,4 @@
-import { useToolStore } from '../stores/tool.store';
+import { useToolStore } from '../stores/appState';
 import { resultArtifacts } from '../services/result-artifacts';
 import { tokenLedger } from '../services/token-ledger';
 

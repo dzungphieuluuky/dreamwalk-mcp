@@ -1,16 +1,19 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useCurrentAdapter } from '@src/hooks/useAdapter';
-import { useTheme, useSidebarState, useUserPreferences, useConnectionStatus } from '@src/hooks';
-import { useUIStore } from '@src/stores/ui.store';
-import { useToolStore } from '@src/stores';
+import {
+  useCurrentAdapter,
+  useTheme,
+  useSidebarState,
+  useUserPreferences,
+  useConnectionStatus,
+  useAppState,
+} from '@src/stores/appState';
+import { runtimeBridge } from '@src/core/runtime-bridge';
 import ServerStatus from './ServerStatus/ServerStatus';
 import ConsentBanner from './ConsentBanner';
 import AvailableTools from './AvailableTools/AvailableTools';
 import InstructionManager from './Instructions/InstructionManager';
 import Settings from './Settings/Settings';
-import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
 import { logMessage } from '@src/utils/helpers';
-import { eventBus } from '@src/events/event-bus';
 import { Typography, ResizeHandle, Icon, Button } from './ui';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { cn } from '@src/lib/utils';
@@ -73,10 +76,10 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   const { preferences, updatePreferences } = useUserPreferences();
   const { status: connectionStatus } = useConnectionStatus();
   // Count only listed tools; the stored set may hold names from a disconnected server.
-  const enabledToolsCount = useToolStore(
+  const enabledToolsCount = useAppState(
     state => state.availableTools.filter(tool => state.enabledTools.has(tool.name)).length,
   );
-  const totalToolsCount = useToolStore(state => state.availableTools.length);
+  const totalToolsCount = useAppState(state => state.availableTools.length);
 
   // Error states that could block rendering
   const [initializationError, setInitializationError] = useState<string | null>(null);
@@ -85,14 +88,14 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   const [renderKey, setRenderKey] = useState<number>(0); // Force re-render key
   const [isInitializing, setIsInitializing] = useState<boolean>(true); // Track initialization state
 
-  const communicationMethods = useMcpCommunication();
-
-  // Always render immediately - use safe defaults for all communication methods
-  const serverStatus = connectionStatus || communicationMethods?.serverStatus || 'disconnected';
-  const availableTools = communicationMethods?.availableTools || [];
-  const sendMessage = communicationMethods?.sendMessage || (async () => 'Communication not available');
-  const refreshTools = communicationMethods?.refreshTools || (async () => []);
-  const forceReconnect = communicationMethods?.forceReconnect || (async () => false);
+  const availableTools = useAppState(s => s.availableTools);
+  const serverStatus = connectionStatus || 'disconnected';
+  const sendMessage = useCallback(async (tool: { name: string; args?: Record<string, unknown> }) => {
+    const res = await runtimeBridge.callTool(tool.name, tool.args ?? {});
+    return typeof res === 'string' ? res : JSON.stringify(res);
+  }, []);
+  const refreshTools = useCallback((forceRefresh = false) => runtimeBridge.getAvailableTools(forceRefresh), []);
+  const forceReconnect = useCallback(() => runtimeBridge.forceReconnect(), []);
 
   // Component mounting and stability tracking
   useEffect(() => {
@@ -126,63 +129,37 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   useEffect(() => {
     const unsubscribeCallbacks: (() => void)[] = [];
 
-    // Listen for connection status changes
-    const unsubscribeConnection = eventBus.on('connection:status-changed', data => {
-      logMessage(`[Sidebar] Connection status event received: ${data.status}${data.error ? ` (${data.error})` : ''}`);
-
-      // The connection store will be updated by the MCP client,
-      // but we can add additional UI feedback here if needed
-      if (data.status === 'connected') {
-        // Automatically refresh tools when connection is established
-        logMessage('[Sidebar] Connection established, refreshing tools...');
-        refreshTools(true).catch(error => {
-          logMessage(`[Sidebar] Failed to refresh tools after connection: ${error}`);
-        });
-      }
-    });
-    unsubscribeCallbacks.push(unsubscribeConnection);
-
-    // Listen for tool updates
-    const unsubscribeTools = eventBus.on('tool:list-updated', data => {
-      logMessage(`[Sidebar] Tool list updated event received: ${data.tools.length} tools`);
-      // Tools are already updated in the store by the MCP client
-      // We can add UI feedback here if needed
-    });
-    unsubscribeCallbacks.push(unsubscribeTools);
-
-    // Listen for tool execution events for better user feedback
-    const unsubscribeToolExecution = eventBus.on('tool:execution-completed', data => {
-      logMessage(`[Sidebar] Tool execution completed: ${data.execution.toolName} (ID: ${data.execution.id})`);
-      // Could show success notifications or update UI state
-    });
-    unsubscribeCallbacks.push(unsubscribeToolExecution);
-
-    const unsubscribeToolError = eventBus.on('tool:execution-failed', data => {
-      logMessage(`[Sidebar] Tool execution failed: ${data.toolName} - ${data.error}`);
-      // Could show error notifications
-    });
-    unsubscribeCallbacks.push(unsubscribeToolError);
-
-    // Listen for context bridge events to handle extension lifecycle
-    const unsubscribeBridgeInvalidated = eventBus.on('context:bridge-invalidated', data => {
-      logMessage(`[Sidebar] Context bridge invalidated: ${data.error}`);
-      setExtensionContextInvalid(true);
-      setInitializationError('Extension was reloaded. Please refresh the page to restore functionality.');
-    });
-    unsubscribeCallbacks.push(unsubscribeBridgeInvalidated);
-
-    const unsubscribeBridgeRestored = eventBus.on('context:bridge-restored', () => {
-      logMessage('[Sidebar] Context bridge restored');
-      setExtensionContextInvalid(false);
-      if (initializationError?.includes('Extension was reloaded')) {
-        setInitializationError(null);
-      }
-      // Try to reconnect when context is restored
-      forceReconnect().catch(error => {
-        logMessage(`[Sidebar] Failed to reconnect after context restoration: ${error}`);
-      });
-    });
-    unsubscribeCallbacks.push(unsubscribeBridgeRestored);
+    unsubscribeCallbacks.push(
+      useAppState.subscribe(
+        s => s.status,
+        status => {
+          if (status === 'connected') {
+            refreshTools(true).catch(error => {
+              logMessage(`[Sidebar] Failed to refresh tools after connection: ${error}`);
+            });
+          }
+        },
+      ),
+    );
+    unsubscribeCallbacks.push(
+      useAppState.subscribe(
+        s => s.bridgeValid,
+        valid => {
+          if (!valid) {
+            setExtensionContextInvalid(true);
+            setInitializationError('Extension was reloaded. Please refresh the page to restore functionality.');
+          } else {
+            setExtensionContextInvalid(false);
+            if (initializationError?.includes('Extension was reloaded')) {
+              setInitializationError(null);
+            }
+            forceReconnect().catch(error => {
+              logMessage(`[Sidebar] Failed to reconnect after context restoration: ${error}`);
+            });
+          }
+        },
+      ),
+    );
 
     // Cleanup all event listeners
     return () => {
@@ -772,7 +749,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                   { hidden: activeTab !== 'availableTools' },
                 )}>
                 <AvailableTools
-                  tools={availableTools}
+                  tools={availableTools as any}
                   onExecute={sendMessage}
                   onRefresh={handleRefreshTools}
                   isRefreshing={isRefreshing}

@@ -1,8 +1,8 @@
 import { cardStyle, destroyAllCardHosts, getCardHostByElement } from '../../../packages/ui-cards/src/card-host';
 import { subscribeDomHub } from './core/dom-hub';
-import { applicationInit, applicationCleanup } from './core/main-initializer';
-import { mcpClient } from './core/mcp-client';
-import { pluginRegistry } from './plugins/plugin-registry';
+import { applicationInit, applicationCleanup } from './core';
+import { runtimeBridge as mcpClient } from './core/runtime-bridge';
+import { adapterController as pluginRegistry } from './plugins/adapter-controller';
 import { googleInput, GoogleAIModeAdapter } from './plugins/adapters/google-ai-mode.adapter';
 import { renderFunctionCall, renderedFunctionBlocks, styles } from './render_prescript/src/renderer';
 import { startThemeMonitoring, stopThemeMonitoring } from './render_prescript/src/utils/themeDetector';
@@ -38,7 +38,7 @@ import {
   isToolResultMessage,
   MAX_AI_MODE_NO_RESPONSE_RETRIES,
 } from './services/google-ai-mode-recovery';
-import { useUIStore } from './stores/ui.store';
+import { useAppState as useUIStore } from './stores/appState';
 import { initializeAllServices, cleanupAllServices } from './services';
 
 const excluded = 'aside, .AdmSkc, .sUKAcb, .function-block, [role="complementary"], [data-message-author-role="user"]';

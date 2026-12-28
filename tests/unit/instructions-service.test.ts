@@ -13,9 +13,9 @@ import {
   estimatePromptTokens,
   generateInstructionsCompact,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { useConnectionStore } from '../../pages/content/src/stores/connection.store';
-import { useToolStore } from '../../pages/content/src/stores/tool.store';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useConnectionStore } from '../../pages/content/src/stores/appState';
+import { useToolStore } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
 
 describe('instructionsService (sidebar-independent instructions)', () => {
   beforeEach(() => {

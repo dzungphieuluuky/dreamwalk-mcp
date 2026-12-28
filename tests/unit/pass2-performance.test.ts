@@ -25,9 +25,9 @@ import {
   streamingTimers,
 } from '../../pages/content/src/render_prescript/src/observer/streamObserver';
 import { displayResult } from '../../pages/content/src/render_prescript/src/renderer/components';
-import { useConnectionStore } from '../../pages/content/src/stores/connection.store';
-import { useToolStore } from '../../pages/content/src/stores/tool.store';
-import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/ui.store';
+import { useConnectionStore } from '../../pages/content/src/stores/appState';
+import { useToolStore } from '../../pages/content/src/stores/appState';
+import { initialUserPreferences, useUIStore } from '../../pages/content/src/stores/appState';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 
 function makeTempDir(prefix: string): string {

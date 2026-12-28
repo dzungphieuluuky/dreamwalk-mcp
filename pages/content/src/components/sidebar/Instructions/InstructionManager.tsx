@@ -1,9 +1,9 @@
 import type React from 'react';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { generateInstructionsCompact, generateInstructionsJson, insertionTextFor } from './instructionGeneratorCompact';
-import { useUserPreferences, useToolEnablement } from '../../../hooks';
-import { useToolStore } from '../../../stores/tool.store';
-import { useConnectionStore } from '../../../stores/connection.store';
+import { useUserPreferences, useToolEnablement } from '../../../stores/appState';
+import { useAppState as useToolStore } from '../../../stores/appState';
+import { useAppState as useConnectionStore } from '../../../stores/appState';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { instructionsState, ensureInstructionsSync } from './instructionsService';
