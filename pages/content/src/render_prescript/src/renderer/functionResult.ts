@@ -4,16 +4,11 @@ import { onDelegatedClick } from './delegatedEvents';
 import { createLogger } from '@extension/shared/lib/logger';
 import { createCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 
-// State management for rendered elements
-
 const logger = createLogger('FunctionResultRenderer');
 
 export const processedResultElements = new WeakSet<HTMLElement>();
 export const renderedFunctionResults = new Map<string, HTMLDivElement>();
 
-/**
- * Common interface for expandable content configuration
- */
 interface ExpandableConfig {
   blockId: string;
   className: string;
@@ -23,86 +18,64 @@ interface ExpandableConfig {
   callId?: string;
 }
 
-/**
- * Creates a themed content area with consistent styling
- */
-const createThemedContentArea = (className: string): HTMLDivElement => {
-  const contentArea = document.createElement('div');
-  contentArea.className = className;
-  contentArea.style.width = '100%';
-  contentArea.style.boxSizing = 'border-box';
-  contentArea.style.whiteSpace = 'pre-wrap';
-  contentArea.style.wordBreak = 'break-word';
+const WRAP_STYLE = { whiteSpace: 'pre-wrap', wordBreak: 'break-word' };
+const PRE_STYLE = { margin: '0', ...WRAP_STYLE, fontFamily: 'monospace' };
 
-  return contentArea;
+const mk = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  style?: Partial<CSSStyleDeclaration>,
+): HTMLElementTagNameMap[K] => {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (style) Object.assign(el.style, style);
+  return el;
 };
 
-/**
- * Creates an expandable content wrapper with consistent styling
- */
-const createExpandableContent = (): HTMLDivElement => {
-  const expandableContent = document.createElement('div');
-  expandableContent.className = 'expandable-content';
-  expandableContent.style.overflow = 'hidden';
-  expandableContent.style.maxHeight = '0px';
-  expandableContent.style.opacity = '0';
-  expandableContent.style.padding = '0 12px';
-  expandableContent.style.width = '100%';
-  expandableContent.style.boxSizing = 'border-box';
-  expandableContent.style.transition = 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)';
-  return expandableContent;
+const mkPre = (text: string): HTMLPreElement => {
+  const pre = mk('pre', undefined, PRE_STYLE);
+  pre.textContent = text;
+  return pre;
 };
 
-/**
- * Creates a header with expand/collapse functionality
- */
+const createThemedContentArea = (className: string): HTMLDivElement =>
+  mk('div', className, { width: '100%', boxSizing: 'border-box', ...WRAP_STYLE });
+
+const createExpandableContent = (): HTMLDivElement =>
+  mk('div', 'expandable-content', {
+    overflow: 'hidden',
+    maxHeight: '0px',
+    opacity: '0',
+    padding: '0 12px',
+    width: '100%',
+    boxSizing: 'border-box',
+    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+  });
+
 const createExpandableHeader = (
   config: ExpandableConfig,
 ): { header: HTMLDivElement; expandButton: HTMLButtonElement } => {
-  const header = document.createElement('div');
-  header.className = config.className.includes('system') ? 'function-name system-header' : 'function-name';
-
-  // Create left section
-  const leftSection = document.createElement('div');
-  leftSection.className = 'function-name-left';
-
-  const nameText = document.createElement('div');
-  nameText.className = 'function-name-text';
+  const header = mk('div', config.className.includes('system') ? 'function-name system-header' : 'function-name');
+  const left = mk('div', 'function-name-left');
+  const nameText = mk('div', 'function-name-text');
   nameText.textContent = config.headerText;
-  leftSection.appendChild(nameText);
+  left.appendChild(nameText);
 
-  // Create right section
-  const rightSection = document.createElement('div');
-  rightSection.className = 'function-name-right';
-
-  // Add call ID if available (for function results)
+  const right = mk('div', 'function-name-right');
   if (config.callId) {
-    const callIdElement = document.createElement('div');
-    callIdElement.className = 'call-id';
-    callIdElement.textContent = config.callId;
-    rightSection.appendChild(callIdElement);
+    const callIdEl = mk('div', 'call-id');
+    callIdEl.textContent = config.callId;
+    right.appendChild(callIdEl);
   }
-
-  // Create expand button
-  const expandButton = document.createElement('button');
-  expandButton.className = 'expand-button';
-  expandButton.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-  `;
+  const expandButton = mk('button', 'expand-button');
+  expandButton.innerHTML =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8 10l4 4 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   expandButton.title = config.expandTitle;
-  rightSection.appendChild(expandButton);
-
-  header.appendChild(leftSection);
-  header.appendChild(rightSection);
-
+  right.appendChild(expandButton);
+  header.append(left, right);
   return { header, expandButton };
 };
 
-/**
- * Sets up expand/collapse functionality for a container
- */
 const setupExpandCollapse = (
   container: HTMLDivElement,
   expandableContent: HTMLDivElement,
@@ -113,140 +86,89 @@ const setupExpandCollapse = (
   const toggle = (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-
-    const isCurrentlyExpanded = container.classList.contains('expanded');
     const expandIcon = expandButton.querySelector('svg path');
+    const collapsing = container.classList.contains('expanded');
 
-    if (isCurrentlyExpanded) {
-      // Collapse
+    if (collapsing) {
       container.classList.remove('expanded');
-
-      // Get current computed height including padding
-      const currentHeight = expandableContent.scrollHeight;
-      expandableContent.style.maxHeight = currentHeight + 'px';
-      expandableContent.offsetHeight; // Force reflow
-
-      requestAnimationFrame(() => {
-        expandableContent.style.maxHeight = '0px';
-        expandableContent.style.opacity = '0';
-        expandableContent.style.paddingTop = '0';
-        expandableContent.style.paddingBottom = '0';
-
-        if (expandIcon) {
-          expandIcon.setAttribute('d', 'M8 10l4 4 4-4');
-        }
-        expandButton.title = config.expandTitle;
-      });
+      expandableContent.style.maxHeight = `${expandableContent.scrollHeight}px`;
+      void expandableContent.offsetHeight;
     } else {
-      // Expand
       container.classList.add('expanded');
-      expandableContent.style.display = 'block';
-      expandableContent.style.maxHeight = '0px';
-      expandableContent.style.opacity = '0';
-      expandableContent.style.paddingTop = '0';
-      expandableContent.style.paddingBottom = '0';
-
-      // Calculate target height with padding
-      const targetHeight = expandableContent.scrollHeight + 24; // 12px top + 12px bottom padding
-
-      requestAnimationFrame(() => {
-        expandableContent.style.maxHeight = targetHeight + 'px';
-        expandableContent.style.opacity = '1';
-        expandableContent.style.paddingTop = '12px';
-        expandableContent.style.paddingBottom = '12px';
-
-        if (expandIcon) {
-          expandIcon.setAttribute('d', 'M16 14l-4-4-4 4');
-        }
-        expandButton.title = config.collapseTitle;
+      Object.assign(expandableContent.style, {
+        display: 'block',
+        maxHeight: '0px',
+        opacity: '0',
+        paddingTop: '0',
+        paddingBottom: '0',
       });
     }
+    const targetHeight = collapsing ? 0 : expandableContent.scrollHeight + 24;
+    requestAnimationFrame(() => {
+      Object.assign(expandableContent.style, {
+        maxHeight: `${targetHeight}px`,
+        opacity: collapsing ? '0' : '1',
+        paddingTop: collapsing ? '0' : '12px',
+        paddingBottom: collapsing ? '0' : '12px',
+      });
+      expandIcon?.setAttribute('d', collapsing ? 'M8 10l4 4 4-4' : 'M16 14l-4-4-4 4');
+      expandButton.title = collapsing ? config.expandTitle : config.collapseTitle;
+    });
   };
   onDelegatedClick(expandButton, toggle);
   if (header) onDelegatedClick(header, toggle);
 };
 
-/**
- * Creates a themed container with consistent setup
- */
-const createThemedContainer = (className: string, blockId: string): HTMLDivElement => {
-  const container = document.createElement('div');
-  container.className = className;
-  container.setAttribute('data-block-id', blockId);
-  container.style.width = '100%';
-  container.style.boxSizing = 'border-box';
-
+const createExpandableBlock = (config: ExpandableConfig, contentArea: HTMLDivElement): HTMLDivElement => {
+  const container = mk('div', `function-block ${config.className}`, { width: '100%', boxSizing: 'border-box' });
+  container.setAttribute('data-block-id', config.blockId);
   if (CONFIG.useHostTheme) applyThemeClass(container);
 
+  const { header, expandButton } = createExpandableHeader(config);
+  const expandableContent = createExpandableContent();
+  expandableContent.appendChild(contentArea);
+  setupExpandCollapse(container, expandableContent, expandButton, config, header);
+  container.append(header, expandableContent);
   return container;
 };
 
-/**
- * Replaces the content of a block with new content
- */
 const replaceBlockContent = (block: HTMLElement, newContent: HTMLElement): void => {
-  while (block.firstChild) {
-    block.removeChild(block.firstChild);
-  }
-  block.appendChild(newContent);
+  block.replaceChildren(newContent);
 };
 
-/**
- * Renders a system message box
- *
- * @param block HTML element to render the system message in
- * @param content The system message content
- */
+const makeBlockId = (prefix: string): string => `${prefix}-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+
 const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
   try {
-    // Generate a unique ID for this block
-    const blockId = `system-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const blockId = makeBlockId('system');
     block.setAttribute('data-block-id', blockId);
 
-    // Create container
-    const systemContainer = createThemedContainer('function-block system-message-container', blockId);
-
-    // Create header and expand button
-    const config: ExpandableConfig = {
-      blockId,
-      className: 'system-message-container',
-      headerText: 'Dreamwalk MCP context',
-      expandTitle: 'Expand system message',
-      collapseTitle: 'Collapse system message',
-    };
-
-    const { header, expandButton } = createExpandableHeader(config);
-    const expandableContent = createExpandableContent();
     const contentArea = createThemedContentArea('param-value system-message-content');
+    Object.assign(contentArea.style, {
+      overflowWrap: 'break-word',
+      fontFamily: 'var(--font-system), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    });
 
-    // Add the system message content with proper newline handling
-    // Force proper text formatting to override any website CSS
-    contentArea.style.whiteSpace = 'pre-wrap';
-    contentArea.style.wordBreak = 'break-word';
-    contentArea.style.overflowWrap = 'break-word';
-    contentArea.style.fontFamily =
-      'var(--font-system), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    // Chip flush sends "<user text>\n\n---\n<instructions/context>": keep the user's own words
-    // visible and fold only the appended part behind the toggle.
-    // Use the separator right before the instructions, not a "---" the user typed themselves.
+    // Chip flush sends "<user text>\n\n---\n<instructions/context>"; keep user text visible.
     const sysIdx = content.search(/\[SuperAssistant tools|\[Dreamwalk tools|<system>/i);
     const sep = sysIdx < 0 ? content.indexOf('\n---\n') : content.lastIndexOf('\n---\n', sysIdx);
     const userText = sep > 0 ? content.slice(0, sep).trim() : '';
     contentArea.textContent = userText ? content.slice(sep + 5).trim() : content;
-    expandableContent.appendChild(contentArea);
 
-    // Setup expand/collapse functionality
-    setupExpandCollapse(systemContainer, expandableContent, expandButton, config, header);
-
-    // Add components to container
-    systemContainer.appendChild(header);
-    systemContainer.appendChild(expandableContent);
-
+    const systemContainer = createExpandableBlock(
+      {
+        blockId,
+        className: 'system-message-container',
+        headerText: 'Dreamwalk MCP context',
+        expandTitle: 'Expand system message',
+        collapseTitle: 'Collapse system message',
+      },
+      contentArea,
+    );
     const systemHost = createCardHost(blockId, block, systemContainer).host;
     if (userText) {
-      const wrapper = document.createElement('div');
-      const text = document.createElement('div');
-      text.className = 'system-message-user-text';
+      const wrapper = mk('div');
+      const text = mk('div', 'system-message-user-text');
       text.textContent = userText;
       wrapper.append(text, systemHost);
       replaceBlockContent(block, wrapper);
@@ -258,212 +180,105 @@ const renderSystemMessageBox = (block: HTMLElement, content: string): void => {
   }
 };
 
-/**
- * Allows only inline base64 raster image data URLs to prevent auto-loading untrusted resources.
- */
 const isSafeImageDataUrl = (url: unknown): url is string =>
   typeof url === 'string' && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(url.trim());
 
-/**
- * Renders different content types in the function result
- */
 const renderFunctionResultContent = (resultContent: string, contentArea: HTMLDivElement): void => {
   try {
     const jsonResult = JSON.parse(resultContent);
-
-    // If it's JSON and has content array, render it properly
-    if (jsonResult && jsonResult.content && Array.isArray(jsonResult.content)) {
-      // Render each content item
-      jsonResult.content.forEach((item: any) => {
-        if (item.type === 'text') {
-          const textDiv = document.createElement('div');
-          textDiv.className = 'function-result-text';
-          textDiv.style.margin = '0 0 10px 0';
-          textDiv.style.whiteSpace = 'pre-wrap';
-          textDiv.style.wordBreak = 'break-word';
-          textDiv.textContent = item.text;
-          contentArea.appendChild(textDiv);
-        } else if (item.type === 'image' && item.url) {
-          if (isSafeImageDataUrl(item.url)) {
-            const imgContainer = document.createElement('div');
-            imgContainer.className = 'function-result-image';
-            imgContainer.style.margin = '10px 0';
-
-            const img = document.createElement('img');
-            img.src = item.url.trim();
-            img.alt = item.alt || 'Image';
-            img.style.maxWidth = '100%';
-            img.style.borderRadius = '4px';
-
-            imgContainer.appendChild(img);
-            contentArea.appendChild(imgContainer);
-          } else {
-            const blockedDiv = document.createElement('div');
-            blockedDiv.className = 'function-result-blocked-image';
-            blockedDiv.textContent = `[Blocked external image: ${String(item.url)}]`;
-            contentArea.appendChild(blockedDiv);
-          }
-        } else if (item.type === 'code' && item.code) {
-          const codeContainer = document.createElement('div');
-          codeContainer.className = 'function-result-code';
-          codeContainer.style.margin = '10px 0';
-          codeContainer.style.backgroundColor = 'var(--ma-muted)';
-          codeContainer.style.borderRadius = '4px';
-          codeContainer.style.padding = '10px';
-
-          const pre = document.createElement('pre');
-          pre.style.margin = '0';
-          pre.style.whiteSpace = 'pre-wrap';
-          pre.style.wordBreak = 'break-word';
-          pre.style.fontFamily = 'monospace';
-          pre.textContent = item.code;
-
-          codeContainer.appendChild(pre);
-          contentArea.appendChild(codeContainer);
-        } else {
-          // For unknown types, just render as JSON
-          const unknownDiv = document.createElement('div');
-          unknownDiv.className = 'function-result-unknown';
-          unknownDiv.style.margin = '5px 0';
-          unknownDiv.style.fontFamily = 'monospace';
-          unknownDiv.style.fontSize = '12px';
-          unknownDiv.textContent = JSON.stringify(item, null, 2);
-          contentArea.appendChild(unknownDiv);
-        }
-      });
-    } else {
-      // If it's JSON but not in the expected format, format it nicely
-      const pre = document.createElement('pre');
-      pre.style.margin = '0';
-      pre.style.whiteSpace = 'pre-wrap';
-      pre.style.wordBreak = 'break-word';
-      pre.style.fontFamily = 'monospace';
-      pre.textContent = JSON.stringify(jsonResult, null, 2);
-      contentArea.appendChild(pre);
+    if (!jsonResult || !Array.isArray(jsonResult.content)) {
+      contentArea.appendChild(mkPre(JSON.stringify(jsonResult, null, 2)));
+      return;
     }
-  } catch (e) {
-    // If not JSON, just display as text with proper line breaks
-    contentArea.style.whiteSpace = 'pre-wrap';
-    contentArea.style.wordBreak = 'break-word';
+    for (const item of jsonResult.content) {
+      if (item.type === 'text') {
+        const textDiv = mk('div', 'function-result-text', { margin: '0 0 10px 0', ...WRAP_STYLE });
+        textDiv.textContent = item.text;
+        contentArea.appendChild(textDiv);
+      } else if (item.type === 'image' && item.url) {
+        if (isSafeImageDataUrl(item.url)) {
+          const imgContainer = mk('div', 'function-result-image', { margin: '10px 0' });
+          const img = mk('img', undefined, { maxWidth: '100%', borderRadius: '4px' });
+          img.src = item.url.trim();
+          img.alt = item.alt || 'Image';
+          imgContainer.appendChild(img);
+          contentArea.appendChild(imgContainer);
+        } else {
+          const blockedDiv = mk('div', 'function-result-blocked-image');
+          blockedDiv.textContent = `[Blocked external image: ${String(item.url)}]`;
+          contentArea.appendChild(blockedDiv);
+        }
+      } else if (item.type === 'code' && item.code) {
+        const codeContainer = mk('div', 'function-result-code', {
+          margin: '10px 0',
+          backgroundColor: 'var(--ma-muted)',
+          borderRadius: '4px',
+          padding: '10px',
+        });
+        codeContainer.appendChild(mkPre(item.code));
+        contentArea.appendChild(codeContainer);
+      } else {
+        const unknownDiv = mk('div', 'function-result-unknown', {
+          margin: '5px 0',
+          fontFamily: 'monospace',
+          fontSize: '12px',
+        });
+        unknownDiv.textContent = JSON.stringify(item, null, 2);
+        contentArea.appendChild(unknownDiv);
+      }
+    }
+  } catch {
+    Object.assign(contentArea.style, WRAP_STYLE);
     contentArea.textContent = resultContent;
   }
 };
 
-/**
- * Creates a complete expandable block with header and content
- */
-const createExpandableBlock = (config: ExpandableConfig, contentArea: HTMLDivElement): HTMLDivElement => {
-  const container = createThemedContainer('function-block ' + config.className, config.blockId);
-  const { header, expandButton } = createExpandableHeader(config);
-  const expandableContent = createExpandableContent();
-
-  expandableContent.appendChild(contentArea);
-  setupExpandCollapse(container, expandableContent, expandButton, config, header);
-
-  container.appendChild(header);
-  container.appendChild(expandableContent);
-
-  return container;
-};
-
-/**
- * Main function to render a function result block
- *
- * @param block HTML element containing a function result
- * @param isProcessingRef Reference to processing state
- * @returns Boolean indicating whether rendering was successful
- */
 export const renderFunctionResult = (block: HTMLElement, isProcessingRef: { current: boolean }): boolean => {
   try {
-    // Skip if already processed
-    if (processedResultElements.has(block)) {
-      return false;
-    }
-
-    // Mark as processed to avoid duplicate processing
+    if (processedResultElements.has(block)) return false;
     processedResultElements.add(block);
+    const content = block.textContent || '';
 
-    // Get the content of the block
-    // let content = block.textContent || '';
-    let content = block.textContent || '';
-
-    // Check if it contains Dreamwalk MCP system message tags
-    if (
-      content.includes('<SYSTEM>') ||
-      content.includes('</SYSTEM>') ||
-      content.includes('<system>') ||
-      content.includes('</system>')
-    ) {
-      // Extract content between SYSTEM tags
-      const systemMatch = content;
-      if (systemMatch) {
-        const systemContent = systemMatch.trim();
-        renderSystemMessageBox(block, systemContent);
-        return true;
-      }
+    if (/<\/?(?:SYSTEM|system)>/.test(content)) {
+      renderSystemMessageBox(block, content.trim());
+      return true;
     }
+    if (!content.includes('<function_result') && !content.includes('</function_result>')) return false;
 
-    // Check if it's a function result
-    if (!content.includes('<function_result') && !content.includes('</function_result>')) {
-      return false;
-    }
-
-    // Generate a unique ID for this block
-    const blockId = `result-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    const blockId = makeBlockId('result');
     block.setAttribute('data-block-id', blockId);
 
-    // Parse the function result content
+    // Slice from the outer opening tag to the final closing tag so literal </function_result> inside payload survives.
     let resultContent = '';
-    try {
-      // Extract content between the outer opening tag and the final closing tag
-      // so literal </function_result> inside the payload does not truncate it.
-      const openMatch = content.match(/<function_result[^>]*>/);
-      const closeTag = '</function_result>';
-      const closeIndex = content.lastIndexOf(closeTag);
-      if (openMatch && openMatch.index !== undefined) {
-        const contentStart = openMatch.index + openMatch[0].length;
-        if (closeIndex >= contentStart) {
-          resultContent = content.slice(contentStart, closeIndex).trim();
-        }
-      }
+    const openMatch = content.match(/<function_result[^>]*>/);
+    const closeIndex = content.lastIndexOf('</function_result>');
+    if (openMatch && openMatch.index !== undefined) {
+      const start = openMatch.index + openMatch[0].length;
+      if (closeIndex >= start) resultContent = content.slice(start, closeIndex).trim();
+    }
 
-      // Extract call_id if available
-      const callIdMatch = content.match(/call_id="([^"]*)"/);
-      const callId = callIdMatch ? callIdMatch[1] : '';
+    const callId = content.match(/call_id="([^"]*)"/)?.[1] ?? '';
+    const contentArea = createThemedContentArea('param-value function-result-content');
+    renderFunctionResultContent(resultContent, contentArea);
 
-      // Create configuration for expandable block
-      const config: ExpandableConfig = {
+    const resultContainer = createExpandableBlock(
+      {
         blockId,
         className: 'function-result-container',
         headerText: 'Tool result',
         expandTitle: 'Expand function result',
         collapseTitle: 'Collapse function result',
         callId,
-      };
-
-      // Create content area and render content
-      const contentArea = createThemedContentArea('param-value function-result-content');
-      renderFunctionResultContent(resultContent, contentArea);
-
-      // Create the complete expandable block
-      const resultContainer = createExpandableBlock(config, contentArea);
-
-      // Replace the original block with our rendered version
-      replaceBlockContent(block, createCardHost(blockId, block, resultContainer).host);
-
-      // Store the rendered block for future reference
-      renderedFunctionResults.set(blockId, resultContainer);
-
-      return true;
-    } catch (e) {
-      logger.error('Error parsing function result:', e);
-      return false;
-    }
+      },
+      contentArea,
+    );
+    replaceBlockContent(block, createCardHost(blockId, block, resultContainer).host);
+    renderedFunctionResults.set(blockId, resultContainer);
+    return true;
   } catch (e) {
     logger.error('Error rendering function result:', e);
     return false;
   } finally {
-    // Reset processing state
     isProcessingRef.current = false;
   }
 };

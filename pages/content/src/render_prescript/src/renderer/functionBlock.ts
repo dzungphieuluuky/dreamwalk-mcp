@@ -4,37 +4,14 @@ import { resolveToolName } from '../../../stores/toolEnablement';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 import { autoRun } from '../../../../../../packages/core-rust/src';
 import { waitForCondition } from '../../../../../../packages/core-automation/src/automation-machine';
-import {
-  automationBatch,
-  automationMachine,
-  cancelAutomation,
-  hostBusy,
-  isAutomationArmed,
-  opaqueCallKey,
-} from '../../../services/automation-batch';
+import { automationBatch, automationMachine, cancelAutomation, hostBusy, isAutomationArmed, opaqueCallKey } from '../../../services/automation-batch';
 import { announceUnrunnableBlock, type ParseErrorReason } from '../../../services/parse-error-announcer';
-
-const parseErrorTimers = new Map<string, number>();
 import {
-  classifyCallRisk,
-  clearActionStrip,
-  clearCardCountdown,
-  ensureLifecycleCardSync,
-  formatLifecycleStatus,
-  registerCardCallKey,
-  renderLifecyclePill,
-  renderRiskBadge,
-  showActionStrip,
-  showCardCountdown,
+  classifyCallRisk, clearActionStrip, clearCardCountdown, ensureLifecycleCardSync, formatLifecycleStatus,
+  registerCardCallKey, renderLifecyclePill, renderRiskBadge, showActionStrip, showCardCountdown,
 } from './cardTransparency';
 import { CONFIG, getUserTurnSelector } from '../core/config';
-import {
-  containsFunctionCalls,
-  extractLanguageTag,
-  extractParameters,
-  extractInvokeInfo,
-  splitAntmlInvokeSegments,
-} from '../parser/index';
+import { containsFunctionCalls, extractLanguageTag, extractParameters, extractInvokeInfo, splitAntmlInvokeSegments } from '../parser/index';
 import { addRawXmlToggle, addExecuteButton, executeActions, extractFunctionParameters } from './components';
 import { clearStalledIndicator } from '../observer/stalledStreamHandler';
 import { recordCompletedStream } from '../observer/streamObserver';
@@ -42,64 +19,26 @@ import { queryExecutionStatus, showLedgerBanner } from './functionHistory';
 import { onDelegatedClick, onDelegatedScroll } from './delegatedEvents';
 import { scheduleWork } from '../utils/index';
 import { applyThemeClass } from '../utils/themeDetector';
-import {
-  getPreviousExecution,
-  getPreviousExecutionLegacy,
-  generateContentSignature,
-  waitForExecutionHistory,
-} from '../mcpexecute/storage';
-import {
-  extractJSONFunctionInfo,
-  extractJSONParameters,
-  splitJSONFunctionSegments,
-  analyzeJSONSegment,
-  jsonBlockText,
-  extractSanitizedBlockText,
-  literalError,
-  hasFinalLiteralError,
-  isJSONFunctionStreaming,
-  detectSplitLiteralBlock,
-  hasEnvelopeCall,
-  reassembleSplitEnvelopeBlock,
-} from '../parser/jsonFunctionParser';
+import { getPreviousExecution, generateContentSignature, waitForExecutionHistory } from '../mcpexecute/storage';
+import { extractJSONFunctionInfo, extractJSONParameters, splitJSONFunctionSegments, analyzeJSONSegment, jsonBlockText, extractSanitizedBlockText, literalError, hasFinalLiteralError, isJSONFunctionStreaming, detectSplitLiteralBlock, hasEnvelopeCall, reassembleSplitEnvelopeBlock } from '../parser/jsonFunctionParser';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../../utils/telemetry';
 import { createCardHost, getAllCardHosts, getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
-
+import { enforceRenderedFunctionBlockCap, executionTracker, processedElements, pruneDetachedFunctionBlocks, renderedFunctionBlocks } from './cardState';
+export { executionTracker, processedElements, pruneDetachedFunctionBlocks, renderedFunctionBlocks };
 const logger = createLogger('FunctionBlockRenderer');
-
-const USER_MESSAGE_SELECTOR =
-  getUserTurnSelector() ??
-  [
-    '[data-message-author-role="user"]',
-    '[data-content-search-unit-key$=":user"]',
-    '[data-testid="user-message"]',
-    '[data-message-bubble="right"]',
-    'user-query',
-    '[data-turn-role="User"]',
-    '[class*="UserMessage__"]',
-    '[class*="group/user"]',
-    'div._9663006',
-  ].join(', ');
+const parseErrorTimers = new Map<string, number>();
+const USER_MESSAGE_SELECTOR = getUserTurnSelector() ?? [
+  '[data-message-author-role="user"]', '[data-content-search-unit-key$=":user"]', '[data-testid="user-message"]',
+  '[data-message-bubble="right"]', 'user-query', '[data-turn-role="User"]', '[class*="UserMessage__"]',
+  '[class*="group/user"]', 'div._9663006',
+].join(', ');
 const isInUserMessage = (el: Element): boolean => !!el.closest(USER_MESSAGE_SELECTOR);
-
-const getBlockText = (block: HTMLElement): string => extractSanitizedBlockText(block);
-
 declare global {
-  interface HTMLElement {
-    _userHasScrolled?: boolean;
-    _scrollRaf?: number;
-    _scrollInitialized?: boolean;
-    _scrollCleanup?: () => void;
-    _scrollHandlersInitialized?: boolean;
-    _mcpSource?: HTMLElement;
-    _mcpMergedSiblings?: HTMLElement[];
-    value?: string;
-  }
+  interface HTMLElement { _userHasScrolled?: boolean; _scrollRaf?: number; _mcpSource?: HTMLElement; _mcpMergedSiblings?: HTMLElement[]; value?: string; }
 }
 
-const CHEVRON_SVG =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const CHEVRON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const streamingPendingOps = new Map<string, () => void>();
 let streamingUpdateScheduled = false;
@@ -115,87 +54,60 @@ const batchStreamingUpdate = (key: string, op: () => void): void => {
   });
 };
 
-function getAutomationState() {
-  const s = (window as any).__mcpAutomationState;
-  if (s) return { autoInsert: !!s.autoInsert, autoSubmit: !!s.autoSubmit, autoExecute: !!s.autoExecute };
-  const l = (window as any).toggleState;
-  return {
-    autoInsert: l?.autoInsert === true,
-    autoSubmit: l?.autoSubmit === true,
-    autoExecute: l?.autoExecute === true,
-  };
-}
+const getAutomationState = () => {
+  const s = (window as any).__mcpAutomationState ?? (window as any).toggleState;
+  return { autoInsert: Boolean(s?.autoInsert), autoSubmit: Boolean(s?.autoSubmit), autoExecute: Boolean(s?.autoExecute) };
+};
 
-const mk = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] => {
+const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
   if (className) el.className = className;
   if (text !== undefined) el.textContent = text;
   return el;
 };
 
-const parseXmlContent = (
-  rawContent: string,
-): { functionName: string; callId: string; parameters: Record<string, string> } => {
+const resolveCard = (cardId: string): HTMLDivElement | undefined => {
+  const cached = renderedFunctionBlocks.get(cardId);
+  if (cached?.isConnected) return cached;
+  return getCardHost(cardId)?.card ?? document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${cardId}"]`) ?? undefined;
+};
+
+const paramsFromRaw = (rawContent: string): Record<string, string> =>
+  Object.fromEntries(extractParameters(rawContent).map(p => [p.name, (typeof p.value === 'string' ? p.value : JSON.stringify(p.value)).trim()]));
+
+const parseXmlContent = (rawContent: string) => {
   const info = extractInvokeInfo(rawContent);
-  const parameters: Record<string, string> = {};
-  for (const p of extractParameters(rawContent)) {
-    parameters[p.name] = (typeof p.value === 'string' ? p.value : JSON.stringify(p.value)).trim();
-  }
-  return { functionName: info.name || 'function', callId: info.callId || '', parameters };
+  return { functionName: info.name || 'function', callId: info.callId || '', parameters: paramsFromRaw(rawContent) };
 };
 
-import {
-  enforceRenderedFunctionBlockCap,
-  executionTracker,
-  processedElements,
-  pruneDetachedFunctionBlocks,
-  renderedFunctionBlocks,
-} from './cardState';
-
-export { executionTracker, processedElements, pruneDetachedFunctionBlocks, renderedFunctionBlocks };
-
-const markCardAwaitingManualStart = (card: HTMLElement | undefined, callKey: string): void => {
-  automationMachine.settleCall(callKey, 'skipped', 'awaiting_manual_start');
-  if (card) {
-    clearCardCountdown(card);
-    renderLifecyclePill(
-      card,
-      formatLifecycleStatus({ stage: 'validated', outcome: 'skipped', reason: 'awaiting_manual_start' }),
-    );
-  }
+const stopLoading = (cardId: string, blockDiv: HTMLElement): void => {
+  blockDiv.classList.remove('function-loading');
+  blockDiv.querySelector('.spinner')?.remove();
+  clearStalledIndicator(cardId, blockDiv);
 };
 
+const setCardOutcome = (card: HTMLElement | undefined, outcome: 'skipped' | 'cancelled' | 'blocked', reason: string): void => {
+  if (!card) return;
+  if (outcome !== 'skipped' || reason === 'awaiting_manual_start') clearCardCountdown(card);
+  renderLifecyclePill(card, formatLifecycleStatus({ stage: 'validated', outcome, reason }));
+};
+const settleSkip = (card: HTMLElement | undefined, callKey: string, reason: string): void => {
+  automationMachine.settleCall(callKey, 'skipped', reason);
+  setCardOutcome(card, 'skipped', reason);
+};
 const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): void => {
   const content = blockDiv.querySelector<HTMLDivElement>('.expandable-content');
-  const btn = blockDiv.querySelector<HTMLButtonElement>('.expand-button');
   if (!content) return;
   blockDiv.classList.toggle('expanded', expand);
   blockDiv.classList.toggle('auto-expanded', expand && auto);
-  if (expand) {
-    content.style.display = 'block';
-    content.style.maxHeight = 'none';
-    content.style.opacity = '1';
-    content.style.paddingTop = '12px';
-    content.style.paddingBottom = '12px';
-  } else {
-    content.style.maxHeight = '0px';
-    content.style.opacity = '0';
-    content.style.paddingTop = '0';
-    content.style.paddingBottom = '0';
-    content.style.display = 'none';
-  }
-  const svg = btn?.querySelector('svg');
+  Object.assign(content.style, expand
+    ? { display: 'block', maxHeight: 'none', opacity: '1', paddingTop: '12px', paddingBottom: '12px' }
+    : { maxHeight: '0px', opacity: '0', paddingTop: '0', paddingBottom: '0', display: 'none' });
+  const svg = blockDiv.querySelector<HTMLButtonElement>('.expand-button')?.querySelector('svg');
   if (svg) svg.style.transform = expand ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 
-const applyLedgerStatusToCard = (
-  card: HTMLElement | null | undefined,
-  status: 'none' | 'dispatched' | 'succeeded' | 'tool_error' | 'unknown',
-): void => {
+const applyLedgerStatusToCard = (card: HTMLElement | null | undefined, status: 'none' | 'dispatched' | 'succeeded' | 'tool_error' | 'unknown'): void => {
   if (!card || card.classList.contains('exec-running')) return;
   if (status === 'tool_error') {
     card.dataset.ledgerStatus = status;
@@ -211,15 +123,8 @@ const applyLedgerStatusToCard = (
   }
 };
 
-const hydrateCardLedgerStatus = async (
-  card: HTMLElement,
-  functionName: string,
-  callId: string,
-  contentSignature: string,
-  args: Record<string, unknown>,
-): Promise<void> => {
-  const statuses = await queryExecutionStatus([{ callId, toolName: functionName, args }]);
-  const entry = statuses?.[0];
+const hydrateCardLedgerStatus = async (card: HTMLElement, functionName: string, callId: string, contentSignature: string, args: Record<string, unknown>): Promise<void> => {
+  const entry = (await queryExecutionStatus([{ callId, toolName: functionName, args }]))?.[0];
   if (!entry || entry.status === 'none') return;
   executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
   applyLedgerStatusToCard(card, entry.status);
@@ -235,26 +140,22 @@ const scheduleAutoExecution = (
   batch.pendingBlocks.add(blockId);
   batch.trace = trace;
   let attempted = false;
+  let cancelledByUser = false;
   const { functionName, callId, contentSignature, args } = functionDetails;
   const callKey = opaqueCallKey(callId);
   automationMachine.registerCall(callKey, 'detected');
   automationMachine.advanceCallTo(callKey, 'validated');
   const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
-  let cancelledByUser = false;
 
   const findCard = (): HTMLElement | undefined => {
-    const candidates = [
+    const candidates = new Set<HTMLElement>([
       ...getAllCardHosts().map(h => h.card),
-      ...Array.from(document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]')),
-    ];
-    const matches = Array.from(new Set(candidates)).filter(card => {
+      ...document.querySelectorAll<HTMLElement>('.function-block[data-call-signature]'),
+    ]);
+    const matches = Array.from(candidates).filter(card => {
       const panel = card.querySelector<HTMLElement>('.function-results-panel[data-call-id]');
-      return (
-        card.dataset.callSignature === contentSignature &&
-        panel?.dataset.functionName === functionName &&
-        (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) &&
-        !isInUserMessage(card._mcpSource || card)
-      );
+      return card.dataset.callSignature === contentSignature && panel?.dataset.functionName === functionName &&
+        (card.dataset.blockId === blockId || panel?.dataset.callId === String(callId)) && !isInUserMessage(card._mcpSource || card);
     });
     return matches.find(el => el.dataset.blockId === blockId) ?? (matches.length === 1 ? matches[0] : undefined);
   };
@@ -264,155 +165,70 @@ const scheduleAutoExecution = (
     automationMachine.settleCall(callKey, 'cancelled', 'user_abort');
     cancelAutomation('user_abort');
     const card = findCard();
-    if (card) {
-      clearCardCountdown(card);
-      renderLifecyclePill(
-        card,
-        formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'user_abort' }),
-      );
-      showActionStrip(card, {
-        tone: 'warning',
-        message: 'Cancelled by user. Click Run to execute manually.',
-        actions: [],
-      });
-    }
+    if (!card) return;
+    setCardOutcome(card, 'cancelled', 'user_abort');
+    showActionStrip(card, { tone: 'warning', message: 'Cancelled by user. Click Run to execute manually.', actions: [] });
+  };
+  const showCountdown = (card: HTMLElement | undefined) => {
+    if (card && due > Date.now()) showCardCountdown(card, { phase: 'execute', endsAt: due, totalMs: Math.max(1, due - Date.now()), onCancel: handleCancel });
   };
 
   const initialCard = findCard();
-  if (initialCard && due > Date.now()) {
-    registerCardCallKey(initialCard, callKey);
-    showCardCountdown(initialCard, {
-      phase: 'execute',
-      endsAt: due,
-      totalMs: Math.max(1, due - Date.now()),
-      onCancel: handleCancel,
-    });
-  }
+  if (initialCard && due > Date.now()) { registerCardCallKey(initialCard, callKey); showCountdown(initialCard); }
 
   batch.pending++;
   batch.executions = batch.executions
     .then(async () => {
-      if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
+      const aborted = () => cancelledByUser || !batch.current || batch.interrupted || batch.failed;
+      if (aborted()) return;
       await waitForExecutionHistory();
       if (due > Date.now()) {
         const delayCard = findCard();
-        if (delayCard && !delayCard.querySelector(':scope > .dw-countdown-bar')) {
-          showCardCountdown(delayCard, {
-            phase: 'execute',
-            endsAt: due,
-            totalMs: Math.max(1, due - Date.now()),
-            onCancel: handleCancel,
-          });
-        }
-        const delayOutcome = await waitForCondition({
-          check: () => cancelledByUser || !batch.current || batch.interrupted || batch.failed,
-          timeoutMs: due - Date.now(),
-          pollMs: 100,
-          pauseWhileHidden: false,
-          signal: batch.signal,
-        });
-        if (cancelledByUser || delayOutcome === 'aborted' || !batch.current || batch.interrupted || batch.failed)
-          return;
+        if (delayCard && !delayCard.querySelector(':scope > .dw-countdown-bar')) showCountdown(delayCard);
+        const delayOutcome = await waitForCondition({ check: aborted, timeoutMs: due - Date.now(), pollMs: 100, pauseWhileHidden: false, signal: batch.signal });
+        if (delayOutcome === 'aborted' || aborted()) return;
       }
+
       let readyButton: HTMLButtonElement | null = null;
       let readyExecute: (() => Promise<void>) | undefined;
       let stopExecution = false;
+
       const canExecuteNow = () => {
-        if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) {
-          stopExecution = true;
-          return true;
-        }
-        if (!isAutomationArmed()) {
-          stopExecution = true;
-          markCardAwaitingManualStart(findCard(), callKey);
-          return true;
-        }
-        if (
-          !autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)
-        ) {
+        if (aborted()) return (stopExecution = true);
+        if (!isAutomationArmed()) { settleSkip(findCard(), callKey, 'awaiting_manual_start'); return (stopExecution = true); }
+        if (!autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)) {
           batch.failed = true;
-          stopExecution = true;
           automationMachine.settleCall(callKey, 'blocked', 'auto_run_denied');
-          const blockedCard = findCard();
-          if (blockedCard) {
-            clearCardCountdown(blockedCard);
-            renderLifecyclePill(
-              blockedCard,
-              formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'auto_run_denied' }),
-            );
-          }
-          return true;
+          setCardOutcome(findCard(), 'blocked', 'auto_run_denied');
+          return (stopExecution = true);
         }
         const card = findCard();
         if (getPreviousExecution(functionName, callId, contentSignature)) {
           applyLedgerStatusToCard(card, 'succeeded');
-          stopExecution = true;
           automationMachine.settleCall(callKey, 'skipped', 'already_executed');
-          return true;
+          return (stopExecution = true);
         }
-        if (
-          executionTracker.isFunctionExecuted(callId, contentSignature, functionName) ||
-          executionTracker.isBlockExecuted(blockId)
-        ) {
-          stopExecution = true;
-          return true;
-        }
+        if (executionTracker.isFunctionExecuted(callId, contentSignature, functionName) || executionTracker.isBlockExecuted(blockId)) return (stopExecution = true);
         const button = card?.querySelector<HTMLButtonElement>('.execute-button') ?? null;
         const execute = button ? executeActions.get(button) : undefined;
-        if (card?.matches('.exec-running, .exec-success, .exec-error')) {
-          stopExecution = true;
-          return true;
+        if (card?.matches('.exec-running, .exec-success, .exec-error')) return (stopExecution = true);
+        if (button && !button.disabled && execute && window.mcpClient?.isReady?.() && (!batch.validTurn || !hostBusy())) {
+          readyButton = button; readyExecute = execute; return true;
         }
-        if (
-          button &&
-          !button.disabled &&
-          execute &&
-          window.mcpClient?.isReady?.() &&
-          (!batch.validTurn || !hostBusy())
-        ) {
-          readyButton = button;
-          readyExecute = execute;
-          return true;
-        }
-        if (
-          card &&
-          batch.validTurn &&
-          hostBusy() &&
-          !card.querySelector(':scope > .dw-countdown-bar[data-phase="waiting"]')
-        ) {
-          showCardCountdown(card, {
-            phase: 'waiting',
-            label: 'Waiting for reply…',
-            onCancel: handleCancel,
-          });
+        if (card && batch.validTurn && hostBusy() && !card.querySelector(':scope > .dw-countdown-bar[data-phase="waiting"]')) {
+          showCardCountdown(card, { phase: 'waiting', label: 'Waiting for reply…', onCancel: handleCancel });
         }
         return false;
       };
 
       const waitOutcome = await waitForCondition({
-        check: canExecuteNow,
-        timeoutMs: 30_000,
-        pollMs: 250,
-        pauseWhileHidden: true,
-        signal: batch.signal,
-        observeTarget: document.body,
+        check: canExecuteNow, timeoutMs: 30_000, pollMs: 250, pauseWhileHidden: true, signal: batch.signal, observeTarget: document.body,
       });
-      if (
-        cancelledByUser ||
-        waitOutcome === 'aborted' ||
-        stopExecution ||
-        !batch.current ||
-        batch.interrupted ||
-        batch.failed
-      )
-        return;
+      if (waitOutcome === 'aborted' || stopExecution || aborted()) return;
 
       if (waitOutcome === 'met' && readyButton && readyExecute) {
         const card = findCard();
-
-        // Consult background execution ledger (works across restarts and on www.google.com).
-        const statuses = await queryExecutionStatus([{ callId, toolName: functionName, args }]);
-        const ledgerStatus = statuses?.[0]?.status;
+        const ledgerStatus = (await queryExecutionStatus([{ callId, toolName: functionName, args }]))?.[0]?.status;
         if (ledgerStatus && ledgerStatus !== 'none') {
           executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
           executionTracker.markBlockExecuted(blockId);
@@ -420,21 +236,15 @@ const scheduleAutoExecution = (
           automationMachine.settleCall(callKey, 'skipped', 'already_executed');
           return;
         }
-
-        if (cancelledByUser || !batch.current || batch.interrupted || batch.failed) return;
-        if (!isAutomationArmed()) {
-          markCardAwaitingManualStart(card, callKey);
-          return;
-        }
+        if (aborted()) return;
+        if (!isAutomationArmed()) { settleSkip(card, callKey, 'awaiting_manual_start'); return; }
         if (card) clearCardCountdown(card);
         automationMachine.advanceCallTo(callKey, 'approved');
         executionTracker.markFunctionExecuted(callId, contentSignature, functionName);
         executionTracker.markBlockExecuted(blockId);
         telemetry('auto_execute');
-        try {
-          attempted = true;
-          await readyExecute();
-        } catch (execErr) {
+        try { attempted = true; await readyExecute(); }
+        catch (execErr) {
           executionTracker.unmarkFunctionExecuted(callId, contentSignature, functionName);
           executionTracker.unmarkBlockExecuted(blockId);
           automationMachine.settleCall(callKey, 'failed', 'execute_error');
@@ -449,71 +259,100 @@ const scheduleAutoExecution = (
         throw Error('Tool card or MCP connection unavailable');
       }
     })
-    .catch(error => {
-      batch.failed = true;
-      logger.error('Auto-execution stopped. Run the card manually.', error);
-    })
+    .catch(error => { batch.failed = true; logger.error('Auto-execution stopped. Run the card manually.', error); })
     .finally(() => {
       const card = findCard();
       if (card) clearCardCountdown(card);
-      if (!attempted && cancelledByUser && card) {
-        renderLifecyclePill(
-          card,
-          formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'user_abort' }),
-        );
-      } else if (!attempted && !batch.current && card && !card.matches('.exec-running, .exec-success, .exec-error')) {
-        renderLifecyclePill(
-          card,
-          formatLifecycleStatus({ stage: 'validated', outcome: 'cancelled', reason: 'navigation' }),
-        );
+      if (!attempted && card) {
+        if (cancelledByUser) setCardOutcome(card, 'cancelled', 'user_abort');
+        else if (!batch.current && !card.matches('.exec-running, .exec-success, .exec-error')) setCardOutcome(card, 'cancelled', 'navigation');
       }
-      if (!attempted)
-        record(trace, !batch.current ? 'navigation' : batch.interrupted || cancelledByUser ? 'cancelled' : 'skipped');
+      if (!attempted) record(trace, !batch.current ? 'navigation' : batch.interrupted || cancelledByUser ? 'cancelled' : 'skipped');
       batch.pendingBlocks.delete(blockId);
       batch.pending--;
       if (batch.current) executionTracker.cleanupBlock(blockId);
     });
 };
 
+const syncParseErrorBanner = (
+  block: HTMLPreElement, blockDiv: HTMLDivElement, cardId: string, rawContent: string,
+  format: 'json' | 'antml' | 'xml', isComplete: boolean, allowAuto: boolean, trace?: Context,
+): { hasError: boolean; hasSplitFence: boolean } => {
+  const error = format === 'json' && literalError(rawContent);
+  const splitFence = format === 'json' && !isComplete && !hostBusy() ? detectSplitLiteralBlock(block, rawContent) : null;
+  let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
+  let message = '';
+  let reason: ParseErrorReason | null = null;
+  let finalError = false;
+
+  if (splitFence) {
+    record(trace, 'invalid');
+    stopLoading(cardId, blockDiv);
+    blockDiv.dataset.splitFence = 'true';
+    if (!warning) blockDiv.appendChild((warning = mk('div', 'literal-error')));
+    warning.setAttribute('role', 'status');
+    warning.dataset.splitFence = 'true';
+    const lines = rawContent.trim().split(/\r?\n/);
+    const lastLine = (lines.at(-1) ?? '').trim().slice(0, 60);
+    const expected = splitFence.delimiter ? `"${splitFence.delimiter}"` : 'closing delimiter';
+    warning.textContent = splitFence.reason === 'tail-match'
+      ? `Not runnable: block split at line ${lines.length} ("${lastLine}") before ${expected}. Retry with a tilde outer fence (~~~text / ~~~~text) or "encoding":"base64".`
+      : `Not runnable: block ended at line ${lines.length} ("${lastLine}") before ${expected}. If split by an inner fence or truncated, retry with ~~~text / ~~~~text or "encoding":"base64".`;
+    message = warning.textContent; reason = 'split_fence'; finalError = true;
+  } else {
+    delete blockDiv.dataset.splitFence;
+    if (warning) delete warning.dataset.splitFence;
+    if (error) {
+      finalError = hasFinalLiteralError(rawContent);
+      if (finalError) { record(trace, 'invalid'); blockDiv.classList.remove('function-loading'); blockDiv.querySelector('.spinner')?.remove(); }
+      if (!warning) blockDiv.appendChild((warning = mk('div', 'literal-error')));
+      warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
+      message = warning.textContent; reason = /header/i.test(String(error)) ? 'invalid_header' : 'invalid_jsonl';
+    } else {
+      const pendingTimer = parseErrorTimers.get(cardId);
+      if (pendingTimer !== undefined) { clearTimeout(pendingTimer); parseErrorTimers.delete(cardId); }
+      if (warning || pendingTimer !== undefined) clearActionStrip(blockDiv);
+      warning?.remove();
+    }
+  }
+
+  if (reason && message) {
+    const dispatch = (opts: { force?: true; autoAllowed?: true }) => {
+      const res = announceUnrunnableBlock({ cardId, message, reason: reason!, callId: blockDiv.dataset.callId || undefined, ...opts });
+      if (res.status === 'dispatched') { blockDiv.dataset.errorAnnounced = 'true'; renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: message }); }
+      else if (res.status === 'capped') renderLifecyclePill(blockDiv, { tone: 'warning', label: 'Retry limit reached', detail: message });
+    };
+    showActionStrip(blockDiv, { tone: 'warning', message: 'Unrunnable tool call.', actions: [{ label: 'Send error to chat', kind: 'secondary', onClick: () => dispatch({ force: true }) }] });
+    const s = getAutomationState();
+    const canAuto = allowAuto && !isInUserMessage(block) && !hostBusy() && (reason === 'split_fence' || isComplete || finalError) &&
+      s.autoExecute && s.autoInsert && isAutomationArmed() && blockDiv.dataset.errorAnnounced !== 'true';
+    if (canAuto && !parseErrorTimers.has(cardId)) {
+      parseErrorTimers.set(cardId, window.setTimeout(() => {
+        parseErrorTimers.delete(cardId);
+        const latest = getAutomationState();
+        if (!blockDiv.isConnected || hostBusy() || isInUserMessage(block) || blockDiv.dataset.errorAnnounced === 'true' || !latest.autoExecute || !latest.autoInsert || !isAutomationArmed()) return;
+        dispatch({ autoAllowed: true });
+      }, 400));
+    }
+  }
+  return { hasError: Boolean(error), hasSplitFence: Boolean(splitFence) };
+};
+
 const renderCard = (
-  block: HTMLPreElement,
-  cardId: string,
-  _segment: number,
-  cardContent: string,
+  block: HTMLPreElement, cardId: string, _segment: number, rawContent: string,
   cardInfo: { functionName: string | null; callId: string | null; description: string | null; isComplete: boolean },
-  isPreExistingIncomplete: boolean,
-  format: 'json' | 'antml' | 'xml' = 'json',
-  languageTag?: string,
-  allowAuto = true,
+  isPreExistingIncomplete: boolean, format: 'json' | 'antml' | 'xml' = 'json', languageTag?: string, allowAuto = true,
 ): boolean => {
   const isComplete = cardInfo.isComplete;
   ensureLifecycleCardSync();
-  let existingDiv = renderedFunctionBlocks.get(cardId);
-  if (existingDiv && !existingDiv.isConnected) existingDiv = undefined;
-  if (!existingDiv) {
-    existingDiv =
-      getCardHost(cardId)?.card ??
-      document.querySelector<HTMLDivElement>(`.function-block[data-block-id="${cardId}"]`) ??
-      undefined;
-    if (existingDiv) renderedFunctionBlocks.set(cardId, existingDiv);
-  }
+  const existingDiv = resolveCard(cardId);
+  if (existingDiv) renderedFunctionBlocks.set(cardId, existingDiv);
 
   const isNewRender = !existingDiv;
   const prevComplete = existingDiv ? existingDiv.classList.contains('function-complete') : null;
-  const rawContent = cardContent;
   const functionName = cardInfo.functionName || 'function';
   const callId = cardInfo.callId || cardId;
-  const partialParameters: Record<string, any> =
-    format === 'json'
-      ? extractJSONParameters(rawContent)
-      : format === 'xml'
-        ? parseXmlContent(rawContent).parameters
-        : Object.fromEntries(
-            extractParameters(rawContent).map(p => [
-              p.name,
-              (typeof p.value === 'string' ? p.value : JSON.stringify(p.value)).trim(),
-            ]),
-          );
+  const partialParameters: Record<string, any> = format === 'json' ? extractJSONParameters(rawContent) : paramsFromRaw(rawContent);
 
   const blockDiv = existingDiv || mk('div', 'function-block');
   if (isNewRender) {
@@ -524,13 +363,11 @@ const renderCard = (
     else if (!isPreExistingIncomplete) blockDiv.classList.add('function-loading');
     if (languageTag) blockDiv.appendChild(mk('div', 'language-tag', languageTag));
   } else if (isComplete) {
-    blockDiv.classList.remove('function-loading');
+    stopLoading(cardId, blockDiv);
     blockDiv.classList.add('function-complete');
-    blockDiv.querySelector('.spinner')?.remove();
-    clearStalledIndicator(cardId, blockDiv);
     const baseId = cardId.replace(/-s\d+$/, '');
     if (baseId !== cardId) clearStalledIndicator(baseId);
-  } else if (prevComplete === true && !isComplete && !blockDiv.classList.contains('function-complete')) {
+  } else if (prevComplete === true && !blockDiv.classList.contains('function-complete')) {
     blockDiv.classList.remove('function-complete');
     blockDiv.classList.add('function-loading');
   }
@@ -552,11 +389,7 @@ const renderCard = (
     right.appendChild(expandBtn);
     header.append(left, right);
     blockDiv.appendChild(header);
-
-    const toggle = (e: Event) => {
-      e.stopPropagation();
-      setExpanded(blockDiv, !blockDiv.classList.contains('expanded'));
-    };
+    const toggle = (e: Event) => { e.stopPropagation(); setExpanded(blockDiv, !blockDiv.classList.contains('expanded')); };
     onDelegatedClick(expandBtn, toggle);
     onDelegatedClick(header, toggle);
   } else {
@@ -568,24 +401,15 @@ const renderCard = (
 
   if (cardInfo.description) {
     const left = header.querySelector<HTMLDivElement>('.function-name-left');
-    if (left && !left.querySelector('.function-description')) {
-      left.appendChild(mk('div', 'function-description', cardInfo.description));
-    }
+    if (left && !left.querySelector('.function-description')) left.appendChild(mk('div', 'function-description', cardInfo.description));
   }
 
   let expandableContent = blockDiv.querySelector<HTMLDivElement>(':scope > .expandable-content');
   if (!expandableContent) {
     expandableContent = mk('div', 'expandable-content');
-    Object.assign(expandableContent.style, {
-      display: 'none',
-      maxHeight: '0px',
-      opacity: '0',
-      paddingTop: '0',
-      paddingBottom: '0',
-    });
+    Object.assign(expandableContent.style, { display: 'none', maxHeight: '0px', opacity: '0', paddingTop: '0', paddingBottom: '0' });
     blockDiv.appendChild(expandableContent);
   }
-
   let paramsContainer = expandableContent.querySelector<HTMLDivElement>('.function-params');
   if (!paramsContainer) {
     paramsContainer = mk('div', 'function-params');
@@ -594,18 +418,11 @@ const renderCard = (
   }
 
   for (const [paramName, extractedValue] of Object.entries(partialParameters)) {
-    const isParamStreaming =
-      format === 'xml'
-        ? !rawContent.includes('</parameter>') ||
-          rawContent.indexOf('</parameter>', rawContent.indexOf(`<parameter name="${paramName}"`)) === -1
-        : !isComplete;
-    if (isParamStreaming) {
-      batchStreamingUpdate(`${cardId}-${paramName}`, () => {
-        createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, true);
-      });
-    } else {
-      createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, false);
-    }
+    const isParamStreaming = format === 'xml'
+      ? !rawContent.includes('</parameter>') || rawContent.indexOf('</parameter>', rawContent.indexOf(`<parameter name="${paramName}"`)) === -1
+      : !isComplete;
+  if (isParamStreaming) batchStreamingUpdate(`${cardId}-${paramName}`, () => createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, true));
+    else createOrUpdateParamElement(paramsContainer!, paramName, extractedValue, cardId, isNewRender, false);
   }
 
   let completeParameters: Record<string, any> | null = null;
@@ -614,160 +431,22 @@ const renderCard = (
     completeParameters = format === 'json' ? extractJSONParameters(rawContent) : extractFunctionParameters(rawContent);
     contentSignature = generateContentSignature(functionName, completeParameters);
     blockDiv.dataset.callSignature = contentSignature;
-    if (blockDiv.classList.contains('auto-expanded')) {
-      window.setTimeout(() => {
-        if (blockDiv.classList.contains('auto-expanded')) setExpanded(blockDiv, false);
-      }, 1500);
-    }
+    if (blockDiv.classList.contains('auto-expanded')) window.setTimeout(() => { if (blockDiv.classList.contains('auto-expanded')) setExpanded(blockDiv, false); }, 1500);
   }
 
   if (isNewRender) {
     if (!block.parentNode) return false;
-    const cardHost = createCardHost(cardId, block, blockDiv);
-    block.parentNode.insertBefore(cardHost.host, block);
+    block.parentNode.insertBefore(createCardHost(cardId, block, blockDiv).host, block);
     blockDiv._mcpSource = block;
     telemetry('card');
     block.style.display = 'none';
   }
 
   const trace = cardTrace(blockDiv);
-  if (
-    format === 'json' &&
-    !isComplete &&
-    !isJSONFunctionStreaming(rawContent) &&
-    !blockDiv.classList.contains('function-complete')
-  ) {
+  if (format === 'json' && !isComplete && !isJSONFunctionStreaming(rawContent) && !blockDiv.classList.contains('function-complete')) {
     record(trace, 'invalid');
   }
-  const error = format === 'json' && literalError(rawContent);
-  const splitFence =
-    format === 'json' && !isComplete && !hostBusy() ? detectSplitLiteralBlock(block, rawContent) : null;
-  let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
-  let parseErrorMessage = '';
-  let parseErrorReason: ParseErrorReason | null = null;
-  let parseErrorFinal = false;
-  if (splitFence) {
-    record(trace, 'invalid');
-    blockDiv.classList.remove('function-loading');
-    blockDiv.querySelector('.spinner')?.remove();
-    clearStalledIndicator(cardId, blockDiv);
-    blockDiv.dataset.splitFence = 'true';
-    if (!warning) {
-      warning = mk('div', 'literal-error');
-      blockDiv.appendChild(warning);
-    }
-    warning.setAttribute('role', 'status');
-    warning.dataset.splitFence = 'true';
-    const lines = rawContent.trim().split(/\r?\n/);
-    const lineCount = lines.length;
-    const lastLine = (lines.at(-1) ?? '').trim().slice(0, 60);
-    const expected = splitFence.delimiter ? `"${splitFence.delimiter}"` : 'closing delimiter';
-    warning.textContent =
-      splitFence.reason === 'tail-match'
-        ? `Not runnable: block split at line ${lineCount} ("${lastLine}") before ${expected}. Retry with a tilde outer fence (~~~text / ~~~~text) or "encoding":"base64".`
-        : `Not runnable: block ended at line ${lineCount} ("${lastLine}") before ${expected}. If split by an inner fence or truncated, retry with ~~~text / ~~~~text or "encoding":"base64".`;
-    parseErrorMessage = warning.textContent;
-    parseErrorReason = 'split_fence';
-    parseErrorFinal = true;
-  } else {
-    delete blockDiv.dataset.splitFence;
-    if (warning) delete warning.dataset.splitFence;
-    if (error) {
-      const finalError = hasFinalLiteralError(rawContent);
-      if (finalError) {
-        record(trace, 'invalid');
-        blockDiv.classList.remove('function-loading');
-        blockDiv.querySelector('.spinner')?.remove();
-      }
-      if (!warning) {
-        warning = mk('div', 'literal-error');
-        blockDiv.appendChild(warning);
-      }
-      warning.textContent = `Not runnable. ${error} ${finalError ? 'Resend the corrected block.' : 'If finished, resend the complete block.'}`;
-      parseErrorMessage = warning.textContent;
-      parseErrorReason = /header/i.test(String(error)) ? 'invalid_header' : 'invalid_jsonl';
-      parseErrorFinal = finalError;
-    } else {
-      const hadWarning = Boolean(warning);
-      warning?.remove();
-      const pendingTimer = parseErrorTimers.get(cardId);
-      if (pendingTimer !== undefined) {
-        clearTimeout(pendingTimer);
-        parseErrorTimers.delete(cardId);
-      }
-      if (hadWarning || pendingTimer !== undefined) {
-        clearActionStrip(blockDiv);
-      }
-    }
-  }
-  if (parseErrorReason && parseErrorMessage) {
-    const capturedMessage = parseErrorMessage;
-    const capturedReason = parseErrorReason;
-    showActionStrip(blockDiv, {
-      tone: 'warning',
-      message: 'Unrunnable tool call.',
-      actions: [
-        {
-          label: 'Send error to chat',
-          kind: 'secondary',
-          onClick: () => {
-            const res = announceUnrunnableBlock({
-              cardId,
-              message: capturedMessage,
-              reason: capturedReason,
-              callId: blockDiv.dataset.callId || undefined,
-              force: true,
-            });
-            if (res.status === 'dispatched') {
-              blockDiv.dataset.errorAnnounced = 'true';
-              renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: capturedMessage });
-            }
-          },
-        },
-      ],
-    });
-    const autoState = getAutomationState();
-    const canAutoAnnounce =
-      allowAuto &&
-      !isInUserMessage(block) &&
-      !hostBusy() &&
-      (capturedReason === 'split_fence' || isComplete || parseErrorFinal) &&
-      autoState.autoExecute &&
-      autoState.autoInsert &&
-      isAutomationArmed() &&
-      blockDiv.dataset.errorAnnounced !== 'true';
-    if (canAutoAnnounce && !parseErrorTimers.has(cardId)) {
-      const timerId = window.setTimeout(() => {
-        parseErrorTimers.delete(cardId);
-        const latestState = getAutomationState();
-        if (
-          !blockDiv.isConnected ||
-          hostBusy() ||
-          isInUserMessage(block) ||
-          blockDiv.dataset.errorAnnounced === 'true' ||
-          !latestState.autoExecute ||
-          !latestState.autoInsert ||
-          !isAutomationArmed()
-        ) {
-          return;
-        }
-        const res = announceUnrunnableBlock({
-          cardId,
-          message: capturedMessage,
-          reason: capturedReason,
-          callId: blockDiv.dataset.callId || undefined,
-          autoAllowed: true,
-        });
-        if (res.status === 'dispatched') {
-          blockDiv.dataset.errorAnnounced = 'true';
-          renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: capturedMessage });
-        } else if (res.status === 'capped') {
-          renderLifecyclePill(blockDiv, { tone: 'warning', label: 'Retry limit reached', detail: capturedMessage });
-        }
-      }, 400);
-      parseErrorTimers.set(cardId, timerId);
-    }
-  }
+  const { hasError, hasSplitFence } = syncParseErrorBanner(block, blockDiv, cardId, rawContent, format, isComplete, allowAuto, trace);
 
   let buttonContainer = blockDiv.querySelector<HTMLDivElement>('.function-buttons');
   if (!buttonContainer) {
@@ -782,216 +461,110 @@ const renderCard = (
   if (nameRowEl) {
     const catalog = useAppState.getState().availableTools;
     let resolved = functionName;
-    try {
-      resolved = resolveToolName(functionName, catalog);
-    } catch {
-      // An ambiguous alias has no authoritative definition. Execution will surface the ambiguity.
-    }
+    try { resolved = resolveToolName(functionName, catalog); } catch { /* ambiguity surfaced on execute */ }
     const tool = catalog.find(t => t.name === resolved);
-    renderRiskBadge(
-      nameRowEl,
-      classifyCallRisk(resolved, completeParameters ?? partialParameters, tool && toolHints(tool)),
-    );
+    renderRiskBadge(nameRowEl, classifyCallRisk(resolved, completeParameters ?? partialParameters, tool && toolHints(tool)));
   }
 
-  if (isComplete || Boolean(error) || Boolean(splitFence)) {
-    addRawXmlToggle(expandableContent, rawContent);
-  }
-  if (isComplete) {
-    if (!blockDiv.querySelector('.execute-button')) {
+  if (isComplete || hasError || hasSplitFence) addRawXmlToggle(expandableContent, rawContent);
+
+    if (isComplete && !blockDiv.querySelector('.execute-button')) {
       const callKey = opaqueCallKey(callId);
       registerCardCallKey(blockDiv, callKey);
       automationMachine.registerCall(callKey, 'detected');
-      if (error) {
-        automationMachine.settleCall(callKey, 'blocked', 'invalid_jsonl');
-      } else {
-        automationMachine.advanceCallTo(callKey, 'validated');
-      }
-      record(trace, error ? 'invalid' : 'parsed');
+      if (hasError) automationMachine.settleCall(callKey, 'blocked', 'invalid_jsonl');
+      else automationMachine.advanceCallTo(callKey, 'validated');
+      record(trace, hasError ? 'invalid' : 'parsed');
       addExecuteButton(buttonContainer, rawContent);
-      const autoExecuteEnabled = getAutomationState().autoExecute;
-      const autoDiscovery = (window as any).__mcpAutomationState?.autoDiscovery === true;
-      const wantsAuto =
-        allowAuto &&
-        contentSignature !== null &&
-        !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
-        !isInUserMessage(block) &&
-        autoRun(functionName, autoExecuteEnabled, autoDiscovery) &&
+      const wantsAuto = allowAuto && contentSignature !== null && !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
+        !isInUserMessage(block) && autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery === true) &&
         !executionTracker.isBlockExecuted(cardId);
-      const armed = isAutomationArmed();
-      if (wantsAuto && armed) {
+      if (wantsAuto && isAutomationArmed()) {
         renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
-        scheduleAutoExecution(
-          cardId,
-          { functionName, callId, contentSignature: contentSignature!, args: completeParameters ?? {} },
-          trace,
-        );
+        scheduleAutoExecution(cardId, { functionName, callId, contentSignature: contentSignature!, args: completeParameters ?? {} }, trace);
       } else {
         record(trace, 'skipped');
-        if (error) {
-          renderLifecyclePill(
-            blockDiv,
-            formatLifecycleStatus({ stage: 'validated', outcome: 'blocked', reason: 'invalid_jsonl' }),
-          );
-        } else {
-          const skipReason = wantsAuto && !armed ? 'awaiting_manual_start' : 'auto_execute_skipped';
-          automationMachine.settleCall(callKey, 'skipped', skipReason);
-          renderLifecyclePill(
-            blockDiv,
-            formatLifecycleStatus({ stage: 'detected', outcome: 'skipped', reason: skipReason }),
-          );
-        }
-        if (contentSignature && !isInUserMessage(block)) {
-          void hydrateCardLedgerStatus(blockDiv, functionName, callId, contentSignature, completeParameters ?? {});
-        }
+        if (hasError) setCardOutcome(blockDiv, 'blocked', 'invalid_jsonl');
+        else settleSkip(blockDiv, callKey, wantsAuto ? 'awaiting_manual_start' : 'auto_execute_skipped');
+        if (contentSignature && !isInUserMessage(block)) void hydrateCardLedgerStatus(blockDiv, functionName, callId, contentSignature, completeParameters ?? {});
       }
     }
-  }
   return true;
 };
 
-export const renderFunctionCall = (
-  block: HTMLPreElement,
-  _isProcessingRef: { current: boolean },
-  allowAuto = true,
-): boolean => {
+export const renderFunctionCall = (block: HTMLPreElement, _isProcessingRef: { current: boolean }, allowAuto = true): boolean => {
   enforceRenderedFunctionBlockCap();
   if (block.parentElement?.closest(CONFIG.targetSelectors.join(', '))) return false;
-
   const functionInfo = containsFunctionCalls(block);
   if (!functionInfo.hasFunctionCalls || block.closest('.function-block')) return false;
   if ((block.textContent?.trim() || '').length < 10) return false;
 
-  const blockId =
-    block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  const blockId = block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   const isPreExistingIncomplete = ((window as any).preExistingIncompleteBlocks || new Set<string>()).has(blockId);
+  const isJSON = functionInfo.detectedBlockType === 'json';
 
-  if (functionInfo.detectedBlockType === 'json' || functionInfo.detectedBlockType === 'antml') {
-    const isJson = functionInfo.detectedBlockType === 'json';
-    const raw = isJson ? jsonBlockText(block) : getBlockText(block);
-    const segments = isJson ? splitJSONFunctionSegments(raw) : splitAntmlInvokeSegments(raw);
+  if (isJSON || functionInfo.detectedBlockType === 'antml') {
+    const raw = isJSON ? jsonBlockText(block) : extractSanitizedBlockText(block);
+    const segments = isJSON ? splitJSONFunctionSegments(raw) : splitAntmlInvokeSegments(raw);
     if (segments.length > 1) {
-      const allComplete =
-        functionInfo.isComplete &&
-        segments.every((_, i) => {
-          const id = i === 0 ? blockId : `${blockId}-s${i}`;
-          const card = getCardHost(id)?.card ?? renderedFunctionBlocks.get(id);
-          return Boolean(card?.classList.contains('function-complete'));
-        });
-      if (allComplete) return false;
+      const allDone = functionInfo.isComplete && segments.every((_, i) => resolveCard(i === 0 ? blockId : `${blockId}-s${i}`)?.classList.contains('function-complete'));
+      if (allDone) return false;
       processedElements.add(block);
       block.setAttribute('data-block-id', blockId);
       let allSegmentsComplete = functionInfo.isComplete;
       segments.forEach((seg: any, i) => {
-        const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        const info = isJson ? analyzeJSONSegment(seg) : seg;
-        const rendered = renderCard(
-          block,
-          cardId,
-          i,
-          isJson ? seg : seg.segment,
-          info,
-          isPreExistingIncomplete,
-          isJson ? 'json' : 'antml',
-          undefined,
-          allowAuto,
-        );
-        if (!rendered || !info.isComplete) allSegmentsComplete = false;
+        const info = isJSON ? analyzeJSONSegment(seg) : seg;
+        const ok = renderCard(block, i === 0 ? blockId : `${blockId}-s${i}`, i, isJSON ? seg : seg.segment, info, isPreExistingIncomplete, isJSON ? 'json' : 'antml', undefined, allowAuto);
+        if (!ok || !info.isComplete) allSegmentsComplete = false;
       });
       if (allSegmentsComplete) recordCompletedStream(blockId);
       return true;
     }
   }
 
-  const existing =
-    getCardHost(blockId)?.card ??
-    renderedFunctionBlocks.get(blockId) ??
-    document.querySelector(`.function-block[data-block-id="${blockId}"]`);
-  if (existing?.classList.contains('function-complete') && functionInfo.isComplete) return false;
-
+  if (resolveCard(blockId)?.classList.contains('function-complete') && functionInfo.isComplete) return false;
   processedElements.add(block);
   block.setAttribute('data-block-id', blockId);
-  let rawContent = functionInfo.detectedBlockType === 'json' ? jsonBlockText(block) : getBlockText(block);
+  let rawContent = isJSON ? jsonBlockText(block) : extractSanitizedBlockText(block);
   const { tag } = extractLanguageTag(rawContent);
-  const isJSON = functionInfo.detectedBlockType === 'json';
   let isComplete = functionInfo.isComplete;
   let mergedSiblings: HTMLElement[] | undefined;
+
   if (isJSON && !isComplete && hasEnvelopeCall(rawContent)) {
     const reassembled = reassembleSplitEnvelopeBlock(block, rawContent);
     if (reassembled) {
       rawContent = reassembled.stitched;
       mergedSiblings = reassembled.consumed;
       isComplete = true;
-      for (const el of mergedSiblings) {
-        el.dataset.dwMergedInto = blockId;
-        el.style.display = 'none';
-      }
+      for (const el of mergedSiblings) { el.dataset.dwMergedInto = blockId; el.style.display = 'none'; }
     }
   }
+
   const cardInfo = isJSON
     ? { ...extractJSONFunctionInfo(rawContent), isComplete }
-    : (() => {
-        const parsed = parseXmlContent(rawContent);
-        return {
-          functionName: parsed.functionName,
-          callId: parsed.callId,
-          description: null,
-          isComplete,
-        };
-      })();
+    : (({ functionName, callId }) => ({ functionName, callId, description: null, isComplete }))(parseXmlContent(rawContent));
 
-  const rendered = renderCard(
-    block,
-    blockId,
-    0,
-    rawContent,
-    cardInfo,
-    isPreExistingIncomplete,
-    isJSON ? 'json' : 'xml',
-    tag || functionInfo.languageTag || undefined,
-    allowAuto,
-  );
+  const rendered = renderCard(block, blockId, 0, rawContent, cardInfo, isPreExistingIncomplete, isJSON ? 'json' : 'xml', tag || functionInfo.languageTag || undefined, allowAuto);
   if (rendered && mergedSiblings) {
-    const card =
-      getCardHost(blockId)?.card ??
-      renderedFunctionBlocks.get(blockId) ??
-      document.querySelector<HTMLElement>(`.function-block[data-block-id="${blockId}"]`);
-    if (card) {
-      card._mcpMergedSiblings = mergedSiblings;
-      card.dataset.splitReassembled = 'true';
-    }
+    const card = resolveCard(blockId);
+    if (card) { card._mcpMergedSiblings = mergedSiblings; card.dataset.splitReassembled = 'true'; }
   }
-  if (rendered && cardInfo.isComplete) {
-    recordCompletedStream(blockId);
-  }
+  if (rendered && cardInfo.isComplete) recordCompletedStream(blockId);
   return rendered;
 };
 
 export const createOrUpdateParamElement = (
-  container: HTMLDivElement,
-  name: string,
-  value: any,
-  blockId: string,
-  _isNewRender: boolean,
-  isStreaming = false,
+  container: HTMLDivElement, name: string, value: any, blockId: string, _isNewRender: boolean, isStreaming = false,
 ): void => {
   const paramId = `${blockId}-${name}`;
   let paramNameEl = container.querySelector<HTMLDivElement>(`.param-name[data-param-id="${paramId}"]`);
   let paramValueEl = container.querySelector<HTMLDivElement>(`.param-value[data-param-id="${paramId}"]`);
 
-  if (!paramNameEl) {
-    paramNameEl = mk('div', 'param-name', name);
-    paramNameEl.setAttribute('data-param-id', paramId);
-    container.appendChild(paramNameEl);
-  }
+  if (!paramNameEl) { (paramNameEl = mk('div', 'param-name', name)).setAttribute('data-param-id', paramId); container.appendChild(paramNameEl); }
   if (!paramValueEl) {
-    paramValueEl = mk('div', 'param-value');
-    paramValueEl.setAttribute('data-param-id', paramId);
+    (paramValueEl = mk('div', 'param-value')).setAttribute('data-param-id', paramId);
     paramValueEl.setAttribute('data-param-name', name);
-    onDelegatedScroll(paramValueEl, () => {
-      const atBottom = paramValueEl!.scrollHeight - paramValueEl!.scrollTop - paramValueEl!.clientHeight < 20;
-      paramValueEl!._userHasScrolled = !atBottom;
-    });
+    onDelegatedScroll(paramValueEl, () => { paramValueEl!._userHasScrolled = paramValueEl!.scrollHeight - paramValueEl!.scrollTop - paramValueEl!.clientHeight >= 20; });
     container.appendChild(paramValueEl);
   }
 
@@ -1004,34 +577,24 @@ export const createOrUpdateParamElement = (
 
   if (isStreaming || paramValueEl.hasAttribute('data-streaming')) {
     let pre = paramValueEl.querySelector('pre');
-    if (!pre) {
-      paramValueEl.textContent = '';
-      pre = mk('pre');
-      paramValueEl.appendChild(pre);
-    }
+    if (!pre) { paramValueEl.textContent = ''; pre = paramValueEl.appendChild(mk('pre')); }
     if (pre.textContent !== displayValue) pre.textContent = displayValue;
     if (isStreaming) {
       paramValueEl.setAttribute('data-streaming', 'true');
       if (!paramValueEl._userHasScrolled) {
         if (typeof requestAnimationFrame === 'function') {
           if (!paramValueEl._scrollRaf) {
-            const targetEl = paramValueEl;
-            targetEl._scrollRaf = requestAnimationFrame(() => {
-              targetEl._scrollRaf = 0;
-              if (!targetEl._userHasScrolled && targetEl.isConnected) {
-                targetEl.scrollTop = targetEl.scrollHeight;
-              }
+            const target = paramValueEl;
+            target._scrollRaf = requestAnimationFrame(() => {
+              target._scrollRaf = 0;
+              if (!target._userHasScrolled && target.isConnected) target.scrollTop = target.scrollHeight;
             });
           }
-        } else {
-          paramValueEl.scrollTop = paramValueEl.scrollHeight;
-        }
+        } else paramValueEl.scrollTop = paramValueEl.scrollHeight;
       }
       const blockDiv = container.closest<HTMLDivElement>('.function-block');
       if (blockDiv && !blockDiv.classList.contains('expanded')) setExpanded(blockDiv, true, true);
-    } else {
-      paramValueEl.removeAttribute('data-streaming');
-    }
+    } else paramValueEl.removeAttribute('data-streaming');
   } else if (paramValueEl.textContent !== displayValue) {
     paramValueEl.textContent = displayValue;
   }
@@ -1039,19 +602,10 @@ export const createOrUpdateParamElement = (
 
 export const performanceCleanup = {
   clearAllCaches: (): void => {
-    for (const h of getAllCardHosts()) {
-      if (!h.host.isConnected) h.destroy();
-    }
-    pruneDetachedFunctionBlocks();
-    renderedFunctionBlocks.clear();
-    streamingPendingOps.clear();
+    for (const h of getAllCardHosts()) if (!h.host.isConnected) h.destroy();
+    pruneDetachedFunctionBlocks(); renderedFunctionBlocks.clear(); streamingPendingOps.clear();
   },
-  clearBlockCache: (blockId: string): void => {
-    renderedFunctionBlocks.delete(blockId);
-  },
+  clearBlockCache: (blockId: string): void => { renderedFunctionBlocks.delete(blockId); },
   getCacheStats: () => ({ renderedFunctionBlocksSize: renderedFunctionBlocks.size }),
 };
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', () => performanceCleanup.clearAllCaches());
-}
+if (typeof window !== 'undefined') window.addEventListener('beforeunload', () => performanceCleanup.clearAllCaches());
