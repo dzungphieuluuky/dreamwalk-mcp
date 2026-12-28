@@ -6,8 +6,7 @@ import {
   type CancelReason,
   type TurnSnapshot,
 } from '../../../../packages/core-automation/src/automation-machine';
-import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
-import { deliveries, previews, record, type Context } from './diagnostics';
+import { deliveries, previews, record, type Context, type DiagnosticMeta } from './diagnostics';
 import { resultFilename } from './result-filename';
 import { resolveAdapterCapability } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -18,7 +17,7 @@ import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
-import { attachmentReceipt, markNudged, turnNudge, withResultTrailer, type Nudge } from './result-trailer';
+import { attachmentReceipt, markNudged, turnNudge, withResultTrailer } from './result-trailer';
 import {
   activeAutomationBatch,
   automationMachine,
@@ -40,12 +39,8 @@ import {
   showCardCountdown,
 } from '../render_prescript/src/renderer/cardTransparency';
 import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
-
-const logger = createLogger('AutomationService');
-
 import {
   countUserTurns,
-  getComposerInput,
   isComposerClear,
   isEditToolName,
   isReadToolName,
@@ -56,16 +51,28 @@ import {
 
 export type { AutomationState, ToolExecutionCompleteDetail };
 
+const logger = createLogger('AutomationService');
+const navApi = () => (window as any).navigation;
+const ATTACH_SUB_REASONS = new Set(['missing_picker', 'dispatch_failed', 'busy_timeout', 'no_chip_timeout']);
+const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+type CardEntry = { card: HTMLElement; anchor: Element };
+type FailOpts = {
+  control?: DiagnosticMeta['control'];
+  subReason?: DiagnosticMeta['subReason'];
+  start?: number;
+  recheck?: boolean;
+};
+
 export class AutomationService {
   private static instance: AutomationService | null = null;
   public readonly machine: AutomationStateMachine = automationMachine;
   private isInitialized = false;
-  private eventListener: ((event: Event) => void) | null = null;
-  private userEditListener: ((event: Event) => void) | null = null;
+  private eventListener: ((e: Event) => void) | null = null;
+  private userEditListener: ((e: Event) => void) | null = null;
   private navListener: (() => void) | null = null;
   private navApiListener: (() => void) | null = null;
-  private navApiTimer: ReturnType<typeof setTimeout> | null = null;
   private navPollListener: (() => void) | null = null;
+  private navApiTimer: ReturnType<typeof setTimeout> | null = null;
   private navPollTimer: number | null = null;
   private pendingSubmitTimer: number | null = null;
   private pendingSubmitAbort: AbortController | null = null;
@@ -88,7 +95,6 @@ export class AutomationService {
   private get attachInFlight() {
     return this.machine.isAttachmentActive && !this.machine.isAttachmentSlotHeld;
   }
-
   get deliveryPending() {
     return (
       this.submitInFlight ||
@@ -100,49 +106,61 @@ export class AutomationService {
   }
 
   private constructor() {}
-
   public static getInstance(): AutomationService {
     return (AutomationService.instance ??= new AutomationService());
   }
-
   public getStateSnapshot(): TurnSnapshot | null {
     return this.machine.getSnapshot();
   }
-
   public subscribeState(listener: (snapshot: TurnSnapshot | null) => void): () => void {
     return this.machine.subscribe(listener);
   }
-
+  public isServiceInitialized(): boolean {
+    return this.isInitialized;
+  }
+  public probeAdapterHealth(): AdapterHealthReport | null {
+    return useAppState.getState().recheckAdapterHealth?.() ?? null;
+  }
+  public async getCurrentAutomationState(): Promise<AutomationState | null> {
+    return this.getAutomationState();
+  }
+  public async updateAutomationStateOnWindow(): Promise<void> {
+    await this.exposeAutomationStateToWindow();
+  }
+  public async triggerTestAutomation(detail: ToolExecutionCompleteDetail): Promise<void> {
+    await this.handleToolExecutionComplete(new CustomEvent('mcp:tool-execution-complete', { detail }));
+  }
   public cancelTurn(reason: CancelReason): boolean {
     const card = this.activeSubmitCountdownCard ?? this.findLatestCompletedCard();
     this.clearPendingSubmit();
     const cancelled = this.machine.cancelTurn(reason);
     cancelAutomation(reason);
-    if (card) {
+    if (card)
       renderLifecyclePill(
         card,
         formatLifecycleStatus(undefined, { deliveryStage: 'idle', outcome: 'cancelled', reason }),
       );
-    }
     return cancelled;
   }
 
-  private findLatestCompletedCard(): HTMLElement | null {
-    const cards: HTMLElement[] = [];
+  private collectCards(): CardEntry[] {
+    const entries: CardEntry[] = [];
     const seen = new Set<HTMLElement>();
-    for (const h of getAllCardHosts()) {
+    for (const h of getAllCardHosts())
       if (h.host.isConnected) {
-        cards.push(h.card);
+        entries.push({ card: h.card, anchor: h.host });
         seen.add(h.card);
       }
-    }
     document.querySelectorAll<HTMLElement>('.function-block').forEach(el => {
-      if (!seen.has(el)) cards.push(el);
+      if (!seen.has(el)) entries.push({ card: el, anchor: el });
     });
-    for (let i = cards.length - 1; i >= 0; i--) {
-      if (cards[i]!.classList.contains('exec-success')) return cards[i]!;
-    }
-    return cards.length > 0 ? (cards[cards.length - 1] ?? null) : null;
+    return entries;
+  }
+
+  private findLatestCompletedCard(): HTMLElement | null {
+    const cards = this.collectCards().map(e => e.card);
+    for (let i = cards.length - 1; i >= 0; i--) if (cards[i]!.classList.contains('exec-success')) return cards[i]!;
+    return cards[cards.length - 1] ?? null;
   }
 
   private clearSubmitCountdown(): void {
@@ -154,43 +172,31 @@ export class AutomationService {
 
   private publishSnapshot(snapshot: TurnSnapshot | null): void {
     (window as any).__mcpAutomationSnapshot = snapshot;
-    if (snapshot && !snapshot.outcome) {
-      this.startNavPoll();
-    } else {
+    if (snapshot && !snapshot.outcome) this.startNavPoll();
+    else {
       this.pendingResults = [];
       this.stopNavPoll();
     }
   }
 
   private startNavPoll(): void {
-    const nav = (window as any).navigation;
+    const tick = () =>
+      !this.machine.activeTurn || this.machine.activeTurn.outcome ? this.stopNavPoll() : this.checkConversation();
+    const nav = navApi();
     if (typeof nav?.addEventListener === 'function') {
-      if (this.navPollListener) return;
-      this.navPollListener = () => {
-        if (!this.machine.activeTurn || this.machine.activeTurn.outcome) {
-          this.stopNavPoll();
-          return;
-        }
-        this.checkConversation();
-      };
-      nav.addEventListener('currententrychange', this.navPollListener);
+      if (!this.navPollListener) {
+        this.navPollListener = tick;
+        nav.addEventListener('currententrychange', tick);
+      }
       return;
     }
-    if (this.navPollTimer !== null) return;
-    // MV3 isolated-world monkey-patching cannot intercept main-world history.pushState calls.
-    this.navPollTimer = window.setInterval(() => {
-      if (!this.machine.activeTurn || this.machine.activeTurn.outcome) {
-        this.stopNavPoll();
-        return;
-      }
-      this.checkConversation();
-    }, 150);
+    // MV3 isolated-world patches cannot observe main-world history.pushState calls.
+    if (this.navPollTimer === null) this.navPollTimer = window.setInterval(tick, 150);
   }
 
   private stopNavPoll(): void {
     if (this.navPollListener) {
-      const nav = (window as any).navigation;
-      nav?.removeEventListener?.('currententrychange', this.navPollListener);
+      navApi()?.removeEventListener?.('currententrychange', this.navPollListener);
       this.navPollListener = null;
     }
     if (this.navPollTimer !== null) {
@@ -199,38 +205,58 @@ export class AutomationService {
     }
   }
 
-  public probeAdapterHealth(): AdapterHealthReport | null {
-    return useAppState.getState().recheckAdapterHealth?.() ?? null;
+  private failTurn(
+    trace: Context | undefined,
+    reason: Parameters<typeof record>[1],
+    failReason: string,
+    opts?: FailOpts,
+  ): false {
+    const meta: DiagnosticMeta | undefined =
+      opts?.subReason || opts?.control
+        ? {
+            ...(opts.subReason ? { subReason: opts.subReason } : {}),
+            ...(opts.control ? { control: opts.control } : {}),
+          }
+        : undefined;
+    record(trace, reason, opts?.start, meta);
+    if (opts?.recheck) this.probeAdapterHealth();
+    this.machine.settleTurn('failed', failReason);
+    retireAutomationBatch();
+    return false;
   }
 
-  private emitHealthFallbacks(health: AdapterHealthReport, trace?: Context): void {
+  private checkHealthGate(
+    trace: Context | undefined,
+    allowKey: 'allowAutoInsert' | 'allowAutoSubmit',
+    control: 'input' | 'send',
+  ) {
+    const health = this.probeAdapterHealth();
+    if (!health) return { health: null, ok: true };
     const turnKey = trace?.turnId ?? this.machine.activeTurn?.conversationKey ?? 'default';
     for (const cap of ['composer', 'attachment', 'submit'] as const) {
-      if (health.capabilities[cap].status === 'degraded_fallback') {
-        const key = `${turnKey}:${cap}`;
-        if (!this.fallbackLogged.has(key)) {
-          this.fallbackLogged.add(key);
-          record(trace, 'selectorFallback');
-        }
+      const key = `${turnKey}:${cap}`;
+      if (health.capabilities[cap].status === 'degraded_fallback' && !this.fallbackLogged.has(key)) {
+        this.fallbackLogged.add(key);
+        record(trace, 'selectorFallback');
       }
     }
+    if (health.restriction !== 'none') return { health, ok: this.failTurn(trace, 'hostRestricted', 'host_restricted') };
+    if (!health.effectiveAutomation[allowKey])
+      return { health, ok: this.failTurn(trace, 'selectorBroken', 'selector_broken', { control }) };
+    return { health, ok: true };
   }
 
   private checkConversation(): boolean {
     syncAutomationArmingForUrl();
     const nextKey = normalizeConversationKey(location.href);
     if (nextKey !== this.conversationKey) {
-      if (this.conversationKey && canPromoteConversation(this.conversationKey, nextKey)) {
-        this.conversationKey = nextKey;
-        activeAutomationBatch()?.promoteIfPossible(location.href);
-      } else {
-        this.conversationKey = nextKey;
-        this.clearResults();
-      }
+      const promoted = Boolean(this.conversationKey && canPromoteConversation(this.conversationKey, nextKey));
+      this.conversationKey = nextKey;
+      if (promoted) activeAutomationBatch()?.promoteIfPossible(location.href);
+      else this.clearResults();
     }
     const activeTurn = this.machine.activeTurn;
-    if (!activeTurn || activeTurn.outcome) return false;
-    if (nextKey === activeTurn.conversationKey) return false;
+    if (!activeTurn || activeTurn.outcome || nextKey === activeTurn.conversationKey) return false;
     if (canPromoteConversation(activeTurn.conversationKey, nextKey)) {
       this.machine.onConversationChange(nextKey);
       activeAutomationBatch()?.promoteIfPossible(location.href);
@@ -259,10 +285,8 @@ export class AutomationService {
       clearTimeout(this.pendingSubmitTimer);
       this.pendingSubmitTimer = null;
     }
-    if (this.pendingSubmitAbort) {
-      this.pendingSubmitAbort.abort();
-      this.pendingSubmitAbort = null;
-    }
+    this.pendingSubmitAbort?.abort();
+    this.pendingSubmitAbort = null;
     this.clearSubmitCountdown();
   }
 
@@ -274,12 +298,11 @@ export class AutomationService {
     this.setupListeners();
     await this.exposeAutomationStateToWindow();
     this.probeAdapterHealth();
-
-    let lastPreferences = useAppState.getState().preferences;
+    let lastPrefs = useAppState.getState().preferences;
     this.unsubscribePreferences?.();
-    this.unsubscribePreferences = useAppState.subscribe(state => {
-      if (state.preferences !== lastPreferences) {
-        lastPreferences = state.preferences;
+    this.unsubscribePreferences = useAppState.subscribe(s => {
+      if (s.preferences !== lastPrefs) {
+        lastPrefs = s.preferences;
         void this.exposeAutomationStateToWindow();
       }
     });
@@ -308,45 +331,26 @@ export class AutomationService {
     this.machine.reset();
     (window as any).__mcpAutomationSnapshot = null;
     if (!this.isInitialized) return;
-    if (this.eventListener) {
-      document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
-      this.eventListener = null;
-    }
-    if (this.userEditListener) {
-      document.removeEventListener('beforeinput', this.userEditListener, true);
-      this.userEditListener = null;
-    }
+    if (this.eventListener) document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
+    if (this.userEditListener) document.removeEventListener('beforeinput', this.userEditListener, true);
     if (this.navListener) {
       window.removeEventListener('popstate', this.navListener);
       window.removeEventListener('hashchange', this.navListener);
-      this.navListener = null;
     }
     if (this.navApiListener) {
-      const nav = (window as any).navigation;
+      const nav = navApi();
       nav?.removeEventListener?.('navigate', this.navApiListener);
       nav?.removeEventListener?.('navigatesuccess', this.navApiListener);
-      this.navApiListener = null;
     }
+    this.eventListener = this.userEditListener = this.navListener = this.navApiListener = null;
     this.isInitialized = false;
   }
 
-  public isServiceInitialized(): boolean {
-    return this.isInitialized;
-  }
-
-  public async getCurrentAutomationState(): Promise<AutomationState | null> {
-    return this.getAutomationState();
-  }
-
-  public async triggerTestAutomation(detail: ToolExecutionCompleteDetail): Promise<void> {
-    await this.handleToolExecutionComplete(new CustomEvent('mcp:tool-execution-complete', { detail }));
-  }
-
-  public async updateAutomationStateOnWindow(): Promise<void> {
-    await this.exposeAutomationStateToWindow();
-  }
-
   private setupListeners(): void {
+    const syncNav = () => {
+      if (!syncAutomationArmingForUrl()) resetParseErrorState();
+      this.checkConversation();
+    };
     if (this.eventListener) document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
     this.eventListener = (event: Event) => {
       const customEvent = event as CustomEvent<ToolExecutionCompleteDetail>;
@@ -354,11 +358,12 @@ export class AutomationService {
       if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
       this.pendingCompletions++;
       this.completionQueue = this.completionQueue
-        .then(() => {
-          if (this.checkConversation()) return undefined;
-          return batch?.validTurn && !batch.current ? undefined : this.handleToolExecutionComplete(customEvent);
-        })
-        .catch(err => logger.error('[AutomationService] Completion queue error:', err))
+        .then(() =>
+          this.checkConversation() || (batch?.validTurn && !batch.current)
+            ? undefined
+            : this.handleToolExecutionComplete(customEvent),
+        )
+        .catch(err => logger.error('Completion queue error:', err))
         .finally(() => {
           this.pendingCompletions = Math.max(0, this.pendingCompletions - 1);
         });
@@ -366,18 +371,17 @@ export class AutomationService {
     document.addEventListener('mcp:tool-execution-complete', this.eventListener);
 
     if (this.userEditListener) document.removeEventListener('beforeinput', this.userEditListener, true);
-    this.userEditListener = (event: Event) => {
+    this.userEditListener = (e: Event) => {
       if (
-        event.isTrusted &&
-        event.target instanceof Element &&
-        event.target.closest('textarea, [contenteditable="true"], [role="textbox"]')
+        e.isTrusted &&
+        e.target instanceof Element &&
+        e.target.closest('textarea, [contenteditable="true"], [role="textbox"]') &&
+        (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null || this.submitInFlight)
       ) {
-        if (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null || this.submitInFlight) {
-          record(this.submission, 'draft');
-          this.clearPendingSubmit();
-          this.machine.cancelTurn('user_edit');
-          retireAutomationBatch();
-        }
+        record(this.submission, 'draft');
+        this.clearPendingSubmit();
+        this.machine.cancelTurn('user_edit');
+        retireAutomationBatch();
       }
     };
     document.addEventListener('beforeinput', this.userEditListener, true);
@@ -386,27 +390,21 @@ export class AutomationService {
       window.removeEventListener('popstate', this.navListener);
       window.removeEventListener('hashchange', this.navListener);
     }
-    this.navListener = () => {
-      if (!syncAutomationArmingForUrl()) resetParseErrorState();
-      this.checkConversation();
-    };
-    window.addEventListener('popstate', this.navListener);
-    window.addEventListener('hashchange', this.navListener);
+    this.navListener = syncNav;
+    window.addEventListener('popstate', syncNav);
+    window.addEventListener('hashchange', syncNav);
 
-    const nav = (window as any).navigation;
-    if (nav && typeof nav.addEventListener === 'function') {
+    const nav = navApi();
+    if (typeof nav?.addEventListener === 'function') {
       if (this.navApiListener) {
         nav.removeEventListener?.('navigate', this.navApiListener);
         nav.removeEventListener?.('navigatesuccess', this.navApiListener);
       }
       this.navApiListener = () => {
-        if (this.navApiTimer !== null) {
-          clearTimeout(this.navApiTimer);
-        }
+        if (this.navApiTimer !== null) clearTimeout(this.navApiTimer);
         this.navApiTimer = setTimeout(() => {
           this.navApiTimer = null;
-          if (!syncAutomationArmingForUrl()) resetParseErrorState();
-          this.checkConversation();
+          syncNav();
         }, 0);
       };
       nav.addEventListener('navigate', this.navApiListener);
@@ -427,21 +425,21 @@ export class AutomationService {
         autoDiscovery: p.autoDiscovery === true,
       };
     } catch (error) {
-      logger.error('[AutomationService] Error getting automation state:', error);
+      logger.error('Error getting automation state:', error);
       return null;
     }
   }
 
   private getActiveAdapter() {
-    const adapterState = useAppState.getState();
-    const reg = adapterState.getActiveAdapter();
-    const plugin = reg?.plugin;
+    const state = useAppState.getState(),
+      reg = state.getActiveAdapter(),
+      plugin = reg?.plugin;
     return {
       plugin,
-      insertText: plugin?.insertText ? plugin.insertText.bind(plugin) : null,
-      attachFile: plugin?.attachFile ? plugin.attachFile.bind(plugin) : null,
-      submitForm: plugin?.submitForm ? plugin.submitForm.bind(plugin) : null,
-      isReady: !!plugin && reg.status === 'active' && !adapterState.lastAdapterError,
+      insertText: plugin?.insertText?.bind(plugin) ?? null,
+      attachFile: plugin?.attachFile?.bind(plugin) ?? null,
+      submitForm: plugin?.submitForm?.bind(plugin) ?? null,
+      isReady: !!plugin && reg.status === 'active' && !state.lastAdapterError,
     };
   }
 
@@ -450,24 +448,16 @@ export class AutomationService {
     if (state) (window as any).__mcpAutomationState = state;
   }
 
-  private ensureCallRegistered(detail: ToolExecutionCompleteDetail): string {
+  private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
+    const detail = event.detail;
+    if (!detail || this.checkConversation()) return;
+    const trace = deliveries.get(detail);
     retireUnconfirmedSubmission();
-    const convKey = normalizeConversationKey(location.href);
-    if (!this.machine.activeTurn || this.machine.activeTurn.outcome) {
-      this.machine.beginTurn(convKey);
-    }
+    if (!this.machine.activeTurn || this.machine.activeTurn.outcome)
+      this.machine.beginTurn(normalizeConversationKey(location.href));
     const callKey = opaqueCallKey(detail.callId ?? detail.fileName ?? crypto.randomUUID());
     this.machine.registerCall(callKey, 'processed');
     this.machine.advanceCallTo(callKey, 'processed');
-    return callKey;
-  }
-
-  private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
-    const detail = event.detail;
-    if (!detail) return;
-    if (this.checkConversation()) return;
-    const trace = deliveries.get(detail);
-    const callKey = this.ensureCallRegistered(detail);
     const turn = this.machine.activeTurn!;
     try {
       const state = this.getAutomationState();
@@ -476,35 +466,30 @@ export class AutomationService {
         record(trace, 'noInsert', undefined, { subReason: 'not_armed' });
         return;
       }
-      if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
-        resetParseErrorStreak();
-      }
+      if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) resetParseErrorStreak();
       let editLoopTripped = false;
       if (detail.filePath) {
-        if (isReadToolName(detail.functionName) && !detail.isError) {
+        if (isReadToolName(detail.functionName) && !detail.isError)
           this.machine.breaker.recordFileRead(detail.filePath);
-        } else if (isEditToolName(detail.functionName)) {
+        else if (isEditToolName(detail.functionName))
           editLoopTripped = this.machine.breaker.recordEditOutcome(detail.filePath, Boolean(detail.isError));
-        }
       }
-      const effectiveDetail: ToolExecutionCompleteDetail = editLoopTripped ? { ...detail, nudge: 'editLoop' } : detail;
+      const effectiveDetail = editLoopTripped ? { ...detail, nudge: 'editLoop' as const } : detail;
       await this.exposeAutomationStateToWindow();
-      if ((state.autoInsert || effectiveDetail.forceManualInsert) && !effectiveDetail.skipAutoInsertCheck) {
-        const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit);
-        if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
-        if (inserted && state.autoSubmit) {
-          this.submission = trace && { ...trace, attemptId: undefined };
-          record(this.submission, 'pending', undefined, editLoopTripped ? { subReason: 'edit_loop_nudge' } : undefined);
-          this.scheduleCoalescedSubmit(state.autoSubmitDelay);
-        } else {
-          record(trace, 'noSubmit', undefined, { subReason: inserted ? undefined : 'insert_unavailable' });
-        }
-      } else {
+      if (!(state.autoInsert || effectiveDetail.forceManualInsert) || effectiveDetail.skipAutoInsertCheck) {
         record(trace, 'noInsert');
+        return;
       }
+      const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit);
+      if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
+      if (inserted && state.autoSubmit) {
+        this.submission = trace && { ...trace, attemptId: undefined };
+        record(this.submission, 'pending', undefined, editLoopTripped ? { subReason: 'edit_loop_nudge' } : undefined);
+        this.scheduleCoalescedSubmit(state.autoSubmitDelay);
+      } else record(trace, 'noSubmit', undefined, { subReason: inserted ? undefined : 'insert_unavailable' });
     } catch (error) {
       record(trace, 'processingError');
-      logger.error('[AutomationService] Error handling tool execution complete:', error);
+      logger.error('Error handling tool execution complete:', error);
     }
   }
 
@@ -514,22 +499,24 @@ export class AutomationService {
     autoSubmit: boolean,
   ): Promise<boolean> {
     const turn = this.machine.activeTurn!;
-    // An attachment timeout settles the turn before this service can show the review prompt.
+    // An attachment timeout settles the turn before the review prompt can be shown.
     const stale = () =>
       turn !== this.machine.activeTurn ||
       turn.signal.aborted ||
       this.checkConversation() ||
       turn.conversationKey !== this.conversationKey ||
-      (turn.outcome && turn.reason !== 'attachment_timeout');
-    const batch = activeAutomationBatch();
-    const trace = deliveries.get(detail);
+      Boolean(turn.outcome && turn.reason !== 'attachment_timeout');
+    const batch = activeAutomationBatch(),
+      trace = deliveries.get(detail);
     const delay = useAppState.getState().preferences?.autoInsertDelay || 0;
-    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay * 1000));
-    if (stale() || detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) {
+    if (delay > 0) await sleep(delay * 1000);
+    const navOrCancel = () =>
       record(
         trace,
         (batch && !batch.current) || this.machine.activeTurn?.reason === 'navigation' ? 'navigation' : 'cancelled',
       );
+    if (stale() || detail.skipAutoInsertCheck || (batch?.validTurn && (!batch.current || batch.interrupted))) {
+      navOrCancel();
       return false;
     }
 
@@ -540,110 +527,95 @@ export class AutomationService {
         this.machine.settleTurn('failed', 'adapter_not_ready');
         return false;
       }
+      const { health, ok: healthy } = this.checkHealthGate(trace, 'allowAutoInsert', 'input');
+      if (!healthy) return false;
 
-      const health = this.probeAdapterHealth();
-      if (health) {
-        this.emitHealthFallbacks(health, trace);
-        if (health.restriction !== 'none') {
-          record(trace, 'hostRestricted');
-          this.machine.settleTurn('failed', 'host_restricted');
-          retireAutomationBatch();
-          return false;
-        }
-        if (!health.effectiveAutomation.allowAutoInsert) {
-          record(trace, 'selectorBroken', undefined, { control: 'input' });
-          this.machine.settleTurn('failed', 'selector_broken');
-          retireAutomationBatch();
-          return false;
-        }
-      }
-
-      const attachmentCapability = resolveAdapterCapability(
-        plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>,
-        'file-attachment',
-        'attachFile',
-      );
-      const attachmentSupported = attachmentCapability === 'supported';
-      const attachmentBroken = !!health && health.capabilities.attachment.status === 'broken';
+      const attachmentSupported =
+        resolveAdapterCapability(
+          plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>,
+          'file-attachment',
+          'attachFile',
+        ) === 'supported';
       const effectiveAttachFile =
         attachmentSupported && attachFile && (!health || health.effectiveAutomation.allowAutoAttach)
           ? attachFile
           : null;
-      if (attachmentSupported && attachFile && attachmentBroken) {
+      if (attachmentSupported && attachFile && health?.capabilities.attachment.status === 'broken')
         record(trace, 'selectorBroken', undefined, { control: 'fileInput' });
-      }
 
       const guidance = () =>
         turnNudge(turn, detail.nudge, this.pendingCompletions > 1 || this.machine.hasPendingCalls());
-      const insertInline = async (text: string, mode: 'inline' | 'inline_fallback' = 'inline') => {
-        const nudge = guidance();
+      const doInsert = async (
+        text: string,
+        mode: DiagnosticMeta['deliveryMode'],
+        extra?: DiagnosticMeta,
+        onOk?: () => void,
+      ) => {
         if (!insertText) return false;
-        const inserted = await insertText(withResultTrailer(text, this.trailerDiagnosis(detail), nudge), {
-          source: 'tool-result',
-        });
-        if (inserted && nudge) markNudged(turn);
-        record(trace, inserted ? 'inserted' : 'insertError', undefined, {
-          deliveryMode: mode,
-          payloadChars: text.length,
-          ...(inserted
-            ? {}
-            : { control: 'input', ...(mode === 'inline_fallback' ? { subReason: 'inline_blocked' } : {}) }),
-        });
-        if (!inserted) this.probeAdapterHealth();
-        return inserted;
-      };
-      const insertReceipt = async (name: string, deliveryMode: 'file' | 'stub' | 'delta' = 'file') => {
-        if (!insertText) return false;
-        await new Promise(resolve => setTimeout(resolve, 100));
-        if (stale() || (batch?.validTurn && !batch.current)) return false;
-        const first = this.promptedTurn !== turn.turnId;
-        const nudge = guidance();
-        const receipt = attachmentReceipt(name, detail.isError, this.trailerDiagnosis(detail), first, nudge);
-        const inserted = await insertText(receipt, { source: 'tool-result' }).catch(err =>
-          logger.error('[AutomationService] Error inserting confirmation text:', err),
+        const nudge = guidance(),
+          isInline = mode === 'inline' || mode === 'inline_fallback';
+        const payload = isInline ? withResultTrailer(text, this.trailerDiagnosis(detail), nudge) : text;
+        const inserted = await insertText(payload, { source: 'tool-result' }).catch(
+          err => (logger.error('Error inserting text:', err), false),
         );
         if (inserted) {
-          this.promptedTurn = turn.turnId;
           if (nudge) markNudged(turn);
-        }
+          onOk?.();
+        } else this.probeAdapterHealth();
         record(trace, inserted ? 'inserted' : 'insertError', undefined, {
-          deliveryMode,
+          deliveryMode: mode,
           ...(inserted ? {} : { control: 'input' }),
+          ...extra,
+          ...(isInline ? { payloadChars: text.length } : {}),
         });
-        if (!inserted) this.probeAdapterHealth();
         return inserted;
+      };
+      const insertInline = (text: string, mode: 'inline' | 'inline_fallback' = 'inline') =>
+        doInsert(text, mode, mode === 'inline_fallback' ? { subReason: 'inline_blocked' } : undefined);
+      const insertReceipt = async (name: string, mode: 'file' | 'stub' | 'delta' = 'file') => {
+        if (!insertText) return false;
+        await sleep(100);
+        if (stale() || (batch?.validTurn && !batch.current)) return false;
+        return doInsert(
+          attachmentReceipt(
+            name,
+            detail.isError,
+            this.trailerDiagnosis(detail),
+            this.promptedTurn !== turn.turnId,
+            guidance(),
+          ),
+          mode,
+          undefined,
+          () => {
+            this.promptedTurn = turn.turnId;
+          },
+        );
       };
 
       if (detail.isFileAttachment && detail.file && attachmentSupported && attachFile) {
-        const tryFileFallback = async (failReason: string): Promise<boolean> => {
-          const fallbackText = await this.extractFileFallbackText(detail);
-          if (fallbackText && insertText) {
-            const inserted = await insertInline(fallbackText, 'inline_fallback');
-            if (inserted && !stale()) {
+        const tryFallback = async (failReason: string) => {
+          const text = await this.extractFileFallbackText(detail);
+          if (text && insertText) {
+            if ((await insertInline(text, 'inline_fallback')) && !stale()) {
               this.machine.advanceDelivery('verified');
               return true;
             }
-          } else {
-            // insertInline() records its own insertError; only log here when fallback couldn't run.
-            record(trace, 'insertError');
-          }
+          } else record(trace, 'insertError');
           this.machine.settleTurn('failed', failReason);
           retireAutomationBatch();
           return false;
         };
-        if (!effectiveAttachFile) {
-          return await tryFileFallback('selector_broken');
-        }
+        if (!effectiveAttachFile) return await tryFallback('selector_broken');
         const outcome = await this.attachFileWithTimeout(effectiveAttachFile, detail.file, callKey, trace, turn.turnId);
         if (stale()) return false;
         if (outcome === 'failed' || outcome === 'unknown') {
           this.probeAdapterHealth();
-          return await tryFileFallback('attachment_unconfirmed');
+          return await tryFallback('attachment_unconfirmed');
         }
-        const ok = outcome === 'attached';
-        if (ok && detail.confirmationText && insertText && !(await insertReceipt(detail.file.name))) return false;
-        if (ok && !stale()) this.machine.advanceDelivery('verified');
-        return ok;
+        if (outcome === 'attached' && detail.confirmationText && insertText && !(await insertReceipt(detail.file.name)))
+          return false;
+        if (outcome === 'attached' && !stale()) this.machine.advanceDelivery('verified');
+        return outcome === 'attached';
       }
 
       let attemptedFileAttachment = false;
@@ -655,30 +627,23 @@ export class AutomationService {
             ? detail.fileName
             : resultFilename(detail.functionName ?? 'mcp', callId);
         tokenLedger.trackConversation(globalThis.location?.href ?? '');
-        const markdown = toResultMarkdown(detail.result, {
-          capScale: tokenLedger.capScale(),
-          isError: detail.isError === true,
-        });
-        const full = toResultMarkdown(detail.result, { applyCaps: false, isError: detail.isError === true });
+        const isError = detail.isError === true;
+        const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale(), isError });
+        const full = toResultMarkdown(detail.result, { applyCaps: false, isError });
         const capped = full !== markdown;
         const stub = capped || detail.isError ? null : this.resultDedup.peekStubFor(callId, fileName, markdown);
         const delta = stub || detail.isError ? null : this.resultDelta.deltaFor(callId, fileName, markdown);
-        let body = stub ?? delta?.markdown ?? markdown;
-        if (delta || capped) {
-          body += fetchHintMarkdown(callId, fileName, cappedArtifactText(full), capped, full.length);
-        }
+        const body =
+          (stub ?? delta?.markdown ?? markdown) +
+          (delta || capped ? fetchHintMarkdown(callId, fileName, cappedArtifactText(full), capped, full.length) : '');
         const file = new File([body], fileName, { type: 'text/plain' });
         const outcome = await this.attachFileWithTimeout(effectiveAttachFile, file, callKey, trace, turn.turnId);
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
         if (stale() || (batch?.validTurn && (!batch.current || batch.interrupted))) {
-          record(
-            trace,
-            (batch && !batch.current) || this.machine.activeTurn?.reason === 'navigation' ? 'navigation' : 'cancelled',
-          );
+          navOrCancel();
           return false;
         }
         if (outcome === 'attached') {
-          // Local range retrieval works for manual sends too. References require a confirmed host receipt.
           if (delta || capped) resultArtifacts.register(callId, fileName, full);
           tokenLedger.addChars(body.length);
           if (
@@ -694,22 +659,22 @@ export class AutomationService {
           this.machine.advanceDelivery('verified');
           return true;
         }
-        // Attachment failed or was unconfirmed: fall through to inline text insertion so auto-submit proceeds.
       }
 
       if (detail.result && insertText) {
         if (stale()) return false;
-        const inserted = await insertInline(detail.result, attemptedFileAttachment ? 'inline_fallback' : 'inline');
-        if (inserted && !stale()) {
+        if ((await insertInline(detail.result, attemptedFileAttachment ? 'inline_fallback' : 'inline')) && !stale()) {
           this.machine.advanceDelivery('verified');
           return true;
         }
         if (!stale()) {
-          useAppState.getState().addNotification({
-            type: 'warning',
-            title: 'Inline fallback blocked',
-            message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
-          });
+          useAppState
+            .getState()
+            .addNotification({
+              type: 'warning',
+              title: 'Inline fallback blocked',
+              message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
+            });
           this.machine.settleTurn('failed', 'attachment_unconfirmed');
         }
         return false;
@@ -719,7 +684,7 @@ export class AutomationService {
       return false;
     } catch (error) {
       record(trace, 'insertError');
-      logger.error('[AutomationService] Error during auto insert:', error);
+      logger.error('Error during auto insert:', error);
       return false;
     }
   }
@@ -727,76 +692,56 @@ export class AutomationService {
   private scheduleCoalescedSubmit(autoSubmitDelay: number): void {
     const hadPending = this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null;
     this.clearPendingSubmit();
-    if (!hadPending) {
-      this.submitDeferStart = Date.now();
-    }
-
-    const batch = activeAutomationBatch();
-    const turn = this.machine.activeTurn;
-    const trace = this.submission;
-    let reportedBusy = false;
-    const deadline = this.submitDeferStart + 60_000;
-    const localAbort = new AbortController();
+    if (!hadPending) this.submitDeferStart = Date.now();
+    const batch = activeAutomationBatch(),
+      turn = this.machine.activeTurn,
+      trace = this.submission;
+    const deadline = this.submitDeferStart + 60_000,
+      localAbort = new AbortController();
     this.pendingSubmitAbort = localAbort;
     const onTurnAbort = () => localAbort.abort();
     turn?.signal.addEventListener('abort', onTurnAbort, { once: true });
+    let reportedBusy = false;
 
     const isWaitingOrBusy = () => {
-      const cardEntries: Array<{ card: HTMLElement; anchor: Element }> = [];
-      const seenCards = new Set<HTMLElement>();
-      for (const h of getAllCardHosts()) {
-        if (!h.host.isConnected) continue;
-        cardEntries.push({ card: h.card, anchor: h.host });
-        seenCards.add(h.card);
-      }
-      document.querySelectorAll<HTMLElement>('.function-block').forEach(el => {
-        if (!seenCards.has(el)) {
-          cardEntries.push({ card: el, anchor: el });
-          seenCards.add(el);
-        }
-      });
-
+      const cardEntries = this.collectCards(),
+        inTurn = currentTurnFilter();
       const running = cardEntries.some(({ card }) => card.classList.contains('exec-running'));
+      const streaming = cardEntries.some(
+        ({ card, anchor }) => card.classList.contains('function-loading') && inTurn(anchor),
+      );
       const pending =
         (activeAutomationBatch()?.pending ?? 0) > 0 ||
         this.machine.hasPendingCalls() ||
         ((window as any).__mcpExecPending || 0) > 0 ||
         this.attachInFlight ||
         this.pendingCompletions > 0;
-      const inTurn = currentTurnFilter();
-      const streaming = cardEntries.some(
-        ({ card, anchor }) => card.classList.contains('function-loading') && inTurn(anchor),
-      );
-      let expected = 0;
-      let done = 0;
+      let expected = 0,
+        done = 0;
+      const seenPanels = new Set<Element>();
       const inspectPanel = (p: Element, anchor: Element, block: HTMLElement | null) => {
         if (!inTurn(anchor)) return;
         const hasBody = !!p.querySelector('.function-result-success, .function-result-error');
-        if (!hasBody && block && !block.classList.contains('exec-running') && Boolean(block.dataset.ledgerStatus)) {
+        if (!hasBody && block && !block.classList.contains('exec-running') && Boolean(block.dataset.ledgerStatus))
           return;
-        }
-        const active =
-          !!block &&
-          (block.classList.contains('exec-running') ||
-            block.classList.contains('exec-success') ||
-            block.classList.contains('exec-error') ||
-            block.classList.contains('function-loading'));
         if (hasBody) done++;
-        if (active || hasBody) expected++;
+        if (
+          hasBody ||
+          (block &&
+            ['exec-running', 'exec-success', 'exec-error', 'function-loading'].some(c => block.classList.contains(c)))
+        )
+          expected++;
       };
-      const seenPanels = new Set<Element>();
-      for (const { card, anchor } of cardEntries) {
+      for (const { card, anchor } of cardEntries)
         card.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
           seenPanels.add(p);
           inspectPanel(p, anchor, card);
         });
-      }
       document.querySelectorAll('.function-results-panel[data-call-id]').forEach(p => {
-        if (seenPanels.has(p)) return;
-        inspectPanel(p, p, p.closest<HTMLElement>('.function-block'));
+        if (!seenPanels.has(p)) inspectPanel(p, p, p.closest<HTMLElement>('.function-block'));
       });
-      const waiting = running || pending || streaming || done < expected;
-      const busy = !waiting && hostBusy();
+      const waiting = running || pending || streaming || done < expected,
+        busy = !waiting && hostBusy();
       if (!reportedBusy && busy) {
         record(trace, 'busy');
         reportedBusy = true;
@@ -808,26 +753,22 @@ export class AutomationService {
       try {
         while (!localAbort.signal.aborted) {
           if (this.checkConversation() || (batch?.validTurn && !batch.current) || turn?.signal.aborted) {
-            if (turn?.reason === 'navigation' || (batch?.validTurn && !batch.current)) {
-              record(trace, 'navigation');
-            }
+            if (turn?.reason === 'navigation' || (batch?.validTurn && !batch.current)) record(trace, 'navigation');
             return;
           }
           const remaining = deadline - Date.now();
           if (isWaitingOrBusy()) {
-            if (remaining <= 0) {
-              this.pendingResults = [];
-              record(trace, 'noSubmit');
-              return;
-            }
-            const res = await waitForCondition({
-              check: () => this.checkConversation() || !isWaitingOrBusy(),
-              timeoutMs: remaining,
-              pollMs: 250,
-              pauseWhileHidden: true,
-              signal: localAbort.signal,
-              observeTarget: document.body,
-            });
+            const res =
+              remaining <= 0
+                ? 'timed_out'
+                : await waitForCondition({
+                    check: () => this.checkConversation() || !isWaitingOrBusy(),
+                    timeoutMs: remaining,
+                    pollMs: 250,
+                    pauseWhileHidden: true,
+                    signal: localAbort.signal,
+                    observeTarget: document.body,
+                  });
             if (res === 'aborted') return;
             if (res === 'timed_out') {
               this.pendingResults = [];
@@ -837,9 +778,9 @@ export class AutomationService {
             continue;
           }
           if (graceMs > 0) {
-            // Respect configured delays longer than the 60s busy deadline while still checking at the deadline boundary.
             const waitMs = remaining > 0 ? Math.min(graceMs, remaining) : graceMs;
-            const interrupted = await new Promise<'timeout' | 'aborted'>(resolve => {
+            const res = await new Promise<'timeout' | 'aborted'>(resolve => {
+              if (localAbort.signal.aborted) return resolve('aborted');
               const onAbort = () => {
                 if (this.pendingSubmitTimer !== null) {
                   clearTimeout(this.pendingSubmitTimer);
@@ -847,10 +788,6 @@ export class AutomationService {
                 }
                 resolve('aborted');
               };
-              if (localAbort.signal.aborted) {
-                resolve('aborted');
-                return;
-              }
               localAbort.signal.addEventListener('abort', onAbort, { once: true });
               this.pendingSubmitTimer = window.setTimeout(() => {
                 localAbort.signal.removeEventListener('abort', onAbort);
@@ -858,14 +795,13 @@ export class AutomationService {
                 resolve('timeout');
               }, waitMs);
             });
-            if (interrupted === 'aborted') return;
+            if (res === 'aborted') return;
             graceMs -= waitMs;
             continue;
           }
           if (this.pendingSubmitAbort === localAbort) this.pendingSubmitAbort = null;
-          if (this.getAutomationState()?.autoSubmit) {
-            void this.handleAutoSubmit(trace);
-          } else {
+          if (this.getAutomationState()?.autoSubmit) void this.handleAutoSubmit(trace);
+          else {
             this.pendingResults = [];
             record(trace, 'noSubmit');
           }
@@ -885,24 +821,21 @@ export class AutomationService {
         phase: 'submit',
         endsAt: Date.now() + delay,
         totalMs: delay,
-        onCancel: () => {
-          this.cancelTurn('user_abort');
-        },
+        onCancel: () => this.cancelTurn('user_abort'),
       });
     }
     const firstCheck = Math.min(delay, Math.max(0, deadline - Date.now()));
-    const delayLeft = delay - firstCheck;
     this.pendingSubmitTimer = window.setTimeout(() => {
       this.pendingSubmitTimer = null;
-      if (!localAbort.signal.aborted) void runWait(delayLeft + 800);
+      if (!localAbort.signal.aborted) void runWait(delay - firstCheck + 800);
     }, firstCheck);
   }
 
   private trailerDiagnosis(detail: ToolExecutionCompleteDetail): string | undefined {
-    const diagnosis = detail.diagnosis?.trim();
-    if (!diagnosis || this.trailerDiagnosesSent.has(diagnosis)) return undefined;
-    this.trailerDiagnosesSent.add(diagnosis);
-    return diagnosis;
+    const d = detail.diagnosis?.trim();
+    if (!d || this.trailerDiagnosesSent.has(d)) return undefined;
+    this.trailerDiagnosesSent.add(d);
+    return d;
   }
 
   private async runWithTimeout<T>(op: () => Promise<T>, timeoutMs: number, fallback: T, label: string): Promise<T> {
@@ -910,10 +843,10 @@ export class AutomationService {
     try {
       return await Promise.race([
         op(),
-        new Promise<T>(resolve => {
+        new Promise<T>(r => {
           timer = setTimeout(() => {
-            logger.warn(`[AutomationService] ${label} timed out after ${timeoutMs}ms`);
-            resolve(fallback);
+            logger.warn(`${label} timed out after ${timeoutMs}ms`);
+            r(fallback);
           }, timeoutMs);
         }),
       ]);
@@ -923,40 +856,24 @@ export class AutomationService {
   }
 
   private async extractFileFallbackText(detail: ToolExecutionCompleteDetail): Promise<string | undefined> {
-    if (detail.result && detail.result.trim() && detail.result !== detail.confirmationText) {
-      return detail.result;
-    }
+    if (detail.result?.trim() && detail.result !== detail.confirmationText) return detail.result;
     const file = detail.file;
-    if (!file) return undefined;
-    const isText = file.type.startsWith('text/') || /\.(txt|md|json|log|csv)$/i.test(file.name);
-    if (!isText) return undefined;
+    if (!file || !(file.type.startsWith('text/') || /\.(txt|md|json|log|csv)$/i.test(file.name))) return undefined;
     try {
       if (typeof file.text === 'function') {
         const txt = await file.text();
         return txt.trim() ? txt : undefined;
       }
     } catch {
-      // fall through to FileReader
+      /* fallback to FileReader */
     }
-    return await new Promise<string | undefined>(resolve => {
+    return new Promise<string | undefined>(resolve => {
       const reader = new FileReader();
-      reader.onload = () => {
-        const txt = typeof reader.result === 'string' ? reader.result : '';
-        resolve(txt.trim() ? txt : undefined);
-      };
       reader.onerror = () => resolve(undefined);
+      reader.onload = () =>
+        resolve(typeof reader.result === 'string' && reader.result.trim() ? reader.result : undefined);
       reader.readAsText(file);
     });
-  }
-
-  private isComposerEmpty(): boolean {
-    if (document.querySelector('#mcp-input-chips-host .mcp-input-chip, [data-mcp-input-chip]')) return false;
-    const input = document.querySelector<HTMLElement>(
-      '.esoFne textarea, textarea#prompt-textarea, [data-test-id="prompt-input"][contenteditable="true"], .ql-editor[contenteditable="true"], div[contenteditable="true"][role="textbox"], form [contenteditable="true"], form textarea',
-    );
-    if (!input) return true;
-    const text = input instanceof HTMLTextAreaElement ? input.value : (input.innerText ?? input.textContent ?? '');
-    return !text.trim();
   }
 
   private async attachFileWithTimeout(
@@ -966,9 +883,7 @@ export class AutomationService {
     trace?: Context,
     expectedTurnId?: string,
   ): Promise<AttachmentOutcome> {
-    // Gemini waits up to 30s for a visible, completed preview. An unconfirmed drop must never trigger a text resend.
     const gemini = location.hostname === 'gemini.google.com';
-    const timeoutMs = gemini ? 32_000 : 15_000;
     if (this.machine.isAttachmentSlotHeld) {
       record(trace, 'unconfirmed', undefined, { subReason: 'attachment_slot_held', control: 'fileInput' });
       return 'unknown';
@@ -976,26 +891,21 @@ export class AutomationService {
     const start = performance.now();
     this.machine.advanceDelivery('attaching');
     record(trace, 'attachment', undefined, { deliveryMode: 'file', payloadChars: file.size });
-    const stageResult = await this.machine.enqueueAttachment(
+    const res = await this.machine.enqueueAttachment(
       callKey,
-      async () => {
-        const ok = await attachFile(file);
-        if (ok) return 'attached';
-        return attachmentOutcomes.get(file)?.status ?? (gemini ? 'unknown' : 'failed');
-      },
-      timeoutMs,
+      async () =>
+        (await attachFile(file))
+          ? 'attached'
+          : (attachmentOutcomes.get(file)?.status ?? (gemini ? 'unknown' : 'failed')),
+      gemini ? 32_000 : 15_000,
       expectedTurnId,
     );
-    let outcome: AttachmentOutcome;
-    if (stageResult.status === 'ok') {
-      outcome = stageResult.value;
-    } else if (stageResult.status === 'timed_out' || stageResult.reason === 'attachment_slot_held') {
-      logger.warn(`[AutomationService] attachFile(${file.name}) ${stageResult.reason}`);
-      outcome = 'unknown';
-    } else if (stageResult.status === 'aborted') {
-      outcome = 'unknown';
-    } else {
-      logger.error('[AutomationService] Error calling attachFile:', stageResult.reason);
+    let outcome: AttachmentOutcome = 'unknown';
+    if (res.status === 'ok') outcome = res.value;
+    else if (res.status === 'timed_out' || res.reason === 'attachment_slot_held')
+      logger.warn(`attachFile(${file.name}) ${res.reason}`);
+    else if (res.status !== 'aborted') {
+      logger.error('Error calling attachFile:', res.reason);
       outcome = 'failed';
     }
     const reason =
@@ -1004,21 +914,15 @@ export class AutomationService {
         : outcome === 'failed'
           ? 'attachmentFailed'
           : 'unconfirmed';
-    const attachDetail = attachmentOutcomes.get(file)?.reason;
-    const subReason =
-      stageResult.status === 'timed_out'
+    const d = attachmentOutcomes.get(file)?.reason;
+    const subReason: DiagnosticMeta['subReason'] =
+      res.status === 'timed_out'
         ? 'stage_timeout'
-        : stageResult.status !== 'ok' && stageResult.reason === 'attachment_slot_held'
+        : res.status !== 'ok' && res.reason === 'attachment_slot_held'
           ? 'attachment_slot_held'
-          : attachDetail === 'missing_picker'
-            ? 'missing_picker'
-            : attachDetail === 'dispatch_failed'
-              ? 'dispatch_failed'
-              : attachDetail === 'busy_timeout'
-                ? 'busy_timeout'
-                : attachDetail === 'no_chip_timeout'
-                  ? 'no_chip_timeout'
-                  : undefined;
+          : d && ATTACH_SUB_REASONS.has(d)
+            ? (d as DiagnosticMeta['subReason'])
+            : undefined;
     record(trace, reason, start, {
       deliveryMode: 'file',
       ...(subReason ? { subReason } : {}),
@@ -1036,29 +940,9 @@ export class AutomationService {
     this.submitInFlight = true;
     try {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
-      if (!isReady || !submitForm) {
-        record(trace, 'noSubmit', undefined, { subReason: 'submit_unavailable' });
-        this.machine.settleTurn('failed', 'submit_unavailable');
-        retireAutomationBatch();
-        return;
-      }
-      const health = this.probeAdapterHealth();
-      if (health) {
-        this.emitHealthFallbacks(health, trace);
-        if (health.restriction !== 'none') {
-          record(trace, 'hostRestricted');
-          this.machine.settleTurn('failed', 'host_restricted');
-          retireAutomationBatch();
-          return;
-        }
-        if (!health.effectiveAutomation.allowAutoSubmit) {
-          record(trace, 'selectorBroken', undefined, { control: 'send' });
-          this.machine.settleTurn('failed', 'selector_broken');
-          retireAutomationBatch();
-          return;
-        }
-      }
-      // Chip-based adapters stage results outside the composer until submit. Text already there belongs to the user.
+      if (!isReady || !submitForm)
+        return void this.failTurn(trace, 'noSubmit', 'submit_unavailable', { subReason: 'submit_unavailable' });
+      if (!this.checkHealthGate(trace, 'allowAutoSubmit', 'send').ok) return;
       const input = plugin?.getChipAnchors?.()?.input;
       if (input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim()) {
         record(trace, 'draft');
@@ -1067,23 +951,25 @@ export class AutomationService {
         return;
       }
       this.trailerDiagnosesSent.clear();
-      const start = performance.now();
-      const userTurnsBefore = countUserTurns();
-      const busyBefore = hostBusy();
+      const start = performance.now(),
+        userTurnsBefore = countUserTurns(),
+        busyBefore = hostBusy();
       if (!this.machine.advanceDelivery('submitting')) return;
       record(trace, 'submit');
-      const submitted = await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm');
-      if (stale()) return;
-      if (!submitted) {
-        record(trace, 'unchecked', start, { subReason: 'submit_failed', control: 'send' });
-        this.probeAdapterHealth();
-        this.machine.settleTurn('failed', 'submit_failed');
-        retireAutomationBatch();
-        return;
+      if (
+        !(await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm')) &&
+        !stale()
+      ) {
+        return void this.failTurn(trace, 'unchecked', 'submit_failed', {
+          subReason: 'submit_failed',
+          control: 'send',
+          start,
+          recheck: true,
+        });
       }
+      if (stale()) return;
       this.machine.advanceDelivery('submitted');
       this.machine.breaker.submitted();
-      // The host may clear the composer and acknowledge a send in either order.
       let acknowledged = false;
       const receipt = await waitForCondition({
         check: () => {
@@ -1096,17 +982,17 @@ export class AutomationService {
         observeTarget: document.body,
       });
       if (stale()) {
-        if (turn.reason === 'receipt_unconfirmed') {
+        if (turn.reason === 'receipt_unconfirmed')
           record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
-        }
         return;
       }
       if (receipt !== 'met' && !isComposerClear(plugin)) {
-        record(trace, 'unchecked', start, { subReason: 'composer_not_cleared', control: 'composer' });
-        this.probeAdapterHealth();
-        this.machine.settleTurn('failed', 'composer_not_cleared');
-        retireAutomationBatch();
-        return;
+        return void this.failTurn(trace, 'unchecked', 'composer_not_cleared', {
+          subReason: 'composer_not_cleared',
+          control: 'composer',
+          start,
+          recheck: true,
+        });
       }
       if (receipt === 'met') {
         record(trace, 'submitConfirmed', start);
@@ -1114,19 +1000,14 @@ export class AutomationService {
           if (!capped) this.resultDedup.record(callId, fileName, markdown);
           this.resultDelta.record(callId, fileName, markdown);
         }
-      } else {
-        record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
-      }
+      } else record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
       this.machine.advanceDelivery('completed');
       this.machine.settleTurn('completed');
       retireAutomationBatch();
     } catch (error) {
       if (stale()) return;
-      record(trace, 'unchecked');
-      this.probeAdapterHealth();
-      this.machine.settleTurn('failed', 'submit_error');
-      retireAutomationBatch();
-      logger.error('[AutomationService] Error during auto submit:', error);
+      this.failTurn(trace, 'unchecked', 'submit_error', { recheck: true });
+      logger.error('Error during auto submit:', error);
     } finally {
       this.submitInFlight = false;
     }
