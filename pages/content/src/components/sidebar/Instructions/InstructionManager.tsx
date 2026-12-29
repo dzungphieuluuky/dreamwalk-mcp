@@ -35,11 +35,18 @@ const ActionButton: React.FC<{
   </GlassButton>
 );
 
-const CARD_CLS = 'rounded-lg bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-800 sidebar-card';
+const CARD_CLS =
+  'rounded-lg bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-800 sidebar-card';
 const HDR_CLS = 'px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex justify-between items-center';
-const PRE_CLS = 'text-[11px] font-mono bg-slate-50 dark:bg-slate-800 p-3 rounded-md overflow-x-auto text-slate-700 dark:text-slate-300 whitespace-pre-wrap';
-const INPUT_CLS = 'w-full p-2 text-sm border border-slate-300 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-200';
-const SCROLL_CLS = 'overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent';
+const BODY_CLS = 'p-3 bg-white dark:bg-slate-900';
+const LBL_CLS = 'text-sm font-medium text-slate-700 dark:text-slate-300';
+const ACT_CLS = 'flex items-center gap-2 overflow-visible';
+const PRE_CLS =
+  'text-[11px] font-mono bg-slate-50 dark:bg-slate-800 p-3 rounded-md overflow-x-auto text-slate-700 dark:text-slate-300 whitespace-pre-wrap';
+const INPUT_CLS =
+  'w-full p-2 text-sm border border-slate-300 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-200';
+const SCROLL_CLS =
+  'overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent';
 
 const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
   const { preferences, updatePreferences } = useUserPreferences();
@@ -50,14 +57,30 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
   const [instructions, setInstructions] = useState('');
   const [draft, setDraft] = useState<string | null>(null);
   const [customInstructions, setCustomInstructions] = useState(preferences.customInstructions || '');
-  const [customInstructionsEnabled, setCustomInstructionsEnabled] = useState(preferences.customInstructionsEnabled || false);
+  const [customInstructionsEnabled, setCustomInstructionsEnabled] = useState(
+    preferences.customInstructionsEnabled || false,
+  );
   const [isEditingCustom, setIsEditingCustom] = useState(false);
   const isEditingCustomRef = useRef(false);
   isEditingCustomRef.current = isEditingCustom;
 
-  const toolsSignature = useMemo(() => tools.map(t => `${t.name}:${t.description || ''}`).sort().join('|'), [tools]);
+  const toolsSignature = useMemo(
+    () =>
+      tools
+        .map(t => `${t.name}:${t.description || ''}`)
+        .sort()
+        .join('|'),
+    [tools],
+  );
   const enabledTools = useMemo(() => tools.filter(t => isToolEnabled(t.name)), [tools, isToolEnabled, enabledToolsSet]);
-  const enabledToolsSignature = useMemo(() => enabledTools.map(t => t.name).sort().join('|'), [enabledTools]);
+  const enabledToolsSignature = useMemo(
+    () =>
+      enabledTools
+        .map(t => t.name)
+        .sort()
+        .join('|'),
+    [enabledTools],
+  );
   const customInstructionsKey = `${customInstructionsEnabled}:${customInstructions}`;
 
   useEffect(() => {
@@ -70,13 +93,24 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
     return fn(enabledTools, customInstructions, customInstructionsEnabled, hostOs, undefined, rtkAvailable);
   }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, hostOs, rtkAvailable]);
 
-  useEffect(() => { ensureInstructionsSync(); }, []);
+  useEffect(() => {
+    ensureInstructionsSync();
+  }, []);
 
   useEffect(() => {
-    logMessage(`[InstructionManager] Regenerating instructions based on ${enabledTools.length}/${tools.length} enabled tools`);
+    logMessage(
+      `[InstructionManager] Regenerating instructions based on ${enabledTools.length}/${tools.length} enabled tools`,
+    );
     setInstructions(currentInstructions);
     instructionsState.setInstructions(currentInstructions);
-  }, [toolsSignature, enabledToolsSignature, customInstructionsKey, currentInstructions, enabledTools.length, tools.length]);
+  }, [
+    toolsSignature,
+    enabledToolsSignature,
+    customInstructionsKey,
+    currentInstructions,
+    enabledTools.length,
+    tools.length,
+  ]);
 
   useEffect(() => instructionsState.subscribe(setInstructions), []);
 
@@ -87,16 +121,27 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
     setDraft(null);
   }, [draft]);
 
-  const handleCustomInstructionsToggle = useCallback((enabled: boolean) => {
-    setCustomInstructionsEnabled(enabled);
-    try { updatePreferences({ customInstructionsEnabled: enabled }); }
-    catch (error) { logMessage(`Error saving custom instructions toggle: ${error}`); }
-  }, [updatePreferences]);
+  const handleCustomInstructionsToggle = useCallback(
+    (enabled: boolean) => {
+      setCustomInstructionsEnabled(enabled);
+      try {
+        updatePreferences({ customInstructionsEnabled: enabled });
+      } catch (error) {
+        logMessage(`Error saving custom instructions toggle: ${error}`);
+      }
+    },
+    [updatePreferences],
+  );
 
   const handleCustomInstructionsSave = useCallback(() => {
-    try { updatePreferences({ customInstructions }); }
-    catch (error) { logMessage(`Error saving custom instructions: ${error}`); }
-    finally { isEditingCustomRef.current = false; setIsEditingCustom(false); }
+    try {
+      updatePreferences({ customInstructions });
+    } catch (error) {
+      logMessage(`Error saving custom instructions: ${error}`);
+    } finally {
+      isEditingCustomRef.current = false;
+      setIsEditingCustom(false);
+    }
   }, [customInstructions, updatePreferences]);
 
   const handleCustomInstructionsCancel = useCallback(() => {
@@ -110,7 +155,7 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
       <div className={CARD_CLS}>
         <div className={HDR_CLS}>
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Custom Instructions</span>
+            <span className={LBL_CLS}>Custom Instructions</span>
             <label className="flex items-center gap-1.5">
               <input
                 type="checkbox"
@@ -121,18 +166,23 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
               <span className="text-xs text-slate-500 dark:text-slate-400">Enable</span>
             </label>
           </div>
-          <div className="flex items-center gap-2 overflow-visible">
+          <div className={ACT_CLS}>
             {isEditingCustom ? (
               <>
                 <ActionButton onClick={handleCustomInstructionsSave} color="green" label="Save" />
                 <ActionButton onClick={handleCustomInstructionsCancel} color="red" label="Cancel" />
               </>
             ) : (
-              <ActionButton onClick={() => setIsEditingCustom(true)} color="blue" label="Edit" disabled={!customInstructionsEnabled} />
+              <ActionButton
+                onClick={() => setIsEditingCustom(true)}
+                color="blue"
+                label="Edit"
+                disabled={!customInstructionsEnabled}
+              />
             )}
           </div>
         </div>
-        <div className="p-3 bg-white dark:bg-slate-900">
+        <div className={BODY_CLS}>
           {isEditingCustom ? (
             <textarea
               value={customInstructions}
@@ -156,8 +206,8 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
 
       <div className={CARD_CLS}>
         <div className={HDR_CLS}>
-          <span className="text-sm font-medium text-slate-700 dark:text-slate-300">Instructions</span>
-          <div className="flex items-center gap-2 overflow-visible">
+          <span className={LBL_CLS}>Instructions</span>
+          <div className={ACT_CLS}>
             {draft !== null ? (
               <>
                 <ActionButton onClick={handleSave} color="green" label="Save" />
@@ -168,9 +218,13 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
             )}
           </div>
         </div>
-        <div className="p-3 bg-white dark:bg-slate-900">
+        <div className={BODY_CLS}>
           {draft !== null ? (
-            <textarea value={draft} onChange={e => setDraft(e.target.value)} className={cn(INPUT_CLS, 'h-64 font-mono')} />
+            <textarea
+              value={draft}
+              onChange={e => setDraft(e.target.value)}
+              className={cn(INPUT_CLS, 'h-64 font-mono')}
+            />
           ) : (
             <div className={cn('max-h-64', SCROLL_CLS)}>
               <pre className={PRE_CLS}>{instructions}</pre>

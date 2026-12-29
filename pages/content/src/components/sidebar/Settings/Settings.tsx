@@ -1,7 +1,6 @@
 import React from 'react';
 import { useUserPreferences } from '@src/stores/appState';
 import { ToggleWithoutLabel, Button } from '../ui';
-import { AutomationService } from '@src/services/automation.service';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -26,11 +25,8 @@ const Settings: React.FC = () => {
     const delay = Math.max(0, parseInt(value) || 0); // Ensure non-negative integer
     logger.debug(`${type} delay changed to: ${delay}`);
 
-    // Update user preferences store with the new delay
+    // Update user preferences store with the new delay; AutomationService subscribes to preference changes directly.
     updatePreferences({ [`${type}Delay`]: delay });
-
-    // Update automation state on window
-    AutomationService.getInstance().updateAutomationStateOnWindow().catch(console.error);
   };
 
   return (

@@ -12,6 +12,7 @@ import {
   INDEX_NAMES_ONLY_THRESHOLD,
   estimatePromptTokens,
   generateInstructionsCompact,
+  generateInstructionsJson,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { useAppState } from '../../pages/content/src/stores/appState';
 import { initialUserPreferences } from '../../pages/content/src/stores/appState';
@@ -407,5 +408,72 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     expect(largePrompt).toContain('Other tools (use schema/describe if needed):');
     expect(largePrompt).toContain('browser');
     expect(largePrompt).toContain('github');
+  });
+
+  it('includes a single-line session handoff follow-up prompt in compact and full modes across suites, OSes, and RTK states', () => {
+    const handoff = 'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
+    const schema = JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } });
+    const coreTools = [
+      {
+        name: 'dreamwalk.read',
+        description: 'Read a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: { path: { type: 'string' }, hashline: { type: 'boolean' } },
+        }),
+      },
+      {
+        name: 'dreamwalk.edit',
+        description: 'Edit a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            mode: { type: 'string', enum: ['replace', 'hashline'] },
+            snapshot: { type: 'string' },
+            patch: { type: 'string' },
+          },
+        }),
+      },
+      { name: 'dreamwalk.sh', description: 'Run a shell command.', schema },
+      {
+        name: 'dreamwalk.search',
+        description: 'Search files.',
+        schema: JSON.stringify({ type: 'object', properties: { query: { type: 'string' } } }),
+      },
+    ];
+    const legacyTools = [{ name: 'desktop.start_process', description: 'Run a shell command.', schema }];
+
+    for (const [label, tools] of [
+      ['core', coreTools],
+      ['legacy', legacyTools],
+    ] as const) {
+      for (const hostOs of ['unix', 'windows'] as const) {
+        for (const rtk of [false, true] as const) {
+          const compact = generateInstructionsCompact(tools, undefined, false, hostOs, 'chatgpt.com', rtk);
+          const occurrences = compact.split(handoff).length - 1;
+          expect(occurrences, `${label}/${hostOs}/rtk=${rtk} compact`).toBe(1);
+          expect(
+            compact.split('\n').filter(line => line === handoff),
+            `${label}/${hostOs}/rtk=${rtk} single line`,
+          ).toHaveLength(1);
+          expect(compact).toContain('catalog:');
+          expect(estimatePromptTokens(compact)).toBeLessThan(1000);
+
+          const full = generateInstructionsJson(tools, undefined, false, hostOs, 'chatgpt.com', rtk);
+          expect(full.split(handoff).length - 1, `${label}/${hostOs}/rtk=${rtk} full`).toBe(1);
+          expect(
+            full.split('\n').filter(line => line === handoff),
+            `${label}/${hostOs}/rtk=${rtk} full single line`,
+          ).toHaveLength(1);
+          expect(full).toContain('catalog:');
+
+          const fullCustom = generateInstructionsJson(tools, 'Keep answers brief.', true, hostOs, 'chatgpt.com', rtk);
+          expect(fullCustom.split(handoff).length - 1, `${label}/${hostOs}/rtk=${rtk} fullCustom`).toBe(1);
+          expect(fullCustom).toContain('Keep answers brief.');
+          expect(fullCustom).toContain('catalog:');
+        }
+      }
+    }
   });
 });

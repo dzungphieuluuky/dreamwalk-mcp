@@ -70,6 +70,8 @@ export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
 
 const RTK_INSTRUCTION_LINE =
   '- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Skip on `>` redirects; `rtk bypass <cmd>` if empty/garbled.';
+const SESSION_HANDOFF_LINE =
+  'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
 
 export const coreSuiteFormat = (
   suite: { read: string; edit: string; sh: string; search?: string; hashline?: boolean; rtkAvailable?: boolean },
@@ -81,13 +83,13 @@ export const coreSuiteFormat = (
   const shellLabel = isWin ? 'PowerShell' : 'Bash';
   const shExample = suite.rtkAvailable
     ? isWin
-      ? 'rtk git status --short; rtk npm test'
-      : 'rtk git status --short && rtk npm test'
+      ? 'rtk git status -s; rtk npm test'
+      : 'rtk git status -s && rtk npm test'
     : isWin
-      ? 'git status --short; npm test'
-      : 'git status --short && npm test';
+      ? 'git status -s; npm test'
+      : 'git status -s && npm test';
 
-  const path = 'src/app.ts';
+  const path = 'a.ts';
   const read = { id: 1, tool: suite.read, path, start: 1, end: 80, hashline: suite.hashline || undefined };
   const edit = { id: 2, tool: suite.edit, path };
   const example = suite.hashline
@@ -101,8 +103,7 @@ const value = 1;
 @@DW_PART ${token} new
 const value = 2;`;
 
-  return `Token ${token}, int "id", ~~~text (4+ if ~~~; "encoding":"base64" for backticks/~~~/[N]), @@DW_END ${token} <id> alone. Do not append commentary or repeat the call.
-
+  return `Token ${token}, int id, ~~~text (4+ if ~~~; "encoding":"base64" for \`/~~~/[N]), @@DW_END ${token} <id> alone. Do not append commentary or repeat the call.
 1) Read:
 ~~~text
 @@DW_CALL ${token} ${JSON.stringify(read)}
@@ -110,21 +111,21 @@ const value = 2;`;
 ~~~
 2) Edit (@@DW_PART ${suite.hashline ? 'patch,' : ''}old/new/write/append):${
     suite.hashline
-      ? '\nCopy snapshot (never invent): PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (keep indent); reread if stale.'
+      ? '\nCopy snapshot (never invent): PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (indent); reread if stale.'
       : ''
   }
 ~~~text
 @@DW_CALL ${token} ${example}
 @@DW_END ${token} 2
 ~~~
-3) ${shellLabel} (opt "cwd","shell"):
+3) ${shellLabel} (cwd,shell):
 ~~~text
 @@DW_CALL ${token} {"id":3,"tool":${JSON.stringify(suite.sh)},"timeout_ms":30000}
 ${shExample}
 @@DW_END ${token} 3
 ~~~${
     suite.search
-      ? `\n4) Search (opt "path","glob","fixed_strings","max_results"):\n~~~text\n@@DW_CALL ${token} ${JSON.stringify({ id: 4, tool: suite.search, query: 'foo', path: 'src' })}\n@@DW_END ${token} 4\n~~~`
+      ? `\n4) Search (path,glob,fixed_strings,max_results):\n~~~text\n@@DW_CALL ${token} ${JSON.stringify({ id: 4, tool: suite.search, query: 'foo', path: 'src' })}\n@@DW_END ${token} 4\n~~~`
       : ''
   }`;
 };
@@ -372,10 +373,9 @@ export const generateInstructionsCompact = (
 
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
-No native tools/python/canvas. Emit one @@DW_CALL, stop, wait for <function_result>. Never invent results.
-- Edits: ${suite.edit.name} only (1 file/call; no sh heredocs).
-- Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}, <40 lines).${rtkLine}
-
+No native tools/python/canvas. Emit one @@DW_CALL, wait for <function_result>; never invent.
+Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
+Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}, <40 lines).${rtkLine}
 ${coreSuiteFormat(
   {
     read: suite.read.name,
@@ -401,7 +401,7 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
   const otherTools = tools.filter(t => !keptNames.has(t.name));
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const assemble = (otherBlock: string) =>
-    `${header}\n\n${mechanics}\n${otherBlock}Smallest complete fix; keep behavior & tests.\n${custom}\n${catalogFooter}\n`;
+    `${header}\n\n${mechanics}\n${otherBlock}Smallest fix.\n${SESSION_HANDOFF_LINE}\n${custom}${catalogFooter}\n`;
 
   if (!showOtherTools) return assemble('');
   const fullGrouped = assemble(formatOtherToolsGrouped(otherTools, null));

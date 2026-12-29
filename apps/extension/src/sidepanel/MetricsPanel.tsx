@@ -154,14 +154,12 @@ export function MetricsPanel() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (toolFilter || kindFilter !== 'all') {
-        setToolFilter('');
-        setKindFilter('all');
-      }
+      setToolFilter(prev => (prev ? '' : prev));
+      setKindFilter(prev => (prev !== 'all' ? 'all' : prev));
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [toolFilter, kindFilter]);
+  }, []);
 
   useEffect(() => {
     let active = true;

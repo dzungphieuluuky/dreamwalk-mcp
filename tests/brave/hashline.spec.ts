@@ -223,7 +223,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
     }, blocks);
   }
 
-  test('Instructions tab with real proxy teaches all Hashline operations and rules', async ({ lab }) => {
+  test('Instructions tab with real proxy teaches all Hashline operations and rules', async ({ lab }, info) => {
     const { page } = lab;
     await lab.connect();
     await page
@@ -232,6 +232,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
       .click();
     const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
     await expect(pre).toContainText('"hashline":true');
+    const handoff = 'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
     const text = await pre.innerText();
     expect(text).toContain('PUT N.=M:');
     expect(text).toContain('PUT <N:');
@@ -244,6 +245,21 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
     expect(text).toMatch(/prefix.*new lines.*\+/i);
     expect(text).toMatch(/indent/i);
     expect(text).toMatch(/re-?read.*stale/i);
+    expect(text).toContain(handoff);
+    await page.screenshot({ path: info.outputPath('instructions-handoff.png'), fullPage: false });
+
+    const insertBtn = page.getByRole('button', { name: 'Insert', exact: true });
+    if (!(await insertBtn.isVisible())) {
+      const trigger = page.getByRole('button', { name: /MCP Settings -/ });
+      await expect(trigger).toBeVisible({ timeout: 5_000 });
+      await trigger.hover({ timeout: 5_000 });
+    }
+    await insertBtn.click();
+    const chip = page.locator('.chip').first();
+    await expect(chip).toBeVisible({ timeout: 5_000 });
+    await chip.locator('.chip-eye').click();
+    await expect(page.locator('.preview-body')).toContainText(handoff, { timeout: 5_000 });
+    await page.locator('.preview-close').click({ timeout: 5_000 });
   });
 
   test('delivers 120-line Hashline reads verbatim across initial, identical, and 1-line-edited re-reads', async ({
