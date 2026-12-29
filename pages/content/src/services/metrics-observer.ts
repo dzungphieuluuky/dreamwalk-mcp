@@ -1,0 +1,366 @@
+import { ASSISTANT_TURN_SELECTOR } from '../render_prescript/src/parser/literalCommand';
+import { hostBusy } from './automation-batch';
+import { subscribeDomHub, type DomHubEvent, type DomHubOptions } from '../core/dom-hub';
+import { normalizeConversationKey } from '../../../../packages/core-automation/src/conversation-scope';
+import { usage as readAiStudioTokens } from '../plugins/adapters/aistudio-cleanup';
+
+export type ClientMetricPayload =
+  | {
+      kind: 'llm_turn';
+      site: string;
+      adapter?: string;
+      ttftMs: number;
+      generationMs: number;
+      estOutputTokens: number;
+      tokensPerSec: number;
+      contextTokens?: number;
+    }
+  | {
+      kind: 'delivery';
+      site: string;
+      adapter?: string;
+      rawChars: number;
+      deliveredChars: number;
+      sessionEstTokens?: number;
+      deliveryMode?: string;
+    };
+
+export interface MetricsObserverOptions {
+  now?: () => number;
+  emit?: (payload: Record<string, unknown>) => void;
+  subscribeDom?: (listener: (event: DomHubEvent) => void, options?: DomHubOptions) => () => void;
+  isHostBusy?: () => boolean;
+  readContextTokens?: () => number | undefined;
+  site?: string;
+  adapter?: string;
+  getAdapter?: () => string | undefined;
+  settleDebounceMs?: number;
+  ttftTimeoutMs?: number;
+  dedupeWindowMs?: number;
+}
+
+const NOISE_SELECTOR = '.function-block, #mcp-popover-portal, [data-dreamwalk-ui]';
+const COMPOSER_SELECTOR = 'textarea, [contenteditable="true"], [role="textbox"]';
+const SEND_BUTTON_SELECTOR =
+  '[data-testid="send-button"], [data-test-id="send-button"], button[type="submit"], button[aria-label*="Send" i]';
+const FILE_CHIP_SELECTOR = '[data-testid*="file" i], [data-testid*="attachment" i], .file-chip, ms-file-chunk';
+
+const currentSite = () => (typeof location !== 'undefined' ? location.hostname : '');
+
+function sendToBackground(event: Record<string, unknown>): void {
+  try {
+    const rt = (globalThis as { chrome?: typeof chrome }).chrome?.runtime;
+    if (typeof rt?.sendMessage === 'function') {
+      void Promise.resolve(rt.sendMessage({ type: 'mcp:metrics', event })).catch(() => {});
+    }
+  } catch {
+    // Best-effort telemetry must never interrupt host page flows.
+  }
+}
+
+function defaultReadContextTokens(): number | undefined {
+  try {
+    return typeof location !== 'undefined' && location.hostname === 'aistudio.google.com'
+      ? readAiStudioTokens()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const cleanTextLen = (el: Element): number => (el.textContent ?? '').trim().length;
+const isNoise = (el: Element): boolean => Boolean(el.closest(NOISE_SELECTOR));
+
+function composerTextLen(el: Element): number {
+  return (
+    el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : (el.textContent ?? '')
+  ).trim().length;
+}
+
+function hasSendableContent(form: HTMLFormElement | null): boolean {
+  if (!form) return true;
+  const composer = form.querySelector(COMPOSER_SELECTOR);
+  if (composer && composerTextLen(composer) > 0) return true;
+  const fileInputs = form.querySelectorAll<HTMLInputElement>('input[type="file"]');
+  for (const input of fileInputs) if (input.files && input.files.length > 0) return true;
+  return Boolean(form.querySelector(FILE_CHIP_SELECTOR));
+}
+
+function collectAssistantCandidates(event: DomHubEvent): Element[] {
+  const seen = new Set<Element>();
+  const add = (node: Node) => {
+    const el = node instanceof Element ? node : node.parentElement;
+    if (!el || isNoise(el)) return;
+    const owner = el.closest(ASSISTANT_TURN_SELECTOR);
+    if (owner && !isNoise(owner)) seen.add(owner);
+    if (node instanceof Element) {
+      for (const match of node.querySelectorAll(ASSISTANT_TURN_SELECTOR)) {
+        if (!isNoise(match)) seen.add(match);
+      }
+    }
+  };
+  for (const n of event.addedNodes) add(n);
+  for (const t of event.changedTargets) add(t);
+  return Array.from(seen);
+}
+
+export class MetricsObserver {
+  private readonly now: () => number;
+  private readonly emit: (payload: Record<string, unknown>) => void;
+  private readonly subscribeDom: (listener: (event: DomHubEvent) => void, options?: DomHubOptions) => () => void;
+  private readonly isHostBusy: () => boolean;
+  private readonly readContextTokens: () => number | undefined;
+  private readonly siteOverride?: string;
+  private readonly adapterOverride?: string;
+  private adapterResolver?: () => string | undefined;
+  private readonly settleDebounceMs: number;
+  private readonly ttftTimeoutMs: number;
+  private readonly dedupeWindowMs: number;
+
+  private phase: 'idle' | 'waiting_t1' | 'settling' = 'idle';
+  private t0 = 0;
+  private t1 = 0;
+  private lastTokenAt = 0;
+  private lastTextLen = 0;
+  private convKey = '';
+  private prevNodes = new Set<Element>();
+  private prevLastNode: Element | null = null;
+  private prevLastLen = 0;
+  private activeNode: Element | null = null;
+  private unsubImmediate: (() => void) | null = null;
+  private unsubSettle: (() => void) | null = null;
+  private ttftTimer: ReturnType<typeof setTimeout> | null = null;
+  private settleTimer: ReturnType<typeof setTimeout> | null = null;
+  private listenersAttached = false;
+
+  private readonly onSubmit = (e: Event) => {
+    if (e.isTrusted && e.target instanceof HTMLFormElement) this.markPromptSubmitted('manual');
+  };
+  private readonly onKeydown = (e: Event) => {
+    const ke = e as KeyboardEvent;
+    if (!ke.isTrusted || ke.key !== 'Enter' || ke.shiftKey || ke.isComposing) return;
+    const target = ke.target instanceof Element ? ke.target : null;
+    const composer = target?.closest(COMPOSER_SELECTOR);
+    if (composer && !isNoise(composer) && composerTextLen(composer) > 0) this.markPromptSubmitted('manual');
+  };
+  private readonly onClick = (e: Event) => {
+    if (!e.isTrusted) return;
+    const target = e.target instanceof Element ? e.target : null;
+    const btn = target?.closest(SEND_BUTTON_SELECTOR);
+    if (!btn || isNoise(btn) || btn.matches(':disabled, [disabled], [aria-disabled="true"]')) return;
+    if (hasSendableContent(btn.closest('form'))) this.markPromptSubmitted('manual');
+  };
+
+  constructor(options: MetricsObserverOptions = {}) {
+    this.now = options.now ?? (() => Date.now());
+    this.emit = options.emit ?? sendToBackground;
+    this.subscribeDom = options.subscribeDom ?? subscribeDomHub;
+    this.isHostBusy = options.isHostBusy ?? hostBusy;
+    this.readContextTokens = options.readContextTokens ?? defaultReadContextTokens;
+    this.siteOverride = options.site;
+    this.adapterOverride = options.adapter;
+    this.adapterResolver = options.getAdapter;
+    this.settleDebounceMs = options.settleDebounceMs ?? 400;
+    this.ttftTimeoutMs = options.ttftTimeoutMs ?? 60_000;
+    this.dedupeWindowMs = options.dedupeWindowMs ?? 300;
+  }
+
+  setAdapterResolver(resolver?: () => string | undefined): void {
+    this.adapterResolver = resolver;
+  }
+
+  getSite(): string {
+    return this.siteOverride ?? currentSite();
+  }
+
+  getAdapter(): string | undefined {
+    return this.adapterOverride ?? this.adapterResolver?.();
+  }
+
+  initialize(): void {
+    if (this.listenersAttached || typeof document === 'undefined') return;
+    this.listenersAttached = true;
+    document.addEventListener('submit', this.onSubmit, true);
+    document.addEventListener('keydown', this.onKeydown, true);
+    document.addEventListener('click', this.onClick, true);
+  }
+
+  cleanup(): void {
+    this.cancelPending();
+    if (!this.listenersAttached || typeof document === 'undefined') return;
+    document.removeEventListener('submit', this.onSubmit, true);
+    document.removeEventListener('keydown', this.onKeydown, true);
+    document.removeEventListener('click', this.onClick, true);
+    this.listenersAttached = false;
+  }
+
+  dispose(): void {
+    this.cleanup();
+  }
+
+  markPromptSubmitted(_source: 'auto' | 'manual'): void {
+    const now = this.now();
+    if (this.phase === 'waiting_t1' && now - this.t0 < this.dedupeWindowMs) return;
+    this.cancelPending();
+
+    const existing = typeof document !== 'undefined' ? document.querySelectorAll(ASSISTANT_TURN_SELECTOR) : [];
+    const prevNodes = new Set<Element>();
+    let last: Element | null = null;
+    for (const node of existing) {
+      if (isNoise(node)) continue;
+      prevNodes.add(node);
+      last = node;
+    }
+
+    this.phase = 'waiting_t1';
+    this.t0 = now;
+    this.t1 = 0;
+    this.lastTokenAt = 0;
+    this.lastTextLen = 0;
+    this.convKey = typeof location !== 'undefined' ? normalizeConversationKey(location.href) : '';
+    this.prevNodes = prevNodes;
+    this.prevLastNode = last;
+    this.prevLastLen = last ? cleanTextLen(last) : 0;
+    this.activeNode = null;
+
+    this.ttftTimer = setTimeout(() => {
+      if (this.phase === 'waiting_t1') this.cancelPending();
+    }, this.ttftTimeoutMs);
+
+    this.unsubImmediate = this.subscribeDom(event => this.onT1Mutation(event), {
+      types: ['childList', 'characterData'],
+      immediate: true,
+    });
+  }
+
+  cancelPending(): void {
+    if (this.ttftTimer !== null) {
+      clearTimeout(this.ttftTimer);
+      this.ttftTimer = null;
+    }
+    if (this.settleTimer !== null) {
+      clearTimeout(this.settleTimer);
+      this.settleTimer = null;
+    }
+    this.unsubImmediate?.();
+    this.unsubImmediate = null;
+    this.unsubSettle?.();
+    this.unsubSettle = null;
+    this.phase = 'idle';
+    this.activeNode = null;
+    this.prevNodes.clear();
+    this.prevLastNode = null;
+  }
+
+  private onT1Mutation(event: DomHubEvent): void {
+    if (this.phase !== 'waiting_t1') return;
+    if (typeof location !== 'undefined' && this.convKey && normalizeConversationKey(location.href) !== this.convKey) {
+      this.cancelPending();
+      return;
+    }
+    let matched: Element | null = null;
+    let matchedLen = 0;
+    for (const el of collectAssistantCandidates(event)) {
+      const len = cleanTextLen(el);
+      if (len <= 0) continue;
+      if (!this.prevNodes.has(el) || (el === this.prevLastNode && len > this.prevLastLen)) {
+        matched = el;
+        matchedLen = len;
+        break;
+      }
+    }
+    if (!matched) return;
+
+    const t1 = this.now();
+    this.t1 = t1;
+    this.lastTokenAt = t1;
+    this.lastTextLen = matchedLen;
+    this.activeNode = matched;
+    this.phase = 'settling';
+
+    // Immediately drop the synchronous DomHub listener for zero steady-state overhead.
+    this.unsubImmediate?.();
+    this.unsubImmediate = null;
+    if (this.ttftTimer !== null) {
+      clearTimeout(this.ttftTimer);
+      this.ttftTimer = null;
+    }
+
+    this.unsubSettle = this.subscribeDom(() => this.onSettleMutation(), {
+      types: ['childList', 'characterData'],
+      throttleMs: 250,
+    });
+    this.scheduleSettle();
+  }
+
+  private onSettleMutation(): void {
+    if (this.phase !== 'settling' || !this.activeNode) return;
+    const len = cleanTextLen(this.activeNode);
+    if (len > this.lastTextLen) {
+      this.lastTextLen = len;
+      this.lastTokenAt = this.now();
+    }
+    this.scheduleSettle();
+  }
+
+  private scheduleSettle(): void {
+    if (this.settleTimer !== null) clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(() => {
+      this.settleTimer = null;
+      if (this.phase !== 'settling') return;
+      if (this.isHostBusy()) {
+        this.scheduleSettle();
+        return;
+      }
+      const chars = this.activeNode ? Math.max(this.lastTextLen, cleanTextLen(this.activeNode)) : this.lastTextLen;
+      const ttftMs = Math.max(0, Math.round(this.t1 - this.t0));
+      const generationMs = Math.max(0, Math.round(this.lastTokenAt - this.t1));
+      const estOutputTokens = chars > 0 ? Math.ceil(chars / 4) : 0;
+      const tokensPerSec =
+        generationMs >= 50 && estOutputTokens > 0
+          ? Math.round((estOutputTokens / (generationMs / 1000)) * 100) / 100
+          : 0;
+      const contextTokens = this.readContextTokens();
+      const adapter = this.getAdapter();
+      this.cancelPending();
+      this.emit({
+        kind: 'llm_turn',
+        site: this.getSite(),
+        ...(adapter ? { adapter } : {}),
+        ttftMs,
+        generationMs,
+        estOutputTokens,
+        tokensPerSec,
+        ...(contextTokens !== undefined ? { contextTokens } : {}),
+      });
+    }, this.settleDebounceMs);
+  }
+}
+
+export const metricsObserver = new MetricsObserver();
+
+export function initializeMetricsObserver(): void {
+  metricsObserver.initialize();
+}
+
+export function cleanupMetricsObserver(): void {
+  metricsObserver.cleanup();
+}
+
+export function reportDeliveryMetrics(payload: {
+  rawChars: number;
+  deliveredChars: number;
+  sessionEstTokens?: number;
+  deliveryMode?: string;
+}): void {
+  const adapter = metricsObserver.getAdapter();
+  sendToBackground({
+    kind: 'delivery',
+    site: metricsObserver.getSite(),
+    ...(adapter ? { adapter } : {}),
+    rawChars: payload.rawChars,
+    deliveredChars: payload.deliveredChars,
+    ...(payload.sessionEstTokens !== undefined ? { sessionEstTokens: payload.sessionEstTokens } : {}),
+    ...(payload.deliveryMode ? { deliveryMode: payload.deliveryMode } : {}),
+  });
+}

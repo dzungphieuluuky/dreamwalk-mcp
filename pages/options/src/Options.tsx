@@ -2,6 +2,7 @@ import { LocalBridge } from './LocalBridge';
 import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useStorage } from '@extension/shared';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
+import { dashboardUrlFor } from '@extension/shared/lib/dashboard-url';
 import {
   AI_PLATFORMS,
   BROWSER_BRIDGE_DEFAULTS,
@@ -151,6 +152,7 @@ const OptionsInner = () => {
   const tokenDirtyRef = useRef(false);
   const [ctype, setCtype] = useState<ConnectionType>('sse');
   const [connected, setConnected] = useState<boolean | null>(null);
+  const [metricsSupported, setMetricsSupported] = useState(false);
   const statusRevisionRef = useRef<number>(0);
   const [mcpErr, setMcpErr] = useState('');
 
@@ -173,23 +175,33 @@ const OptionsInner = () => {
 
   useEffect(() => {
     let active = true;
-    const applySnapshot = (snapshot?: { isConnected?: boolean; revision?: number }) => {
+    const applySnapshot = (snapshot?: {
+      isConnected?: boolean;
+      revision?: number;
+      serverInfo?: { metricsSupported?: boolean } | null;
+    }) => {
       if (!active || !snapshot || typeof snapshot.isConnected !== 'boolean') return;
       if (typeof snapshot.revision === 'number') {
         if (snapshot.revision < statusRevisionRef.current) return;
         statusRevisionRef.current = snapshot.revision;
       }
       setConnected(snapshot.isConnected);
+      setMetricsSupported(snapshot.isConnected && snapshot.serverInfo?.metricsSupported === true);
     };
     const refresh = () =>
       getConnectionStatus()
         .then(s => applySnapshot(s))
-        .catch(() => active && statusRevisionRef.current === 0 && setConnected(null));
+        .catch(() => {
+          if (active && statusRevisionRef.current === 0) {
+            setConnected(null);
+            setMetricsSupported(false);
+          }
+        });
     void refresh();
     const onMessage = (msg: {
       type?: string;
       origin?: string;
-      payload?: { isConnected?: boolean; revision?: number };
+      payload?: { isConnected?: boolean; revision?: number; serverInfo?: { metricsSupported?: boolean } | null };
     }) => {
       if (msg?.type === 'connection:status-changed' && (!msg.origin || msg.origin === 'background')) {
         applySnapshot(msg.payload);
@@ -197,7 +209,10 @@ const OptionsInner = () => {
     };
     chrome.runtime.onMessage.addListener(onMessage);
     const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === 'local' && (changes.mcpServerUrl || changes.mcpConnectionType)) void refresh();
+      if (area === 'local' && (changes.mcpServerUrl || changes.mcpConnectionType)) {
+        setMetricsSupported(false);
+        void refresh();
+      }
     };
     chrome.storage.onChanged.addListener(onStorage);
     return () => {
@@ -231,6 +246,8 @@ const OptionsInner = () => {
     }
   };
 
+  const dashUrl = dashboardUrlFor(uri, { metricsSupported });
+
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
       <div className="mx-auto flex max-w-[680px] flex-col gap-6 px-5 py-10">
@@ -245,19 +262,31 @@ const OptionsInner = () => {
           <SavedTag show={saved} />
         </header>
         <LocalBridge />
-        <GlassButton
-          material="tinted"
-          size="sm"
-          className={`${secondaryGlassClass} self-start`}
-          onClick={() => {
-            if (chrome.sidePanel && windowId !== undefined)
-              void chrome.sidePanel
-                .open({ windowId })
-                .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') }));
-            else void chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
-          }}>
-          Open Trace
-        </GlassButton>
+        <div className="flex flex-wrap items-center gap-2">
+          <GlassButton
+            material="tinted"
+            size="sm"
+            className={secondaryGlassClass}
+            onClick={() => {
+              if (chrome.sidePanel && windowId !== undefined)
+                void chrome.sidePanel
+                  .open({ windowId })
+                  .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') }));
+              else void chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+            }}>
+            Open Trace
+          </GlassButton>
+          <GlassButton
+            material="tinted"
+            size="sm"
+            className={secondaryGlassClass}
+            disabled={!dashUrl}
+            onClick={() => {
+              if (dashUrl) void chrome.tabs.create({ url: dashUrl });
+            }}>
+            Open Dashboard
+          </GlassButton>
+        </div>
 
         {/* 1. Browser access: the Chrome permission first, then what the AI may do with it */}
         <Card

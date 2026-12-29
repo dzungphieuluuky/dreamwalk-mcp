@@ -17,6 +17,7 @@ import { ResultDedup, toResultMarkdown } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
+import { metricsObserver, reportDeliveryMetrics } from './metrics-observer';
 import { attachmentReceipt, markNudged, turnNudge, withResultTrailer } from './result-trailer';
 import {
   activeAutomationBatch,
@@ -253,7 +254,10 @@ export class AutomationService {
       const promoted = Boolean(this.conversationKey && canPromoteConversation(this.conversationKey, nextKey));
       this.conversationKey = nextKey;
       if (promoted) activeAutomationBatch()?.promoteIfPossible(location.href);
-      else this.clearResults();
+      else {
+        this.clearResults();
+        metricsObserver.cancelPending();
+      }
     }
     const activeTurn = this.machine.activeTurn;
     if (!activeTurn || activeTurn.outcome || nextKey === activeTurn.conversationKey) return false;
@@ -266,6 +270,7 @@ export class AutomationService {
     if (navTrace) record(navTrace, 'navigation');
     this.fallbackLogged.clear();
     this.clearPendingSubmit();
+    metricsObserver.cancelPending();
     this.machine.onConversationChange(nextKey);
     cancelAutomation('navigation');
     this.probeAdapterHealth();
@@ -296,6 +301,7 @@ export class AutomationService {
     this.unsubscribeSnapshot = this.machine.subscribe(snap => this.publishSnapshot(snap));
     this.publishSnapshot(this.machine.getSnapshot());
     this.setupListeners();
+    metricsObserver.setAdapterResolver(() => this.getActiveAdapter().plugin?.name);
     await this.exposeAutomationStateToWindow();
     this.probeAdapterHealth();
     let lastPrefs = useAppState.getState().preferences;
@@ -646,6 +652,12 @@ export class AutomationService {
         if (outcome === 'attached') {
           if (delta || capped) resultArtifacts.register(callId, fileName, full);
           tokenLedger.addChars(body.length);
+          reportDeliveryMetrics({
+            rawChars: full.length,
+            deliveredChars: body.length,
+            sessionEstTokens: tokenLedger.estimatedTokens,
+            deliveryMode: stub ? 'stub' : delta ? 'delta' : 'file',
+          });
           if (
             insertText &&
             !(await insertReceipt(file.name, stub ? 'stub' : delta ? 'delta' : 'file')) &&
@@ -668,13 +680,11 @@ export class AutomationService {
           return true;
         }
         if (!stale()) {
-          useAppState
-            .getState()
-            .addNotification({
-              type: 'warning',
-              title: 'Inline fallback blocked',
-              message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
-            });
+          useAppState.getState().addNotification({
+            type: 'warning',
+            title: 'Inline fallback blocked',
+            message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
+          });
           this.machine.settleTurn('failed', 'attachment_unconfirmed');
         }
         return false;
@@ -956,10 +966,10 @@ export class AutomationService {
         busyBefore = hostBusy();
       if (!this.machine.advanceDelivery('submitting')) return;
       record(trace, 'submit');
-      if (
-        !(await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm')) &&
-        !stale()
-      ) {
+      metricsObserver.markPromptSubmitted('auto');
+      if (!(await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm'))) {
+        metricsObserver.cancelPending();
+        if (stale()) return;
         return void this.failTurn(trace, 'unchecked', 'submit_failed', {
           subReason: 'submit_failed',
           control: 'send',
@@ -987,6 +997,7 @@ export class AutomationService {
         return;
       }
       if (receipt !== 'met' && !isComposerClear(plugin)) {
+        metricsObserver.cancelPending();
         return void this.failTurn(trace, 'unchecked', 'composer_not_cleared', {
           subReason: 'composer_not_cleared',
           control: 'composer',
@@ -1005,6 +1016,7 @@ export class AutomationService {
       this.machine.settleTurn('completed');
       retireAutomationBatch();
     } catch (error) {
+      metricsObserver.cancelPending();
       if (stale()) return;
       this.failTurn(trace, 'unchecked', 'submit_error', { recheck: true });
       logger.error('Error during auto submit:', error);

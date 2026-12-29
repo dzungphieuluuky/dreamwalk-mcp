@@ -4,12 +4,21 @@ import { isLoopback, StreamableHttpTransport } from '../../../packages/core-prot
 import { WebSocketTransport } from '../../../packages/core-protocol/src/ws-transport';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
-import type { DiscoveryCategoryStatus, DiscoveryStatus, NormalizedTool, PrimitivesResponse } from './types/primitives.js';
+import type {
+  DiscoveryCategoryStatus,
+  DiscoveryStatus,
+  NormalizedTool,
+  PrimitivesResponse,
+} from './types/primitives.js';
 
 const logger = createLogger('McpSession');
 
 export type TransportType = 'sse' | 'websocket' | 'streamable-http';
-export interface ConnectionRequest { uri: string; type: TransportType; config?: Record<string, any>; }
+export interface ConnectionRequest {
+  uri: string;
+  type: TransportType;
+  config?: Record<string, any>;
+}
 export interface ClientConfig {
   plugins?: {
     sse?: { connectionTimeout?: number };
@@ -19,7 +28,13 @@ export interface ClientConfig {
 }
 export interface AllEvents {
   'client:error': { error: Error; context?: string };
-  'connection:status-changed': { isConnected: boolean; type: TransportType | null; error?: string; dropped?: boolean; detail?: string };
+  'connection:status-changed': {
+    isConnected: boolean;
+    type: TransportType | null;
+    error?: string;
+    dropped?: boolean;
+    detail?: string;
+  };
 }
 
 type Listener<T> = (event: T) => void;
@@ -64,12 +79,21 @@ export class McpSession {
 
   private emit<K extends keyof AllEvents>(event: K, payload: AllEvents[K]): void {
     for (const fn of Array.from(this.listeners.get(event) ?? [])) {
-      try { fn(payload); } catch (err) { logger.error(`Listener error (${event}):`, err); }
+      try {
+        fn(payload);
+      } catch (err) {
+        logger.error(`Listener error (${event}):`, err);
+      }
     }
   }
 
   private isAlreadyConnectedTo(request: ConnectionRequest): boolean {
-    return this.isConnectedFlag && this.activeType === request.type && this.activeUri === request.uri && this.activeTransport?.isConnected() === true;
+    return (
+      this.isConnectedFlag &&
+      this.activeType === request.type &&
+      this.activeUri === request.uri &&
+      this.activeTransport?.isConnected() === true
+    );
   }
 
   async connect(request: ConnectionRequest): Promise<void> {
@@ -80,7 +104,8 @@ export class McpSession {
         continue;
       }
       const promise = (async () => {
-        if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri)) await this.disconnect();
+        if (this.isConnectedFlag && (this.activeType !== request.type || this.activeUri !== request.uri))
+          await this.disconnect();
         await this.performConnection(request);
       })();
       this.connectionPromise = promise;
@@ -99,7 +124,11 @@ export class McpSession {
       const ws = { ...this.config.websocket, ...config };
       const endpoint = new URL(uri);
       if (token) endpoint.searchParams.set('token', token);
-      return new WebSocketTransport(endpoint.href, { protocols: ws.protocols, connectTimeoutMs: ws.connectionTimeout, binaryType: ws.binaryType });
+      return new WebSocketTransport(endpoint.href, {
+        protocols: ws.protocols,
+        connectTimeoutMs: ws.connectionTimeout,
+        binaryType: ws.binaryType,
+      });
     }
     if (type === 'streamable-http') return new StreamableHttpTransport(uri, token ? async () => token : undefined);
     const sse = { ...this.config.sse, ...config };
@@ -114,11 +143,16 @@ export class McpSession {
       const endpoint = new URL(uri);
       let token: string | undefined;
       if (isLoopback(endpoint)) {
-        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>('mcpProxyAuth');
+        const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
+          'mcpProxyAuth',
+        );
         if (mcpProxyAuth?.uri === endpoint.href) token = mcpProxyAuth.token;
       }
       const transport = this.createTransport(request, token);
-      const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, { acceptCompatVersions: true, skipDiscover: true });
+      const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, {
+        acceptCompatVersions: true,
+        skipDiscover: true,
+      });
       this.activeTransport = transport;
       this.activeType = type;
       this.coreClient = client;
@@ -132,7 +166,9 @@ export class McpSession {
       if (transport instanceof SseTransport) {
         this.transportUnsubscribers.push(transport.onStreamLoss(() => onDrop('sse', 'SSE stream disconnected')));
       } else if (transport instanceof WebSocketTransport) {
-        this.transportUnsubscribers.push(transport.onClose(() => onDrop('websocket', 'WebSocket disconnected: connection closed')));
+        this.transportUnsubscribers.push(
+          transport.onClose(() => onDrop('websocket', 'WebSocket disconnected: connection closed')),
+        );
       }
 
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -143,7 +179,10 @@ export class McpSession {
             await client.connect();
           })(),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error(`MCP client connection timeout after ${CONNECT_TIMEOUT_MS}ms`)), CONNECT_TIMEOUT_MS);
+            timer = setTimeout(
+              () => reject(new Error(`MCP client connection timeout after ${CONNECT_TIMEOUT_MS}ms`)),
+              CONNECT_TIMEOUT_MS,
+            );
           }),
         ]);
       } finally {
@@ -156,9 +195,10 @@ export class McpSession {
       this.emit('connection:status-changed', { isConnected: true, type, error: undefined });
     } catch (error) {
       const diagnosis = classifyConnectionError(error, { uri, transport: type });
-      const wrapped = error instanceof Error && (error.message.includes('timeout') || error.message.includes('HTTPS'))
-        ? error
-        : new Error(`${type}: ${diagnosis.title}. ${diagnosis.cause}`);
+      const wrapped =
+        error instanceof Error && (error.message.includes('timeout') || error.message.includes('HTTPS'))
+          ? error
+          : new Error(`${type}: ${diagnosis.title}. ${diagnosis.cause}`);
       logger.error('Connection failed:', error);
       await this.cleanup();
       this.emit('client:error', { error: wrapped, context: 'connection' });
@@ -176,7 +216,10 @@ export class McpSession {
       await this.cleanup();
       this.emit('connection:status-changed', { isConnected: false, type: currentType || null });
     } catch (error) {
-      this.emit('client:error', { error: error instanceof Error ? error : new Error(String(error)), context: 'disconnect' });
+      this.emit('client:error', {
+        error: error instanceof Error ? error : new Error(String(error)),
+        context: 'disconnect',
+      });
     } finally {
       this.disconnecting = false;
     }
@@ -191,7 +234,11 @@ export class McpSession {
     this.isConnectedFlag = false;
     this.clearPrimitivesCache();
     if (transport) {
-      try { await transport.close(); } catch (err) { logger.warn('Error closing transport:', err); }
+      try {
+        await transport.close();
+      } catch (err) {
+        logger.warn('Error closing transport:', err);
+      }
     }
   }
 
@@ -210,11 +257,18 @@ export class McpSession {
     onStreamLoss?: () => void,
     meta?: Record<string, unknown>,
   ): Promise<any> {
-    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport) throw new Error('Not connected to any MCP server');
-    const unsubLoss = this.activeTransport instanceof SseTransport && onStreamLoss ? this.activeTransport.onStreamLoss(onStreamLoss) : undefined;
+    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport)
+      throw new Error('Not connected to any MCP server');
+    const unsubLoss =
+      this.activeTransport instanceof SseTransport && onStreamLoss
+        ? this.activeTransport.onStreamLoss(onStreamLoss)
+        : undefined;
     this.inflightToolCalls++;
     try {
-      const callMeta = adapterName || meta ? { ...(meta ?? {}), ...(adapterName ? { 'dreamwalk/adapter': adapterName } : {}) } : undefined;
+      const callMeta =
+        adapterName || meta
+          ? { ...(meta ?? {}), ...(adapterName ? { 'dreamwalk/adapter': adapterName } : {}) }
+          : undefined;
       return await this.coreClient.callToolRaw(toolName, args, undefined, callMeta);
     } catch (error) {
       await this.handleFailureIfUnhealthy('Connection lost during tool call');
@@ -225,19 +279,43 @@ export class McpSession {
     }
   }
 
-  private async fetchOptional(kind: 'resources' | 'prompts'): Promise<{ status: DiscoveryCategoryStatus; items: any[]; warning?: string }> {
+  async sendMetrics(payload: Record<string, unknown>): Promise<boolean> {
+    if (
+      !this.isConnectedFlag ||
+      !this.coreClient ||
+      !this.activeTransport?.isConnected() ||
+      this.coreClient.getServerInfo()?.metricsSupported !== true
+    ) {
+      return false;
+    }
+    try {
+      await this.coreClient.notify('notifications/dreamwalk/metrics', payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async fetchOptional(
+    kind: 'resources' | 'prompts',
+  ): Promise<{ status: DiscoveryCategoryStatus; items: any[]; warning?: string }> {
     const core = this.coreClient;
     if (!core) return { status: 'failed', items: [], warning: 'MCP client unavailable' };
     const withStatus = kind === 'resources' ? core.listResourcesWithStatus : core.listPromptsWithStatus;
     try {
       if (typeof withStatus === 'function') {
         const res = await withStatus.call(core);
-        return { status: res.status, items: Array.isArray(res.items) ? res.items : [], ...(res.warning ? { warning: res.warning } : {}) };
+        return {
+          status: res.status,
+          items: Array.isArray(res.items) ? res.items : [],
+          ...(res.warning ? { warning: res.warning } : {}),
+        };
       }
       const items = kind === 'resources' ? await core.listResources() : await core.listPrompts();
       return { status: 'ok', items: Array.isArray(items) ? items : [] };
     } catch (err) {
-      if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0)) return { status: 'unsupported', items: [] };
+      if (err instanceof ProtocolError && [-32601, -32600].includes(err.code ?? 0))
+        return { status: 'unsupported', items: [] };
       return { status: 'failed', items: [], warning: `${kind}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
@@ -277,7 +355,13 @@ export class McpSession {
           schema: JSON.stringify(def.inputSchema),
         };
       });
-      this.primitivesCache = { tools, resources: resourcesResult.items, prompts: promptsResult.items, discoveryStatus, timestamp: Date.now() };
+      this.primitivesCache = {
+        tools,
+        resources: resourcesResult.items,
+        prompts: promptsResult.items,
+        discoveryStatus,
+        timestamp: Date.now(),
+      };
       this.primitivesCacheTime = Date.now();
       return this.primitivesCache;
     } catch (error) {
@@ -318,10 +402,18 @@ export class McpSession {
     }
   }
 
-  isConnected(): boolean { return this.isConnectedFlag && this.activeTransport?.isConnected() === true; }
-  getServerInfo(): ServerInfo | undefined { return this.coreClient?.getServerInfo(); }
-  getLastDiscoveryStatus(): DiscoveryStatus | null { return this.lastDiscoveryStatus ? { ...this.lastDiscoveryStatus } : null; }
-  get toolCallsInFlight(): number { return this.inflightToolCalls; }
+  isConnected(): boolean {
+    return this.isConnectedFlag && this.activeTransport?.isConnected() === true;
+  }
+  getServerInfo(): ServerInfo | undefined {
+    return this.coreClient?.getServerInfo();
+  }
+  getLastDiscoveryStatus(): DiscoveryStatus | null {
+    return this.lastDiscoveryStatus ? { ...this.lastDiscoveryStatus } : null;
+  }
+  get toolCallsInFlight(): number {
+    return this.inflightToolCalls;
+  }
   getConnectionInfo() {
     return {
       isConnected: this.isConnectedFlag,

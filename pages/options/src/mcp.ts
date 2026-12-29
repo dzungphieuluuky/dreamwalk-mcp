@@ -52,7 +52,13 @@ export interface ConnectionStatusSnapshot {
   uri?: string;
   transport?: string;
   error?: string;
-  serverInfo?: { name?: string; version?: string; hostOs?: 'unix' | 'windows'; rtkAvailable?: boolean } | null;
+  serverInfo?: {
+    name?: string;
+    version?: string;
+    hostOs?: 'unix' | 'windows';
+    rtkAvailable?: boolean;
+    metricsSupported?: boolean;
+  } | null;
   discoveryStatus?: {
     tools: 'ok' | 'unsupported' | 'failed';
     resources: 'ok' | 'unsupported' | 'failed';

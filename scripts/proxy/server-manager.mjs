@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
+import { createMetricsCollector } from './metrics.mjs';
 import {
   errMsg,
   isPlainObject,
@@ -43,6 +44,7 @@ export class DreamwalkServerManager {
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
     builtinTools = false,
+    metrics,
   } = {}) {
     Object.assign(this, {
       logger,
@@ -54,15 +56,28 @@ export class DreamwalkServerManager {
       maxReconnectAttempts,
       builtinTools,
     });
+    this.metrics =
+      metrics === false ? null : metrics && typeof metrics === 'object' ? metrics : createMetricsCollector();
     this.servers = new Map();
     this.config = null;
     this._closed = false;
     if (this.builtinTools) this._registerBuiltinServer(false);
   }
 
+  _reportUpstream(entry, status) {
+    this.metrics?.onUpstreamState?.(entry.name, {
+      connected: Boolean(entry.connected),
+      tools: Array.isArray(entry.tools) ? entry.tools.length : 0,
+      pending: entry.pending?.size ?? 0,
+      reconnectAttempts: entry.reconnectAttempts ?? 0,
+      builtin: Boolean(entry.builtin),
+      status: status ?? (entry.connected ? 'connected' : 'disconnected'),
+    });
+  }
+
   _registerBuiltinServer(log = true) {
     if (this.servers.has('dreamwalk')) return;
-    this.servers.set('dreamwalk', {
+    const entry = {
       name: 'dreamwalk',
       builtin: true,
       connected: true,
@@ -75,7 +90,9 @@ export class DreamwalkServerManager {
       rl: null,
       reconnectTimer: null,
       reconnectAttempts: 0,
-    });
+    };
+    this.servers.set('dreamwalk', entry);
+    this._reportUpstream(entry, 'connected');
     if (log) this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
   }
 
@@ -100,7 +117,10 @@ export class DreamwalkServerManager {
       if (existing?.builtin) this.servers.delete('dreamwalk');
     } else if (this.builtinTools) {
       if (!existing) this._registerBuiltinServer(true);
-      else if (existing.builtin) this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
+      else if (existing.builtin) {
+        this._reportUpstream(existing, 'connected');
+        this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
+      }
     }
     await Promise.all(
       Object.entries(mcpServers).map(([name, config]) => {
@@ -119,6 +139,7 @@ export class DreamwalkServerManager {
           reconnectAttempts: 0,
         };
         this.servers.set(name, entry);
+        this._reportUpstream(entry, 'connecting');
         return this._connectServer(entry, false);
       }),
     );
@@ -128,6 +149,7 @@ export class DreamwalkServerManager {
     if (this._closed) return;
     const { name, config } = entry;
     if (!config || typeof config.command !== 'string' || !config.command) {
+      this._reportUpstream(entry, 'error');
       this.logger?.error?.(`Server ${name} is missing a command`);
       return;
     }
@@ -144,6 +166,7 @@ export class DreamwalkServerManager {
         stdio: ['pipe', 'pipe', 'pipe'],
       }).spawn();
     } catch (err) {
+      this._reportUpstream(entry, 'error');
       this.logger?.error?.(`Failed to start server ${name}`, err);
       this._scheduleReconnect(entry);
       return;
@@ -184,6 +207,7 @@ export class DreamwalkServerManager {
         rl.close();
         entry.rl = null;
       }
+      this._reportUpstream(entry, 'disconnected');
       if (!this._closed) this._scheduleReconnect(entry);
     };
 
@@ -214,6 +238,7 @@ export class DreamwalkServerManager {
       if (this._closed || entry.child !== child) return;
       entry.connected = true;
       entry.reconnectAttempts = 0;
+      this._reportUpstream(entry, 'connected');
       if (isReconnect) this.logger?.info?.(`Reconnected to server: ${name}`);
       else {
         this.logger?.info?.(`Connected to server: ${name}`);
@@ -224,6 +249,7 @@ export class DreamwalkServerManager {
       this._rejectAllPending(entry, err instanceof Error ? err : new Error(String(err)));
       safeTerminate(child);
       if (!this._closed && entry.child === child) {
+        this._reportUpstream(entry, 'error');
         this.logger?.error?.(`Failed to initialize server ${name}`);
         this._scheduleReconnect(entry);
       }
@@ -252,6 +278,7 @@ export class DreamwalkServerManager {
     if (this._closed || entry.reconnectTimer || entry.reconnectAttempts >= this.maxReconnectAttempts) return;
     entry.reconnectAttempts += 1;
     const delay = this.reconnectDelayMs * Math.min(2 ** (entry.reconnectAttempts - 1), 16);
+    this._reportUpstream(entry, 'reconnecting');
     this.logger?.info?.(`Reconnecting to ${entry.name}`);
     entry.reconnectTimer = setTimeout(() => {
       entry.reconnectTimer = null;
@@ -315,6 +342,10 @@ export class DreamwalkServerManager {
   async handleRequest(request) {
     if (!request || typeof request !== 'object') return jsonRpcError(null, -32600, 'Invalid Request');
     const { id, method, params } = request;
+    if (method === 'notifications/dreamwalk/metrics') {
+      this.metrics?.onClientMetrics?.(params);
+      return undefined;
+    }
     if (id === undefined) return undefined;
     if (typeof method !== 'string') return jsonRpcError(id, -32600, 'Invalid Request');
 
@@ -323,15 +354,37 @@ export class DreamwalkServerManager {
     const extra = isTool ? { args: params?.arguments, meta: params?._meta } : {};
     this.logger?.rpcStart?.({ ...meta, ...extra });
     const start = performance.now();
+    const callToken = this.metrics?.onRpcStart?.({
+      id,
+      method,
+      name: meta.name,
+      args: isTool ? params?.arguments : undefined,
+      meta: isTool ? params?._meta : undefined,
+    });
+    const callCtx = { provider: null, builtin: false, ttfbMs: null, start };
     let response;
     try {
-      return (response = await this._dispatch(id, method, params));
+      return (response = await this._dispatch(id, method, params, callCtx));
     } finally {
-      this.logger?.rpcEnd?.({ ...meta, response, durationMs: performance.now() - start, ...extra });
+      const durationMs = performance.now() - start;
+      this.metrics?.onRpcEnd?.({
+        callToken,
+        id,
+        method,
+        name: meta.name,
+        provider: callCtx.provider,
+        builtin: callCtx.builtin,
+        args: isTool ? params?.arguments : undefined,
+        meta: isTool ? params?._meta : undefined,
+        response,
+        durationMs,
+        ttfbMs: callCtx.ttfbMs,
+      });
+      this.logger?.rpcEnd?.({ ...meta, response, durationMs, ...extra });
     }
   }
 
-  async _dispatch(id, method, params) {
+  async _dispatch(id, method, params, callCtx) {
     if (method === 'initialize') {
       const hasCap = key => {
         for (const e of this.servers.values()) {
@@ -359,7 +412,11 @@ export class DreamwalkServerManager {
             hostOs: this.hostOs,
             ...(this.rtkAvailable ? { rtkAvailable: true } : {}),
           },
-          _meta: { 'dreamwalk/platform': this.hostOs, ...(this.rtkAvailable ? { 'dreamwalk/rtk': true } : {}) },
+          _meta: {
+            'dreamwalk/platform': this.hostOs,
+            ...(this.rtkAvailable ? { 'dreamwalk/rtk': true } : {}),
+            ...(this.metrics ? { 'dreamwalk/metrics': true } : {}),
+          },
         },
       };
     }
@@ -399,12 +456,20 @@ export class DreamwalkServerManager {
     if (target === null) return jsonRpcError(id, -32602, `Ambiguous ${label.toLowerCase()}: ${key}`);
     if (!target) return jsonRpcError(id, -32601, `${label} not found: ${key}`);
 
-    const { entry, item } = target;
+    const { entry, provider, item } = target;
+    if (callCtx) {
+      callCtx.provider = provider;
+      callCtx.builtin = Boolean(entry.builtin);
+    }
     try {
       const result =
         kind === 'tools'
           ? entry.builtin
-            ? await entry.handler(item.name, params.arguments ?? {})
+            ? await entry.handler(item.name, params.arguments ?? {}, {
+                onFirstOutput: () => {
+                  if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
+                },
+              })
             : await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} })
           : await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
       return { jsonrpc: '2.0', id, result };
@@ -416,6 +481,7 @@ export class DreamwalkServerManager {
   async close() {
     if (this._closed) return;
     this._closed = true;
+    this.metrics?.close?.();
     const exits = [];
     for (const entry of this.servers.values()) {
       if (entry.reconnectTimer) {

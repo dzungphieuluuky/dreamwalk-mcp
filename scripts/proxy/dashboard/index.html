@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Dreamwalk Proxy Dashboard</title>
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script type="module" src="/dashboard.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to dashboard</a>
+
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">DW</span>
+        <div>
+          <h1 class="brand-title">Dreamwalk Proxy</h1>
+          <p class="brand-subtitle tabular" id="connection-meta">SSE · connecting…</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="range-group" role="group" aria-label="Time range">
+          <button type="button" class="range-btn" data-range="1m" aria-pressed="false">1m</button>
+          <button type="button" class="range-btn" data-range="5m" aria-pressed="false">5m</button>
+          <button type="button" class="range-btn active" data-range="session" aria-pressed="true">Session</button>
+        </div>
+
+        <span class="status-pill" id="live-status" data-state="connecting" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="live-status-text">Connecting</span>
+        </span>
+
+        <button type="button" class="btn" id="btn-retry" hidden>Retry</button>
+        <button type="button" class="btn" id="btn-pause">Pause</button>
+        <button type="button" class="btn" id="btn-reset">Reset</button>
+        <button type="button" class="btn" id="btn-export">Export</button>
+        <button type="button" class="btn" id="btn-theme" aria-label="Toggle color theme">Dark</button>
+      </div>
+    </header>
+
+    <p class="sr-only" id="loading-status" role="status"></p>
+    <main id="main-content" class="container" data-loading="true" aria-busy="true">
+      <section class="auth-banner" id="auth-banner" hidden aria-labelledby="auth-heading">
+        <div>
+          <h2 id="auth-heading" class="panel-title">Bearer token required</h2>
+          <p class="auth-hint" id="auth-error">Enter the proxy Bearer token to view metrics. Stored in sessionStorage only.</p>
+        </div>
+        <form class="auth-form" id="auth-form">
+          <label class="sr-only" for="auth-token-input">Bearer token</label>
+          <input
+            id="auth-token-input"
+            class="input"
+            type="password"
+            autocomplete="off"
+            placeholder="Paste proxy token"
+            aria-describedby="auth-error"
+            required
+          />
+          <button type="submit" class="btn btn-primary">Connect</button>
+          <button type="button" class="btn" id="btn-auth-clear">Clear</button>
+        </form>
+      </section>
+
+      <section class="error-banner" id="error-banner" data-testid="error-banner" role="alert" hidden>
+        <p class="error-banner-text" id="error-banner-text"></p>
+        <button type="button" class="btn" id="btn-error-retry">Retry</button>
+      </section>
+
+      <section
+        class="attention-strip"
+        id="attention-strip"
+        data-testid="attention-strip"
+        role="region"
+        aria-label="Needs attention"
+        hidden
+      ></section>
+
+      <section
+        class="inflight-strip"
+        id="inflight-strip"
+        data-testid="inflight-strip"
+        role="region"
+        aria-label="In-flight calls"
+        tabindex="-1"
+        hidden
+      ></section>
+
+      <section class="kpi-grid" aria-label="Key metrics">
+        <article class="kpi-card" id="card-requests">
+          <h2 class="kpi-label">Requests</h2>
+          <p class="kpi-value tabular" id="kpi-requests"><span class="skeleton skel-val" aria-hidden="true"></span></p>
+          <p class="kpi-meta tabular" id="kpi-requests-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
+          <span class="kpi-delta tabular" id="kpi-requests-delta" hidden></span>
+        </article>
+
+        <article class="kpi-card kpi-card-action" id="card-error-rate" role="button" tabindex="0" aria-label="Error rate — click to filter errors">
+          <h2 class="kpi-label">Error rate</h2>
+          <p class="kpi-value tabular" id="kpi-error-rate"><span class="skeleton skel-val" aria-hidden="true"></span></p>
+          <p class="kpi-meta tabular" id="kpi-error-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
+          <div class="target-bar" id="bar-error-target" aria-hidden="true"></div>
+        </article>
+
+        <article class="kpi-card" id="card-latency">
+          <h2 class="kpi-label">Execution time</h2>
+          <p class="kpi-value tabular" id="kpi-latency"><span class="skeleton skel-val" aria-hidden="true"></span></p>
+          <p class="kpi-meta tabular" id="kpi-latency-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
+          <div class="target-bar" id="bar-latency-target" aria-hidden="true"></div>
+        </article>
+
+        <article class="kpi-card kpi-card-action" id="card-ttft" role="button" tabindex="0" aria-label="TTFT — click to filter LLM turns">
+          <h2 class="kpi-label">TTFT</h2>
+          <p class="kpi-value tabular" id="kpi-ttft"><span class="skeleton skel-val" aria-hidden="true"></span></p>
+          <p class="kpi-meta tabular" id="kpi-ttft-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
+          <div class="target-bar" id="bar-ttft-target" aria-hidden="true"></div>
+        </article>
+
+        <article class="kpi-card" id="card-tokens">
+          <h2 class="kpi-label">Tokens</h2>
+          <p class="kpi-value tabular" id="kpi-tokens"><span class="skeleton skel-val" aria-hidden="true"></span></p>
+          <p class="kpi-meta tabular" id="kpi-tokens-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
+          <div class="target-bar" id="bar-tokens-saved" aria-hidden="true"></div>
+        </article>
+      </section>
+
+      <div class="ops-grid">
+        <div class="ops-col-left">
+          <section class="panel" aria-labelledby="tools-heading">
+            <div class="panel-header">
+              <h2 id="tools-heading" class="panel-title">Per-tool breakdown</h2>
+              <span class="panel-meta tabular" id="tools-summary">0 tools</span>
+            </div>
+            <p class="sr-only" id="sort-status" role="status" aria-live="polite"></p>
+            <div class="table-wrapper" tabindex="0">
+              <table class="data-table" id="tools-table" role="table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-key="name" data-type="text">
+                      <button type="button" class="sort-btn" aria-description="Sortable">Tool<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                    <th scope="col" class="num" data-key="calls" data-type="number" aria-sort="descending">
+                      <button type="button" class="sort-btn" aria-description="Sortable">Calls<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                    <th scope="col" class="num" data-key="errorRate" data-type="number">
+                      <button type="button" class="sort-btn" aria-description="Sortable">Error<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                    <th scope="col" class="num" data-key="avgMs" data-type="number">
+                      <button type="button" class="sort-btn" aria-description="Sortable">Avg<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                    <th scope="col" class="num" data-key="p95Ms" data-type="number">
+                      <button type="button" class="sort-btn" aria-description="Sortable">p95<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                    <th scope="col" class="num" data-key="totalTokens" data-type="number">
+                      <button type="button" class="sort-btn" aria-description="Sortable">Est. tokens<span class="sort-ind" aria-hidden="true"></span></button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody id="tools-tbody">
+                  <tr class="empty-row">
+                    <td><span class="skeleton skel-val" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                  </tr>
+                  <tr class="empty-row">
+                    <td><span class="skeleton skel-val" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                    <td class="num"><span class="skeleton skel-meta" aria-hidden="true"></span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel" role="region" aria-labelledby="activity-heading">
+            <div class="panel-header activity-header">
+              <div class="activity-title-row">
+                <h2 id="activity-heading" class="panel-title">Live activity</h2>
+                <button type="button" class="active-filter-chip" id="active-tool-chip" hidden></button>
+              </div>
+              <div class="activity-controls">
+                <div class="filter-group" role="group" aria-label="Filter activity">
+                  <button type="button" class="chip-btn active" data-filter="all" aria-pressed="true">All</button>
+                  <button type="button" class="chip-btn" data-filter="tools" aria-pressed="false">Tools</button>
+                  <button type="button" class="chip-btn" data-filter="errors" aria-pressed="false">Errors</button>
+                  <button type="button" class="chip-btn" data-filter="llm" aria-pressed="false">LLM</button>
+                </div>
+                <label class="sr-only" for="activity-search">Search activity</label>
+                <input
+                  id="activity-search"
+                  class="input input-sm"
+                  type="search"
+                  placeholder="Search events…"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+            <div class="activity-list" id="activity-list">
+              <div class="activity-skel-row" aria-hidden="true">
+                <span class="skeleton skel-meta"></span>
+                <span class="skeleton skel-val"></span>
+              </div>
+              <div class="activity-skel-row" aria-hidden="true">
+                <span class="skeleton skel-meta"></span>
+                <span class="skeleton skel-val"></span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="ops-col-right">
+          <section class="panel chart-panel" data-testid="chart-panel" aria-label="Trend chart">
+            <div class="panel-header chart-panel-header">
+              <div class="chart-tablist" role="tablist" aria-label="Chart metric">
+                <button type="button" role="tab" class="tab-btn" id="tab-requests" data-chart-tab="requests" data-tab-label="Requests" aria-label="Requests" aria-selected="true" aria-controls="chart-tabpanel" tabindex="0"></button>
+                <button type="button" role="tab" class="tab-btn" id="tab-latency" data-chart-tab="latency" data-tab-label="Latency" aria-label="Latency" aria-selected="false" aria-controls="chart-tabpanel" tabindex="-1"></button>
+                <button type="button" role="tab" class="tab-btn" id="tab-tokens" data-chart-tab="tokens" data-tab-label="Tokens" aria-label="Tokens" aria-selected="false" aria-controls="chart-tabpanel" tabindex="-1"></button>
+              </div>
+              <span class="panel-meta tabular" id="chart-meta">0 req</span>
+            </div>
+            <div id="chart-tabpanel" role="tabpanel" aria-labelledby="tab-requests" class="chart-stage">
+              <div class="chart-body" id="chart-container">
+                <div class="chart-skeleton" aria-hidden="true">
+                  <span class="skeleton chart-skel-bar chart-skel-1"></span>
+                  <span class="skeleton chart-skel-bar chart-skel-2"></span>
+                  <span class="skeleton chart-skel-bar chart-skel-3"></span>
+                  <span class="skeleton chart-skel-bar chart-skel-4"></span>
+                  <span class="skeleton chart-skel-bar chart-skel-5"></span>
+                </div>
+              </div>
+              <div class="chart-tooltip tabular" id="chart-tooltip" data-testid="chart-tooltip" hidden></div>
+            </div>
+            <p class="sr-only" id="chart-scrub-status" role="status" aria-live="polite"></p>
+            <div class="chart-legend" id="chart-legend"></div>
+          </section>
+
+          <section class="panel" id="upstreams-section" aria-labelledby="upstreams-heading">
+            <div class="panel-header">
+              <h2 id="upstreams-heading" class="panel-title">Upstreams</h2>
+              <span class="panel-meta tabular" id="upstreams-summary">0/0 up</span>
+            </div>
+            <div class="upstreams-list" id="upstreams-list">
+              <div class="upstream-skel-row" aria-hidden="true">
+                <span class="skeleton skel-val"></span>
+                <span class="skeleton skel-meta"></span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span id="footer-uptime" class="tabular">Uptime 0s</span>
+      <span id="footer-streams" class="tabular">0 SSE · 0 HTTP · 0 WS · 0 dashboard</span>
+    </footer>
+  </body>
+</html>

@@ -1,7 +1,47 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { jsonRpcError } from './tool-utils.mjs';
 import { acceptKey, createFrameDecoder, encodeFrame } from './ws-frame.mjs';
+
+const DASHBOARD_PATHS = new Set([
+  '/dashboard',
+  '/dashboard/',
+  '/dashboard.css',
+  '/dashboard.js',
+  '/dashboard-model.mjs',
+  '/metrics',
+  '/metrics/stream',
+  '/metrics/reset',
+]);
+const DASHBOARD_STATIC_ASSETS = {
+  '/dashboard': { file: './dashboard/index.html', contentType: 'text/html; charset=utf-8' },
+  '/dashboard/': { file: './dashboard/index.html', contentType: 'text/html; charset=utf-8' },
+  '/dashboard.css': { file: './dashboard/dashboard.css', contentType: 'text/css; charset=utf-8' },
+  '/dashboard.js': { file: './dashboard/dashboard.js', contentType: 'text/javascript; charset=utf-8' },
+  '/dashboard-model.mjs': {
+    file: './dashboard/dashboard-model.mjs',
+    contentType: 'application/javascript; charset=utf-8',
+  },
+};
+const DASHBOARD_SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:",
+  'X-Frame-Options': 'DENY',
+  'X-Content-Type-Options': 'nosniff',
+  'Cache-Control': 'no-store',
+};
+const RECORDED_HTTP_ERRORS = new Set([400, 401, 403, 404, 408, 413, 503]);
+const dashboardAssetCache = new Map();
+
+function loadDashboardAsset(pathname) {
+  const spec = DASHBOARD_STATIC_ASSETS[pathname];
+  if (!spec) return null;
+  if (!dashboardAssetCache.has(spec.file)) {
+    dashboardAssetCache.set(spec.file, readFileSync(new URL(spec.file, import.meta.url)));
+  }
+  return { body: dashboardAssetCache.get(spec.file), contentType: spec.contentType };
+}
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const KEEPALIVE_MS = 15_000;
@@ -114,7 +154,7 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function readJsonBody(req, res, bodyTimeoutMs = 30_000) {
+function readJsonBody(req, res, bodyTimeoutMs = 30_000, onError) {
   return new Promise(resolve => {
     const chunks = [];
     let totalBytes = 0;
@@ -129,7 +169,10 @@ function readJsonBody(req, res, bodyTimeoutMs = 30_000) {
       settled = true;
       clearBodyTimer();
       chunks.length = 0;
-      if (status && !res.headersSent && !res.destroyed) sendJson(res, status, payload, headers);
+      if (status && !res.headersSent && !res.destroyed) {
+        onError?.(status, typeof payload?.error === 'string' ? payload.error : 'Body error');
+        sendJson(res, status, payload, headers);
+      }
       if (status) req.resume();
       resolve({ handled: true });
     };
@@ -160,6 +203,7 @@ function readJsonBody(req, res, bodyTimeoutMs = 30_000) {
       try {
         resolve({ value: JSON.parse(Buffer.concat(chunks, totalBytes).toString('utf8')) });
       } catch {
+        onError?.(400, 'Parse error: invalid JSON');
         sendJson(res, 400, jsonRpcError(null, -32700, 'Parse error: invalid JSON'));
         resolve({ handled: true });
       }
@@ -230,6 +274,9 @@ export function createProxyServer({
   sseRingBufferMaxEvents = DEFAULT_SSE_RING_BUFFER_MAX_EVENTS,
   sseRingBufferMaxBytes = DEFAULT_SSE_RING_BUFFER_MAX_BYTES,
   maxSseSessions = DEFAULT_MAX_SSE_SESSIONS,
+  metrics = manager?.metrics ?? null,
+  dashboard = true,
+  maxDashboardStreams = 16,
   logger,
 }) {
   if (!isLoopbackHost(host) && !(typeof authToken === 'string' && authToken.trim())) {
@@ -242,18 +289,95 @@ export function createProxyServer({
   const httpStreamBuffers = new Map();
   const httpSessions = new Map();
   const openSseStreams = new Set();
+  const openDashboardStreams = new Set();
   const wsSockets = new Set();
   let closed = false;
 
+  const recordHttpError = (status, path, reason) => {
+    if (!RECORDED_HTTP_ERRORS.has(status)) return;
+    metrics?.onHttpError?.({ status, path, reason });
+  };
+
+  const sendError = (res, status, path, payload, extraHeaders = {}) => {
+    const reason =
+      typeof payload?.error === 'string'
+        ? payload.error
+        : typeof payload?.error?.message === 'string'
+          ? payload.error.message
+          : '';
+    recordHttpError(status, path, reason);
+    sendJson(res, status, payload, extraHeaders);
+  };
+
+  const buildSnapshot = () => {
+    const base = metrics.snapshot();
+    const prevByName = new Map((base.upstreams ?? []).map(u => [u.name, u]));
+    const upstreams = manager?.servers
+      ? Array.from(manager.servers.entries()).map(([name, entry]) => {
+          const prev = prevByName.get(name);
+          const connected = Boolean(entry.connected);
+          const status =
+            prev && prev.connected === connected && prev.status
+              ? prev.status
+              : connected
+                ? 'connected'
+                : entry.reconnectTimer
+                  ? 'reconnecting'
+                  : 'disconnected';
+          const uptimeHistory =
+            Array.isArray(prev?.uptimeHistory) && prev.uptimeHistory.length > 0
+              ? prev.uptimeHistory
+              : [{ ts: base.now, up: connected, status }];
+          return {
+            name,
+            connected,
+            tools: Array.isArray(entry.tools) ? entry.tools.length : 0,
+            pending: entry.pending?.size ?? 0,
+            reconnectAttempts: entry.reconnectAttempts ?? 0,
+            builtin: Boolean(entry.builtin),
+            status,
+            uptimeHistory,
+          };
+        })
+      : base.upstreams;
+    return {
+      ...base,
+      upstreams,
+      connections: {
+        transport,
+        sseSessions: sseSessions.size,
+        httpSessions: httpSessions.size,
+        openSseStreams: openSseStreams.size,
+        wsSockets: wsSockets.size,
+        dashboardStreams: openDashboardStreams.size,
+      },
+    };
+  };
+
+  const tearDownDashboardStream = stream => {
+    if (stream.cleaned) return;
+    stream.cleaned = true;
+    clearInterval(stream.keepalive);
+    stream.unsubscribe?.();
+    openDashboardStreams.delete(stream);
+    if (!stream.res.destroyed && !stream.res.writableEnded) stream.res.end();
+    stream.res.destroy();
+  };
+
   const checkHostOriginUrl = req => {
     if (!isAllowedHost(req.headers.host, host)) return { status: 403, error: 'Forbidden host' };
-    const origin = req.headers.origin;
-    if (origin !== undefined && !isAllowedOrigin(origin)) return { status: 403, error: 'Forbidden origin' };
+    let url;
     try {
-      return { url: new URL(req.url || '/', `http://${req.headers.host}`), origin };
+      url = new URL(req.url || '/', `http://${req.headers.host}`);
     } catch {
       return { status: 400, error: 'Invalid URL' };
     }
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      const sameOrigin = DASHBOARD_PATHS.has(url.pathname) && origin === `http://${req.headers.host}`;
+      if (!sameOrigin && !isAllowedOrigin(origin)) return { status: 403, error: 'Forbidden origin' };
+    }
+    return { url, origin };
   };
 
   const pruneHttpSessions = now => {
@@ -312,7 +436,7 @@ export function createProxyServer({
 
   const openSse = (req, res, onCleanup, extraHeaders = {}) => {
     if (openSseStreams.size >= maxSseStreams) {
-      sendJson(res, 503, { error: 'Too many active event streams' });
+      sendError(res, 503, req.url || '/', { error: 'Too many active event streams' });
       return null;
     }
     res.writeHead(200, {
@@ -408,7 +532,7 @@ export function createProxyServer({
   const server = http.createServer(async (req, res) => {
     const check = checkHostOriginUrl(req);
     if (check.error) {
-      sendJson(res, check.status, { error: check.error });
+      sendError(res, check.status, String(req.url || '/').split('?')[0], { error: check.error });
       return;
     }
     const { url, origin } = check;
@@ -418,9 +542,82 @@ export function createProxyServer({
       res.end();
       return;
     }
+
+    if (dashboard && metrics && DASHBOARD_PATHS.has(url.pathname)) {
+      if (req.method === 'GET' && Object.prototype.hasOwnProperty.call(DASHBOARD_STATIC_ASSETS, url.pathname)) {
+        const asset = loadDashboardAsset(url.pathname);
+        if (!asset) {
+          sendError(res, 404, url.pathname, { error: 'Not found' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': asset.contentType,
+          'Content-Length': asset.body.length,
+          ...DASHBOARD_SECURITY_HEADERS,
+        });
+        res.end(asset.body);
+        return;
+      }
+
+      if (!isAuthorized(req, url, authToken, false)) {
+        sendError(res, 401, url.pathname, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/metrics') {
+        sendJson(res, 200, buildSnapshot());
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/metrics/stream') {
+        if (openDashboardStreams.size >= maxDashboardStreams) {
+          sendError(res, 503, url.pathname, { error: 'Too many active dashboard streams' });
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          'X-Content-Type-Options': 'nosniff',
+          Connection: 'keep-alive',
+        });
+        res.flushHeaders?.();
+        const keepalive = setInterval(() => {
+          if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n');
+        }, KEEPALIVE_MS);
+        keepalive.unref?.();
+        const stream = { res, keepalive, unsubscribe: null, cleaned: false };
+        openDashboardStreams.add(stream);
+        const writeEvent = (name, data) => {
+          if (!res.destroyed && !res.writableEnded) res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+        writeEvent('snapshot', buildSnapshot());
+        stream.unsubscribe = metrics.subscribe(ev => {
+          if (!ev || res.destroyed || res.writableEnded) return;
+          if (ev.type === 'tick' || ev.type === 'reset') {
+            writeEvent(ev.type, buildSnapshot());
+          } else {
+            writeEvent(ev.type, ev.data);
+          }
+        });
+        const cleanup = () => tearDownDashboardStream(stream);
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/metrics/reset') {
+        metrics.reset();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      sendError(res, 404, url.pathname, { error: 'Not found' });
+      return;
+    }
+
     const allowQueryToken = transport === 'sse' && req.method === 'GET' && url.pathname === '/sse';
     if (!isAuthorized(req, url, authToken, allowQueryToken)) {
-      sendJson(res, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+      sendError(res, 401, url.pathname, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
       return;
     }
 
@@ -450,10 +647,10 @@ export function createProxyServer({
         const sessionId = url.searchParams.get('sessionId');
         const session = sessionId ? sseSessions.get(sessionId) : undefined;
         if (!session) {
-          sendJson(res, 404, { error: 'Session not found' });
+          sendError(res, 404, url.pathname, { error: 'Session not found' });
           return;
         }
-        const parsed = await readJsonBody(req, res, bodyTimeoutMs);
+        const parsed = await readJsonBody(req, res, bodyTimeoutMs, (s, r) => recordHttpError(s, url.pathname, r));
         if (parsed.handled) return;
         res.writeHead(202, { 'Content-Type': 'text/plain' });
         res.end('Accepted');
@@ -519,7 +716,7 @@ export function createProxyServer({
       }
 
       if (req.method === 'POST') {
-        const parsed = await readJsonBody(req, res, bodyTimeoutMs);
+        const parsed = await readJsonBody(req, res, bodyTimeoutMs, (s, r) => recordHttpError(s, url.pathname, r));
         if (parsed.handled) return;
         const message = parsed.value;
         const incomingSession = req.headers['mcp-session-id'];
@@ -535,7 +732,7 @@ export function createProxyServer({
             httpSessions.set(incomingSession, { createdAt: existing.createdAt, lastSeenAt: now });
           } else if (isInit) sessionId = createHttpSession(now);
           else {
-            sendJson(res, 404, { error: 'Session not found' });
+            sendError(res, 404, url.pathname, { error: 'Session not found' });
             return;
           }
         } else sessionId = createHttpSession(now);
@@ -557,7 +754,7 @@ export function createProxyServer({
       }
     }
 
-    sendJson(res, 404, { error: 'Not found' });
+    sendError(res, 404, url.pathname, { error: 'Not found' });
   });
 
   server.headersTimeout = 10_000;
@@ -681,13 +878,17 @@ export function createProxyServer({
       const address = server.address();
       const actualPort = typeof address === 'object' && address ? address.port : port;
       const { label, url } = endpointFor(actualPort);
+      const dashboardUrl = dashboard && metrics ? `http://${host}:${actualPort}/dashboard` : undefined;
       logger?.info?.(`Listening on http://${host}:${actualPort}`);
+      if (dashboardUrl) logger?.info?.(`Dashboard endpoint: ${dashboardUrl}`);
       logger?.info?.(`${label} endpoint: ${url}`);
-      return { host, port: actualPort, endpoint: url };
+      return { host, port: actualPort, endpoint: url, ...(dashboardUrl ? { dashboardUrl } : {}) };
     },
     async close() {
       if (closed) return;
       closed = true;
+      for (const stream of Array.from(openDashboardStreams)) tearDownDashboardStream(stream);
+      openDashboardStreams.clear();
       for (const stream of Array.from(openSseStreams)) tearDownStream(stream);
       openSseStreams.clear();
       clearStreamMap(sseSessions);

@@ -1,0 +1,148 @@
+import { expect } from '@playwright/test';
+import { call, test, turn } from './fixture';
+
+interface MetricsApiSnapshot {
+  totals: {
+    tokensSavedEst: number;
+    [key: string]: unknown;
+  };
+  ttft: {
+    count: number;
+    latestMs: number;
+    latestTokensPerSec: number;
+    [key: string]: unknown;
+  };
+  events: Array<{
+    kind?: string;
+    [key: string]: unknown;
+  }>;
+}
+
+test('live LLM TTFT and streaming throughput flow from chat page to /dashboard without reload', async ({
+  lab,
+}, info) => {
+  const { page } = lab;
+  await lab.connect('sse');
+
+  const dashboardUrl = new URL('/dashboard', lab.origin).href;
+  const metricsUrl = new URL('/metrics', lab.origin).href;
+  const resetUrl = new URL('/metrics/reset', lab.origin).href;
+  const dashboard = await page.context().newPage();
+  await dashboard.request.post(resetUrl);
+
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  dashboard.on('pageerror', err => pageErrors.push(err.message));
+  dashboard.on('console', msg => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+
+  await dashboard.goto(dashboardUrl);
+  await expect(dashboard.getByText('Live', { exact: true })).toBeVisible({ timeout: 10_000 });
+
+  const ttftCard = dashboard.getByText('TTFT', { exact: true }).locator('..');
+  await expect(ttftCard).toContainText('—');
+
+  // Trigger a real user submit on the chat page so T0 is recorded.
+  await page.bringToFront();
+  await page.locator('#prompt-textarea').fill('Hello MCP');
+  await page.locator('[data-testid="send-button"]').click();
+
+  // Simulate a streaming assistant reply with two chunks ~120ms apart (~160 chars total).
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    const main = document.querySelector('main')!;
+    const msg = document.createElement('div');
+    msg.dataset.messageAuthorRole = 'assistant';
+    msg.textContent = 'Streaming chunk one from the simulated assistant response for TTFT verification.';
+    main.appendChild(msg);
+    setTimeout(() => {
+      msg.textContent += ' Streaming chunk two finishes the simulated reply with throughput measurement.';
+    }, 120);
+  });
+
+  // Switch back to dashboard WITHOUT reloading and assert live TTFT update.
+  await dashboard.bringToFront();
+
+  await expect
+    .poll(async () => (await ttftCard.innerText()).replace(/\s+/g, ' '), { timeout: 10_000 })
+    .toMatch(/\d+(?:\.\d+)?\s*(?:ms|s)/);
+  await expect(ttftCard).toContainText('p50');
+  await expect(ttftCard).toContainText('tok/s');
+
+  const activity = dashboard.getByRole('region', { name: /activity/i });
+  await dashboard.getByRole('button', { name: 'LLM', exact: true }).click();
+  await expect(activity).toContainText(/llm_turn/i);
+
+  const metricsRes = await dashboard.request.get(metricsUrl);
+  expect(metricsRes.status()).toBe(200);
+  const snapshot = (await metricsRes.json()) as MetricsApiSnapshot;
+  expect(snapshot.ttft.count).toBeGreaterThanOrEqual(1);
+  expect(snapshot.ttft.latestMs).toBeGreaterThan(0);
+  expect(snapshot.events.some(e => e.kind === 'llm_turn')).toBe(true);
+
+  for (const scheme of ['light', 'dark'] as const) {
+    await dashboard.emulateMedia({ colorScheme: scheme });
+    const overflow = await dashboard.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+    await dashboard.screenshot({ path: info.outputPath(`dashboard-phase2-${scheme}.png`), fullPage: true });
+  }
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test.describe('delivery savings metrics with autoInsert', () => {
+  test.use({ automation: { autoInsert: true } });
+
+  test('reports real delivery savings when large sample.echo output is capped and attached', async ({ lab }) => {
+    const { page } = lab;
+    await lab.connect('sse');
+
+    const dashboardUrl = new URL('/dashboard', lab.origin).href;
+    const metricsUrl = new URL('/metrics', lab.origin).href;
+    const resetUrl = new URL('/metrics/reset', lab.origin).href;
+    const dashboard = await page.context().newPage();
+    await dashboard.request.post(resetUrl);
+    await dashboard.goto(dashboardUrl);
+    await expect(dashboard.getByText('Live', { exact: true })).toBeVisible({ timeout: 10_000 });
+
+    await page.bringToFront();
+    const echoCard = await turn(page, call('echo', 1, 'x'.repeat(40_000)));
+    await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
+
+    await expect
+      .poll(async () => page.evaluate(() => (window as unknown as { uploads: unknown[] }).uploads.length), {
+        timeout: 10_000,
+      })
+      .toBeGreaterThanOrEqual(1);
+
+    await expect
+      .poll(
+        async () => {
+          const res = await dashboard.request.get(metricsUrl);
+          if (res.status() !== 200) return { hasPositiveSavings: false, hasDelivery: false };
+          const snap = (await res.json()) as MetricsApiSnapshot;
+          return {
+            hasPositiveSavings: snap.totals.tokensSavedEst > 0,
+            hasDelivery: snap.events.some(e => e.kind === 'delivery'),
+          };
+        },
+        { timeout: 10_000 },
+      )
+      .toEqual({ hasPositiveSavings: true, hasDelivery: true });
+
+    const finalSnap = (await (await dashboard.request.get(metricsUrl)).json()) as MetricsApiSnapshot;
+    expect(finalSnap.totals.tokensSavedEst).toBeGreaterThan(0);
+
+    await dashboard.bringToFront();
+    const tokensCard = dashboard.getByText('Tokens', { exact: true }).locator('..');
+    await expect
+      .poll(async () => (await tokensCard.innerText()).replace(/\s+/g, ' '), { timeout: 10_000 })
+      .toMatch(/[1-9][\d,.kKmM]*\s*saved/i);
+  });
+});

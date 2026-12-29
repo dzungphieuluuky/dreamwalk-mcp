@@ -38,6 +38,8 @@ export function createTerminal({ quiet = false, verbose = false, callLog } = {})
     const server = /^Server (.+) has (\d+) tools$/.exec(line);
     if (server) return field('Server', `${server[1]}  ·  ${server[2]} tools`);
     if (line.startsWith('Listening on ')) return field('Status', line);
+    const dashboard = /^Dashboard endpoint: (.+)$/.exec(line);
+    if (dashboard) return field('Dashboard', dashboard[1]);
     const endpoint = /^(?:SSE|WebSocket|StreamableHttp) endpoint: (.+)$/.exec(line);
     if (endpoint) {
       field('Endpoint', endpoint[1].split(/[?#]/)[0]);

@@ -522,7 +522,7 @@ const formatShellBody = (header, stdoutCap, stderrCap) => {
   return `${header}${out ? `\n${out}` : ''}${err ? `\n[stderr]\n${err}` : ''}`;
 };
 
-async function runSh(args = {}) {
+async function runSh(args = {}, options = {}) {
   if (typeof args.command !== 'string' || !args.command.trim() || args.command.includes('\0')) {
     return textResult('command must be a non-empty string without NUL bytes.', true);
   }
@@ -557,9 +557,22 @@ async function runSh(args = {}) {
   } catch (err) {
     return textResult(`Failed to start shell command: ${errMsg(err)}`, true);
   }
+  let firstOutputSeen = false;
+  const notifyFirstOutput = () => {
+    if (!firstOutputSeen) {
+      firstOutputSeen = true;
+      options.onFirstOutput?.();
+    }
+  };
   return runChildWithTimeout(child, timeoutMs, {
-    onStdout: chunk => stdoutCap.push(chunk),
-    onStderr: chunk => stderrCap.push(chunk),
+    onStdout: chunk => {
+      notifyFirstOutput();
+      stdoutCap.push(chunk);
+    },
+    onStderr: chunk => {
+      notifyFirstOutput();
+      stderrCap.push(chunk);
+    },
     onTimeout: () =>
       textResult(
         formatShellBody(`[timed out after ${timeoutMs}ms · ${Date.now() - startMs}ms]`, stdoutCap, stderrCap),
@@ -581,7 +594,7 @@ async function runSh(args = {}) {
 export async function executeBuiltinTool(name, args = {}, options = {}) {
   if (name === 'read') return runRead(args);
   if (name === 'edit') return runEdit(args);
-  if (name === 'sh') return runSh(args);
+  if (name === 'sh') return runSh(args, options);
   if (name === 'search') return runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
   return textResult(`Unknown built-in tool: ${name}`, true);
 }

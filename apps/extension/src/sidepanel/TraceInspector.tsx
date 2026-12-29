@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   callLabel,
   formatDelta,
@@ -15,7 +15,14 @@ import {
 } from '../../../../packages/core-automation/src/diagnostics';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
+import { MetricsPanel } from './MetricsPanel';
 import '../../../../packages/shared/lib/tokens.css';
+
+type InspectorView = 'trace' | 'metrics';
+const VIEW_OPTIONS: ReadonlyArray<{ value: InspectorView; label: string }> = [
+  { value: 'trace', label: 'Trace' },
+  { value: 'metrics', label: 'Metrics' },
+];
 
 const primaryGlassClass = 'bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900';
 const secondaryGlassClass =
@@ -209,6 +216,8 @@ function Details({ turn, filter }: { turn: Turn; filter: TraceFilter }) {
 }
 export function TraceInspector() {
   const port = useRef<chrome.runtime.Port | undefined>(undefined);
+  const viewTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [view, setView] = useState<InspectorView>('trace');
   const [rows, setRows] = useState<StoredTrace[]>([]);
   const [selected, select] = useState('');
   const [filter, setFilter] = useState<TraceFilter>('all');
@@ -273,10 +282,35 @@ export function TraceInspector() {
       setFeedback('Clipboard unavailable. Allow clipboard access and try again.');
     }
   };
+  const handleViewTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number, optionValue: InspectorView) => {
+    const count = VIEW_OPTIONS.length;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = (index + 1) % count;
+      viewTabRefs.current[next]?.focus();
+      setView(VIEW_OPTIONS[next].value);
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = (index - 1 + count) % count;
+      viewTabRefs.current[prev]?.focus();
+      setView(VIEW_OPTIONS[prev].value);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      viewTabRefs.current[0]?.focus();
+      setView(VIEW_OPTIONS[0].value);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      viewTabRefs.current[count - 1]?.focus();
+      setView(VIEW_OPTIONS[count - 1].value);
+    } else if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      setView(optionValue);
+    }
+  };
   return (
     <main>
       <header>
-        <h1>Automation trace</h1>
+        <h1>{view === 'trace' ? 'Automation trace' : 'Live metrics'}</h1>
         <GlassButton
           material="tinted"
           size="sm"
@@ -285,73 +319,117 @@ export function TraceInspector() {
           Settings
         </GlassButton>
       </header>
-      <div role="status">{!connected ? 'Disconnected. Reconnecting…' : notice}</div>
-      {current ? (
-        <>
-          <label>
-            Recent turns
-            <select
-              value={key(current.first)}
-              onChange={e => {
-                select(e.target.value);
-                setFeedback('');
-              }}>
-              {history.map(({ first, last }) => (
-                <option key={key(first)} value={key(first)}>
-                  {first.adapter} · Tab {first.tabId} · Turn {first.sequence} ·{' '}
-                  {new Date(last.time).toLocaleTimeString()}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div style={{ margin: '12px 0' }}>
-            <GlassTabs
-              aria-label="Filter trace events"
-              surface="liquid"
-              size="sm"
-              className="bg-neutral-200/80 dark:bg-neutral-800"
-              highlightClassName="bg-white shadow-sm dark:bg-neutral-600"
-              value={filter}
-              onValueChange={setFilter}
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'issues', label: 'Issues' },
-              ]}
-            />
-          </div>
-          <Details key={key(current.first)} turn={current} filter={filter} />
-        </>
+      <div className="inspector-tabs-wrap">
+        <div
+          role="tablist"
+          aria-label="Inspector view"
+          className="relative isolate inline-flex items-center gap-1 rounded-full bg-neutral-200/80 p-1 dark:bg-neutral-800">
+          {VIEW_OPTIONS.map((option, index) => {
+            const selected = view === option.value;
+            return (
+              <button
+                key={option.value}
+                ref={el => {
+                  viewTabRefs.current[index] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                tabIndex={selected ? 0 : -1}
+                onClick={() => setView(option.value)}
+                onKeyDown={event => handleViewTabKeyDown(event, index, option.value)}
+                className={`relative inline-flex h-7 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent px-3 text-xs font-semibold whitespace-nowrap transition-colors duration-150 outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] motion-reduce:transition-none ${
+                  selected
+                    ? 'text-neutral-900 dark:text-white'
+                    : 'text-neutral-600 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white'
+                }`}>
+                {selected && (
+                  <span aria-hidden className="absolute inset-0 rounded-full bg-white shadow-sm dark:bg-neutral-600" />
+                )}
+                <span className="relative z-10">{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {view === 'metrics' ? (
+        <MetricsPanel />
       ) : (
-        <p>No recent activity. Tool calls will appear here.</p>
+        <>
+          <div role="status">{!connected ? 'Disconnected. Reconnecting…' : notice}</div>
+          {current ? (
+            <>
+              <label>
+                Recent turns
+                <select
+                  value={key(current.first)}
+                  onChange={e => {
+                    select(e.target.value);
+                    setFeedback('');
+                  }}>
+                  {history.map(({ first, last }) => (
+                    <option key={key(first)} value={key(first)}>
+                      {first.adapter} · Tab {first.tabId} · Turn {first.sequence} ·{' '}
+                      {new Date(last.time).toLocaleTimeString()}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div style={{ margin: '12px 0' }}>
+                <GlassTabs
+                  aria-label="Filter trace events"
+                  surface="liquid"
+                  size="sm"
+                  className="bg-neutral-200/80 dark:bg-neutral-800"
+                  highlightClassName="bg-white shadow-sm dark:bg-neutral-600"
+                  value={filter}
+                  onValueChange={setFilter}
+                  options={[
+                    { value: 'all', label: 'All' },
+                    { value: 'issues', label: 'Issues' },
+                  ]}
+                />
+              </div>
+              <Details key={key(current.first)} turn={current} filter={filter} />
+            </>
+          ) : (
+            <p>No recent activity. Tool calls will appear here.</p>
+          )}
+          <footer style={{ flexWrap: 'wrap' }}>
+            <GlassButton material="tinted" size="sm" className={primaryGlassClass} disabled={!current} onClick={copy}>
+              Copy diagnostics
+            </GlassButton>
+            <GlassButton
+              material="tinted"
+              size="sm"
+              className={secondaryGlassClass}
+              disabled={!current}
+              onClick={copyJson}>
+              Copy JSON
+            </GlassButton>
+            <GlassButton
+              material="tinted"
+              size="sm"
+              className={secondaryGlassClass}
+              disabled={!connected || !current}
+              onClick={() => {
+                try {
+                  port.current?.postMessage({ action: 'clear' });
+                  setFeedback('');
+                } catch {
+                  setFeedback('Clear failed. Reconnect and try again.');
+                }
+              }}>
+              Clear history
+            </GlassButton>
+          </footer>
+          <div role="status">{feedback}</div>
+          <small>
+            Local to this browser session. Clearing removes diagnostics for all tabs and open inspectors. It does not
+            cancel calls or erase chat history.
+          </small>
+        </>
       )}
-      <footer style={{ flexWrap: 'wrap' }}>
-        <GlassButton material="tinted" size="sm" className={primaryGlassClass} disabled={!current} onClick={copy}>
-          Copy diagnostics
-        </GlassButton>
-        <GlassButton material="tinted" size="sm" className={secondaryGlassClass} disabled={!current} onClick={copyJson}>
-          Copy JSON
-        </GlassButton>
-        <GlassButton
-          material="tinted"
-          size="sm"
-          className={secondaryGlassClass}
-          disabled={!connected || !current}
-          onClick={() => {
-            try {
-              port.current?.postMessage({ action: 'clear' });
-              setFeedback('');
-            } catch {
-              setFeedback('Clear failed. Reconnect and try again.');
-            }
-          }}>
-          Clear history
-        </GlassButton>
-      </footer>
-      <div role="status">{feedback}</div>
-      <small>
-        Local to this browser session. Clearing removes diagnostics for all tabs and open inspectors. It does not cancel
-        calls or erase chat history.
-      </small>
     </main>
   );
 }

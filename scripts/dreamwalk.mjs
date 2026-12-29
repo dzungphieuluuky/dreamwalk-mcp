@@ -14,6 +14,7 @@ const quiet = args.includes('--quiet');
 const verbose = args.includes('--verbose');
 const noBuiltin = args.includes('--no-builtin');
 const noRtk = args.includes('--no-rtk');
+const noDashboard = args.includes('--no-dashboard');
 
 if (quiet && verbose) {
   console.error('Choose either --quiet or --verbose.');
@@ -31,6 +32,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
+      '  --no-dashboard             Disable the local observability dashboard and metrics endpoints\n' +
       '  --log-calls [path]         Log tool calls (site, preview, RL/SFT JSONL; default dir: ./log_calls)\n' +
       '  --log-calls-max-chars <n>  Max observation chars per logged call (default: 8192)\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +
@@ -147,7 +149,11 @@ if (cors !== undefined) logger.info(`  - CORS: ${cors}`);
 if (authToken) logger.info('  - auth: bearer token required');
 if (callLog) logger.info(`  - callLog: ${callLog.filePath}`);
 
-const manager = new DreamwalkServerManager({ logger, version: pkg.version });
+const manager = new DreamwalkServerManager({
+  logger,
+  version: pkg.version,
+  metrics: noDashboard ? false : undefined,
+});
 
 try {
   await manager.loadConfig(configPath);
@@ -172,6 +178,7 @@ const proxy = createProxyServer({
   outputTransport,
   cors,
   authToken,
+  dashboard: !noDashboard,
   logger,
 });
 

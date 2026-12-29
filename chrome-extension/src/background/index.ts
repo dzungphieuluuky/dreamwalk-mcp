@@ -6,9 +6,16 @@ import { diagnostic, validate, type Reason } from '../../../packages/core-automa
 import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
 import {
-  checkMcpServerConnection, getActiveServerInfo, getLastDiscoveryStatus, getMcpDiagnostics, getMcpSession,
-  isMcpServerConnected, normalizeToolsFromPrimitives as normalizeTools, onMcpConnectionStatusChange,
-  resetMcpConnectionState, resolveTransportType,
+  checkMcpServerConnection,
+  getActiveServerInfo,
+  getLastDiscoveryStatus,
+  getMcpDiagnostics,
+  getMcpSession,
+  isMcpServerConnected,
+  normalizeToolsFromPrimitives as normalizeTools,
+  onMcpConnectionStatusChange,
+  resetMcpConnectionState,
+  resolveTransportType,
 } from '../mcpclient/index';
 import { telemetry, TELEMETRY_ALARM, HEARTBEAT_EVERY_MINUTES } from '../../utils/telemetry';
 import { failReason, msBucket, proxyVersion, serverCount, type DropCause } from '../../utils/telemetry-core';
@@ -19,20 +26,43 @@ import { handleContentReady, initCaptureFlow } from './browser-tools/capture';
 import { updateToolEnablement } from './tool-enablement';
 import { callEffect } from './processCommand';
 import {
-  canonicalJson, computeExecutionKeys, executeGatedToolCall, executionLedger,
-  normalizeExecutionScope, type ExecutionMode, type ExecutionStatusEntry,
+  canonicalJson,
+  computeExecutionKeys,
+  executeGatedToolCall,
+  executionLedger,
+  normalizeExecutionScope,
+  type ExecutionMode,
+  type ExecutionStatusEntry,
 } from './executionLedger';
 import { isAllowedSidebarHostUrl, resolveServerConfig, validateProxyTokenUpdate } from './connectionLifecycle';
 import {
-  MAX_CONNECTION_ATTEMPTS, activeRemoteScopeKey, connectionAttempts, getConnectionStatus, getConnectionType,
-  getLastProxyVersion, getPendingConnectReport, getServerUrl, initializeServerConfig, setLastProxyVersion,
-  setNextDropCause, setPendingConnectReport, updateConnectionStatus, updateServerConfig, waitForInitialization,
+  MAX_CONNECTION_ATTEMPTS,
+  activeRemoteScopeKey,
+  connectionAttempts,
+  getConnectionStatus,
+  getConnectionType,
+  getLastProxyVersion,
+  getPendingConnectReport,
+  getServerUrl,
+  initializeServerConfig,
+  setLastProxyVersion,
+  setNextDropCause,
+  setPendingConnectReport,
+  updateConnectionStatus,
+  updateServerConfig,
+  waitForInitialization,
   type ConnectionType,
 } from './connection-state';
 import {
-  MANUAL_TOKEN_TTL_MS, cachedToolAnnotations, consumeManualApprovalToken,
-  currentPrimitives as fetchCurrentPrimitives, getConnectionRevision, hintsFor,
-  invalidateToolContext, manualApprovalTokens, recordToolAnnotations,
+  MANUAL_TOKEN_TTL_MS,
+  cachedToolAnnotations,
+  consumeManualApprovalToken,
+  currentPrimitives as fetchCurrentPrimitives,
+  getConnectionRevision,
+  hintsFor,
+  invalidateToolContext,
+  manualApprovalTokens,
+  recordToolAnnotations,
 } from './tool-registry';
 import { categorizeToolError, inFlightToolCalls } from './tool-errors';
 
@@ -46,7 +76,12 @@ interface BaseMessage {
   id?: string;
 }
 type RequestMessage = BaseMessage & { expectResponse?: boolean; target?: string };
-type ResponseMessage = Partial<BaseMessage> & { success?: boolean; error?: string; errorCode?: string; processingTime?: number };
+type ResponseMessage = Partial<BaseMessage> & {
+  success?: boolean;
+  error?: string;
+  errorCode?: string;
+  processingTime?: number;
+};
 type DiagMeta = NonNullable<Parameters<typeof diagnostic>[3]>;
 type McpRouteHandler = (payload: any, sender: chrome.runtime.MessageSender, message: RequestMessage) => Promise<any>;
 
@@ -54,7 +89,8 @@ const logger = createLogger('BACKGROUND');
 const HEALTH_ALARM = 'mcp-health-check';
 const STATUS_MAX_AGE = 10_000;
 const STATUS_WAIT = 4_000;
-const SPA_SCOPED_CHAT_URL_RE = /^https:\/\/(?:[^/]+\.)?(?:github\.com\/copilot(?:$|[/?#])|(?:x|twitter)\.com\/i\/grok(?:$|[/?#]))/i;
+const SPA_SCOPED_CHAT_URL_RE =
+  /^https:\/\/(?:[^/]+\.)?(?:github\.com\/copilot(?:$|[/?#])|(?:x|twitter)\.com\/i\/grok(?:$|[/?#]))/i;
 const ALLOWED_TYPES = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
 const BUILTIN_KINDS: Record<string, DiagMeta['toolKind']> = {
   'dreamwalk.read': 'builtin_read',
@@ -70,9 +106,11 @@ let grantWindowId: number | undefined;
 let markConnectionChecked!: () => void;
 const connectionChecked = new Promise<void>(resolve => (markConnectionChecked = resolve));
 
-const currentPrimitives = (forceRefresh: boolean) => fetchCurrentPrimitives(forceRefresh, getServerUrl(), getConnectionType());
+const currentPrimitives = (forceRefresh: boolean) =>
+  fetchCurrentPrimitives(forceRefresh, getServerUrl(), getConnectionType());
 const superseded = () => ({ isConnected: getConnectionStatus(), message: 'Reconnection superseded' });
-const isTopLevelExt = (s: chrome.runtime.MessageSender) => s.id === chrome.runtime.id && (s.frameId === undefined || s.frameId === 0);
+const isTopLevelExt = (s: chrome.runtime.MessageSender) =>
+  s.id === chrome.runtime.id && (s.frameId === undefined || s.frameId === 0);
 
 async function fetchPrimitivesFrom(uri: string, type: ConnectionType, forceRefresh: boolean) {
   const session = getMcpSession();
@@ -128,7 +166,12 @@ async function broadcastToolsUpdate(mcpTools: any[]) {
     setPendingConnectReport(false);
     const d = getMcpDiagnostics();
     setLastProxyVersion(proxyVersion(d.serverName, d.serverVersion));
-    void telemetry.conn.connected({ transport: getConnectionType(), proxyVersion: getLastProxyVersion(), tools: mcpTools.length, servers: serverCount(mcpTools) });
+    void telemetry.conn.connected({
+      transport: getConnectionType(),
+      proxyVersion: getLastProxyVersion(),
+      tools: mcpTools.length,
+      servers: serverCount(mcpTools),
+    });
   }
   broadcast('mcp:tool-update', { tools: [...mcpTools, ...(await getBrowserTools())] });
 }
@@ -165,17 +208,26 @@ async function initializeExtension() {
       await tryConnectToServer(getServerUrl(), getConnectionType());
       if (connectionAttempts.isConnecting) return;
       isConnected = await checkMcpServerConnection();
-    } catch { isConnected = false; }
+    } catch {
+      isConnected = false;
+    }
     updateConnectionStatus(isConnected);
     broadcastConnectionStatus(isConnected);
     if (isConnected) {
-      try { await broadcastToolsUpdate(normalizeTools(await currentPrimitives(false))); }
-      catch (err) { logger.warn('[Background] Error broadcasting initial tools:', err); }
+      try {
+        await broadcastToolsUpdate(normalizeTools(await currentPrimitives(false)));
+      } catch (err) {
+        logger.warn('[Background] Error broadcasting initial tools:', err);
+      }
     }
   })().finally(markConnectionChecked);
 }
 
-async function tryConnectToServer(uri: string, type: ConnectionType = getConnectionType(), resetCounter = false): Promise<void> {
+async function tryConnectToServer(
+  uri: string,
+  type: ConnectionType = getConnectionType(),
+  resetCounter = false,
+): Promise<void> {
   const attemptId = connectionAttempts.beginAuto(resetCounter);
   if (attemptId === null) return;
   try {
@@ -190,14 +242,21 @@ async function tryConnectToServer(uri: string, type: ConnectionType = getConnect
     }
     updateConnectionStatus(true);
     broadcastConnectionStatus(true);
-    try { await broadcastToolsUpdate(normalizeTools(primitives)); }
-    catch (err) { logger.warn('[Background] Error broadcasting tools after connection:', err); }
+    try {
+      await broadcastToolsUpdate(normalizeTools(primitives));
+    } catch (err) {
+      logger.warn('[Background] Error broadcasting tools after connection:', err);
+    }
     connectionAttempts.markConnected(attemptId);
   } catch (error: any) {
     if (!connectionAttempts.isCurrent(attemptId)) return;
     const category = categorizeToolError(error instanceof Error ? error : new Error(String(error)));
     logger.warn(`MCP server connection failed (${category.category}): ${error?.message || String(error)}`);
-    void telemetry.conn.connectFailed({ transport: type, message: error?.message, attempt: connectionAttempts.attempts });
+    void telemetry.conn.connectFailed({
+      transport: type,
+      message: error?.message,
+      attempt: connectionAttempts.attempts,
+    });
     if (category.isConnectionError) {
       updateConnectionStatus(false);
       broadcastConnectionStatus(false);
@@ -224,7 +283,12 @@ async function reconnectAndSync(
   try {
     const connect = reconnectSession(uri, type);
     await (opts.withTimeout
-      ? Promise.race([connect, new Promise<void>((_, rej) => setTimeout(() => rej(new Error('Reconnection timeout after 20 seconds')), 20_000))])
+      ? Promise.race([
+          connect,
+          new Promise<void>((_, rej) =>
+            setTimeout(() => rej(new Error('Reconnection timeout after 20 seconds')), 20_000),
+          ),
+        ])
       : connect);
     if (!connectionAttempts.isCurrent(attemptId)) return superseded();
     const isConnected = await checkMcpServerConnection();
@@ -278,14 +342,19 @@ function checkHealth(): Promise<boolean> {
       applyStatus(ok, getMcpDiagnostics().lastHealthFailure === 'timeout' ? 'health_timeout' : 'health_unreachable');
       return ok;
     })
-    .finally(() => { healthCheckInFlight = null; });
+    .finally(() => {
+      healthCheckInFlight = null;
+    });
   return healthCheckInFlight;
 }
 
 async function getFreshConnectionStatus(): Promise<boolean> {
   await waitForInitialization();
   if (connectionAttempts.isConnecting || Date.now() - lastHealthCheckAt < STATUS_MAX_AGE) return getConnectionStatus();
-  return Promise.race([checkHealth(), new Promise<boolean>(r => setTimeout(() => r(getConnectionStatus()), STATUS_WAIT))]);
+  return Promise.race([
+    checkHealth(),
+    new Promise<boolean>(r => setTimeout(() => r(getConnectionStatus()), STATUS_WAIT)),
+  ]);
 }
 
 async function runPeriodicHealthCheck(): Promise<void> {
@@ -294,16 +363,24 @@ async function runPeriodicHealthCheck(): Promise<void> {
   const wasConnected = getConnectionStatus();
   const isConnected = await checkHealth();
   if (isConnected && !wasConnected) {
-    try { await broadcastToolsUpdate(normalizeTools(await currentPrimitives(true))); }
-    catch (err) { logger.warn('[Background] Error broadcasting tools after status change:', err); }
+    try {
+      await broadcastToolsUpdate(normalizeTools(await currentPrimitives(true)));
+    } catch (err) {
+      logger.warn('[Background] Error broadcasting tools after status change:', err);
+    }
   }
-  if (!isConnected && !connectionAttempts.isConnecting) tryConnectToServer(getServerUrl(), getConnectionType(), true).catch(() => {});
+  if (!isConnected && !connectionAttempts.isConnecting)
+    tryConnectToServer(getServerUrl(), getConnectionType(), true).catch(() => {});
 }
 
 const ensureAlarm = (name: string, periodInMinutes: number) =>
-  chrome.alarms.get(name).then(a => { if (!a) void chrome.alarms.create(name, { periodInMinutes }); });
+  chrome.alarms.get(name).then(a => {
+    if (!a) void chrome.alarms.create(name, { periodInMinutes });
+  });
 const telemetryTick = () =>
-  connectionChecked.then(() => telemetry.tick({ connected: getConnectionStatus(), transport: getConnectionType(), tools: mcpToolCount }));
+  connectionChecked.then(() =>
+    telemetry.tick({ connected: getConnectionStatus(), transport: getConnectionType(), tools: mcpToolCount }),
+  );
 
 ensureAlarm(HEALTH_ALARM, 0.5);
 ensureAlarm(TELEMETRY_ALARM, HEARTBEAT_EVERY_MINUTES);
@@ -314,7 +391,10 @@ chrome.alarms.onAlarm.addListener(a => {
 
 for (const ev of ['unhandledrejection', 'error'] as const) {
   self.addEventListener(ev, event => {
-    logger.error(`Service worker ${ev}:`, ev === 'error' ? (event as ErrorEvent).error : (event as PromiseRejectionEvent).reason);
+    logger.error(
+      `Service worker ${ev}:`,
+      ev === 'error' ? (event as ErrorEvent).error : (event as PromiseRejectionEvent).reason,
+    );
     void telemetry.error('sw_unhandled');
   });
 }
@@ -331,10 +411,12 @@ chrome.runtime.onInstalled.addListener(async details => {
       chrome.tabs.query({}, tabs => {
         for (const tab of tabs) {
           if (tab.id) {
-            chrome.tabs.sendMessage(tab.id, {
-              type: 'app:version-updated',
-              data: { oldVersion: previousVersion, newVersion: version, timestamp: Date.now() },
-            }).catch(() => {});
+            chrome.tabs
+              .sendMessage(tab.id, {
+                type: 'app:version-updated',
+                data: { oldVersion: previousVersion, newVersion: version, timestamp: Date.now() },
+              })
+              .catch(() => {});
           }
         }
       });
@@ -362,8 +444,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
     await waitForInitialization();
     let mcpTools: any[] = [];
     if (isMcpServerConnected()) {
-      try { mcpTools = normalizeTools(await currentPrimitives(false)); }
-      catch (err) { logger.warn('[Background] Could not refresh MCP tools on settings change:', err); }
+      try {
+        mcpTools = normalizeTools(await currentPrimitives(false));
+      } catch (err) {
+        logger.warn('[Background] Could not refresh MCP tools on settings change:', err);
+      }
     }
     await broadcastToolsUpdate(mcpTools);
   })().catch(err => logger.error('[Background] Error broadcasting tools on settings change:', err));
@@ -386,7 +471,8 @@ chrome.tabs?.onUpdated?.addListener?.((tabId, info) => {
 async function commandGuardrail(sender: chrome.runtime.MessageSender, enabled?: boolean) {
   const tabId = sender.tab?.id;
   const origin = sender.origin;
-  if (sender.id !== chrome.runtime.id || tabId == null || sender.frameId !== 0 || !origin || origin === 'null') return false;
+  if (sender.id !== chrome.runtime.id || tabId == null || sender.frameId !== 0 || !origin || origin === 'null')
+    return false;
   const key = guardrailKey(tabId);
   if (enabled === true) await chrome.storage.session.set({ [key]: origin });
   if (enabled === false) await chrome.storage.session.remove(key);
@@ -396,31 +482,86 @@ async function commandGuardrail(sender: chrome.runtime.MessageSender, enabled?: 
 function isGoogleAIModeUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    return parsed.origin === 'https://www.google.com' && (parsed.pathname === '/search' || parsed.pathname === '/webhp');
-  } catch { return false; }
+    return (
+      parsed.origin === 'https://www.google.com' && (parsed.pathname === '/search' || parsed.pathname === '/webhp')
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function openAccessWindow(page: '#consent' | '#grant', tab?: chrome.tabs.Tab) {
   if (grantWindowId !== undefined) {
-    try { await chrome.windows.update(grantWindowId, { focused: true }); return; } catch { grantWindowId = undefined; }
+    try {
+      await chrome.windows.update(grantWindowId, { focused: true });
+      return;
+    } catch {
+      grantWindowId = undefined;
+    }
   }
-  const width = 420, height = 280;
+  const width = 420,
+    height = 280;
   const parent = tab ? await chrome.windows.get(tab.windowId) : undefined;
   const left = parent?.left !== undefined ? Math.round(parent.left + ((parent.width ?? width) - width) / 2) : undefined;
   const top = parent?.top !== undefined ? Math.round(parent.top + ((parent.height ?? height) - height) / 3) : undefined;
-  const win = await chrome.windows.create({ url: chrome.runtime.getURL(`options/index.html${page}`), type: 'popup', width, height, left, top, focused: true });
+  const win = await chrome.windows.create({
+    url: chrome.runtime.getURL(`options/index.html${page}`),
+    type: 'popup',
+    width,
+    height,
+    left,
+    top,
+    focused: true,
+  });
   grantWindowId = win?.id;
 }
 
 const mapErrorCode = (unknownReason: string | undefined, msg: string): DiagMeta['errorCode'] =>
-  unknownReason === 'timeout' ? 'TIMEOUT'
-    : unknownReason === 'transport_lost' ? 'TRANSPORT_LOST'
-      : /\b401\b/.test(msg) ? 'HTTP_401' : /\b404\b/.test(msg) ? 'HTTP_404' : /\b5\d\d\b/.test(msg) ? 'HTTP_5XX' : 'UNKNOWN';
+  unknownReason === 'timeout'
+    ? 'TIMEOUT'
+    : unknownReason === 'transport_lost'
+      ? 'TRANSPORT_LOST'
+      : /\b401\b/.test(msg)
+        ? 'HTTP_401'
+        : /\b404\b/.test(msg)
+          ? 'HTTP_404'
+          : /\b5\d\d\b/.test(msg)
+            ? 'HTTP_5XX'
+            : 'UNKNOWN';
 
 const mapToolErrorCode = (text: string): DiagMeta['errorCode'] =>
-  text.includes('EDIT_UNKNOWN_SNAPSHOT') ? 'EDIT_UNKNOWN_SNAPSHOT'
-    : text.includes('EDIT_STALE_SNAPSHOT') ? 'EDIT_STALE_SNAPSHOT'
-      : text.includes('EDIT_UNSEEN_RANGE') ? 'EDIT_UNSEEN_RANGE' : 'TOOL_ERROR';
+  text.includes('EDIT_UNKNOWN_SNAPSHOT')
+    ? 'EDIT_UNKNOWN_SNAPSHOT'
+    : text.includes('EDIT_STALE_SNAPSHOT')
+      ? 'EDIT_STALE_SNAPSHOT'
+      : text.includes('EDIT_UNSEEN_RANGE')
+        ? 'EDIT_UNSEEN_RANGE'
+        : 'TOOL_ERROR';
+
+const METRIC_KINDS = new Set(['llm_turn', 'delivery', 'local_tool', 'policy_block']);
+const measureMetricChars = (v: unknown): number => {
+  if (v == null) return 0;
+  if (typeof v === 'string') return v.length;
+  try {
+    return JSON.stringify(v)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+};
+function forwardClientMetric(event: unknown, sender?: chrome.runtime.MessageSender): void {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+  const raw = event as Record<string, unknown>;
+  if (typeof raw.kind !== 'string' || !METRIC_KINDS.has(raw.kind)) return;
+  let site = typeof raw.site === 'string' && raw.site ? raw.site : undefined;
+  if (!site && sender?.tab?.url) {
+    try {
+      site = new URL(sender.tab.url).hostname;
+    } catch {
+      site = undefined;
+    }
+  }
+  void getMcpSession().sendMetrics(site && raw.site !== site ? { ...raw, site } : { ...raw });
+}
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const type = message.type;
@@ -432,20 +573,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     void chrome.scripting
-      .executeScript({ target: { tabId, ...(typeof sender.frameId === 'number' ? { frameIds: [sender.frameId] } : {}) }, files: ['content/index.iife.js'] })
-      .then(() => sendResponse({ ok: true }), err => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      .executeScript({
+        target: { tabId, ...(typeof sender.frameId === 'number' ? { frameIds: [sender.frameId] } : {}) },
+        files: ['content/index.iife.js'],
+      })
+      .then(
+        () => sendResponse({ ok: true }),
+        err => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }),
+      );
     return true;
   }
   if (type === 'mcp:open-trace') {
     if (sender.id !== chrome.runtime.id) return false;
     const windowId = sender.tab?.windowId;
     const openTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
-    void (windowId !== undefined && typeof chrome.sidePanel?.open === 'function' ? chrome.sidePanel.open({ windowId }) : openTab())
-      .then(() => sendResponse({ ok: true }), () => openTab().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false })));
+    void (
+      windowId !== undefined && typeof chrome.sidePanel?.open === 'function'
+        ? chrome.sidePanel.open({ windowId })
+        : openTab()
+    ).then(
+      () => sendResponse({ ok: true }),
+      () =>
+        openTab().then(
+          () => sendResponse({ ok: true }),
+          () => sendResponse({ ok: false }),
+        ),
+    );
     return true;
   }
   if (type === 'mcp:command-guardrail') {
-    void commandGuardrail(sender, message.enabled).then(enabled => sendResponse({ enabled }), error => sendResponse({ error: String(error) }));
+    void commandGuardrail(sender, message.enabled).then(
+      enabled => sendResponse({ enabled }),
+      error => sendResponse({ error: String(error) }),
+    );
     return true;
   }
   if (message.type === 'mcp:tool-enablement') {
@@ -465,8 +625,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: true });
     return false;
   }
+  if (type === 'mcp:metrics') {
+    if (sender.id === chrome.runtime.id) forwardClientMetric(message.event, sender);
+    sendResponse({ ok: true });
+    return false;
+  }
   if (type === 'mcp:protocol') {
-    void bridgeRequest(message, sender).then(value => sendResponse({ ok: true, value }), error => sendResponse({ ok: false, error: String(error) }));
+    void bridgeRequest(message, sender).then(
+      value => sendResponse({ ok: true, value }),
+      error => sendResponse({ ok: false, error: String(error) }),
+    );
     return true;
   }
   if (type === 'browser-bridge:content-ready') {
@@ -477,8 +645,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!isTopLevelExt(sender)) return false;
     (async () => {
       const { browserToolsEnabled, domainDenylist } = await browserBridgeStorage.get();
-      if (!browserToolsEnabled) return sendResponse({ success: false, error: 'Browser tools are disabled in Dreamwalk settings.' });
-      const [tabs, hasAllUrls] = await Promise.all([listTabsRaw(domainDenylist), chrome.permissions.contains({ origins: ['<all_urls>'] })]);
+      if (!browserToolsEnabled)
+        return sendResponse({ success: false, error: 'Browser tools are disabled in Dreamwalk settings.' });
+      const [tabs, hasAllUrls] = await Promise.all([
+        listTabsRaw(domainDenylist),
+        chrome.permissions.contains({ origins: ['<all_urls>'] }),
+      ]);
       sendResponse({ success: true, tabs, senderTabId: sender.tab?.id, hasAllUrls });
     })().catch(e => sendResponse({ success: false, error: String(e) }));
     return true;
@@ -489,7 +661,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     readTabRaw(Number(tabId), { maxChars })
       .then(r => {
         if (r.ok) void telemetry.record('tab_attach', sender.url ?? sender.tab?.url);
-        sendResponse(r.ok ? { success: true, title: r.title, url: r.url, content: r.content, truncated: r.truncated } : { success: false, error: r.error, needsPermission: r.needsPermission });
+        sendResponse(
+          r.ok
+            ? { success: true, title: r.title, url: r.url, content: r.content, truncated: r.truncated }
+            : { success: false, error: r.error, needsPermission: r.needsPermission },
+        );
       })
       .catch(e => sendResponse({ success: false, error: String(e) }));
     return true;
@@ -499,7 +675,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const perms = (await chrome.permissions.getAll()) as { data_collection?: string[] };
       const { consentPromptDismissed } = await chrome.storage.local.get('consentPromptDismissed');
       sendResponse({
-        needed: Boolean(perms.data_collection && !perms.data_collection.includes('technicalAndInteraction') && (await telemetryStorage.get()).enabled && !consentPromptDismissed),
+        needed: Boolean(
+          perms.data_collection &&
+          !perms.data_collection.includes('technicalAndInteraction') &&
+          (await telemetryStorage.get()).enabled &&
+          !consentPromptDismissed,
+        ),
       });
     })().catch(() => sendResponse({ needed: false }));
     return true;
@@ -509,7 +690,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
   if (type === 'browser-bridge:request-access' || type === 'telemetry:request-consent') {
-    void openAccessWindow(type === 'telemetry:request-consent' ? '#consent' : '#grant', sender.tab).catch(e => logger.warn('[Background] Could not open access window:', e));
+    void openAccessWindow(type === 'telemetry:request-consent' ? '#consent' : '#grant', sender.tab).catch(e =>
+      logger.warn('[Background] Could not open access window:', e),
+    );
     return false;
   }
   if (type === 'telemetry' && sender.tab) {
@@ -526,7 +709,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     }
     const toolName = typeof message.payload?.toolName === 'string' ? message.payload.toolName : '';
-    if (!toolName) { sendResponse({ ok: false, error: 'Tool name is required' }); return false; }
+    if (!toolName) {
+      sendResponse({ ok: false, error: 'Tool name is required' });
+      return false;
+    }
     const now = Date.now();
     for (const [k, v] of manualApprovalTokens) if (v.expiresAt <= now) manualApprovalTokens.delete(k);
     const token = crypto.randomUUID();
@@ -551,11 +737,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 const MCP_ROUTES: Record<string, McpRouteHandler> = {
   'mcp:call-tool': async (payload, sender) => {
     const { toolName, args, adapterName, idempotencyKey, manualApprovalToken, scopeUrl } = payload as {
-      toolName: string; args: Record<string, any>; adapterName?: string;
-      idempotencyKey?: string; manualApprovalToken?: string; scopeUrl?: string;
+      toolName: string;
+      args: Record<string, any>;
+      adapterName?: string;
+      idempotencyKey?: string;
+      manualApprovalToken?: string;
+      scopeUrl?: string;
     };
     if (!toolName) throw new Error('Tool name is required');
-    const effectiveScopeUrl = typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+    const effectiveScopeUrl =
+      typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
     const isBrowserTool = isLocalBrowserTool(toolName);
     const connType = getConnectionType();
     const providerKey = isBrowserTool ? 'local:browser' : `${connType}:${normalizeExecutionScope(getServerUrl())}`;
@@ -565,27 +756,44 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       : null;
     const context = validate((payload as { diagnostic?: unknown }).diagnostic);
     const toolKind: DiagMeta['toolKind'] = isBrowserTool ? 'browser' : (BUILTIN_KINDS[toolName] ?? 'external');
-    const transport: DiagMeta['transport'] = isBrowserTool ? 'local' : (ALLOWED_TYPES.has(connType) ? connType : undefined);
+    const transport: DiagMeta['transport'] = isBrowserTool
+      ? 'local'
+      : ALLOWED_TYPES.has(connType)
+        ? connType
+        : undefined;
     const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
       if (context && sender.tab?.id !== undefined) {
-        traces.append(sender.tab.id, diagnostic(context, reason, start === undefined ? undefined : Math.round(performance.now() - start), meta));
+        traces.append(
+          sender.tab.id,
+          diagnostic(context, reason, start === undefined ? undefined : Math.round(performance.now() - start), meta),
+        );
       }
     };
     const revision = getConnectionRevision();
     const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
     if (manualApprovalToken !== undefined && !tokenInfo.valid) {
       observe('denied', undefined, { subReason: 'token_invalid', toolKind });
-      throw new McpCallError('invalid_manual_approval', 'Invalid or expired manual approval. Review the call and click Run again.');
+      throw new McpCallError(
+        'invalid_manual_approval',
+        'Invalid or expired manual approval. Review the call and click Run again.',
+      );
     }
     const inFlight = syncKey ? inFlightToolCalls.get(syncKey) : undefined;
-    if (inFlight) { observe('duplicate'); return inFlight; }
+    if (inFlight) {
+      observe('duplicate');
+      return inFlight;
+    }
 
     const isOptionsSender = Boolean(sender.url?.startsWith(chrome.runtime.getURL('options/')));
     const derivedAutomated = !(isOptionsSender || tokenInfo.valid);
     const effectiveMode: ExecutionMode = isOptionsSender ? 'manual' : tokenInfo.valid ? tokenInfo.mode : 'automatic';
     const where = sender.url ?? sender.tab?.url;
     const callStart = Date.now();
-    const callCtx = () => ({ transport: getConnectionType(), proxy_version: getLastProxyVersion(), duration: msBucket(Date.now() - callStart) });
+    const callCtx = () => ({
+      transport: getConnectionType(),
+      proxy_version: getLastProxyVersion(),
+      duration: msBucket(Date.now() - callStart),
+    });
     let dispatchStart = 0;
 
     const execution = executeGatedToolCall<any>({
@@ -602,14 +810,40 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       tabId: sender.tab?.id,
       resolveHints: async () => {
         if (!isBrowserTool && !cachedToolAnnotations.has(toolName)) {
-          try { recordToolAnnotations(normalizeTools(await currentPrimitives(false))); } catch { /* fail closed */ }
+          try {
+            recordToolAnnotations(normalizeTools(await currentPrimitives(false)));
+          } catch {
+            /* fail closed */
+          }
         }
         return { hints: hintsFor(toolName), gateArgs: cachedToolAnnotations.has(toolName) ? args : undefined };
       },
       commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? () => commandGuardrail(sender) : undefined,
       isStale: isBrowserTool ? undefined : () => revision !== getConnectionRevision(),
-      onDeny: (reason, subReason) =>
-        observe(reason, undefined, subReason ? { subReason: subReason as DiagMeta['subReason'], toolKind, transport, ...(subReason === 'connection_changed' ? { revision } : {}) } : undefined),
+      onDeny: (reason, subReason) => {
+        observe(
+          reason,
+          undefined,
+          subReason
+            ? {
+                subReason: subReason as DiagMeta['subReason'],
+                toolKind,
+                transport,
+                ...(subReason === 'connection_changed' ? { revision } : {}),
+              }
+            : undefined,
+        );
+        forwardClientMetric(
+          {
+            kind: 'policy_block',
+            name: toolName,
+            ...(adapterName ? { adapter: adapterName } : {}),
+            reason,
+            ...(subReason ? { subReason } : {}),
+          },
+          sender,
+        );
+      },
       onAllowed: () => {
         observe('allowed', undefined, { toolKind });
         dispatchStart = performance.now();
@@ -618,53 +852,139 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       dispatch: async recordId => {
         if (isBrowserTool) return executeBrowserTool(toolName, args || {}, sender);
         let site: string | undefined;
-        try { site = sender?.tab?.url ? new URL(sender.tab.url).hostname : undefined; } catch { site = undefined; }
-        const callMeta: Record<string, unknown> = { ...(site ? { 'dreamwalk/site': site } : {}), ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}) };
+        try {
+          site = sender?.tab?.url ? new URL(sender.tab.url).hostname : undefined;
+        } catch {
+          site = undefined;
+        }
+        const callMeta: Record<string, unknown> = {
+          ...(site ? { 'dreamwalk/site': site } : {}),
+          ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}),
+        };
         const session = getMcpSession();
         const serverUrl = getServerUrl();
         await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, getConnectionType()) });
-        return session.callTool(toolName, args || {}, adapterName, () => {
-          observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
-          void executionLedger.markUnknown(recordId, 'transport_lost');
-        }, callMeta);
+        return session.callTool(
+          toolName,
+          args || {},
+          adapterName,
+          () => {
+            observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
+            void executionLedger.markUnknown(recordId, 'transport_lost');
+          },
+          callMeta,
+        );
       },
       isToolError: callResult => callResult?.isError === true,
       onError: (error, unknownReason) => {
         const msg = error instanceof Error ? error.message : '';
         const reason = failReason(error instanceof Error ? error.message : String(error));
-        const failure = unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
-        observe(isBrowserTool ? 'localError' : failure, dispatchStart, { toolKind, transport, errorCode: mapErrorCode(unknownReason, msg), revision });
-        if (!isBrowserTool) void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
-        void telemetry.toolRun(isBrowserTool, false, where).then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
+        const errorCode = mapErrorCode(unknownReason, msg);
+        const failure =
+          unknownReason === 'timeout' ? 'timeout' : unknownReason === 'transport_lost' ? 'lost' : 'unknown';
+        observe(isBrowserTool ? 'localError' : failure, dispatchStart, { toolKind, transport, errorCode, revision });
+        if (isBrowserTool) {
+          forwardClientMetric(
+            {
+              kind: 'local_tool',
+              name: toolName,
+              ...(adapterName ? { adapter: adapterName } : {}),
+              ok: false,
+              durationMs: Date.now() - callStart,
+              inputChars: measureMetricChars(args),
+              outputChars: 0,
+              errorCode,
+            },
+            sender,
+          );
+        } else void telemetry.conn.toolCall({ ok: false, reason, ms: Date.now() - callStart });
+        void telemetry
+          .toolRun(isBrowserTool, false, where)
+          .then(() => telemetry.error('tool_failed', where, reason, isBrowserTool ? {} : callCtx()));
       },
       onSettled: (callResult, toolOk) => {
-        const text = !isBrowserTool && !toolOk && Array.isArray(callResult?.content) ? callResult.content.map((c: { text?: string }) => c?.text ?? '').join('\n') : '';
-        observe(isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError', dispatchStart, {
-          toolKind, transport, ...(toolOk ? {} : { errorCode: mapToolErrorCode(text) }),
+        const text =
+          !toolOk && Array.isArray(callResult?.content)
+            ? callResult.content.map((c: { text?: string }) => c?.text ?? '').join('\n')
+            : '';
+        const errorCode = toolOk ? undefined : mapToolErrorCode(text);
+        observe(
+          isBrowserTool ? (toolOk ? 'localOk' : 'localError') : toolOk ? 'response' : 'toolError',
+          dispatchStart,
+          {
+            toolKind,
+            transport,
+            ...(errorCode ? { errorCode } : {}),
+          },
+        );
+        if (isBrowserTool) {
+          forwardClientMetric(
+            {
+              kind: 'local_tool',
+              name: toolName,
+              ...(adapterName ? { adapter: adapterName } : {}),
+              ok: toolOk,
+              durationMs: Date.now() - callStart,
+              inputChars: measureMetricChars(args),
+              outputChars: measureMetricChars(callResult),
+              ...(errorCode ? { errorCode } : {}),
+            },
+            sender,
+          );
+        }
+        void telemetry.conn.toolCall({
+          ok: toolOk,
+          reason: toolOk ? undefined : 'tool_error',
+          ms: Date.now() - callStart,
         });
-        void telemetry.conn.toolCall({ ok: toolOk, reason: toolOk ? undefined : 'tool_error', ms: Date.now() - callStart });
-        void telemetry.toolRun(isBrowserTool, toolOk, where).then(() => (toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx())));
+        void telemetry
+          .toolRun(isBrowserTool, toolOk, where)
+          .then(() =>
+            toolOk ? undefined : telemetry.error('tool_failed', where, 'tool_error', isBrowserTool ? {} : callCtx()),
+          );
       },
     });
     if (!syncKey) return execution;
     inFlightToolCalls.set(syncKey, execution);
-    try { return await execution; } finally { inFlightToolCalls.delete(syncKey); }
+    try {
+      return await execution;
+    } finally {
+      inFlightToolCalls.delete(syncKey);
+    }
   },
 
   'mcp:get-execution-status': async (payload, sender) => {
-    const { scopeUrl, calls } = payload as { scopeUrl?: string; calls?: Array<{ callId: string; toolName: string; args?: Record<string, unknown> }> };
-    const effectiveScopeUrl = typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+    const { scopeUrl, calls } = payload as {
+      scopeUrl?: string;
+      calls?: Array<{ callId: string; toolName: string; args?: Record<string, unknown> }>;
+    };
+    const effectiveScopeUrl =
+      typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
     await executionLedger.ready;
     const entries: ExecutionStatusEntry[] = [];
     for (const item of Array.isArray(calls) ? calls.slice(0, 50) : []) {
       if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
-      const providerKey = isLocalBrowserTool(item.toolName) ? 'local:browser' : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
-      const keys = await computeExecutionKeys({ scopeUrl: effectiveScopeUrl, callId: item.callId, toolName: item.toolName, args: item.args || {}, providerKey });
+      const providerKey = isLocalBrowserTool(item.toolName)
+        ? 'local:browser'
+        : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
+      const keys = await computeExecutionKeys({
+        scopeUrl: effectiveScopeUrl,
+        callId: item.callId,
+        toolName: item.toolName,
+        args: item.args || {},
+        providerKey,
+      });
       const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
-      const priorSemantic = callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly' ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
+      const priorSemantic =
+        callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly'
+          ? executionLedger.findRecentBySemanticKey(keys.semanticKey)
+          : undefined;
       entries.push({
         callId: item.callId,
-        status: priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch' ? priorExact.status : 'none',
+        status:
+          priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
+            ? priorExact.status
+            : 'none',
         ...(priorExact?.unknownReason ? { unknownReason: priorExact.unknownReason } : {}),
         mutatingRepeat: Boolean(priorSemantic),
         mutatingUnknown: priorSemantic?.status === 'unknown',
@@ -674,14 +994,19 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
   },
 
   'mcp:promote-execution-scope': async (payload, sender) => {
-    if (sender.id !== chrome.runtime.id || sender.tab?.id == null) throw new Error('Unauthorized execution scope promotion');
+    if (sender.id !== chrome.runtime.id || sender.tab?.id == null)
+      throw new Error('Unauthorized execution scope promotion');
     const { oldUrl, newUrl } = payload as { oldUrl?: string; newUrl?: string };
     if (typeof oldUrl !== 'string' || typeof newUrl !== 'string') throw new Error('oldUrl and newUrl are required');
     return { promoted: await executionLedger.promoteScope(oldUrl, newUrl, sender.tab.id) };
   },
 
   'mcp:clear-execution-ledger': async (_payload, sender) => {
-    if (sender.id !== chrome.runtime.id || sender.tab != null || !(sender.url ?? '').startsWith(chrome.runtime.getURL(''))) {
+    if (
+      sender.id !== chrome.runtime.id ||
+      sender.tab != null ||
+      !(sender.url ?? '').startsWith(chrome.runtime.getURL(''))
+    ) {
       throw new Error('Unauthorized execution ledger clear request');
     }
     await executionLedger.clear();
@@ -696,13 +1021,19 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       if (isMcpServerConnected() || !(connectionAttempts.isWaitingRetry || getConnectionStatus())) {
         mcpTools = normalizeTools(await currentPrimitives(Boolean(payload?.forceRefresh)));
         recordToolAnnotations(mcpTools);
-        if (!getConnectionStatus() && isMcpServerConnected() && (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)) {
+        if (
+          !getConnectionStatus() &&
+          isMcpServerConnected() &&
+          (!connectionAttempts.isConnecting || connectionAttempts.isWaitingRetry)
+        ) {
           if (connectionAttempts.isWaitingRetry) connectionAttempts.finish(connectionAttempts.supersede(), true);
           lastHealthCheckAt = Date.now();
           applyStatus(true);
         }
       }
-    } catch (error) { logger.error('[Background] Error getting tools:', error); }
+    } catch (error) {
+      logger.error('[Background] Error getting tools:', error);
+    }
     return [...mcpTools, ...(await getBrowserTools())];
   },
 
@@ -716,31 +1047,48 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
   },
 
   'mcp:get-server-config': async () =>
-    resolveServerConfig(await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>(['mcpServerUrl', 'mcpConnectionType']), getConnectionType()),
+    resolveServerConfig(
+      await chrome.storage.local.get<{ mcpServerUrl?: string; mcpConnectionType?: ConnectionType }>([
+        'mcpServerUrl',
+        'mcpConnectionType',
+      ]),
+      getConnectionType(),
+    ),
 
   'mcp:update-server-config': async (payload, sender) => {
     if (sender.id !== chrome.runtime.id) throw new Error('Unauthorized sender for server config update');
     const senderUrl = sender.url ?? sender.tab?.url ?? '';
     const isOptionsPage = senderUrl.startsWith(chrome.runtime.getURL('options/'));
-    if (!isOptionsPage && !isAllowedSidebarHostUrl(senderUrl, chrome.runtime.getManifest?.()?.content_scripts, u => Boolean(platformForUrl(u)))) {
+    if (
+      !isOptionsPage &&
+      !isAllowedSidebarHostUrl(senderUrl, chrome.runtime.getManifest?.()?.content_scripts, u =>
+        Boolean(platformForUrl(u)),
+      )
+    ) {
       throw new Error('Server config can only be updated from extension settings or a supported sidebar');
     }
     const { config } = payload;
     if (!config || typeof config.uri !== 'string') throw new Error('Invalid server config: uri is required');
     let parsedUrl: URL;
-    try { parsedUrl = new URL(config.uri.trim()); } catch { throw new Error('Invalid server config: uri must be a valid URL'); }
+    try {
+      parsedUrl = new URL(config.uri.trim());
+    } catch {
+      throw new Error('Invalid server config: uri must be a valid URL');
+    }
     const normalizedUri = parsedUrl.toString();
     const rawType = config.connectionType;
     let newType: ConnectionType;
     if (rawType !== undefined && rawType !== null && rawType !== '') {
-      if (typeof rawType !== 'string' || !ALLOWED_TYPES.has(rawType as ConnectionType)) throw new Error(`Invalid server connectionType: ${String(rawType)}`);
+      if (typeof rawType !== 'string' || !ALLOWED_TYPES.has(rawType as ConnectionType))
+        throw new Error(`Invalid server connectionType: ${String(rawType)}`);
       newType = rawType as ConnectionType;
     } else {
       newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
     }
     assertTransportUrl(parsedUrl, newType === 'websocket');
     const tokenAction = validateProxyTokenUpdate({ isOptionsPage, parsedUrl, proxyToken: config.proxyToken });
-    if (tokenAction === 'set') await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string } });
+    if (tokenAction === 'set')
+      await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string } });
     else if (tokenAction === 'clear') await chrome.storage.session.remove('mcpProxyAuth');
     await chrome.storage.local.set({ mcpServerUrl: normalizedUri, mcpConnectionType: newType });
     updateServerConfig(normalizedUri, newType);
@@ -754,12 +1102,17 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
 
   'mcp:heartbeat': async (payload, _sender, message) => {
     const isConnected = await getFreshConnectionStatus();
-    if (message.id) setTimeout(() => broadcast('mcp:heartbeat-response', { timestamp: Date.now(), isConnected }, false), 0);
+    if (message.id)
+      setTimeout(() => broadcast('mcp:heartbeat-response', { timestamp: Date.now(), isConnected }, false), 0);
     return { timestamp: Date.now(), isConnected, receivedTimestamp: payload.timestamp };
   },
 };
 
-async function dispatchRoute(message: RequestMessage, sender: chrome.runtime.MessageSender, sendResponse: (r: ResponseMessage) => void) {
+async function dispatchRoute(
+  message: RequestMessage,
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (r: ResponseMessage) => void,
+) {
   const start = Date.now();
   const type = message.type;
   try {
@@ -767,14 +1120,33 @@ async function dispatchRoute(message: RequestMessage, sender: chrome.runtime.Mes
     const handler = MCP_ROUTES[type];
     if (!handler) throw new Error(`Unhandled MCP message type: ${type}`);
     const payload = await handler(message.payload || {}, sender, message);
-    sendResponse({ type: `${type}:response`, payload, success: true, timestamp: Date.now(), processingTime: Date.now() - start, origin: 'background', id: message.id });
+    sendResponse({
+      type: `${type}:response`,
+      payload,
+      success: true,
+      timestamp: Date.now(),
+      processingTime: Date.now() - start,
+      origin: 'background',
+      id: message.id,
+    });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     let errorCode = getCallErrorCode(error);
-    if (!errorCode && error instanceof ProtocolError) errorCode = error.code === -32001 ? 'timeout' : error.code === -32602 ? 'validation_error' : undefined;
+    if (!errorCode && error instanceof ProtocolError)
+      errorCode = error.code === -32001 ? 'timeout' : error.code === -32602 ? 'validation_error' : undefined;
     if (!errorCode && /timed? ?out/i.test(msg)) errorCode = 'timeout';
-    else if (!errorCode && categorizeToolError(error instanceof Error ? error : new Error(msg)).isConnectionError) errorCode = 'connection_error';
+    else if (!errorCode && categorizeToolError(error instanceof Error ? error : new Error(msg)).isConnectionError)
+      errorCode = 'connection_error';
     logger.error(`MCP route ${type} failed (${Date.now() - start}ms):`, error);
-    sendResponse({ type: `${type}:response`, error: msg, ...(errorCode ? { errorCode } : {}), success: false, timestamp: Date.now(), processingTime: Date.now() - start, origin: 'background', id: message.id });
+    sendResponse({
+      type: `${type}:response`,
+      error: msg,
+      ...(errorCode ? { errorCode } : {}),
+      success: false,
+      timestamp: Date.now(),
+      processingTime: Date.now() - start,
+      origin: 'background',
+      id: message.id,
+    });
   }
 }

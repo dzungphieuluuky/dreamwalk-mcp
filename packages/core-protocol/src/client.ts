@@ -32,6 +32,7 @@ export interface ServerInfo {
   version?: string;
   hostOs?: HostOs;
   rtkAvailable?: boolean;
+  metricsSupported?: boolean;
 }
 
 export interface OptionalDiscoveryResult {
@@ -105,12 +106,15 @@ export class McpClient {
     const hostOs: HostOs | undefined = candidateOs === 'unix' || candidateOs === 'windows' ? candidateOs : undefined;
     const candidateRtk = rawInfo?.rtkAvailable ?? rawMeta?.['dreamwalk/rtk'];
     const rtkAvailable = typeof candidateRtk === 'boolean' ? candidateRtk : undefined;
-    if (!rawInfo && !hostOs && rtkAvailable === undefined) return;
+    const candidateMetrics = rawInfo?.metricsSupported ?? rawMeta?.['dreamwalk/metrics'];
+    const metricsSupported = typeof candidateMetrics === 'boolean' ? candidateMetrics : undefined;
+    if (!rawInfo && !hostOs && rtkAvailable === undefined && metricsSupported === undefined) return;
     this.serverInfo = {
       ...(typeof rawInfo?.name === 'string' ? { name: rawInfo.name } : {}),
       ...(typeof rawInfo?.version === 'string' ? { version: rawInfo.version } : {}),
       ...(hostOs ? { hostOs } : {}),
       ...(rtkAvailable !== undefined ? { rtkAvailable } : {}),
+      ...(metricsSupported !== undefined ? { metricsSupported } : {}),
     };
   }
 
@@ -202,6 +206,11 @@ export class McpClient {
 
   async ping(timeoutMs = 8000): Promise<void> {
     await this.request('ping', {}, this.trace, timeoutMs);
+  }
+
+  async notify(method: string, params: Record<string, unknown> = {}): Promise<void> {
+    if (!this.connected) return;
+    await this.transport.exchange({ jsonrpc: '2.0', method, params }, this.version);
   }
 
   private async paginateList(
