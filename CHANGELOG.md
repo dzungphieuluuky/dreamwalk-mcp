@@ -1,5 +1,12 @@
 # Dreamwalk MCP changelog
 
+## v0.10.4 (2026-12-30)
+
+- **Unified TypeBox tool schemas & batch call coalescing.** Consolidated tool schemas onto TypeBox with sync/check scripts (`pnpm sync:schemas` / `pnpm check:schemas`) and coalesced multi-read `@@DW_CALL` batches.
+- **Updated MCP tool-call instructions.** Replaced `instructionGeneratorCompact.ts` prompt text with the streamlined `[Dreamwalk MCP Instructions]` format (`# How to call the tools`, `python3` codemode guidance, short RTK line, and `# Theory of mind`), keeping token/catalog/tool names dynamic.
+- **Mechanical a11y, token & doc-integrity gates.** Added `eslint.a11y.config.mjs` (`pnpm lint:a11y` + CI), expanded `scripts/check-tokens-sync.mjs` to enforce `--ma-*` token coverage, ban `@media (prefers-color-scheme)` in content scripts, verify rendering-context boundaries and `.dw-action-btn` `>= 24×24px` / `:disabled` / `:focus-visible` contracts, plus `tests/unit/doc-integrity.test.ts` and Brave `ui-contracts.spec.ts`.
+- **Context ablation & doc footprint pruning.** Completed the 3-condition blinded ablation (`A` winner in pooled scorecard, `0` leaks), restored the winning `AGENTS.md` + `.agents/skills/dreamwalk-ui-ux/SKILL.md` footprint on `main`, and removed unused `agents/openai.yaml` metadata.
+
 ## v0.10.3 (2026-12-30)
 
 - **Live proxy observability & session handoff.** Added live proxy `/dashboard` metrics streaming and a compact session handoff follow-up prompt; retired duplicate extension `apps/extension/` side panel and `pages/options/trace.html` so `/dashboard` is the sole observability UI.
