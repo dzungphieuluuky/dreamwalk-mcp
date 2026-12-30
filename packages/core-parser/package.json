@@ -1,6 +1,6 @@
 {
   "name": "@extension/core-parser",
   "private": true,
-  "version": "0.10.2",
+  "version": "0.10.3",
   "type": "module"
 }
