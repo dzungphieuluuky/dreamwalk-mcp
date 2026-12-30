@@ -17,7 +17,6 @@ import {
 import { createBoundedCollector, DEFAULT_SEARCH_MAX_RESULTS, MAX_SEARCH_RESULTS, runSearch } from './search.mjs';
 import {
   errMsg,
-  isPlainObject,
   isPositiveInt,
   runChildWithTimeout,
   spawnManaged,
@@ -155,27 +154,34 @@ async function runRead(args = {}) {
   const raw = await loadTextFile(source, hashline ? 'snapshot' : 'read');
   if (typeof raw !== 'string') return raw;
 
-  const allLines = splitLinesPreserveCount(raw);
-  const [totalLines, lineCapped, lastTarget] = [
-    allLines.length,
-    end === undefined && allLines.length >= start + DEFAULT_READ_MAX_LINES,
-    Math.min(end ?? start + DEFAULT_READ_MAX_LINES - 1, allLines.length),
-  ];
+  const lastTarget = end ?? start + DEFAULT_READ_MAX_LINES - 1;
   const outLines = [];
+  let totalLines = 0;
   let [bytesUsed, lastEmitted, truncated] = [0, start - 1, false];
-  for (let ln = start; ln <= lastTarget; ln++) {
-    const formatted = `${ln}: ${allLines[ln - 1]}`;
-    const lineBytes = Buffer.byteLength(formatted, 'utf8') + (outLines.length ? 1 : 0);
-    if (!outLines.length && lineBytes > maxBytes)
-      return textResult(`Line ${ln} exceeds max_bytes (${maxBytes}). Raise max_bytes to read this line.`, true);
-    if (outLines.length && bytesUsed + lineBytes > maxBytes) {
-      truncated = true;
-      break;
+  for (let offset = 0; offset < raw.length;) {
+    const from = offset;
+    const nl = raw.charCodeAt(from) === 10 ? from : raw.indexOf('\n', from);
+    offset = nl < 0 ? raw.length : nl + 1;
+    const ln = ++totalLines;
+    if (ln < start || ln > lastTarget || truncated) continue;
+
+    const to = nl < 0 ? raw.length : raw.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    // A UTF-8 byte count cannot be smaller than the number of UTF-16 code units.
+    if (to - from <= maxBytes - bytesUsed) {
+      const formatted = `${ln}: ${raw.slice(from, to)}`;
+      const lineBytes = Buffer.byteLength(formatted, 'utf8') + (outLines.length ? 1 : 0);
+      if (bytesUsed + lineBytes <= maxBytes) {
+        outLines.push(formatted);
+        bytesUsed += lineBytes;
+        lastEmitted = ln;
+        continue;
+      }
     }
-    outLines.push(formatted);
-    bytesUsed += lineBytes;
-    lastEmitted = ln;
+    if (!outLines.length)
+      return textResult(`Line ${ln} exceeds max_bytes (${maxBytes}). Raise max_bytes to read this line.`, true);
+    truncated = true;
   }
+  const lineCapped = end === undefined && totalLines > lastTarget;
   let label = resolved;
   let snapshot;
   if (hashline) {

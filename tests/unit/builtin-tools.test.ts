@@ -1,14 +1,15 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_TOOLS, executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 import * as builtinToolsMod from '../../scripts/proxy/builtin-tools.mjs';
 import { formatToolSignature } from '../../packages/core-protocol/src/tool-signature';
 import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { snapshots } from '../../scripts/proxy/hashline.mjs';
+import * as hashline from '../../scripts/proxy/hashline.mjs';
 import { DreamwalkServerManager } from '../../scripts/proxy/server-manager.mjs';
 
+const { snapshots } = hashline;
 let workDir: string;
 
 beforeEach(() => {
@@ -148,6 +149,41 @@ describe('BUILTIN_TOOLS metadata', () => {
 });
 
 describe('builtin read tool', () => {
+  it('keeps empty lines and lone CRs while stripping only CRLF separators', async () => {
+    const path = join(workDir, 'mixed');
+    writeFileSync(path, 'skip\r\n\r\na\rb\r\n\nend\r');
+    const page = await executeBuiltinTool('read', { path, start: 2, end: 5 });
+    expect(page.structuredContent).toMatchObject({
+      totalLines: 5,
+      lines: ['2: ', '3: a\rb', '4: ', '5: end\r'],
+      truncated: false,
+    });
+    writeFileSync(path, '\n\r\n');
+    const empty = await executeBuiltinTool('read', { path });
+    expect(empty.structuredContent).toMatchObject({ totalLines: 2, lines: ['1: ', '2: '] });
+  });
+
+  it('counts a long file without splitting every row when a byte limit ends the page early', async () => {
+    const path = join(workDir, 'dense');
+    writeFileSync(path, '\n'.repeat(9999) + '☃\r\n' + '\n'.repeat(90000));
+    const split = vi.spyOn(hashline, 'splitLinesPreserveCount');
+    try {
+      const page = await executeBuiltinTool('read', { path, start: 10000, max_bytes: 10, hashline: true });
+      expect(page.structuredContent).toMatchObject({
+        start: 10000,
+        end: 10000,
+        totalLines: 100000,
+        lines: ['10000: ☃'],
+        truncationReason: 'bytes',
+      });
+      expect(snapshots.get(page.structuredContent.snapshot)?.intervals).toEqual([[10000, 10000]]);
+      const rows = split.mock.results.reduce((sum, result) => sum + result.value.length, 0);
+      expect(rows).toBeLessThanOrEqual(250);
+    } finally {
+      split.mockRestore();
+    }
+  });
+
   it('reads full file with resolved path header and 1-indexed numbered lines', async () => {
     const file = join(workDir, 'hello.txt');
     writeFileSync(file, 'alpha\nbeta\ngamma\n');
