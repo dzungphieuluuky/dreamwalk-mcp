@@ -1,10 +1,19 @@
 import { chromium, expect, test as base, type BrowserContext, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { connect as tcpConnect, createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 
 import * as trailer from '../../pages/content/src/services/result-trailer';
 
@@ -124,10 +133,18 @@ async function spawnProxyProcess(options: {
   onData: (chunk: Buffer) => void;
 }): Promise<{ proc: ChildProcess; banner: string }> {
   let startupBuf = '';
+  const stubBinDir = join(options.root, '.dw-test-bin');
+  const stubRtk = join(stubBinDir, 'rtk');
+  if (!existsSync(stubRtk)) {
+    mkdirSync(stubBinDir, { recursive: true });
+    writeFileSync(stubRtk, '#!/bin/sh\necho "rtk 1.0.0-fixture"\n');
+    chmodSync(stubRtk, 0o755);
+  }
+  const proxyPath = process.env.PATH ? `${process.env.PATH}${delimiter}${stubBinDir}` : stubBinDir;
   const proc = spawn(
     process.execPath,
     ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(options.port)],
-    { env: { HOME: options.root, USERPROFILE: options.root, PATH: process.env.PATH, DREAMWALK_TOKEN: options.token } },
+    { env: { HOME: options.root, USERPROFILE: options.root, PATH: proxyPath, DREAMWALK_TOKEN: options.token } },
   );
   const onChunk = (data: Buffer) => {
     startupBuf += data.toString('utf8');

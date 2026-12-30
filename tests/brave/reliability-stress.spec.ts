@@ -242,18 +242,19 @@ test.describe('Phase 5 reliability and stress', () => {
 
     const replayed = await turn(page, call('slow', 1, 'mid-flight-drop'));
     await expect(replayed).toContainText(/Outcome unknown/i);
-    await page.waitForTimeout(1200);
+    // Replay is blocked from re-executing and emits a duplicate_unknown recovery report.
+    await expect.poll(() => submissions(page), { timeout: 10_000 }).toHaveLength(2);
+    expect((await submissions(page))[1]).toContain('dw-result-001-FAILED-sample-slow.txt');
+    expect((await uploads(page))[1]).toContain('Execution outcome unknown');
     expect(lab.calls()).toHaveLength(1);
-    // Replay is blocked without dispatching or submitting a second result.
-    expect(await submissions(page)).toHaveLength(1);
 
     await turnAndRun(page, call('echo', 2, 'after-reconnect'));
-    await expect.poll(() => submissions(page), { timeout: 12_000 }).toHaveLength(2);
+    await expect.poll(() => submissions(page), { timeout: 12_000 }).toHaveLength(3);
     await page.screenshot({ path: info.outputPath('network-reconnect.png') });
     expect(lab.calls()).toHaveLength(2);
     expect(lab.calls().map(c => c.name)).toEqual(['slow', 'echo']);
-    expect(await submissions(page)).toHaveLength(2);
-    expect((await uploads(page))[1]).toContain('after-reconnect');
+    expect(await submissions(page)).toHaveLength(3);
+    expect((await uploads(page))[2]).toContain('after-reconnect');
   });
 
   test('3. background tab focus toggling and alternating conversation routes isolate turns', async ({ lab }) => {
@@ -366,10 +367,7 @@ test.describe('Phase 5 reliability and stress', () => {
             const firstId = nextCallId++;
             const secondId = nextCallId++;
             expectedCalls += 2;
-            await turn(
-              page,
-              [call('echo', firstId, `batch-${t}-a`), call('echo', secondId, `batch-${t}-b`)].join('\n'),
-            );
+            await turn(page, [call('echo', firstId, `batch-${t}-a`), call('echo', secondId, `batch-${t}-b`)]);
           } else if (t % 12 === 7) {
             const id = nextCallId++;
             expectedCalls += 1;

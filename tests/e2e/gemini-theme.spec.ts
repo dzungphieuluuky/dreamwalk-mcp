@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { build } from 'esbuild';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 test('Gemini shadow cards keep opaque surfaces across live theme changes', async ({ page }) => {
   const bundle = await build({
@@ -22,6 +24,21 @@ test('Gemini shadow cards keep opaque surfaces across live theme changes', async
     bundle: true,
     write: false,
     format: 'iife',
+    plugins: [
+      {
+        name: 'vite-inline-css',
+        setup(buildApi) {
+          buildApi.onResolve({ filter: /\.css\?inline$/ }, args => ({
+            path: resolve(args.resolveDir, args.path.replace(/\?inline$/, '')),
+            namespace: 'vite-inline-css',
+          }));
+          buildApi.onLoad({ filter: /.*/, namespace: 'vite-inline-css' }, args => ({
+            contents: readFileSync(args.path, 'utf8'),
+            loader: 'text',
+          }));
+        },
+      },
+    ],
   });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.route('https://gemini.google.com/**', route =>
