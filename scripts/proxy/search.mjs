@@ -416,7 +416,7 @@ async function runRipgrepSearch(opts) {
 
   let stoppedEarly = false;
   let timedOut = false;
-  let stdoutBuf = '';
+  const fragments = [];
   const stderrCap = createBoundedCollector(4096);
   const stopChild = () => {
     if (!stoppedEarly) [stoppedEarly] = [true, safeTerminate(child, { force: true })];
@@ -439,21 +439,25 @@ async function runRipgrepSearch(opts) {
   return runChildWithTimeout(child, SEARCH_TIMEOUT_MS, {
     onStdout: chunk => {
       if (recorder.overflowed || timedOut) return;
-      stdoutBuf += chunk;
       let start = 0;
-      for (let nl = stdoutBuf.indexOf('\n', 0); nl !== -1; nl = stdoutBuf.indexOf('\n', start)) {
-        processLine(stdoutBuf.slice(start, nl));
+      for (let nl = chunk.indexOf('\n'); nl !== -1; nl = chunk.indexOf('\n', start)) {
+        const line = chunk.slice(start, nl);
+        if (fragments.length) {
+          fragments.push(line);
+          processLine(fragments.join(''));
+          fragments.length = 0;
+        } else processLine(line);
+        if (recorder.overflowed || timedOut) return;
         start = nl + 1;
-        if (recorder.overflowed || timedOut) return (stdoutBuf = '');
       }
-      if (start > 0) stdoutBuf = stdoutBuf.slice(start);
+      if (start < chunk.length) fragments.push(chunk.slice(start));
     },
     onStderr: chunk => stderrCap.push(chunk),
     onTimeout: () => ((timedOut = true), (stoppedEarly = true), recorder.result(meta, true)),
     onError: err =>
       err?.code === 'ENOENT' ? { fallback: true, error: err } : textResult(`Search failed: ${errMsg(err)}`, true),
     onClose: (code, signal) => {
-      if (!recorder.overflowed && stdoutBuf) processLine(stdoutBuf);
+      if (!recorder.overflowed && fragments.length) processLine(fragments.join(''));
       if (stoppedEarly || code === 0 || code === 1) return recorder.result(meta, false);
       return textResult(
         `Search failed: ${stderrCap.text().trim() || `ripgrep exited with ${code !== null ? code : signal || 'error'}`}`,
