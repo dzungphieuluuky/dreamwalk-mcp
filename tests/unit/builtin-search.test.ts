@@ -450,14 +450,14 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
     const compact = generateInstructionsCompact(fourTools, undefined, false, 'unix', 'chatgpt.com', false);
     expect(compact).toContain('dreamwalk.search');
     expect(compact).toContain('4) Search');
-    expect(compact.length).toBeLessThanOrEqual(1450);
+    expect(compact.length).toBeLessThanOrEqual(1650);
     const examples = [...compact.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
     expect(examples).toHaveLength(4);
     for (const example of examples) expect(complete(example)).toBe(true);
     expect(extractJSONParameters(examples[3]!)).toEqual({ query: 'foo', path: 'src' });
 
     const compactRtk = generateInstructionsCompact(fourTools, undefined, false, 'unix', 'chatgpt.com', true);
-    expect(compactRtk.length).toBeLessThanOrEqual(1600);
+    expect(compactRtk.length).toBeLessThanOrEqual(1650);
 
     const jsonPrompt = generateInstructionsJson(fourTools, undefined, false, 'unix', 'chatgpt.com', false);
     expect(jsonPrompt).toContain('dreamwalk.search');
@@ -479,11 +479,11 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
     // Toggling dreamwalk.search updates catalogHash.
     expect(catalogHash(fourTools)).not.toBe(catalogHash(threeTools));
 
-    // Legacy 3-tool suite stays strictly 3 tools and <= 1250 chars.
+    // Legacy 3-tool suite stays strictly 3 tools and <= 1450 chars.
     const legacySuite = resolveCoreSuite(threeTools)!;
     expect('search' in legacySuite).toBe(false);
     const legacyPrompt = generateInstructionsCompact(threeTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(legacyPrompt.length).toBeLessThanOrEqual(1250);
+    expect(legacyPrompt.length).toBeLessThanOrEqual(1450);
     expect(legacyPrompt).not.toContain('dreamwalk.search');
     expect(legacyPrompt).not.toContain('4) Search');
     expect([...legacyPrompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(3);

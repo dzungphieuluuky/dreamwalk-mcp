@@ -137,8 +137,8 @@ describe('BUILTIN_TOOLS metadata', () => {
     const withoutRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', false);
     const withRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', true);
 
-    expect(withoutRtk.length).toBeLessThanOrEqual(1450);
-    expect(withRtk.length).toBeLessThanOrEqual(1600);
+    expect(withoutRtk.length).toBeLessThanOrEqual(1650);
+    expect(withRtk.length).toBeLessThanOrEqual(1650);
     for (const prompt of [withoutRtk, withRtk]) {
       expect(prompt).not.toContain('Example:');
       expect(prompt).not.toContain('sensitive env');

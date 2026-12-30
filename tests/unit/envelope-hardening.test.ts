@@ -576,10 +576,10 @@ describe('P2: compact prompt guidance for base64 encoding and edit/sh caps', () 
 
   it('core suite guides base64, dreamwalk.edit routing, sh line caps, and respects length budgets', () => {
     for (const [label, tools, os, host, rtk, maxLen] of [
-      ['3-tool legacy unix', coreTools3, 'unix', undefined, false, 1250],
-      ['3-tool hashline unix', hashlineTools3, 'unix', undefined, false, 1250],
-      ['4-tool hashline windows+claude', hashlineTools4, 'windows', 'claude.ai', false, 1450],
-      ['4-tool rtk unix', hashlineTools4, 'unix', undefined, true, 1600],
+      ['3-tool legacy unix', coreTools3, 'unix', undefined, false, 1450],
+      ['3-tool hashline unix', hashlineTools3, 'unix', undefined, false, 1450],
+      ['4-tool hashline windows+claude', hashlineTools4, 'windows', 'claude.ai', false, 1650],
+      ['4-tool rtk unix', hashlineTools4, 'unix', undefined, true, 1650],
     ] as const) {
       const prompt = generateInstructionsCompact(tools, undefined, false, os, host, rtk);
       expect(prompt.length, label).toBeLessThanOrEqual(maxLen);
@@ -587,10 +587,9 @@ describe('P2: compact prompt guidance for base64 encoding and edit/sh caps', () 
       expect(prompt, label).toMatch(/dreamwalk\.edit/i);
       expect(prompt, label).toMatch(/1 file\/call/i);
       expect(prompt, label).toMatch(/no\s+(?:`?sh`?\s+)?heredocs?/i);
-      expect(prompt, label).toMatch(/<\s*40\s*lines/i);
-      expect(prompt, label).toContain('batch all necessary terminal commands');
+      expect(prompt, label).toContain('use python3 as codemode to invoke commands');
       if (os === 'windows') {
-        expect(prompt, label).toContain('Windows PowerShell');
+        expect(prompt, label).toContain('PowerShell');
       }
     }
   });

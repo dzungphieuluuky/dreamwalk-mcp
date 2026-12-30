@@ -377,7 +377,7 @@ describe('InstructionManager sync', () => {
       });
     });
     expect(instructionsState.instructions).toContain('use `rtk` by default');
-    expect(instructionsState.instructions).toContain('rtk bypass');
+    expect(instructionsState.instructions).toContain('* RTK: use `rtk` by default.');
 
     await act(async () => {
       useAppState.setState({

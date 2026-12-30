@@ -52,7 +52,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     });
 
     const text = getCurrentInstructions();
-    expect(text).toContain('HOW TO CALL THE TOOL');
+    expect(text).toContain('# How to call the tools');
     expect(text).toContain('start_process');
     expect(text).toContain('catalog:');
     expect(instructionsState.instructions).toBe(text);
@@ -167,7 +167,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
 
     const resolved = await promise;
     expect(resolved).toContain('Delayed shell runner');
-    expect(resolved).toContain('HOW TO CALL THE TOOL');
+    expect(resolved).toContain('# How to call the tools');
     expect(listener).toHaveBeenCalled();
   });
 
@@ -309,7 +309,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     ];
 
     for (const [label, tools, maxCompactLen] of [
-      ['core', coreTools, 1450],
+      ['core', coreTools, 1650],
       ['legacy', legacyTools, 1600],
     ] as const) {
       useAppState.setState({
@@ -326,7 +326,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
         useAppState.setState({ serverInfo: { name: 'p', version: '1', hostOs, rtkAvailable: true } });
         const compactRtk = buildCurrentInstructions();
         expect(compactRtk, `${label}/${hostOs} compact`).toContain('use `rtk` by default');
-        expect(compactRtk, `${label}/${hostOs} bypass`).toContain('rtk bypass');
+        expect(compactRtk, `${label}/${hostOs} bypass`).toContain('* RTK: use `rtk` by default.');
         expect(compactRtk, `${label}/${hostOs} example`).toMatch(/rtk (git|rg)/);
         expect(compactRtk.length, `${label}/${hostOs} len`).toBeLessThanOrEqual(maxCompactLen);
         expect(compactRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
@@ -334,7 +334,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
         useAppState.setState({ preferences: { ...useAppState.getState().preferences, promptMode: 'full' } });
         const fullRtk = buildCurrentInstructions();
         expect(fullRtk, `${label}/${hostOs} full`).toContain('use `rtk` by default');
-        expect(fullRtk, `${label}/${hostOs} full bypass`).toContain('rtk bypass');
+        expect(fullRtk, `${label}/${hostOs} full bypass`).toContain('* RTK: use `rtk` by default.');
         expect(fullRtk.match(/catalog:[0-9a-f]{8}/)?.[0]).not.toBe(withoutRtk.match(/catalog:[0-9a-f]{8}/)?.[0]);
       }
     }
@@ -606,7 +606,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
           const occurrences = compact.split(handoff).length - 1;
           expect(occurrences, `${label}/${hostOs}/rtk=${rtk} compact`).toBe(1);
           expect(
-            compact.split('\n').filter(line => line === handoff),
+            compact.split('\n').filter(line => line === `- ${handoff}`),
             `${label}/${hostOs}/rtk=${rtk} single line`,
           ).toHaveLength(1);
           expect(compact).toContain('catalog:');
@@ -615,7 +615,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
           const full = generateInstructionsJson(tools, undefined, false, hostOs, 'chatgpt.com', rtk);
           expect(full.split(handoff).length - 1, `${label}/${hostOs}/rtk=${rtk} full`).toBe(1);
           expect(
-            full.split('\n').filter(line => line === handoff),
+            full.split('\n').filter(line => line === `- ${handoff}`),
             `${label}/${hostOs}/rtk=${rtk} full single line`,
           ).toHaveLength(1);
           expect(full).toContain('catalog:');

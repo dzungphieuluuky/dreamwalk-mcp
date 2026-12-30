@@ -47,7 +47,7 @@ test.describe('self-reflection failure recovery loop', () => {
     const recovery1 = (await submissions(page))[0];
     expect(recovery1).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 1/3]');
     expect(recovery1).toContain('[SELF-REFLECTION]: the tool call must');
-    expect(recovery1).toContain('HOW TO CALL THE TOOL');
+    expect(recovery1).toContain('# How to call the tools');
 
     // Turn 2: simulated model replies with reflection #1 + second failure -> recovery #2 carries reflection #1
     const secondCards = await turnWithProseAndCall(

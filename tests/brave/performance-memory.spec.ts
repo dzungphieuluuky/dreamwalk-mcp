@@ -271,7 +271,7 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
     // Open chip preview to confirm the real generated MCP instructions were captured
     await chip.locator('.chip-eye').click();
     const preview = page.locator('.preview-body');
-    await expect(preview).toContainText('HOW TO CALL THE TOOL', { timeout: 5_000 });
+    await expect(preview).toContainText('# How to call the tools', { timeout: 5_000 });
     await expect(preview).toContainText('catalog:');
     expect(await mountedSidebarCount(page)).toBe(0);
     await page.screenshot({ path: info.outputPath('hidden-sidebar-inserted.png'), animations: 'disabled' });
@@ -293,7 +293,7 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
     await expect(popover).toBeVisible({ timeout: 5_000 });
     await expect(popover).toContainText('Instructions ready', { timeout: 5_000 });
     await popover.getByRole('button', { name: 'Preview', exact: true }).click({ timeout: 5_000 });
-    await expect(popover).toContainText('HOW TO CALL THE TOOL', { timeout: 5_000 });
+    await expect(popover).toContainText('# How to call the tools', { timeout: 5_000 });
     await expect(popover).not.toContainText('Loading instructions...', { timeout: 5_000 });
     await page.screenshot({ path: info.outputPath('hidden-sidebar-popover.png'), animations: 'disabled' });
 

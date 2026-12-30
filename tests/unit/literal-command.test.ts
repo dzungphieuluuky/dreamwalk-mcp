@@ -713,7 +713,7 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     }));
     for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
       const prompt = generate(tools, undefined, false, 'windows', 'claude.ai');
-      if (generate === generateInstructionsCompact) expect(prompt.length).toBeLessThanOrEqual(1450);
+      if (generate === generateInstructionsCompact) expect(prompt.length).toBeLessThanOrEqual(1650);
       expect(prompt).toContain('dreamwalk.search');
       const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
       expect(examples).toHaveLength(4);
@@ -757,9 +757,9 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     for (const os of ['unix', 'windows'] as const) {
       const prompt = generate(tools, undefined, false, os);
       if (kind === 'compact') {
-        expect(prompt).toContain('HOW TO CALL THE TOOL');
+        expect(prompt).toContain('# How to call the tools');
       }
-      expect(prompt).toContain('batch all necessary terminal commands');
+      expect(prompt).toContain('use python3 as codemode to invoke commands');
       expect(prompt).toContain('catalog:');
       expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
       expect(prompt).toContain('dreamwalk.read');
@@ -802,8 +802,8 @@ describe('Phase 5 compact Hashline instructions', () => {
 
   function expectSharedInvariants(prompt: string, label: string, expectedExamples = 3, maxLen = 1250) {
     expect(prompt.length, label).toBeLessThanOrEqual(maxLen);
-    expect(prompt, label).toContain('HOW TO CALL THE TOOL');
-    expect(prompt, label).toContain('batch all necessary terminal commands');
+    expect(prompt, label).toContain('# How to call the tools');
+    expect(prompt, label).toContain('use python3 as codemode to invoke commands');
     expect(prompt, label).toContain('catalog:');
     expect(prompt, label).toContain('@@DW_PART');
     expect(prompt, label).toContain('dreamwalk.read');
@@ -839,13 +839,13 @@ describe('Phase 5 compact Hashline instructions', () => {
     expect(prompt, label).toMatch(/re-?read.*stale/i);
   }
 
-  it('stays <= 1450 chars and teaches all Hashline ops and rules across all os x host combos', async () => {
+  it('stays <= 1650 chars and teaches all Hashline ops and rules across all os x host combos', async () => {
     const hashlineTools = await loadHashlineTools();
     for (const os of oses) {
       for (const host of hosts) {
         const label = `${os}/${host ?? 'default'}`;
         const prompt = generateInstructionsCompact(hashlineTools, undefined, false, os, host);
-        const examples = expectSharedInvariants(prompt, label, 4, 1450);
+        const examples = expectSharedInvariants(prompt, label, 4, 1650);
         expectHashlineRules(prompt, label);
         expect(extractJSONParameters(examples[0]!)).toMatchObject({ hashline: true });
         expect(extractJSONParameters(examples[1]!)).toMatchObject({

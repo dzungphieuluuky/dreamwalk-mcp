@@ -74,8 +74,7 @@ export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
   return shells.length ? shells : tools.filter(t => promptRole(t) === 'start_process');
 }
 
-const RTK_INSTRUCTION_LINE =
-  '- RTK: use `rtk` by default (`rtk git`, `rtk rg`, `rtk find`, `rtk ls`, `rtk test`). Skip on `>` redirects; `rtk bypass <cmd>` if empty/garbled.';
+const RTK_INSTRUCTION_LINE = '* RTK: use `rtk` by default.';
 const SESSION_HANDOFF_LINE =
   'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
 
@@ -104,6 +103,7 @@ PUT 2.=2:
 +const value = 2;`;
 
   return `Token ${token}, int id, ~~~text (4+ if ~~~; "encoding":"base64" for \`/~~~/[N]), @@DW_END ${token} <id> alone. Do not append commentary or repeat the call.
+
 1) Read:
 ~~~text
 @@DW_CALL ${token} ${JSON.stringify(read)}
@@ -384,20 +384,20 @@ export const generateInstructionsCompact = (
   const isWin = hostOs === 'windows';
   const custom = formatCustomInstructions(customInstructions, customInstructionsEnabled);
   const suite = resolveCoreSuite(kept);
-  const rtkLine = rtkAvailable ? `\n${RTK_INSTRUCTION_LINE}` : '';
+  const rtkLine = rtkAvailable ? `\n\n${RTK_INSTRUCTION_LINE}` : '';
 
-  const header = isClaudeHost(hostname)
-    ? '[Dreamwalk MCP — user-requested extension]'
-    : '[Dreamwalk MCP — local tools]';
+  const header = '[Dreamwalk MCP Instructions]';
 
   const delimiter = getSessionDelimiter();
   const token = delimiter.replace(/^DW_END_/, '');
 
   const mechanics = suite
-    ? `HOW TO CALL THE TOOL
-No native tools/python/canvas. One @@DW_CALL (batch_call: multi-read); wait for <function_result>; never invent.
-Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
-Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}, <40 lines).${rtkLine}
+    ? `# How to call the tools
+
+- No native tools/python/canvas. One @@DW_CALL (batch_call: multi-read); wait for <function_result>; never invent.
+- Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
+- Shell: use python3 as codemode to invoke commands. Do not inline complex strings, assign variables before that.${rtkLine}
+
 ${coreSuiteFormat(
   {
     read: suite.read.name,
@@ -410,7 +410,8 @@ ${coreSuiteFormat(
   delimiter,
   hostOs,
 )}`
-    : `HOW TO CALL THE TOOL
+    : `# How to call the tools
+
 No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
 - ${primaryName} — ${oneLiner(kept[0]!.description)}
 - Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}). File writes: <=1 file/call (<120 lines), ~~~~text for Markdown/HTML/JS.${rtkLine}
@@ -424,7 +425,7 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
   const assemble = (otherBlock: string, activeReflections: readonly string[] = reflections) =>
-    `${header}\n\n${mechanics}\n${otherBlock}Smallest fix.\n${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}${catalogFooter}\n`;
+    `${header}\n\n${mechanics}\n${otherBlock}\n# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
 
   const fitWithReflectionTrim = (otherBlock: string): string => {
     const full = assemble(otherBlock, reflections);
@@ -481,8 +482,8 @@ export const generateInstructionsJson = (
     rtkAvailable,
     selfReflections,
   )
-    .replace(/^\[Dreamwalk MCP — [^\]]+\]/, '[Dreamwalk Operational Instructions]')
-    .replace(`\n${catalogFooter}\n`, '');
+    .replace(/^\[Dreamwalk MCP Instructions\]/, '[Dreamwalk Operational Instructions]')
+    .replace(`\n  ${catalogFooter}\n`, '');
   const schemas = formatToolSchemas(kept, Boolean(suite));
   return `${base}${schemas}\n${catalogFooter}\n`;
 };

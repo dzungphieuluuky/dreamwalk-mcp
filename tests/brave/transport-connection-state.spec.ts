@@ -129,7 +129,7 @@ test.describe('RTK default instructions & command guardrail', () => {
     const text =
       (await instructionsPanel.inputValue().catch(() => null)) ?? (await instructionsPanel.textContent()) ?? '';
     expect(text).toContain('use `rtk` by default');
-    expect(text).toContain('rtk bypass');
+    expect(text).toContain('* RTK: use `rtk` by default.');
     await page.waitForTimeout(300);
     await page.screenshot({ path: info.outputPath('instructions-rtk.png') });
 

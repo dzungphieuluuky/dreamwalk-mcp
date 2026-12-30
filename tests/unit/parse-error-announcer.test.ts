@@ -246,7 +246,7 @@ describe('parse-error-announcer', () => {
       expect(r1.status).toBe('dispatched');
       expect(r2.status).toBe('dispatched');
       for (const res of [r1, r2]) {
-        expect(res.text).toContain('HOW TO CALL THE TOOL');
+        expect(res.text).toContain('# How to call the tools');
         expect(res.text).toContain('@@DW_CALL');
         expect(res.text).toContain('[SELF-REFLECTION]: the tool call must');
         expect(res.text).not.toContain('SECRET_CUSTOM');
@@ -263,6 +263,6 @@ describe('parse-error-announcer', () => {
       instructions: '   ',
     });
     expect(blank).toContain('Detail: Bad JSON');
-    expect(blank).not.toContain('HOW TO CALL THE TOOL');
+    expect(blank).not.toContain('# How to call the tools');
   });
 });
