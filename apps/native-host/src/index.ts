@@ -59,7 +59,9 @@ async function exchange(message: unknown) {
     child.stdin.write(JSON.stringify({ ...message, id }) + '\n');
   });
 }
-let childBuf = Buffer.alloc(0);
+const emptyLine = Buffer.alloc(0);
+let childBuf = emptyLine;
+let childBytes = 0;
 let droppingChildLine = false;
 function handleChildLine(line: string) {
   let reply: unknown;
@@ -79,35 +81,38 @@ function handleChildLine(line: string) {
 child.stdout.on('data', (chunk: Buffer) => {
   let data = chunk;
   while (data.length > 0) {
-    if (droppingChildLine) {
-      const nl = data.indexOf(0x0a);
-      if (nl === -1) return;
-      droppingChildLine = false;
-      data = data.subarray(nl + 1);
-      continue;
-    }
     const nl = data.indexOf(0x0a);
-    if (nl === -1) {
-      if (childBuf.length + data.length > MAX_CHILD_LINE_BYTES) {
-        console.error('[native-host] Dropping oversized child output line');
-        childBuf = Buffer.alloc(0);
-        droppingChildLine = true;
-        return;
-      }
-      childBuf = childBuf.length === 0 ? Buffer.from(data) : Buffer.concat([childBuf, data]);
-      return;
-    }
-    const part = data.subarray(0, nl);
-    data = data.subarray(nl + 1);
-    if (childBuf.length + part.length > MAX_CHILD_LINE_BYTES) {
+    const length = nl === -1 ? data.length : nl;
+    if (!droppingChildLine && childBytes + length > MAX_CHILD_LINE_BYTES) {
       console.error('[native-host] Dropping oversized child output line');
-      childBuf = Buffer.alloc(0);
-      continue;
+      droppingChildLine = true;
+      childBuf = emptyLine;
+      childBytes = 0;
     }
-    const lineBuf = childBuf.length === 0 ? part : Buffer.concat([childBuf, part]);
-    childBuf = Buffer.alloc(0);
-    const trimmedLen = lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d ? lineBuf.length - 1 : lineBuf.length;
-    handleChildLine(lineBuf.subarray(0, trimmedLen).toString('utf8'));
+    if (!droppingChildLine) {
+      let line = data;
+      if (nl === -1 || childBytes) {
+        // Double capacity so even byte-at-a-time lines take linear work.
+        const needed = childBytes + length;
+        if (needed > childBuf.length) {
+          const capacity = Math.max(needed, childBuf.length * 2);
+          const next = Buffer.allocUnsafe(Math.min(capacity, MAX_CHILD_LINE_BYTES));
+          childBuf.copy(next, 0, 0, childBytes);
+          childBuf = next;
+        }
+        data.copy(childBuf, childBytes, 0, length);
+        childBytes += length;
+        line = childBuf;
+      }
+      if (nl === -1) return;
+      const end = childBytes || length;
+      childBuf = emptyLine;
+      handleChildLine(line.toString('utf8', 0, line[end - 1] === 0x0d ? end - 1 : end));
+      childBytes = 0;
+    }
+    if (nl === -1) return;
+    droppingChildLine = false;
+    data = data.subarray(nl + 1);
   }
 });
 process.on('exit', () => terminateChildProcess(child));
@@ -137,42 +142,50 @@ if (process.argv.includes('--http')) {
     process.stdout.write(Buffer.concat([header, body]));
   };
 
-  let buffer: Buffer = Buffer.alloc(0);
+  const header = Buffer.alloc(4);
+  let target: Buffer = header;
+  let filled = 0;
   let discardRemaining = 0;
   process.stdin.on('end', () => process.exit(0));
   process.stdin.on('data', (chunk: string | Buffer) => {
-    let incoming: Buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-    if (discardRemaining > 0) {
-      const drop = Math.min(discardRemaining, incoming.length);
-      discardRemaining -= drop;
-      if (drop === incoming.length) return;
-      incoming = incoming.subarray(drop);
-    }
-    buffer = buffer.length === 0 ? incoming : Buffer.concat([buffer, incoming]);
-    while (buffer.length > 0) {
+    const data = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    let offset = 0;
+    while (offset < data.length) {
       if (discardRemaining > 0) {
-        const drop = Math.min(discardRemaining, buffer.length);
-        buffer = buffer.subarray(drop);
+        const drop = Math.min(discardRemaining, data.length - offset);
+        offset += drop;
         discardRemaining -= drop;
         continue;
       }
-      if (buffer.length < 4) return;
-      const size = endianness() === 'LE' ? buffer.readUInt32LE() : buffer.readUInt32BE();
-      if (size > MAX_NATIVE_MESSAGE_BYTES) {
-        console.error('[native-host] Oversize native message header, rejecting and draining payload');
-        buffer = buffer.subarray(4);
-        discardRemaining = size;
-        // Never guess an id from unparsed payload bytes; reply immediately with id: null.
-        writeNativeReply({
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: -32600, message: `Native message exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit` },
-        });
-        continue;
+      const copied = data.copy(target, filled, offset);
+      filled += copied;
+      offset += copied;
+      if (filled < target.length) return;
+      filled = 0;
+      let raw: string;
+      if (target === header) {
+        const size = endianness() === 'LE' ? header.readUInt32LE() : header.readUInt32BE();
+        if (size > MAX_NATIVE_MESSAGE_BYTES) {
+          console.error('[native-host] Oversize native message header, rejecting and draining payload');
+          discardRemaining = size;
+          // Never guess an id from unparsed payload bytes; reply immediately with id: null.
+          writeNativeReply({
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32600, message: `Native message exceeds ${MAX_NATIVE_MESSAGE_BYTES} byte limit` },
+          });
+          continue;
+        }
+        if (size > data.length - offset) {
+          target = Buffer.allocUnsafe(size);
+          continue;
+        }
+        raw = data.toString('utf8', offset, offset + size);
+        offset += size;
+      } else {
+        raw = target.toString('utf8');
+        target = header;
       }
-      if (buffer.length < size + 4) return;
-      const raw = buffer.subarray(4, size + 4).toString('utf8');
-      buffer = buffer.subarray(size + 4);
       let message: unknown;
       try {
         message = JSON.parse(raw);
