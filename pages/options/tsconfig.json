@@ -1,13 +1,12 @@
 {
   "extends": "@extension/tsconfig/base",
   "compilerOptions": {
-    "baseUrl": ".",
     "paths": {
       "@/components/liquid-glass/*": ["../../packages/ui-glass/src/components/liquid-glass/*"],
-      "@/*": ["src/*"],
-      "@src/*": ["src/*"]
+      "@/*": ["./src/*"],
+      "@src/*": ["./src/*"]
     },
-    "types": ["chrome", "node"]
+    "types": ["vite/client", "chrome", "node"]
   },
   "include": ["src", "vite.config.mts"]
 }

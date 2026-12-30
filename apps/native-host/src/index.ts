@@ -137,11 +137,11 @@ if (process.argv.includes('--http')) {
     process.stdout.write(Buffer.concat([header, body]));
   };
 
-  let buffer = Buffer.alloc(0);
+  let buffer: Buffer = Buffer.alloc(0);
   let discardRemaining = 0;
   process.stdin.on('end', () => process.exit(0));
-  process.stdin.on('data', chunk => {
-    let incoming = chunk;
+  process.stdin.on('data', (chunk: string | Buffer) => {
+    let incoming: Buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
     if (discardRemaining > 0) {
       const drop = Math.min(discardRemaining, incoming.length);
       discardRemaining -= drop;
