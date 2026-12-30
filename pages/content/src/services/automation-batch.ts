@@ -229,6 +229,69 @@ export class AutomationBatch {
   timer?: number;
   writes = Promise.resolve();
   executions = Promise.resolve();
+  private exclusiveTail = Promise.resolve();
+  private readonly activeReads = new Set<Promise<void>>();
+  private readonly laneTails = new Map<string, Promise<void>>();
+  private activeReadSlots = 0;
+  private readonly readWaiters: Array<() => void> = [];
+
+  private updateExecutions(): void {
+    this.executions = Promise.allSettled([this.exclusiveTail, ...this.activeReads]).then(() => {});
+  }
+
+  scheduleExecution(
+    opts: { concurrent: boolean; laneKey?: string | null; maxConcurrency?: number },
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const maxConcurrency = Math.max(1, Math.floor(opts.maxConcurrency ?? 4));
+    if (!opts.concurrent) {
+      const priorExclusive = this.exclusiveTail;
+      const priorReads = Array.from(this.activeReads);
+      const task = Promise.allSettled([priorExclusive, ...priorReads]).then(fn);
+      this.exclusiveTail = task.then(
+        () => {},
+        () => {},
+      );
+      this.updateExecutions();
+      return task;
+    }
+
+    const barrier = this.exclusiveTail;
+    const laneKey = opts.laneKey ?? null;
+    const prevLane = laneKey ? this.laneTails.get(laneKey) : undefined;
+
+    const task = (async () => {
+      await barrier;
+      if (prevLane) await prevLane;
+      if (this.activeReadSlots < maxConcurrency) {
+        this.activeReadSlots++;
+      } else {
+        await new Promise<void>(resolve => this.readWaiters.push(resolve));
+      }
+      try {
+        await fn();
+      } finally {
+        const next = this.readWaiters.shift();
+        if (next) next();
+        else this.activeReadSlots--;
+      }
+    })();
+
+    const settled = task.then(
+      () => {},
+      () => {},
+    );
+    this.activeReads.add(settled);
+    if (laneKey) this.laneTails.set(laneKey, settled);
+    void settled.finally(() => {
+      this.activeReads.delete(settled);
+      if (laneKey && this.laneTails.get(laneKey) === settled) {
+        this.laneTails.delete(laneKey);
+      }
+    });
+    this.updateExecutions();
+    return task;
+  }
 
   constructor(session?: TurnSession) {
     this.session = session;

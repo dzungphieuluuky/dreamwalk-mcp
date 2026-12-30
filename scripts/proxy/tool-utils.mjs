@@ -2,8 +2,11 @@ import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { resolveSpawnSpec, terminateChildProcess } from './spawn-spec.mjs';
 
-export const textResult = (text, isError = false) =>
-  isError ? { content: [{ type: 'text', text }], isError: true } : { content: [{ type: 'text', text }] };
+export const textResult = (text, isError = false, structuredContent = undefined) => ({
+  content: [{ type: 'text', text }],
+  ...(isError ? { isError: true } : {}),
+  ...(structuredContent !== undefined ? { structuredContent } : {}),
+});
 
 export const validatePathArg = rawPath =>
   typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')

@@ -1,0 +1,1100 @@
+{
+  "read": [
+    {
+      "name": "browser_list_tabs",
+      "description": "List the open browser tabs the user is willing to share (excludes browser/extension pages and denylisted sites). Returns a JSON array of {tabId, title, url, active, windowId, pinned}. Call this first to discover tabIds for the other browser tools.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "tabs"
+        ],
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "tabId",
+                "title",
+                "url",
+                "active",
+                "windowId",
+                "pinned"
+              ],
+              "properties": {
+                "tabId": {
+                  "type": "integer"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "active": {
+                  "type": "boolean"
+                },
+                "windowId": {
+                  "type": "integer"
+                },
+                "pinned": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_read_tab",
+      "description": "Read the readable text content of an open browser tab. Pass the tabId from browser_list_tabs. Optional \"mode\": \"article\" (main readable content, default) or \"full_text\" (whole page text). Optional \"maxChars\" caps the returned length (default 8000); the result notes whether it was truncated. Optional \"include_links\" inlines hyperlink URLs as [text](url) (default true).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "The tabId from browser_list_tabs."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "article",
+              "full_text"
+            ],
+            "description": "Extraction mode."
+          },
+          "maxChars": {
+            "type": "number",
+            "description": "Maximum characters of content to return."
+          },
+          "include_links": {
+            "type": "boolean",
+            "description": "Inline hyperlink URLs as [text](url). Default true."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "truncated",
+          "content"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_snapshot_tab",
+      "description": "Snapshot the visible interactive elements (links, buttons, inputs, selects, etc.) of a tab and tag them with stable indices so browser_interact_tab can target them. Pass the tabId from browser_list_tabs. Optional \"maxElements\" caps how many are returned (default 60). Optional \"query\" returns only elements whose label matches the substring (case-insensitive); optional \"scope\" restricts to elements under a CSS selector — both cut token cost on large pages. Returns a JSON list of {index, tag, type, label} where type is the element's ARIA role when clearer than the tag.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "From browser_list_tabs."
+          },
+          "maxElements": {
+            "type": "number",
+            "description": "Cap (default 60)."
+          },
+          "query": {
+            "type": "string",
+            "description": "Case-insensitive label substring filter."
+          },
+          "scope": {
+            "type": "string",
+            "description": "CSS selector to restrict the snapshot root."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "elementCount",
+          "unchanged",
+          "elements"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "elementCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "boolean"
+          },
+          "elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "tag",
+                "type",
+                "label"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_get_selection",
+      "description": "Get the text the user currently has selected/highlighted in a tab, plus that tab title and url. Optional \"tabId\" (defaults to the active tab).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "Tab to read the selection from. Defaults to the active tab."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "title",
+          "url",
+          "selection"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "selection": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_wait",
+      "description": "Wait for a condition in a tab before reading or acting on it. `wait` = 'selector' | 'text' | 'url_substring' | 'ms' | 'load'; the target is passed in `value` (a CSS selector, page text, a URL substring, or milliseconds — 'load' needs no value). Optional `timeout` ms (default 6000, max 20000). Use before browser_read_tab / browser_snapshot_tab when a page loads content asynchronously. (Also available as a step inside browser_interact_tab.)",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "From browser_list_tabs."
+          },
+          "wait": {
+            "type": "string",
+            "enum": [
+              "selector",
+              "text",
+              "url_substring",
+              "ms",
+              "load"
+            ],
+            "description": "What to wait for (default 'load')."
+          },
+          "value": {
+            "type": "string",
+            "description": "CSS selector / page text / url substring / ms (not needed for load)."
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 20000,
+            "description": "ms deadline (default 6000, max 20000)."
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tabId"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "wait": {
+                "type": "string",
+                "const": "load"
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 20000
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "wait",
+              "value"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "wait": {
+                "type": "string",
+                "enum": [
+                  "selector",
+                  "text",
+                  "url_substring"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 20000
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "wait"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "wait": {
+                "type": "string",
+                "const": "ms"
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 20000
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "matched",
+          "note",
+          "url"
+        ],
+        "properties": {
+          "matched": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false
+      }
+    }
+  ],
+  "act": [
+    {
+      "name": "browser_open_tab",
+      "description": "Open a new browser tab at an http/https URL. Optional \"background\": true opens it without switching to it. Returns {tabId, url}.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute http(s) URL to open."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Open in the background without focusing it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "tabId",
+          "url"
+        ],
+        "properties": {
+          "tabId": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_navigate",
+      "description": "Navigate a tab (by tabId): load a new http/https URL, or go back/forward/reload. Pass `url` to load, or `action` = 'back' | 'forward' | 'reload' (url then optional).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "The tabId to navigate."
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute http(s) URL to load."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ],
+            "description": "History/reload action (url optional)."
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "url"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "action"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "back",
+                  "forward",
+                  "reload"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "integer"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "back",
+              "forward",
+              "reload"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_focus_tab",
+      "description": "Bring a tab (by tabId) to the foreground and focus its window.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "The tabId to focus."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    },
+    {
+      "name": "browser_close_tab",
+      "description": "Close a tab by tabId.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "The tabId to close."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "browser_interact_tab",
+      "description": "Interact with a tab: run one action or a batched sequence of actions (click, fill, select, hover, check/uncheck, press a key, scroll, get an element's text/value/attr, or wait for a selector/text/url/load) in a single call. Provide `actions` as an array of step objects, or the legacy single-action params. Target elements by `index` (from browser_snapshot_tab) or CSS `selector`. Steps run in order and stop at the first failure; each step reports its result. Pass the tabId from browser_list_tabs.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "tabId"
+        ],
+        "properties": {
+          "tabId": {
+            "type": "number",
+            "description": "From browser_list_tabs."
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "click",
+                    "fill",
+                    "select",
+                    "hover",
+                    "check",
+                    "uncheck",
+                    "press",
+                    "press_enter",
+                    "scroll",
+                    "get",
+                    "wait"
+                  ]
+                },
+                "index": {
+                  "type": "number",
+                  "description": "Element index from browser_snapshot_tab."
+                },
+                "selector": {
+                  "type": "string",
+                  "description": "CSS selector (alternative to index)."
+                },
+                "value": {
+                  "type": "string",
+                  "description": "fill: text; select: option value/label; scroll: px or 'top'/'bottom'; press: key name e.g. 'Enter','Tab','ArrowDown'."
+                },
+                "modifiers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "ctrl",
+                      "shift",
+                      "alt",
+                      "meta"
+                    ]
+                  },
+                  "description": "For press: modifier keys held with the key."
+                },
+                "get": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "value",
+                    "attr",
+                    "exists"
+                  ],
+                  "description": "For action=get: what to read."
+                },
+                "attr": {
+                  "type": "string",
+                  "description": "For get:attr — attribute name."
+                },
+                "wait": {
+                  "type": "string",
+                  "enum": [
+                    "selector",
+                    "text",
+                    "url_substring",
+                    "ms",
+                    "load"
+                  ],
+                  "description": "For action=wait: what to wait for. arg comes from 'value'."
+                },
+                "timeout": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 20000,
+                  "description": "For action=wait: ms deadline (default 6000, max 20000)."
+                }
+              },
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "action"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "click",
+                        "hover",
+                        "check",
+                        "uncheck",
+                        "press_enter"
+                      ]
+                    },
+                    "index": {
+                      "type": "number"
+                    },
+                    "selector": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "value"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "fill",
+                        "select"
+                      ]
+                    },
+                    "index": {
+                      "type": "number"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "scroll"
+                    },
+                    "index": {
+                      "type": "number"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "press"
+                    },
+                    "index": {
+                      "type": "number"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "modifiers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "ctrl",
+                          "shift",
+                          "alt",
+                          "meta"
+                        ]
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "get"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "get"
+                    },
+                    "index": {
+                      "type": "number"
+                    },
+                    "selector": {
+                      "type": "string"
+                    },
+                    "get": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "value",
+                        "attr",
+                        "exists"
+                      ]
+                    },
+                    "attr": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "action",
+                    "wait"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "const": "wait"
+                    },
+                    "wait": {
+                      "type": "string",
+                      "enum": [
+                        "selector",
+                        "text",
+                        "url_substring",
+                        "ms",
+                        "load"
+                      ]
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "timeout": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 20000
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 25,
+            "description": "Steps run in order, stop on first failure. Preferred over the single-action params."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "click",
+              "fill",
+              "select",
+              "hover",
+              "check",
+              "uncheck",
+              "press",
+              "press_enter",
+              "scroll",
+              "get",
+              "wait"
+            ],
+            "description": "Legacy single action (use 'actions' for sequences)."
+          },
+          "index": {
+            "type": "number"
+          },
+          "selector": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ctrl",
+                "shift",
+                "alt",
+                "meta"
+              ]
+            }
+          },
+          "get": {
+            "type": "string",
+            "enum": [
+              "text",
+              "value",
+              "attr",
+              "exists"
+            ]
+          },
+          "attr": {
+            "type": "string"
+          },
+          "wait": {
+            "type": "string",
+            "enum": [
+              "selector",
+              "text",
+              "url_substring",
+              "ms",
+              "load"
+            ]
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 20000
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "actions"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "actions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "action"
+                  ],
+                  "properties": {
+                    "action": {
+                      "type": "string",
+                      "enum": [
+                        "click",
+                        "fill",
+                        "select",
+                        "hover",
+                        "check",
+                        "uncheck",
+                        "press",
+                        "press_enter",
+                        "scroll",
+                        "get",
+                        "wait"
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "minItems": 1,
+                "maxItems": 25
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "tabId",
+              "action"
+            ],
+            "properties": {
+              "tabId": {
+                "type": "number"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "click",
+                  "fill",
+                  "select",
+                  "hover",
+                  "check",
+                  "uncheck",
+                  "press",
+                  "press_enter",
+                  "scroll",
+                  "get",
+                  "wait"
+                ]
+              },
+              "index": {
+                "type": "number"
+              },
+              "selector": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "modifiers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "ctrl",
+                    "shift",
+                    "alt",
+                    "meta"
+                  ]
+                }
+              },
+              "get": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "value",
+                  "attr",
+                  "exists"
+                ]
+              },
+              "attr": {
+                "type": "string"
+              },
+              "wait": {
+                "type": "string",
+                "enum": [
+                  "selector",
+                  "text",
+                  "url_substring",
+                  "ms",
+                  "load"
+                ]
+              },
+              "timeout": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 20000
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "results",
+          "completed",
+          "total",
+          "finalUrl"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "finalUrl": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false
+      }
+    }
+  ]
+}

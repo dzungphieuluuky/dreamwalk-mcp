@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import {
@@ -35,103 +35,15 @@ const [MAX_SH_STREAM_BYTES, DEFAULT_SH_TIMEOUT_MS, MIN_SH_TIMEOUT_MS, MAX_SH_TIM
 const FILE_LIMIT_ERR = 'Result exceeds the 10 MiB file limit.';
 const O_NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
 
-const p = (type, description, extra) => ({ type, ...extra, description });
-const str = (d, e) => p('string', d, e);
-const bool = (d, def) => p('boolean', d, def !== undefined ? { default: def } : undefined);
-const int = (d, min, max, def) =>
-  p('integer', d, {
-    minimum: min,
-    ...(max !== undefined ? { maximum: max } : {}),
-    ...(def !== undefined ? { default: def } : {}),
-  });
-const defTool = (name, desc, properties, required, ro, des) => ({
-  name,
-  description: desc,
-  inputSchema: { type: 'object', properties, required },
-  annotations: { readOnlyHint: ro, destructiveHint: des },
-});
-const maxBytesDesc = `Maximum output bytes (default ${DEFAULT_READ_MAX_BYTES}, max ${MAX_READ_MAX_BYTES}).`;
-const maxResDesc = `Maximum matching lines returned (default ${DEFAULT_SEARCH_MAX_RESULTS}, max ${MAX_SEARCH_RESULTS}).`;
-const shTimeoutDesc = `Timeout in milliseconds (default ${DEFAULT_SH_TIMEOUT_MS}).`;
-const endDesc = `1-indexed end line (inclusive; defaults to ${DEFAULT_READ_MAX_LINES} lines from start when omitted).`;
-const maxReadMiB = MAX_READ_FILE_BYTES / (1024 * 1024);
-const patchDesc = 'Hashline PUT N.=M:, PUT <N:, PUT >N:, PUT >$: with + lines, or CUT N.=M.';
-
-export const BUILTIN_TOOLS = [
-  defTool(
-    'read',
-    `Read a text file with 1-indexed line numbers and optional start/end line range. ` +
-      `Use instead of \`sh\` (\`cat\`/\`sed\`/\`head\`) for inspecting files; do not use on directories or binary files (max ${maxReadMiB} MiB). ` +
-      `Defaults: start=1, end=start+${DEFAULT_READ_MAX_LINES - 1} (${DEFAULT_READ_MAX_LINES} lines), hashline=false, max_bytes=${DEFAULT_READ_MAX_BYTES} (max ${MAX_READ_MAX_BYTES}). ` +
-      `Set hashline=true before snapshot-based \`edit\` calls. ` +
-      `Returns "[path · lines A-B of N]" (plus "#TAG" when hashline=true) followed by numbered lines and continuation hints if truncated. ` +
-      `Example: {"path":"src/app.ts","start":1,"end":80,"hashline":true}.`,
-    {
-      path: str('Path to the file to read.'),
-      start: int('1-indexed start line (inclusive).', 1, undefined, 1),
-      end: int(endDesc, 1),
-      hashline: bool('Include a snapshot tag and track fully returned lines.', false),
-      max_bytes: int(maxBytesDesc, 1, MAX_READ_MAX_BYTES, DEFAULT_READ_MAX_BYTES),
-    },
-    ['path'],
-    true,
-    false,
+/** @type {Array<{ name: string; description: string; inputSchema: { type: 'object'; properties: Record<string, any>; required: string[]; additionalProperties?: boolean; oneOf?: any[] }; outputSchema?: Record<string, unknown>; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }>} */
+export const BUILTIN_TOOLS = JSON.parse(
+  readFileSync(
+    import.meta.dirname
+      ? resolve(import.meta.dirname, 'builtin-schemas.json')
+      : new URL('./builtin-schemas.json', import.meta.url),
+    'utf8',
   ),
-  defTool(
-    'edit',
-    `Create, append, or edit a UTF-8 text file using snapshot line ranges (hashline). ` +
-      `Use instead of \`sh\` heredocs or \`sed\` for file changes (max ${maxReadMiB} MiB, atomic write). ` +
-      `Modes (default "hashline"): "hashline" uses snapshot+patch from a hashline read; "write" creates/overwrites content; "append" appends content. ` +
-      `Returns a summary, new "#TAG", and context diff in hashline mode; fails with EDIT_* codes on stale snapshot, overlap, or invalid range without writing. ` +
-      `Example: {"path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402","patch":"PUT 2.=2:\\n+const x = 2;"}.`,
-    {
-      path: str('Path to the file to edit or write.'),
-      mode: str('Edit mode (default: hashline).', { enum: ['hashline', 'write', 'append'], default: 'hashline' }),
-      snapshot: str('Tag from a hashline read.', { pattern: '^[A-F0-9]{12}$' }),
-      patch: str(patchDesc),
-      content: str('File content for write or append mode.'),
-    },
-    ['path'],
-    false,
-    false,
-  ),
-  defTool(
-    'sh',
-    `Execute a shell command with bounded stdout/stderr and timeout. ` +
-      `Use for builds, tests, git, or system tools; prefer \`read\`, \`edit\`, and \`search\` for file inspection, edits, and text search. ` +
-      `Defaults: timeout_ms=${DEFAULT_SH_TIMEOUT_MS} (min ${MIN_SH_TIMEOUT_MS}, max ${MAX_SH_TIMEOUT_MS}), stream cap=${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
-      `Returns "[exit code · duration]" (or timeout header) plus captured stdout and optional "[stderr]" section. ` +
-      `Example: {"command":"git status -s && npm test","timeout_ms":${DEFAULT_SH_TIMEOUT_MS},"cwd":"."}.`,
-    {
-      command: str('Shell command to execute.'),
-      timeout_ms: int(shTimeoutDesc, MIN_SH_TIMEOUT_MS, MAX_SH_TIMEOUT_MS, DEFAULT_SH_TIMEOUT_MS),
-      cwd: str('Working directory for the command.'),
-      shell: str('Optional shell executable override.'),
-    },
-    ['command'],
-    false,
-    true,
-  ),
-  defTool(
-    'search',
-    `Search text files by regex or literal query, returning bounded path:line:snippet hits. ` +
-      `Use instead of \`sh\` (\`grep\`/\`rg\`) for codebase search; do not use to read whole files (use \`read\`). ` +
-      `Defaults: path=current working directory, case_sensitive=true, fixed_strings=false, max_results=${DEFAULT_SEARCH_MAX_RESULTS} (max ${MAX_SEARCH_RESULTS}); optional glob supports braces and leading ! negation. ` +
-      `Returns matching "path:line:snippet" lines and a truncation note when hits exceed max_results. ` +
-      `Example: {"query":"formatToolSignature","path":"packages","glob":"*.ts","max_results":${DEFAULT_SEARCH_MAX_RESULTS}}.`,
-    {
-      query: str('Regex pattern (or literal string when fixed_strings is true).'),
-      path: str('File or directory to search (default: current working directory).'),
-      glob: str('Optional glob filter (supports braces and leading ! negation).'),
-      case_sensitive: bool('Case-sensitive matching (default: true).', true),
-      fixed_strings: bool('Treat query as a literal string (default: false).', false),
-      max_results: int(maxResDesc, 1, MAX_SEARCH_RESULTS, DEFAULT_SEARCH_MAX_RESULTS),
-    },
-    ['query'],
-    true,
-    false,
-  ),
-];
+);
 
 const fileChanged = r => new HashlineError('EDIT_FILE_CHANGED', `${r} Read the file again and rebuild the patch.`);
 
@@ -265,22 +177,58 @@ async function runRead(args = {}) {
     lastEmitted = ln;
   }
   let label = resolved;
+  let snapshot;
   if (hashline) {
     try {
-      label += '#' + snapshots.issue(source, snapshotDigest(source, raw), start, lastEmitted);
+      snapshot = snapshots.issue(source, snapshotDigest(source, raw), start, lastEmitted);
+      label += '#' + snapshot;
     } catch (err) {
       return textResult(err.message, true);
     }
   }
-  if (!totalLines) return textResult(`[${label} · lines 0-0 of 0]\n`);
-  if (start > totalLines)
-    return textResult(`[${label} · lines ${start}-${start} of ${totalLines}]\n(start exceeds file length)`);
+  const snapField = snapshot ? { snapshot } : {};
+  if (!totalLines) {
+    return textResult(`[${label} · lines 0-0 of 0]\n`, false, {
+      path: resolved,
+      ...snapField,
+      start: 0,
+      end: 0,
+      totalLines: 0,
+      lines: [],
+      truncated: false,
+    });
+  }
+  if (start > totalLines) {
+    return textResult(`[${label} · lines ${start}-${start} of ${totalLines}]\n(start exceeds file length)`, false, {
+      path: resolved,
+      ...snapField,
+      start,
+      end: start,
+      totalLines,
+      lines: [],
+      truncated: false,
+      exceedsLength: true,
+    });
+  }
   const suffix = truncated
     ? `\n[truncated at ${maxBytes} bytes — continue with start: ${lastEmitted + 1}]`
     : lineCapped
       ? `\n[truncated at ${DEFAULT_READ_MAX_LINES} lines — continue with start: ${lastEmitted + 1}]`
       : '';
-  return textResult(`[${label} · lines ${start}-${lastEmitted} of ${totalLines}]\n${outLines.join('\n')}${suffix}`);
+  return textResult(
+    `[${label} · lines ${start}-${lastEmitted} of ${totalLines}]\n${outLines.join('\n')}${suffix}`,
+    false,
+    {
+      path: resolved,
+      ...snapField,
+      start,
+      end: lastEmitted,
+      totalLines,
+      lines: outLines,
+      truncated: truncated || lineCapped,
+      ...(truncated ? { truncationReason: 'bytes', maxBytes } : lineCapped ? { truncationReason: 'lines' } : {}),
+    },
+  );
 }
 
 const pendingEdits = new Map();
@@ -291,7 +239,9 @@ async function runEdit(args = {}) {
   const target = await realpath(resolved).catch(() => null);
   if (!target && args.mode === 'hashline') return editFailure(fileChanged('The file is no longer available.'));
   const key = target ?? resolved;
-  const task = (pendingEdits.get(key) ?? Promise.resolve()).catch(() => {}).then(() => editFile(resolved, target, args));
+  const task = (pendingEdits.get(key) ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => editFile(resolved, target, args));
   pendingEdits.set(key, task);
   try {
     return await task;
@@ -345,6 +295,18 @@ async function editHashline(resolved, target, args) {
       : `Snapshot #${tag} active for follow-up edits.`;
     return textResult(
       `Edited ${resolved}#${tag} (${ops.length} hunk${ops.length === 1 ? '' : 's'}, +${added}/-${removed}, ${totalLines} lines). ${chainNote}\n${diff}`,
+      false,
+      {
+        mode: 'hashline',
+        path: resolved,
+        snapshot: tag,
+        hunks: ops.length,
+        added,
+        removed,
+        totalLines,
+        chainNote,
+        diff,
+      },
     );
   } catch (err) {
     return editFailure(
@@ -369,7 +331,12 @@ async function editFile(resolved, target, args) {
     try {
       await mkdir(dirname(resolved), { recursive: true });
       await atomicWriteFile(resolved, args.content);
-      return textResult(`Wrote ${resolved} (${byteLen} bytes, ${lines} lines).`);
+      return textResult(`Wrote ${resolved} (${byteLen} bytes, ${lines} lines).`, false, {
+        mode: 'write',
+        path: resolved,
+        bytes: byteLen,
+        lines,
+      });
     } catch (err) {
       return textResult(`Failed to write ${resolved}: ${errMsg(err)}`, true);
     }
@@ -399,7 +366,12 @@ async function editFile(resolved, target, args) {
     const post = appendErr(await handle.stat());
     if (post) return textResult(post, true);
     await handle.writeFile(args.content, 'utf8');
-    return textResult(`Appended ${byteLen} bytes (${lines} lines) to ${resolved}.`);
+    return textResult(`Appended ${byteLen} bytes (${lines} lines) to ${resolved}.`, false, {
+      mode: 'append',
+      path: resolved,
+      bytes: byteLen,
+      lines,
+    });
   } catch (err) {
     return textResult(
       err?.code === 'ENXIO'
@@ -501,21 +473,54 @@ async function runSh(args = {}, options = {}) {
       notifyFirstOutput();
       stderrCap.push(chunk);
     },
-    onTimeout: () =>
-      textResult(
-        formatShellBody(`[timed out after ${timeoutMs}ms · ${Date.now() - startMs}ms]`, stdoutCap, stderrCap),
+    onTimeout: () => {
+      const durationMs = Math.max(0, Date.now() - startMs);
+      const stdout = stdoutCap.text();
+      const stderr = stderrCap.text();
+      return textResult(
+        formatShellBody(`[timed out after ${timeoutMs}ms · ${durationMs}ms]`, stdoutCap, stderrCap),
         true,
-      ),
-    onError: err => textResult(`[exit error · ${Date.now() - startMs}ms]\n${errMsg(err)}`, true),
-    onClose: (code, signal) =>
-      textResult(
-        formatShellBody(
-          `[exit ${code !== null ? code : signal || 'signal'} · ${Date.now() - startMs}ms]`,
-          stdoutCap,
-          stderrCap,
-        ),
+        {
+          exitCode: null,
+          signal: null,
+          timedOut: true,
+          timeoutMs,
+          durationMs,
+          stdout,
+          stderr,
+        },
+      );
+    },
+    onError: err => {
+      const durationMs = Math.max(0, Date.now() - startMs);
+      const error = errMsg(err);
+      return textResult(`[exit error · ${durationMs}ms]\n${error}`, true, {
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        durationMs,
+        stdout: '',
+        stderr: '',
+        error,
+      });
+    },
+    onClose: (code, signal) => {
+      const durationMs = Math.max(0, Date.now() - startMs);
+      const stdout = stdoutCap.text();
+      const stderr = stderrCap.text();
+      return textResult(
+        formatShellBody(`[exit ${code !== null ? code : signal || 'signal'} · ${durationMs}ms]`, stdoutCap, stderrCap),
         code !== 0 || signal !== null,
-      ),
+        {
+          exitCode: code,
+          signal: signal ?? null,
+          timedOut: false,
+          durationMs,
+          stdout,
+          stderr,
+        },
+      );
+    },
   });
 }
 

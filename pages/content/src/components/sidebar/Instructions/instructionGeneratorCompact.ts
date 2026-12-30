@@ -395,7 +395,7 @@ export const generateInstructionsCompact = (
 
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
-No native tools/python/canvas. Emit one @@DW_CALL, wait for <function_result>; never invent.
+No native tools/python/canvas. One @@DW_CALL (batch_call: multi-read); wait for <function_result>; never invent.
 Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
 Shell: batch all necessary terminal commands (${isWin ? 'Windows PowerShell' : 'Bash'}, <40 lines).${rtkLine}
 ${coreSuiteFormat(

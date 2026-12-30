@@ -116,6 +116,9 @@ importers:
       turbo:
         specifier: ^2.11.17
         version: 2.11.18
+      typebox:
+        specifier: ^1.4.13
+        version: 1.4.13
       typescript:
         specifier: 6.0.3
         version: 6.0.3
@@ -178,7 +181,11 @@ importers:
 
   packages/core-parser: {}
 
-  packages/core-protocol: {}
+  packages/core-protocol:
+    devDependencies:
+      typebox:
+        specifier: ^1.4.13
+        version: 1.4.13
 
   packages/dev-utils:
     devDependencies:
@@ -3376,6 +3383,9 @@ packages:
   type-check@0.4.0:
     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
     engines: {node: '>= 0.8.0'}
+
+  typebox@1.4.13:
+    resolution: {integrity: sha512-8yHx/kHpgzmk1hBFHGkx6ok2Ncsr2Y34Hm1jCxgVVw1ZsQvWT9x5bbRQN4u/YzD5qFTF9Bi64UlEEeaAljXsRQ==}
 
   typed-array-buffer@1.0.3:
     resolution: {integrity: sha512-nAYYwfY3qnzX30IkA6AQZjVbtK6duGontcQm1WSG1MD94YLqK0515GNApXkoxKOWMusVssAHWLh9SeaoefYFGw==}
@@ -6682,6 +6692,8 @@ snapshots:
   type-check@0.4.0:
     dependencies:
       prelude-ls: 1.2.1
+
+  typebox@1.4.13: {}
 
   typed-array-buffer@1.0.3:
     dependencies:

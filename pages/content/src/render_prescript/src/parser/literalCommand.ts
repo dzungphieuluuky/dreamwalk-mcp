@@ -1,3 +1,4 @@
+import envelopeKeys from '../../../../../../packages/core-protocol/src/schemas/generated/envelope-keys.json';
 import { toolCapability } from '../../../../../../packages/core-protocol/src/tool-identity';
 
 const SESSION_SENTINEL_RE = /^DW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?$/;
@@ -19,20 +20,11 @@ const CRLF_RE = /\r\n/g;
 const RESERVED_PART_RE = /^[ \t]*@@DW_(?:PART|CALL|END)\b/m;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-const READ_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes', 'hashline']);
-const EDIT_HASHLINE_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'mode', 'snapshot', 'encoding']);
-const EDIT_CONTENT_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'mode', 'encoding']);
-const SEARCH_ALLOWED_KEYS = new Set([
-  'id',
-  'tool',
-  'query',
-  'path',
-  'glob',
-  'case_sensitive',
-  'fixed_strings',
-  'max_results',
-]);
-const SHELL_ALLOWED_KEYS = new Set(['id', 'tool', 'timeout_ms', 'shell', 'cwd', 'encoding']);
+const READ_ALLOWED_KEYS = new Set(envelopeKeys.read);
+const EDIT_HASHLINE_ALLOWED_KEYS = new Set(envelopeKeys.editHashline);
+const EDIT_CONTENT_ALLOWED_KEYS = new Set(envelopeKeys.editContent);
+const SEARCH_ALLOWED_KEYS = new Set(envelopeKeys.search);
+const SHELL_ALLOWED_KEYS = new Set(envelopeKeys.shell);
 
 const isWordCharCode = (code: number) =>
   (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;

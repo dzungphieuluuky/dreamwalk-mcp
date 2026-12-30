@@ -296,7 +296,22 @@ function hasCatastrophicBacktracking(pattern) {
 function formatSearchResult({ query, resolved, glob, hits, totalMatches, filesCount, overflowCapped, timedOut }) {
   const scope = glob ? ` (${glob})` : '';
   if (totalMatches === 0) {
-    return textResult(`[search ${JSON.stringify(query)} in ${resolved}${scope} · 0 matches]\nNo matches found.`);
+    return textResult(
+      `[search ${JSON.stringify(query)} in ${resolved}${scope} · 0 matches]\nNo matches found.`,
+      false,
+      {
+        query,
+        path: resolved,
+        ...(glob !== undefined ? { glob } : {}),
+        matches: [],
+        totalMatches: 0,
+        filesCount: 0,
+        overflowCapped: false,
+        byteCapped: false,
+        timedOut: Boolean(timedOut),
+        ...(timedOut ? { timeoutMs: SEARCH_TIMEOUT_MS } : {}),
+      },
+    );
   }
   const totalLabel = overflowCapped ? `${totalMatches}+` : String(totalMatches);
   const filesLabel = `${filesCount}${overflowCapped ? '+' : ''}`;
@@ -316,10 +331,12 @@ function formatSearchResult({ query, resolved, glob, hits, totalMatches, filesCo
   const reserveBytes =
     Buffer.byteLength(buildHeader(hits.length), 'utf8') + Buffer.byteLength(buildFooter(hits.length, true), 'utf8');
   const emitted = [];
+  const emittedMatches = [];
   let bodyBytes = 0;
   let byteCapped = false;
   for (const hit of hits) {
-    let line = `${hit.displayPath}:${hit.lineNum}: ${hit.snippet}`;
+    let snippet = hit.snippet;
+    let line = `${hit.displayPath}:${hit.lineNum}: ${snippet}`;
     let lineBytes = Buffer.byteLength(line, 'utf8') + (emitted.length > 0 ? 1 : 0);
     if (!emitted.length) {
       const available = Math.max(0, MAX_SEARCH_OUTPUT_BYTES - reserveBytes);
@@ -328,10 +345,12 @@ function formatSearchResult({ query, resolved, glob, hits, totalMatches, filesCo
         const budget = Math.max(0, available - Buffer.byteLength(prefix, 'utf8') - 3);
         let s = hit.snippet;
         while (s && Buffer.byteLength(s, 'utf8') > budget) s = s.slice(0, -1);
-        line = `${prefix}${s}…`;
+        snippet = `${s}…`;
+        line = `${prefix}${snippet}`;
         lineBytes = Buffer.byteLength(line, 'utf8');
       }
       emitted.push(line);
+      emittedMatches.push({ path: hit.displayPath, line: hit.lineNum, snippet });
       bodyBytes += lineBytes;
       continue;
     }
@@ -340,9 +359,26 @@ function formatSearchResult({ query, resolved, glob, hits, totalMatches, filesCo
       break;
     }
     emitted.push(line);
+    emittedMatches.push({ path: hit.displayPath, line: hit.lineNum, snippet });
     bodyBytes += lineBytes;
   }
-  return textResult(`${buildHeader(emitted.length)}\n${emitted.join('\n')}${buildFooter(emitted.length, byteCapped)}`);
+  return textResult(
+    `${buildHeader(emitted.length)}\n${emitted.join('\n')}${buildFooter(emitted.length, byteCapped)}`,
+    false,
+    {
+      query,
+      path: resolved,
+      ...(glob !== undefined ? { glob } : {}),
+      matches: emittedMatches,
+      totalMatches,
+      filesCount,
+      overflowCapped: Boolean(overflowCapped),
+      byteCapped,
+      ...(byteCapped ? { maxBytes: MAX_SEARCH_OUTPUT_BYTES } : {}),
+      timedOut: Boolean(timedOut),
+      ...(timedOut ? { timeoutMs: SEARCH_TIMEOUT_MS } : {}),
+    },
+  );
 }
 
 const RG_BASE_ARGS =

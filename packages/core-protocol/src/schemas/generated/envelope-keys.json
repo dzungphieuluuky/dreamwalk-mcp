@@ -1,0 +1,44 @@
+{
+  "read": [
+    "id",
+    "tool",
+    "path",
+    "start",
+    "end",
+    "hashline",
+    "max_bytes"
+  ],
+  "editHashline": [
+    "id",
+    "tool",
+    "path",
+    "mode",
+    "snapshot",
+    "encoding"
+  ],
+  "editContent": [
+    "id",
+    "tool",
+    "path",
+    "mode",
+    "encoding"
+  ],
+  "search": [
+    "id",
+    "tool",
+    "query",
+    "path",
+    "glob",
+    "case_sensitive",
+    "fixed_strings",
+    "max_results"
+  ],
+  "shell": [
+    "id",
+    "tool",
+    "timeout_ms",
+    "cwd",
+    "shell",
+    "encoding"
+  ]
+}

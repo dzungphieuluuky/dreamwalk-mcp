@@ -15,7 +15,7 @@ import { useAppState, type ConnectionSnapshot } from '../stores/appState';
 import { resolveToolName as resolveStoredToolName } from '../stores/toolEnablement';
 import type { ConnectionStatus, ServerConfig } from '../types/stores';
 import { ToolResultError } from '../types/mcp';
-import { formatToolSignature, META_TOOLS, runMetaTool, toolResultText } from './metaTools';
+import { formatToolSignature, getMetaToolSchema, META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 import { logMessage } from '../utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -550,15 +550,29 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       record(trace, 'local');
       const start = performance.now();
       try {
-        const result = await runMetaTool(toolName, args || {}, (name, subArgs) => {
-          let child: Context | undefined;
-          if (trace) {
-            child = { ...trace, attemptId: crypto.randomUUID() };
-            record(child, 'candidate');
-            record(child, 'parsed');
+        const metaTool = getMetaToolSchema(toolName);
+        const coercedMetaArgs = metaTool ? coerceToolArgs(metaTool, args) : (args ?? {});
+        if (metaTool) {
+          const issues = validateToolArgs(metaTool, coercedMetaArgs);
+          if (issues.length > 0) {
+            record(trace, 'invalid');
+            throw new McpCallError('validation_error', formatValidationError(metaTool, issues));
           }
-          return this.callTool(name, subArgs, undefined, { automated, trace: child });
-        });
+        }
+        const result = await runMetaTool(
+          toolName,
+          coercedMetaArgs,
+          (name, subArgs, subCallId) => {
+            let child: Context | undefined;
+            if (trace) {
+              child = { ...trace, attemptId: crypto.randomUUID() };
+              record(child, 'candidate');
+              record(child, 'parsed');
+            }
+            return this.callTool(name, subArgs, subCallId, { automated, trace: child });
+          },
+          { parentCallId: callId },
+        );
         if (result?.isError === true) throw new ToolResultError(toolResultText(result), result.structuredContent);
         record(trace, 'localOk', start);
         return result;

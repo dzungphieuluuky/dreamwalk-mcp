@@ -61,7 +61,9 @@
     "copy_env": "bash bash-scripts/copy_env.sh",
     "set-global-env": "bash bash-scripts/set_global_env.sh",
     "setup:extension": "husky && pnpm build:eslint && pnpm copy_env",
-    "check:tokens": "node scripts/check-tokens-sync.mjs"
+    "check:tokens": "node scripts/check-tokens-sync.mjs",
+    "sync:schemas": "node scripts/sync-tool-schemas.mjs --write",
+    "check:schemas": "node scripts/sync-tool-schemas.mjs --check"
   },
   "devDependencies": {
     "@cfworker/json-schema": "4.1.1",
@@ -100,6 +102,7 @@
     "tailwindcss": "^4",
     "tslib": "^2.9.1",
     "turbo": "^2.11.17",
+    "typebox": "^1.4.13",
     "typescript": "6.0.3",
     "typescript-eslint": "^8.72.2",
     "vite": "6.4.6",

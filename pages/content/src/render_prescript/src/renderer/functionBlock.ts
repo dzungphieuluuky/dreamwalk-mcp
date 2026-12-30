@@ -1,6 +1,11 @@
 import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
 import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
+import {
+  isCallConcurrencySafe,
+  isRemoteMcpTool,
+  resourceLaneKey,
+} from '../../../../../../packages/core-protocol/src/call-coalescer';
 import { coerceToolArgs } from '../../../../../../packages/core-protocol/src/tool-args';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 const autoRun = (name: string | null | undefined, execute?: boolean, discovery?: boolean) => {
@@ -266,8 +271,23 @@ const scheduleAutoExecution = (
   }
 
   batch.pending++;
-  batch.executions = batch.executions
-    .then(async () => {
+  const state = useAppState.getState();
+  const catalog = state.availableTools;
+  let resolvedName = functionName;
+  try {
+    resolvedName = resolveToolName(functionName, catalog);
+  } catch {
+    // Keep raw name on ambiguity; execution will handle it.
+  }
+  const toolInfo = catalog.find(t => t.name === resolvedName);
+  const isSafe = isCallConcurrencySafe(resolvedName, args, toolInfo);
+  const concurrent =
+    isSafe &&
+    !((state.serverConfig?.connectionType as string | undefined) === 'native' && isRemoteMcpTool(resolvedName));
+  const laneKey = concurrent ? resourceLaneKey(resolvedName, args) : null;
+
+  batch.scheduleExecution({ concurrent, maxConcurrency: 4, laneKey }, async () => {
+    try {
       const aborted = () => cancelledByUser || !batch.current || batch.interrupted || batch.failed;
       if (aborted()) return;
       await waitForExecutionHistory();
@@ -417,12 +437,10 @@ const scheduleAutoExecution = (
         record(trace, 'stageTimeout');
         throw Error('Tool card or MCP connection unavailable');
       }
-    })
-    .catch(error => {
+    } catch (error) {
       batch.failed = true;
       logger.error('Auto-execution stopped. Run the card manually.', error);
-    })
-    .finally(() => {
+    } finally {
       const card = findCard();
       if (card) clearCardCountdown(card);
       if (!attempted && card) {
@@ -435,7 +453,8 @@ const scheduleAutoExecution = (
       batch.pendingBlocks.delete(blockId);
       batch.pending--;
       if (batch.current) executionTracker.cleanupBlock(blockId);
-    });
+    }
+  });
 };
 
 const syncParseErrorBanner = (

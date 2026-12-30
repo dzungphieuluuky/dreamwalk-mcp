@@ -38,6 +38,10 @@ function formatBounds(prop: Record<string, unknown>): string {
 }
 
 function formatType(prop: Record<string, unknown>, depth: number, maxDepth: number): string {
+  if ('const' in prop && prop.const !== undefined) {
+    return JSON.stringify(prop.const) ?? 'any';
+  }
+
   if (Array.isArray(prop.type)) {
     const types = prop.type.filter((t): t is string => typeof t === 'string');
     if (types.length > 0) return types.join('|');
@@ -66,7 +70,8 @@ function formatType(prop: Record<string, unknown>, depth: number, maxDepth: numb
     const shown = entries.slice(0, MAX_NESTED_KEYS).map(([k, v]) => {
       const star = nestedRequired.has(k) ? '*' : '';
       if (isRecord(v)) {
-        const hasShape = Boolean(v.type) || isRecord(v.properties) || Array.isArray(v.anyOf) || Array.isArray(v.oneOf);
+        const hasShape =
+          Boolean(v.type) || 'const' in v || isRecord(v.properties) || Array.isArray(v.anyOf) || Array.isArray(v.oneOf);
         if (hasShape) return `${k}${star}: ${formatType(v, depth + 1, maxDepth)}`;
       }
       return `${k}${star}`;
@@ -124,6 +129,45 @@ export function formatToolSignature(tool: SignatureToolLike, options?: ToolSigna
     : [];
 
   if (entries.length === 0) {
+    const variants =
+      schema && Array.isArray(schema.oneOf)
+        ? schema.oneOf
+        : schema && Array.isArray(schema.anyOf)
+          ? schema.anyOf
+          : undefined;
+    if (variants && variants.length > 0 && variants.every(v => isRecord(v) && isRecord(v.properties))) {
+      const shownBranches = (variants as Record<string, unknown>[]).slice(0, MAX_UNION_BRANCHES);
+      const more = variants.length > MAX_UNION_BRANCHES ? ' | …' : '';
+      const unionTiers: Array<{ depth: number; constraints: boolean; desc: boolean; namesOnly?: boolean }> = [
+        { depth: maxDepth, constraints: true, desc: true },
+        { depth: maxDepth, constraints: true, desc: false },
+        { depth: 0, constraints: true, desc: false },
+        { depth: 0, constraints: false, desc: false },
+        { depth: 0, constraints: false, desc: false, namesOnly: true },
+      ];
+      let shortest = '';
+      for (const tier of unionTiers) {
+        const rendered = shownBranches.map(branch => {
+          const bProps = branch.properties as Record<string, unknown>;
+          const bEntries = Object.entries(bProps).filter((e): e is [string, Record<string, unknown>] => isRecord(e[1]));
+          const bReq = new Set(
+            Array.isArray(branch.required) ? branch.required.filter((r): r is string => typeof r === 'string') : [],
+          );
+          const parts = bEntries.map(([k, v]) =>
+            tier.namesOnly
+              ? `${k}${bReq.has(k) ? '*' : '?'}`
+              : formatProperty(k, v, bReq.has(k), tier.depth, tier.constraints, tier.desc),
+          );
+          return `{${parts.join(', ')}}`;
+        });
+        const candidate = `${tool.name}(${rendered.join(' | ')}${more})`;
+        if (candidate.length <= maxChars) return candidate;
+        shortest = candidate;
+      }
+      if (maxChars <= 0) return '';
+      return `${shortest.slice(0, Math.max(0, maxChars - 1))}…`;
+    }
+
     const empty = `${tool.name}(no params)`;
     return empty.length <= maxChars ? empty : empty.slice(0, Math.max(0, maxChars));
   }

@@ -1,9 +1,37 @@
 import { useAppState } from '../stores/appState';
+import { resolveToolName } from '../stores/toolEnablement';
 import { MAX_ARTIFACTS, MAX_RANGE_LINES, resultArtifacts } from '../services/result-artifacts';
 import { tokenLedger } from '../services/token-ledger';
+import metaSchemas from '../../../../packages/core-protocol/src/schemas/generated/meta-schemas.json';
+import {
+  executeCoalescedWaves,
+  type CoalesceCallItem,
+  type CoalesceToolInfo,
+} from '../../../../packages/core-protocol/src/call-coalescer';
+import { coerceToolArgs } from '../../../../packages/core-protocol/src/tool-args';
 import { formatToolSignature, type ToolSignatureOptions } from '../../../../packages/core-protocol/src/tool-signature';
 
 export { formatToolSignature, type ToolSignatureOptions };
+
+export interface MetaToolSchema {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: {
+    readOnlyHint?: boolean;
+    destructiveHint?: boolean;
+    idempotentHint?: boolean;
+    openWorldHint?: boolean;
+    title?: string;
+  };
+}
+
+export const META_TOOL_SCHEMAS = metaSchemas as MetaToolSchema[];
+const META_TOOL_SCHEMA_MAP = new Map<string, MetaToolSchema>(META_TOOL_SCHEMAS.map(schema => [schema.name, schema]));
+
+export function getMetaToolSchema(name: string): MetaToolSchema | undefined {
+  return META_TOOL_SCHEMA_MAP.get(name);
+}
 
 /**
  * Meta-tools — client-side discovery helpers that never reach the background /
@@ -179,10 +207,11 @@ export function toolResultText(result: unknown): string {
   return JSON.stringify(result) ?? String(result);
 }
 
-/** Runs independent subcalls sequentially through the same callTool path (meta interception, connection guard, approval downstream all apply per subcall). */
+/** Runs independent subcalls with read-wave coalescing, dedup, and RW barriers through the standard callTool path. */
 async function executeBatch(
   args: Record<string, unknown>,
-  callTool: (name: string, args: Record<string, unknown>) => Promise<any>,
+  callTool: (name: string, args: Record<string, unknown>, callId?: string) => Promise<any>,
+  opts?: { parentCallId?: string },
 ) {
   const calls = Array.isArray(args.calls) ? args.calls : [];
   if (!calls.length || calls.length > MAX_BATCH_CALLS) {
@@ -196,24 +225,60 @@ async function executeBatch(
       ],
     };
   }
-  const results: Array<{ name: string; isError: boolean; text: string }> = [];
-  for (const item of calls) {
-    const name = typeof item?.name === 'string' ? item.name : '';
-    if (!name || name === BATCH_CALL) {
-      results.push({
-        name,
-        isError: true,
-        text: name === BATCH_CALL ? 'Nested batch_call is not allowed.' : 'Missing tool name.',
-      });
-      continue;
+  const state = useAppState.getState();
+  const availableTools = (state.availableTools ?? []) as Array<ToolLike & CoalesceToolInfo>;
+  const remoteMaxConcurrency = (state.serverConfig?.connectionType as string | undefined) === 'native' ? 1 : 4;
+
+  const items: CoalesceCallItem[] = calls.map((item, index) => {
+    const rawName = typeof item?.name === 'string' ? item.name : '';
+    if (!rawName) {
+      return { index, toolName: '', args: {}, invalidError: 'Missing tool name.' };
     }
+    if (rawName === BATCH_CALL) {
+      return { index, toolName: rawName, args: {}, invalidError: 'Nested batch_call is not allowed.' };
+    }
+    let resolvedName = rawName;
     try {
-      const result = await callTool(name, item.arguments ?? {});
-      results.push({ name, isError: result?.isError === true, text: toolResultText(result) });
+      resolvedName = resolveToolName(rawName, availableTools);
     } catch (error) {
-      results.push({ name, isError: true, text: error instanceof Error ? error.message : String(error) });
+      return {
+        index,
+        toolName: rawName,
+        args: {},
+        invalidError: error instanceof Error ? error.message : String(error),
+      };
     }
-  }
+    const toolInfo = availableTools.find(t => t.name === resolvedName);
+    const rawArgs =
+      item?.arguments && typeof item.arguments === 'object' && !Array.isArray(item.arguments)
+        ? (item.arguments as Record<string, unknown>)
+        : {};
+    const coercedArgs = toolInfo ? coerceToolArgs(toolInfo, rawArgs) : rawArgs;
+    return { index, toolName: resolvedName, args: coercedArgs, toolInfo };
+  });
+
+  const outcomes = await executeCoalescedWaves(items, {
+    maxConcurrency: 4,
+    remoteMaxConcurrency,
+    parentCallId: opts?.parentCallId,
+    executor: (item, subCallId) => callTool(item.toolName, item.args, subCallId),
+  });
+
+  const results: Array<{ name: string; isError: boolean; text: string }> = outcomes.map(outcome => {
+    if (outcome.error !== undefined && outcome.result === undefined) {
+      return {
+        name: outcome.toolName,
+        isError: true,
+        text: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
+      };
+    }
+    return {
+      name: outcome.toolName,
+      isError: outcome.isError === true,
+      text: toolResultText(outcome.result),
+    };
+  });
+
   const failed = results.filter(result => result.isError).length;
   const sections = results.map(
     ({ name, isError, text }, i) => `## ${i + 1}. ${name || '(unnamed)'} — ${isError ? 'ERROR' : 'ok'}\n${text}`,
@@ -226,12 +291,13 @@ async function executeBatch(
 export function runMetaTool(
   name: string,
   args: Record<string, unknown>,
-  callTool?: (name: string, args: Record<string, unknown>) => Promise<any>,
+  callTool?: (name: string, args: Record<string, unknown>, callId?: string) => Promise<any>,
+  opts?: { parentCallId?: string },
 ): any {
   if (name === BATCH_CALL) {
     if (!callTool)
       return { isError: true, content: [{ type: 'text', text: 'batch_call is unavailable in this context.' }] };
-    return executeBatch(args, callTool);
+    return executeBatch(args, callTool, opts);
   }
   if (name === GET_TOOL_RESULT_RANGE) {
     const callId = typeof args.call_id === 'string' ? args.call_id : typeof args.callId === 'string' ? args.callId : '';
@@ -278,10 +344,18 @@ export function runMetaTool(
         ? [args.name]
         : [];
     const found = names
-      .map(n => tools.find(t => t.name === n))
-      .filter((t): t is NonNullable<typeof t> => Boolean(t))
-      .map(t => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
-    const missing = names.filter(n => !tools.some(t => t.name === n));
+      .map(n => {
+        const tool = tools.find(t => t.name === n);
+        if (tool) return { name: tool.name, description: tool.description, input_schema: tool.input_schema };
+        if (META_TOOLS.has(n)) {
+          const meta = getMetaToolSchema(n);
+          if (meta) return { name: meta.name, description: meta.description, input_schema: meta.inputSchema };
+        }
+        return undefined;
+      })
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+    const foundNames = new Set(found.map(t => t.name));
+    const missing = names.filter(n => !foundNames.has(n));
     const text = found.length
       ? JSON.stringify(found) + (missing.length ? `\n\nUnknown tools: ${missing.join(', ')}` : '')
       : `No matching tools. Unknown: ${names.join(', ')}. Use ${TOOL_LOOKUP} to search.`;

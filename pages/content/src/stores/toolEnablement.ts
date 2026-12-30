@@ -36,14 +36,42 @@ export function resolveEnablement(stored: Set<string>, known: Set<string> | null
  * Unlisted transitions and all third-party tool mutations remain rug-pull blocked.
  */
 export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
-  'dreamwalk.read': [['df3e535507b7fe76', 'f2587c64479e9678']],
+  'dreamwalk.read': [
+    ['df3e535507b7fe76', 'f2587c64479e9678'],
+    ['df3e535507b7fe76', '1544e02f4fd6fbe6'],
+    ['f2587c64479e9678', '1544e02f4fd6fbe6'],
+    ['df3e535507b7fe76', '577e768956fa75c5'],
+    ['f2587c64479e9678', '577e768956fa75c5'],
+    ['1544e02f4fd6fbe6', '577e768956fa75c5'],
+  ],
   'dreamwalk.edit': [
     ['5a9d60996e1c9a3a', '392d49bc5ee5f782'],
     ['5a9d60996e1c9a3a', 'ee53dd72425e4405'],
     ['392d49bc5ee5f782', 'ee53dd72425e4405'],
+    ['5a9d60996e1c9a3a', '3215414971526188'],
+    ['392d49bc5ee5f782', '3215414971526188'],
+    ['ee53dd72425e4405', '3215414971526188'],
+    ['5a9d60996e1c9a3a', 'df10a7b88b4ed1d4'],
+    ['392d49bc5ee5f782', 'df10a7b88b4ed1d4'],
+    ['ee53dd72425e4405', 'df10a7b88b4ed1d4'],
+    ['3215414971526188', 'df10a7b88b4ed1d4'],
   ],
-  'dreamwalk.sh': [['395629d00c413ea6', '67ca99b495227122']],
-  'dreamwalk.search': [['bd611ac48779403d', '49f05be2a82c0256']],
+  'dreamwalk.sh': [
+    ['395629d00c413ea6', '67ca99b495227122'],
+    ['395629d00c413ea6', '9a866183855e2536'],
+    ['67ca99b495227122', '9a866183855e2536'],
+    ['395629d00c413ea6', 'f8312c14e8c1c8bb'],
+    ['67ca99b495227122', 'f8312c14e8c1c8bb'],
+    ['9a866183855e2536', 'f8312c14e8c1c8bb'],
+  ],
+  'dreamwalk.search': [
+    ['bd611ac48779403d', '49f05be2a82c0256'],
+    ['bd611ac48779403d', '07d4e970dcb66f2c'],
+    ['49f05be2a82c0256', '07d4e970dcb66f2c'],
+    ['bd611ac48779403d', '2b8cd0a5eabfd737'],
+    ['49f05be2a82c0256', '2b8cd0a5eabfd737'],
+    ['07d4e970dcb66f2c', '2b8cd0a5eabfd737'],
+  ],
 };
 
 function isApprovedBuiltinTransition(name: string, prev: string, next: string): boolean {

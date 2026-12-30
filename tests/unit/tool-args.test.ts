@@ -330,8 +330,12 @@ describe('validateToolArgs and formatValidationError', () => {
     };
 
     expect(
-      validateToolArgs(tool, { path: '/tmp/a.txt', count: 2, mode: 'replace', tag: null, flex: 99, flexOne: 123 }),
+      validateToolArgs(tool, { path: '/tmp/a.txt', count: 2, mode: 'replace', tag: null, flex: 'a', flexOne: true }),
     ).toEqual([]);
+    expect(validateToolArgs(tool, { path: '/tmp/a.txt', count: 2, flex: 99, flexOne: 123 })).toEqual([
+      expect.objectContaining({ key: 'flex' }),
+      expect.objectContaining({ key: 'flexOne' }),
+    ]);
 
     const missing = validateToolArgs(tool, { count: undefined });
     expect(missing.map(i => i.message)).toEqual([

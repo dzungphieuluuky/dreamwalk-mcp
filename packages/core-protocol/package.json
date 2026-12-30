@@ -2,5 +2,8 @@
   "name": "@extension/core-protocol",
   "private": true,
   "version": "0.10.3",
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "typebox": "^1.4.13"
+  }
 }

@@ -21,7 +21,13 @@ const liveV2Hashes: Record<string, string> = Object.fromEntries(
     const name = `dreamwalk.${t.name}`;
     return [
       name,
-      toolDefinitionHash({ name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }),
+      toolDefinitionHash({
+        name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+        annotations: t.annotations,
+        ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+      }),
     ];
   }),
 );

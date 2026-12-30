@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { createMetricsCollector } from './metrics.mjs';
+import { coerceToolArgs, formatValidationError, validateToolArgs } from './tool-args-gate.mjs';
 import {
   errMsg,
   isPlainObject,
@@ -462,16 +463,29 @@ export class DreamwalkServerManager {
       callCtx.builtin = Boolean(entry.builtin);
     }
     try {
-      const result =
-        kind === 'tools'
-          ? entry.builtin
-            ? await entry.handler(item.name, params.arguments ?? {}, {
-                onFirstOutput: () => {
-                  if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
-                },
-              })
-            : await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} })
-          : await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
+      let result;
+      if (kind === 'tools') {
+        if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+          return jsonRpcError(id, -32602, 'Tool arguments must be a JSON object');
+        }
+        if (entry.builtin) {
+          const builtinTool = { name: `${provider}.${item.name}`, inputSchema: item.inputSchema };
+          const coercedArgs = coerceToolArgs(builtinTool, params.arguments ?? {});
+          const issues = validateToolArgs(builtinTool, coercedArgs);
+          if (issues.length > 0) {
+            return jsonRpcError(id, -32602, formatValidationError(builtinTool, issues));
+          }
+          result = await entry.handler(item.name, coercedArgs, {
+            onFirstOutput: () => {
+              if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
+            },
+          });
+        } else {
+          result = await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} });
+        }
+      } else {
+        result = await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
+      }
       return { jsonrpc: '2.0', id, result };
     } catch (err) {
       return jsonRpcError(id, typeof err?.code === 'number' ? err.code : -32603, errMsg(err));

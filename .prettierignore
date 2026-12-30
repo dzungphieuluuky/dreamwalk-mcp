@@ -9,3 +9,6 @@ LICENSE
 *.md
 pnpm-lock.yaml
 packages/ui-glass/src/components/liquid-glass
+scripts/proxy/builtin-schemas.json
+scripts/proxy/tool-args-gate.mjs
+packages/core-protocol/src/schemas/generated/
