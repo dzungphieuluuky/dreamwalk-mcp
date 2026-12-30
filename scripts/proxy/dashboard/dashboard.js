@@ -203,7 +203,7 @@ function renderTargetBar(container, ratio, targetRatio, toneClass) {
   const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
   const target = Number.isFinite(targetRatio) ? Math.max(0, Math.min(1, targetRatio)) : 0;
   const svg = svgEl('svg', { viewBox: '0 0 100 4', preserveAspectRatio: 'none' });
-  svg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 1.5, fill: 'var(--ma-border)' }));
+  svg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 0, fill: 'var(--ma-border)' }));
   if (clamped > 0) {
     svg.appendChild(
       svgEl('rect', {
@@ -211,7 +211,7 @@ function renderTargetBar(container, ratio, targetRatio, toneClass) {
         y: 0.5,
         width: (clamped * 100).toFixed(1),
         height: 3,
-        rx: 1.5,
+        rx: 0,
         fill: toneClass,
       }),
     );
@@ -238,7 +238,7 @@ function renderSavedBar(container, savedTokens, totalTokens) {
   const denom = Math.max(0, totalTokens) + Math.max(0, savedTokens);
   const ratio = denom > 0 ? Math.min(1, Math.max(0, savedTokens) / denom) : 0;
   const svg = svgEl('svg', { viewBox: '0 0 100 4', preserveAspectRatio: 'none' });
-  svg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 1.5, fill: 'var(--ma-border)' }));
+  svg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 0, fill: 'var(--ma-border)' }));
   if (savedTokens > 0 && ratio > 0) {
     svg.appendChild(
       svgEl('rect', {
@@ -246,7 +246,7 @@ function renderSavedBar(container, savedTokens, totalTokens) {
         y: 0.5,
         width: Math.max(2, ratio * 100).toFixed(1),
         height: 3,
-        rx: 1.5,
+        rx: 0,
         fill: 'var(--ma-success-solid)',
       }),
     );
@@ -746,7 +746,7 @@ function renderChart(windowed) {
             y: (baseY - okH).toFixed(1),
             width: barW.toFixed(1),
             height: okH.toFixed(1),
-            rx: 2,
+            rx: 0,
             class: pt.incomplete ? 'chart-bar-incomplete' : 'chart-bar-primary',
           }),
         );
@@ -758,7 +758,7 @@ function renderChart(windowed) {
             y: (baseY - totalH).toFixed(1),
             width: barW.toFixed(1),
             height: Math.max(2, errH).toFixed(1),
-            rx: 2,
+            rx: 0,
             class: 'chart-bar-error',
           }),
         );
@@ -778,7 +778,7 @@ function renderChart(windowed) {
             y: (baseY - tokH).toFixed(1),
             width: barW.toFixed(1),
             height: Math.max(2, tokH).toFixed(1),
-            rx: 2,
+            rx: 0,
             class: 'chart-bar-primary',
           }),
         );
@@ -790,7 +790,7 @@ function renderChart(windowed) {
             y: (baseY - tokH - savedH).toFixed(1),
             width: barW.toFixed(1),
             height: Math.max(2, savedH).toFixed(1),
-            rx: 2,
+            rx: 0,
             class: 'chart-bar-saved',
           }),
         );
@@ -946,7 +946,7 @@ function renderUpstreams(upstreams) {
           y: 1,
           width: 3.8,
           height: 10,
-          rx: 1,
+          rx: 0,
           class: `tick-${tickState}`,
           'data-state': tickState,
         }),
@@ -1035,13 +1035,13 @@ function renderToolsTable(tools) {
       class: 'tool-share-svg',
       'aria-hidden': 'true',
     });
-    shareSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: 100, height: 3, rx: 1.5, class: 'share-track' }));
+    shareSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: 100, height: 3, rx: 0, class: 'share-track' }));
     const shareRectAttrs = {
       x: 0,
       y: 0,
       width: barPct > 0 ? Math.max(3, barPct).toFixed(1) : '0',
       height: 3,
-      rx: 1.5,
+      rx: 0,
       class: 'share-fill',
       'data-share-bar': '',
     };
@@ -1237,10 +1237,10 @@ function renderActivity() {
       class: 'activity-wf-svg',
       'aria-hidden': 'true',
     });
-    wfSvg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 1.5, class: 'wf-track' }));
+    wfSvg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: 100, height: 3, rx: 0, class: 'wf-track' }));
     if (durMs > 0) {
       const pct = Math.max(4, Math.min(100, (durMs / maxDur) * 100));
-      wfSvg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: pct.toFixed(1), height: 3, rx: 1.5, class: barCls }));
+      wfSvg.appendChild(svgEl('rect', { x: 0, y: 0.5, width: pct.toFixed(1), height: 3, rx: 0, class: barCls }));
     }
     wf.appendChild(wfSvg);
     row.appendChild(wf);

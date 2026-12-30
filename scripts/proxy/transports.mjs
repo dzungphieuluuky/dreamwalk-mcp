@@ -9,6 +9,8 @@ const DASHBOARD_PATHS = new Set([
   '/dashboard.css',
   '/dashboard.js',
   '/dashboard-model.mjs',
+  '/favicon.svg',
+  '/favicon.ico',
   '/metrics',
   '/metrics/stream',
   '/metrics/reset',
@@ -22,6 +24,8 @@ const DASHBOARD_STATIC_ASSETS = {
     file: './dashboard/dashboard-model.mjs',
     contentType: 'application/javascript; charset=utf-8',
   },
+  '/favicon.svg': { file: './dashboard/favicon.svg', contentType: 'image/svg+xml' },
+  '/favicon.ico': { file: './dashboard/favicon.svg', contentType: 'image/svg+xml' },
 };
 const DASHBOARD_SECURITY_HEADERS = {
   'Content-Security-Policy':

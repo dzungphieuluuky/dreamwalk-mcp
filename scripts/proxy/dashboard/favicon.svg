@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Washi paper square card -->
+  <rect x="2" y="2" width="60" height="60" fill="#FAF9F6" stroke="#141413" stroke-width="2" />
+  <!-- Top Sumi ink + Vermilion seal print rule -->
+  <rect x="2" y="2" width="48" height="4" fill="#141413" />
+  <rect x="50" y="2" width="12" height="4" fill="#C93326" />
+  <!-- Inner hanko vermilion stamp frame -->
+  <rect x="9" y="12" width="46" height="43" fill="none" stroke="#C93326" stroke-width="2.5" />
+  <!-- Crisp geometric DW monogram -->
+  <path
+    fill="#C93326"
+    d="M15 24h7.5c5.2 0 8.5 3.4 8.5 9.5S27.7 43 22.5 43H15V24zm3.8 3.4v12.2h3.5c3 0 4.8-2.1 4.8-6.1s-1.8-6.1-4.8-6.1h-3.5zM33.2 24h3.7l2.3 12.6L41.8 24h3.1l2.6 12.6L49.8 24h3.6l-3.9 19h-3.6l-2.5-11.8L41 43h-3.6l-4.2-19z"
+  />
+</svg>

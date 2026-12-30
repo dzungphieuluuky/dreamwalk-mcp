@@ -5,43 +5,51 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>Dreamwalk Proxy Dashboard</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/dashboard.css" />
     <script type="module" src="/dashboard.js"></script>
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to dashboard</a>
+    <div class="symbolic-accent-bar" aria-hidden="true"></div>
 
-    <header class="topbar">
-      <div class="topbar-brand">
-        <span class="brand-mark" aria-hidden="true">DW</span>
-        <div>
-          <h1 class="brand-title">Dreamwalk Proxy</h1>
-          <p class="brand-subtitle tabular" id="connection-meta">SSE · connecting…</p>
-        </div>
-      </div>
-
-      <div class="topbar-actions">
-        <div class="range-group" role="group" aria-label="Time range">
-          <button type="button" class="range-btn" data-range="1m" aria-pressed="false">1m</button>
-          <button type="button" class="range-btn" data-range="5m" aria-pressed="false">5m</button>
-          <button type="button" class="range-btn active" data-range="session" aria-pressed="true">Session</button>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <span class="brand-mark" aria-hidden="true">DW</span>
+          <div class="brand-copy">
+            <h1 class="brand-title">Dreamwalk Proxy</h1>
+            <p class="brand-subtitle tabular" id="connection-meta">SSE · connecting…</p>
+          </div>
         </div>
 
-        <span class="status-pill" id="live-status" data-state="connecting" role="status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="live-status-text">Connecting</span>
-        </span>
+        <div class="topbar-actions">
+          <div class="topbar-status-row">
+            <span class="status-pill" id="live-status" data-state="connecting" role="status" aria-live="polite">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span id="live-status-text">Connecting</span>
+            </span>
+            <button type="button" class="btn" id="btn-retry" hidden>Retry</button>
+          </div>
 
-        <button type="button" class="btn" id="btn-retry" hidden>Retry</button>
-        <button type="button" class="btn" id="btn-pause">Pause</button>
-        <button type="button" class="btn" id="btn-reset">Reset</button>
-        <button type="button" class="btn" id="btn-export">Export</button>
-        <button type="button" class="btn" id="btn-theme" aria-label="Toggle color theme">Dark</button>
-      </div>
-    </header>
+          <div class="range-group" role="group" aria-label="Time range">
+            <button type="button" class="range-btn" data-range="1m" aria-pressed="false">1m</button>
+            <button type="button" class="range-btn" data-range="5m" aria-pressed="false">5m</button>
+            <button type="button" class="range-btn active" data-range="session" aria-pressed="true">Session</button>
+          </div>
 
-    <p class="sr-only" id="loading-status" role="status"></p>
-    <main id="main-content" class="container" data-loading="true" aria-busy="true">
+          <div class="topbar-utility-grid">
+            <button type="button" class="btn" id="btn-pause">Pause</button>
+            <button type="button" class="btn" id="btn-reset">Reset</button>
+            <button type="button" class="btn" id="btn-export">Export</button>
+            <button type="button" class="btn" id="btn-theme" aria-label="Toggle color theme">Dark</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="workspace-col">
+        <p class="sr-only" id="loading-status" role="status"></p>
+        <main id="main-content" class="container" data-loading="true" aria-busy="true">
       <section class="auth-banner" id="auth-banner" hidden aria-labelledby="auth-heading">
         <div>
           <h2 id="auth-heading" class="panel-title">Bearer token required</h2>
@@ -256,9 +264,11 @@
       </div>
     </main>
 
-    <footer class="footer">
-      <span id="footer-uptime" class="tabular">Uptime 0s</span>
-      <span id="footer-streams" class="tabular">0 SSE · 0 HTTP · 0 WS · 0 dashboard</span>
-    </footer>
+        <footer class="footer">
+          <span id="footer-uptime" class="tabular">Uptime 0s</span>
+          <span id="footer-streams" class="tabular">0 SSE · 0 HTTP · 0 WS · 0 dashboard</span>
+        </footer>
+      </div>
+    </div>
   </body>
 </html>
