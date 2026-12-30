@@ -418,7 +418,7 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
       },
       {
         label: 'non-boolean fixed_strings',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","fixed_strings":"true"}\n@@DW_END ${token} 1\n~~~`,
+        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","fixed_strings":"yes"}\n@@DW_END ${token} 1\n~~~`,
       },
       {
         label: 'non-boolean case_sensitive',

@@ -1,5 +1,6 @@
 @import "../../../packages/shared/lib/tokens.css";
-@import "tailwindcss" important;
+@import "tailwindcss" important source(none);
 @import "../../../packages/tailwind-config/theme.css";
-@custom-variant dark (&:where(.dark, .dark *, [data-ma-theme="dark"], [data-ma-theme="dark"] *, :host(.dark), :host(.dark) *, .theme-dark, .theme-dark *));
+@custom-variant dark (&:where(.dark, .dark *, :host(.dark), :host(.dark) *));
+@source "./components/sidebar";
 @source "../../../packages/ui-glass/src/components/liquid-glass";

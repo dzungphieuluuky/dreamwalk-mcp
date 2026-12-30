@@ -18,20 +18,6 @@ function v2Call(
   ].join('\n');
 }
 
-function legacyLiteralCall(id: number, command: string, delimiter: string, fence = '````jsonl') {
-  const ticks = fence.match(/^`+/)![0];
-  return [
-    fence,
-    JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: id }),
-    JSON.stringify({ type: 'parameter', key: 'timeout_ms', value: 30000 }),
-    JSON.stringify({ type: 'parameter_start', key: 'command', delimiter }),
-    command,
-    delimiter,
-    JSON.stringify({ type: 'function_call_end', call_id: id }),
-    ticks,
-  ].join('\n');
-}
-
 async function readSessionSentinel(page: import('@playwright/test').Page): Promise<{
   token: string;
   text: string;
@@ -80,7 +66,7 @@ test.describe('per-session sentinel delimiter', () => {
     await page.screenshot({ path: info.outputPath('session-sentinel-instructions.png') });
   });
 
-  test('executes v2 @@DW_CALL, indented/stray-dot @@DW_END, legacy DW_END_OLD99X, and fails closed on EOF', async ({
+  test('executes v2 @@DW_CALL, indented/stray-dot @@DW_END, historical DW_END_OLD99X token, and fails closed on EOF', async ({
     lab,
   }, info) => {
     const { page } = lab;
@@ -121,9 +107,9 @@ test.describe('per-session sentinel delimiter', () => {
       args: { command: turn2Command, timeout_ms: 30000 },
     });
 
-    // Turn 3: historical reloaded legacy JSONL turn with DW_END_OLD99X still works.
+    // Turn 3: historical reloaded v2 turn with self-declared OLD99X token still works.
     const turn3Command = 'echo "historical sentinel still parses"';
-    const card3 = await turn(page, legacyLiteralCall(3, turn3Command, 'DW_END_OLD99X'));
+    const card3 = await turn(page, v2Call(3, turn3Command, 'OLD99X'));
     await expect(card3).toBeVisible();
     await card3.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(card3.getByRole('status')).toHaveText('sample.start_process finished');

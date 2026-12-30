@@ -2,7 +2,7 @@
 // handleMcpMessage envelope. Requests: { type, payload, origin, timestamp, id }.
 // Responses come back through sendResponse as { type, payload, success, error }.
 
-export type ConnectionType = 'sse' | 'websocket' | 'streamable-http';
+export type ConnectionType = 'streamable-http';
 
 export interface ServerConfig {
   uri: string;

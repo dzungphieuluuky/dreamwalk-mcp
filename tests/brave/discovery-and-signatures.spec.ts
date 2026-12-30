@@ -1,0 +1,101 @@
+import { expect } from '@playwright/test';
+import { test, turnAndRun } from './fixture';
+
+async function readInstructionsText(page: import('@playwright/test').Page): Promise<string> {
+  await page
+    .getByRole('radio', { name: 'Instructions' })
+    .or(page.getByRole('tab', { name: 'Instructions' }))
+    .click();
+  const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+  await expect(pre).toBeVisible();
+  await expect(pre).toContainText(/@@DW_CALL [A-HJ-NP-Z2-9]{6} /);
+  return (await pre.textContent()) ?? '';
+}
+
+test.describe('discovery-first prompt, enabled-only lookup, and compact signatures', () => {
+  test.use({ automation: { autoExecute: false } });
+
+  test('advertises tool_lookup and get_tool_schema with shared session token and excludes disabled tools', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    const text = await readInstructionsText(page);
+    const tokens = [...text.matchAll(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /g)].map(m => m[1]!);
+    expect(tokens.length).toBeGreaterThanOrEqual(3);
+    const token = tokens[0]!;
+    expect(new Set(tokens).size).toBe(1);
+
+    const blocks = [...text.matchAll(/^~~~text\n([\s\S]*?)\n~~~$/gm)].map(m => m[0]);
+    const lookupBlock = blocks.find(b => b.includes('"tool":"tool_lookup"'));
+    const schemaBlock = blocks.find(b => b.includes('"tool":"get_tool_schema"'));
+    expect(lookupBlock).toBeTruthy();
+    expect(schemaBlock).toBeTruthy();
+    expect(lookupBlock).toContain(`@@DW_CALL ${token} `);
+    expect(schemaBlock).toContain(`@@DW_CALL ${token} `);
+    expect(lookupBlock).toContain(`@@DW_END ${token} 5`);
+    expect(schemaBlock).toContain(`@@DW_END ${token} 6`);
+
+    await page.screenshot({ path: info.outputPath('instructions-discovery.png') });
+
+    // Extract and execute the tool_lookup example with query "echo" while sample.echo is enabled.
+    const echoLookup = lookupBlock!
+      .replace('"id":5', '"id":1')
+      .replace('"query":"keyword"', '"query":"echo"')
+      .replace(`@@DW_END ${token} 5`, `@@DW_END ${token} 1`);
+    const lookupCard1 = await turnAndRun(page, echoLookup);
+    await expect(lookupCard1.getByRole('status')).toHaveText('tool_lookup finished');
+    await lookupCard1.getByRole('button', { name: 'Show details', exact: true }).click();
+    await expect(lookupCard1.locator('.result-pre')).toContainText('sample.echo');
+
+    // Disable sample.echo in the sidebar Tools tab and confirm tool_lookup excludes it.
+    await page
+      .getByRole('radio', { name: /^Tools/ })
+      .or(page.getByRole('tab', { name: /^Tools/ }))
+      .click();
+    await page.getByPlaceholder('Search tools...').fill('echo');
+    const echoCheckbox = page.getByRole('checkbox', { name: 'Enable echo' }).first();
+    await expect(echoCheckbox).toBeChecked();
+    await echoCheckbox.uncheck();
+    await expect(echoCheckbox).not.toBeChecked();
+
+    const echoLookup2 = lookupBlock!
+      .replace('"id":5', '"id":2')
+      .replace('"query":"keyword"', '"query":"echo"')
+      .replace(`@@DW_END ${token} 5`, `@@DW_END ${token} 2`);
+    const lookupCard2 = await turnAndRun(page, echoLookup2);
+    await expect(lookupCard2.getByRole('status')).toHaveText('tool_lookup finished');
+    await lookupCard2.getByRole('button', { name: 'Show details', exact: true }).click();
+    await expect(lookupCard2.locator('.result-pre')).not.toContainText('sample.echo');
+
+    expect(lab.calls()).toEqual([]);
+  });
+
+  test('shows compact Expected signature (not pretty JSON) on non-EDIT_* dreamwalk.edit validation error', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    const invalidWrite = [
+      '~~~text',
+      '@@DW_CALL DSCSIG {"id":1,"tool":"dreamwalk.edit","path":"   ","mode":"write"}',
+      '@@DW_PART DSCSIG content',
+      'hello',
+      '@@DW_END DSCSIG 1',
+      '~~~',
+    ].join('\n');
+
+    const card = await turnAndRun(page, invalidWrite);
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.edit failed');
+    await card.getByRole('button', { name: 'Show details', exact: true }).click();
+    const resultPre = card.locator('.function-result-error');
+    await expect(resultPre).toContainText('Expected signature: dreamwalk.edit(');
+    await expect(resultPre).toContainText('(hashline|write|append)');
+    await expect(resultPre).not.toContainText('Expected input_schema');
+    await expect(resultPre).not.toContainText('"properties": {');
+
+    await page.screenshot({ path: info.outputPath('compact-signature-error.png') });
+  });
+});

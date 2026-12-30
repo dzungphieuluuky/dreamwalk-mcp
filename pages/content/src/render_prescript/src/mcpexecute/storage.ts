@@ -1,19 +1,32 @@
 import { createLogger } from '@extension/shared/lib/logger';
-import { normalizeConversationKey } from '../../../../../../packages/core-automation/src/conversation-scope';
+import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../../../../packages/core-automation/src/conversation-scope';
 import { loadChromeJson, saveChromeJson } from '../../../stores/chromeStateStorage';
 
 const logger = createLogger('STORAGE_KEY');
 
 export interface ExecutedFunction {
-  functionName: string; callId: string; contentSignature: string;
-  executedAt: number; params: Record<string, any>; paramsOmitted?: true;
+  functionName: string;
+  callId: string;
+  contentSignature: string;
+  executedAt: number;
+  params: Record<string, any>;
+  paramsOmitted?: true;
 }
-interface URLBasedFunctionHistory { [url: string]: Record<string, ExecutedFunction>; }
+interface URLBasedFunctionHistory {
+  [url: string]: Record<string, ExecutedFunction>;
+}
 
 const STORAGE_KEY = 'mcp_url_based_function_history';
 const CLEANUP = {
-  TTL_MS: 14 * 24 * 60 * 60 * 1000, MAX_ENTRIES_PER_URL: 50, MAX_ENTRIES_TOTAL: 500,
-  MAX_TOTAL_BYTES: 512 * 1024, MAX_ENTRY_BYTES: 64 * 1024, PERIODIC_MS: 10 * 60 * 1000,
+  TTL_MS: 14 * 24 * 60 * 60 * 1000,
+  MAX_ENTRIES_PER_URL: 50,
+  MAX_ENTRIES_TOTAL: 500,
+  MAX_TOTAL_BYTES: 512 * 1024,
+  MAX_ENTRY_BYTES: 64 * 1024,
+  PERIODIC_MS: 10 * 60 * 1000,
 } as const;
 
 // Memoized extension-private chrome.storage snapshot (pre-hydration writes win on merge).
@@ -23,6 +36,18 @@ let hydratedOnce = false;
 let pendingPreHydrationFlush = false;
 let cleanupScheduled = false;
 let cleanupTimer: ReturnType<typeof setInterval> | null = null;
+
+export const promoteExecutedFunctionScope = (fromUrl: string, toUrl: string): void => {
+  if (!canPromoteConversation(fromUrl, toUrl)) return;
+  const storage = getURLBasedStorage();
+  const fromKey = normalizeConversationKey(fromUrl);
+  const toKey = normalizeConversationKey(toUrl);
+  const bucket = storage[fromKey];
+  if (!bucket || fromKey === toKey) return;
+  storage[toKey] = { ...bucket, ...(storage[toKey] ?? {}) };
+  delete storage[fromKey];
+  writeURLBasedStorage(storage);
+};
 
 const getURLBasedStorage = (): URLBasedFunctionHistory => (memo ??= {});
 const generateExecutionKey = (fn: string, callId: string, sig: string): string => `${fn}:${callId}:${sig}`;
@@ -50,7 +75,9 @@ const parseStorageChangeValue = (raw: unknown): URLBasedFunctionHistory | null =
     try {
       const parsed = JSON.parse(raw);
       return parsed && typeof parsed === 'object' ? (parsed as URLBasedFunctionHistory) : null;
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   }
   return typeof raw === 'object' ? (raw as URLBasedFunctionHistory) : null;
 };
@@ -78,7 +105,10 @@ if (globalThis.location?.hostname !== 'www.google.com') void hydrateExecutionHis
 
 export const isExecutionHistoryHydrated = (): boolean => hydratedOnce;
 export const waitForExecutionHistory = (): Promise<void> =>
-  hydrateExecutionHistory().then(() => undefined, () => undefined);
+  hydrateExecutionHistory().then(
+    () => undefined,
+    () => undefined,
+  );
 
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -123,7 +153,10 @@ const writeURLBasedStorage = (storage: URLBasedFunctionHistory, allowPruneRetry 
 };
 
 export const storeExecutedFunction = (
-  functionName: string, callId: string, params: Record<string, any>, contentSignature: string,
+  functionName: string,
+  callId: string,
+  params: Record<string, any>,
+  contentSignature: string,
   url = window.location.href,
 ): ExecutedFunction => {
   let record: ExecutedFunction = { functionName, callId, contentSignature, executedAt: Date.now(), params };
@@ -151,7 +184,10 @@ export const storeExecutedFunction = (
 };
 
 export const pruneFunctionHistory = (): void => {
-  if (memo === null) { void hydrateExecutionHistory().catch(() => {}); return; }
+  if (memo === null) {
+    void hydrateExecutionHistory().catch(() => {});
+    return;
+  }
   const storage = memo;
   const cutoff = Date.now() - CLEANUP.TTL_MS;
   let changed = false;
@@ -159,7 +195,10 @@ export const pruneFunctionHistory = (): void => {
   for (const url of Object.keys(storage)) {
     const bucket = storage[url];
     for (const key of Object.keys(bucket)) {
-      if (bucket[key].executedAt < cutoff) { delete bucket[key]; changed = true; }
+      if (bucket[key].executedAt < cutoff) {
+        delete bucket[key];
+        changed = true;
+      }
     }
     const keys = Object.keys(bucket);
     if (keys.length === 0) {
@@ -167,7 +206,9 @@ export const pruneFunctionHistory = (): void => {
       changed = true;
     } else if (keys.length > CLEANUP.MAX_ENTRIES_PER_URL) {
       const kept: Record<string, ExecutedFunction> = {};
-      for (const k of keys.sort((a, b) => bucket[b].executedAt - bucket[a].executedAt).slice(0, CLEANUP.MAX_ENTRIES_PER_URL)) {
+      for (const k of keys
+        .sort((a, b) => bucket[b].executedAt - bucket[a].executedAt)
+        .slice(0, CLEANUP.MAX_ENTRIES_PER_URL)) {
         kept[k] = bucket[k];
       }
       storage[url] = kept;
@@ -175,9 +216,11 @@ export const pruneFunctionHistory = (): void => {
     }
   }
 
-  const flat = Object.entries(storage).flatMap(([url, bucket]) =>
-    Object.entries(bucket).map(([key, entry]) => ({ url, key, executedAt: entry.executedAt })),
-  ).sort((a, b) => a.executedAt - b.executedAt);
+  const flat = Object.entries(storage)
+    .flatMap(([url, bucket]) =>
+      Object.entries(bucket).map(([key, entry]) => ({ url, key, executedAt: entry.executedAt })),
+    )
+    .sort((a, b) => a.executedAt - b.executedAt);
 
   const evict = ({ url, key }: { url: string; key: string }) => {
     delete storage[url][key];
@@ -188,19 +231,30 @@ export const pruneFunctionHistory = (): void => {
   while (flat.length > 0 && JSON.stringify(storage).length > CLEANUP.MAX_TOTAL_BYTES) evict(flat.shift()!);
 
   if (changed) {
-    try { writeURLBasedStorage(storage); }
-    catch (error) { logger.error('Failed to write pruned function history:', error); memo = storage; }
+    try {
+      writeURLBasedStorage(storage);
+    } catch (error) {
+      logger.error('Failed to write pruned function history:', error);
+      memo = storage;
+    }
   }
 };
 
 export const stopPeriodicHistoryCleanup = (): void => {
-  if (cleanupTimer !== null) { clearInterval(cleanupTimer); cleanupTimer = null; }
+  if (cleanupTimer !== null) {
+    clearInterval(cleanupTimer);
+    cleanupTimer = null;
+  }
   cleanupScheduled = false;
 };
 
 export const runStorageCleanup = (): void => {
   pruneFunctionHistory();
-  try { chrome?.storage?.local?.remove?.('mcp_executed_tools'); } catch { /* chrome.storage may be unavailable */ }
+  try {
+    chrome?.storage?.local?.remove?.('mcp_executed_tools');
+  } catch {
+    /* chrome.storage may be unavailable */
+  }
   if (!cleanupScheduled) {
     cleanupScheduled = true;
     cleanupTimer = setInterval(() => {
@@ -222,12 +276,18 @@ export const getExecutedFunctions = (): (ExecutedFunction & { url: string })[] =
 };
 
 export const getExecutedFunctionsForUrl = (url: string): ExecutedFunction[] => Object.values(getBucket(url) ?? {});
-export const getExecutedFunctionsForCurrentUrl = (): ExecutedFunction[] => getExecutedFunctionsForUrl(window.location.href);
-export const getPreviousExecution = (functionName: string, callId: string, contentSignature: string): ExecutedFunction | null =>
-  getBucket()?.[generateExecutionKey(functionName, callId, contentSignature)] || null;
+export const getExecutedFunctionsForCurrentUrl = (): ExecutedFunction[] =>
+  getExecutedFunctionsForUrl(window.location.href);
+export const getPreviousExecution = (
+  functionName: string,
+  callId: string,
+  contentSignature: string,
+): ExecutedFunction | null => getBucket()?.[generateExecutionKey(functionName, callId, contentSignature)] || null;
 export const getPreviousExecutionLegacy = (callId: string, contentSignature: string): ExecutedFunction | null => {
   const bucket = getBucket();
-  return bucket ? (Object.values(bucket).find(f => f.callId === callId && f.contentSignature === contentSignature) ?? null) : null;
+  return bucket
+    ? (Object.values(bucket).find(f => f.callId === callId && f.contentSignature === contentSignature) ?? null)
+    : null;
 };
 
 export const generateContentSignature = (functionName: string, params: Record<string, any>): string => {
@@ -245,5 +305,9 @@ export const generateContentSignature = (functionName: string, params: Record<st
 };
 
 export const formatExecutionTime = (timestamp: number): string => {
-  try { return new Date(timestamp).toLocaleString(); } catch { return 'Unknown date'; }
+  try {
+    return new Date(timestamp).toLocaleString();
+  } catch {
+    return 'Unknown date';
+  }
 };

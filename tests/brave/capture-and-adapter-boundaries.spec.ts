@@ -61,7 +61,7 @@ test('multiple browser-bridge:insert-capture messages acknowledge and preserve F
 
 test('normal tool-call delivery smoke test after dead-stack removal', async ({ lab }, info) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const cards = await turnAndRun(page, call('echo', 901, 'post-cleanup smoke'));
   await expect(cards.first().getByRole('status')).toHaveText('sample.echo finished');

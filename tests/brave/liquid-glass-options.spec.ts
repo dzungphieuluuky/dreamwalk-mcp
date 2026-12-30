@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, openTrace, test, turn, turnAndRun } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 async function settleGlass(page: Page) {
   await page.evaluate(
@@ -46,7 +46,7 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     expect(clippedAncestor).toBeNull();
 
     // Verify required accessible button names and native selects
-    await expect(options.getByRole('button', { name: 'Open Trace', exact: true })).toBeVisible();
+    await expect(options.getByRole('button', { name: 'Open Dashboard', exact: true })).toBeVisible();
     await expect(options.getByRole('button', { name: /^(Allow access|Remove access)$/ })).toBeVisible();
     await expect(options.getByRole('button', { name: 'Add', exact: true })).toBeVisible();
     await expect(options.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
@@ -55,21 +55,23 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
 
     // Keyboard Tab navigation lands on glass controls with visible focus indicator
     await options.locator('body').click({ position: { x: 4, y: 4 } });
-    let focusedOpenTrace = false;
+    let focusedOpenDashboard = false;
     for (let i = 0; i < 12; i++) {
       await options.keyboard.press('Tab');
       const name = await options.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
-      if (name === 'Open Trace') {
-        focusedOpenTrace = true;
+      if (name === 'Open Dashboard') {
+        focusedOpenDashboard = true;
         break;
       }
     }
-    expect(focusedOpenTrace).toBe(true);
-    const openTraceFocusStyle = await options.getByRole('button', { name: 'Open Trace', exact: true }).evaluate(el => {
-      const st = getComputedStyle(el);
-      return { outlineStyle: st.outlineStyle, boxShadow: st.boxShadow };
-    });
-    expect(openTraceFocusStyle.outlineStyle !== 'none' || openTraceFocusStyle.boxShadow !== 'none').toBe(true);
+    expect(focusedOpenDashboard).toBe(true);
+    const openDashboardFocusStyle = await options
+      .getByRole('button', { name: 'Open Dashboard', exact: true })
+      .evaluate(el => {
+        const st = getComputedStyle(el);
+        return { outlineStyle: st.outlineStyle, boxShadow: st.boxShadow };
+      });
+    expect(openDashboardFocusStyle.outlineStyle !== 'none' || openDashboardFocusStyle.boxShadow !== 'none').toBe(true);
 
     // Move focus away before clean screenshots
     await options.locator('body').click({ position: { x: 4, y: 4 } });
@@ -89,9 +91,9 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     await options.screenshot({ path: info.outputPath('options-reduced-motion.png'), fullPage: true });
 
     // GlassActionButton Save: idle -> success (Saved) -> reset on key change
-    await lab.connect('sse');
-    const urlInput = options.getByPlaceholder('http://localhost:3006/sse');
-    await urlInput.fill(`${lab.origin}/sse`);
+    await lab.connect('streamable-http');
+    const urlInput = options.getByPlaceholder('http://localhost:3006/mcp');
+    await urlInput.fill(`${lab.origin}/mcp`);
     await saveBtn.click();
     await expect(saveBtn).toHaveAttribute('data-state', 'success');
     await expect(saveBtn).toContainText('Saved');
@@ -99,7 +101,7 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     await options.screenshot({ path: info.outputPath('options-save-success.png'), fullPage: true });
 
     // Changing input resets GlassActionButton back to idle immediately via resetKey
-    await urlInput.fill('http://127.0.0.1:1/sse');
+    await urlInput.fill('http://127.0.0.1:1/mcp');
     await expect(saveBtn).toHaveAttribute('data-state', 'idle');
 
     // GlassActionButton Save: simulated failure -> error label + McpDiagnosisCard visible
@@ -252,80 +254,11 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     await consentPage.close();
   });
 
-  test.describe('Trace GlassTabs filter & narrow 200% zoom reflow', () => {
-    test.use({ automation: { autoExecute: true } });
-
-    test('Trace All vs Issues filter and zero horizontal overflow at 400x840 zoom 2', async ({ lab }, info) => {
-      await lab.connect('sse');
-      const panel = await openTrace(lab);
-      await panel.setViewportSize({ width: 400, height: 840 });
-
-      // Clean turn (no issues)
-      await turnAndRun(lab.page, call('echo', 1, 'clean-call'));
-      await expect(panel.locator('summary')).toHaveText(['Call 1 · Execution succeeded']);
-
-      const filterTabs = panel.getByLabel('Filter trace events');
-      const allTab = filterTabs.getByRole('radio', { name: 'All' }).or(filterTabs.getByRole('tab', { name: 'All' }));
-      const issuesTab = filterTabs
-        .getByRole('radio', { name: 'Issues' })
-        .or(filterTabs.getByRole('tab', { name: 'Issues' }));
-
-      await issuesTab.click();
-      await expect(panel.getByText('No issues recorded for this turn.')).toBeVisible();
-      await allTab.click();
-      await expect(panel.locator('summary')).toHaveText(['Call 1 · Execution succeeded']);
-
-      // Mixed turn: one passing call + one failing call
-      await lab.page
-        .locator('main > div')
-        .first()
-        .evaluate(el => el.remove());
-      await panel.getByRole('button', { name: 'Clear history' }).click();
-      await expect(panel.getByText(/No recent activity/)).toBeVisible();
-
-      await turn(lab.page, call('echo', 10, 'ok') + '\n' + call('fail', 11, 'boom'));
-      await expect(panel.locator('summary')).toHaveText(['Call 1 · Execution succeeded', 'Call 2 · Execution failed']);
-
-      await panel.emulateMedia({ colorScheme: 'light' });
-      await expect.poll(() => panel.evaluate(() => document.body.dataset.theme)).toBe('light');
-      await settleGlass(panel);
-      // Verify breathing room between GlassTabs and metadata paragraph below it
-      const spacing = await panel.evaluate(() => {
-        const tabs = document.querySelector('[aria-label="Filter trace events"]');
-        const meta = document.querySelector('main > p');
-        if (!tabs || !meta) return -1;
-        return meta.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
-      });
-      expect(spacing).toBeGreaterThanOrEqual(8);
-      await panel.screenshot({ path: info.outputPath('trace-all-light.png'), fullPage: true });
-
-      await issuesTab.click();
-      await expect(panel.locator('summary')).toHaveText(['Call 2 · Execution failed']);
-      await settleGlass(panel);
-      await panel.screenshot({ path: info.outputPath('trace-issues-light.png'), fullPage: true });
-
-      // Dark mode + narrow 400x840 at 200% zoom -> zero horizontal overflow
-      await panel.emulateMedia({ colorScheme: 'dark' });
-      await expect.poll(() => panel.evaluate(() => document.body.dataset.theme)).toBe('dark');
-      await panel.evaluate(() => (document.body.style.zoom = '2'));
-      await settleGlass(panel);
-      expect(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await panel.screenshot({ path: info.outputPath('trace-issues-dark-zoom.png'), fullPage: true });
-
-      await allTab.click();
-      await settleGlass(panel);
-      expect(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await panel.screenshot({ path: info.outputPath('trace-all-dark-zoom.png'), fullPage: true });
-
-      await panel.close();
-    });
-  });
-
   test('MCP Popover GlassButtonGroup avoids UA button styles and ignores .dark ancestor class', async ({
     lab,
   }, info) => {
     const { page } = lab;
-    await lab.connect('sse');
+    await lab.connect('streamable-http');
     await page.emulateMedia({ colorScheme: 'light' });
     await page.evaluate(() => {
       document.body.style.backgroundColor = '#fff';
@@ -433,7 +366,7 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     lab,
   }, info) => {
     const { page } = lab;
-    await lab.connect('sse');
+    await lab.connect('streamable-http');
     await page.emulateMedia({ colorScheme: 'light' });
     await page.evaluate(() => {
       document.body.style.backgroundColor = '#fff';
@@ -447,7 +380,7 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
     const saveBtn = page.getByRole('button', { name: 'Save & Reconnect', exact: true });
     await expect(saveBtn).toBeVisible();
 
-    await uriInput.fill('http://127.0.0.1:1/sse');
+    await uriInput.fill('http://127.0.0.1:1/mcp');
     await saveBtn.click();
 
     await expect(saveBtn).toHaveAttribute('data-state', 'idle', { timeout: 10_000 });
@@ -471,7 +404,7 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
       document.body.style.backgroundColor = '#fff';
       document.body.style.color = '#181818';
     });
-    await uriInput.fill(`${lab.origin}/sse`);
+    await uriInput.fill(`${lab.origin}/mcp`);
     await expect(saveBtn).toContainText('Save & Reconnect');
     await expect(saveBtn).not.toContainText('Failed — retry');
 

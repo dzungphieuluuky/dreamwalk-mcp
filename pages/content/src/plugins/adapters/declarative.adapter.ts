@@ -1,3 +1,4 @@
+import { ensureUiDeps, loadPopoverChunk } from '../../components/ui-deps';
 import { BaseAdapterPlugin, type AdapterCapability, type ChipAnchors, type PluginContext } from '../adapter-controller';
 import { subscribeDomHub } from '../../core/dom-hub';
 import { clickWhenReady } from '../../services/automation-batch';
@@ -67,6 +68,7 @@ export interface HostAdapterProfile {
   isUrlSupported?: (url: URL) => boolean;
   findButtonInsertionPoint?: (doc: Document) => ButtonInsertionPoint | null;
   findSubmitButton?: (doc: Document) => HTMLElement | null;
+  isSubmitTarget?: (target: Element, input: HTMLElement) => boolean;
   insertText?: (
     adapter: DeclarativeHostAdapter,
     text: string,
@@ -377,7 +379,16 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     const container = this.profile.resolveChipContainer?.(input) ?? input.closest('form') ?? input.parentElement;
     if (!container) return null;
     const submitButtonSelector = this.profile.selectors.chipSubmitButtonSelector ?? this.profile.selectors.submitButton;
-    return { input, container, submitButtonSelector };
+    return {
+      input,
+      container,
+      submitButtonSelector,
+      ...(this.profile.isSubmitTarget ? { isSubmitTarget: target => this.profile.isSubmitTarget!(target, input) } : {}),
+    };
+  }
+
+  hasPendingChips(): boolean {
+    return this.profile.enableInputChips !== false && inputChips.hasPendingChips(this);
   }
 
   async insertText(
@@ -598,7 +609,8 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   protected resolveChatInput(): HTMLElement | null {
-    return safeQueryFirst<HTMLElement>(document, this.profile.selectors.chatInput);
+    const all = safeQueryAll<HTMLElement>(document, this.profile.selectors.chatInput);
+    return all.find(el => isElementVisible(el)) ?? all[0] ?? null;
   }
 
   protected findSubmitControl(): HTMLElement | null {
@@ -730,18 +742,14 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
         }
       : undefined;
 
-    void Promise.all([import('react'), import('react-dom/client'), import('../../components/mcpPopover/mcpPopover')])
-      .then(([React, ReactDOM, { MCPPopover }]) => {
+    void loadPopoverChunk()
+      .then(({ mountPopover }) => {
         if (this.mcpPopoverContainer !== container || !container.isConnected) return;
-        const root = ReactDOM.createRoot(container);
-        this.mcpPopoverRoot = root;
-        root.render(
-          React.createElement(MCPPopover, {
-            toggleStateManager: sharedToggleStateManager,
-            adapterButtonConfig,
-            adapterName: this.name,
-          }),
-        );
+        this.mcpPopoverRoot = mountPopover(container, ensureUiDeps(), {
+          toggleStateManager: sharedToggleStateManager,
+          adapterButtonConfig,
+          adapterName: this.name,
+        });
       })
       .catch(err => {
         this.context?.logger.error(`Failed to render MCP popover for ${this.name}:`, err);
@@ -880,10 +888,12 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
   }
 
   private emitExecutionFailed(toolName: string, error: string): void {
-    this.context?.stores?.tool?.()?.recordExecutionFailed?.(
-      toolName,
-      error,
-      `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
-    );
+    this.context?.stores
+      ?.tool?.()
+      ?.recordExecutionFailed?.(
+        toolName,
+        error,
+        `${this.name}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+      );
   }
 }

@@ -86,7 +86,7 @@ test.describe('automatic conversation', () => {
     const { page, calls } = lab;
     await turnAndRun(page, call('echo', 1, 'first result'));
     await expect.poll(() => submissions(page)).toHaveLength(1);
-    await turn(page, [call('slow', 2, 'second result'), call('echo', 3, 'third result')].join('\n'));
+    await turn(page, [call('slow', 2, 'second result'), call('echo', 3, 'third result')]);
     await expect.poll(() => submissions(page), { timeout: 14000 }).toHaveLength(2);
     await page.waitForTimeout(2500);
     expect(calls().map(c => c.name)).toEqual(['echo', 'slow', 'echo']);
@@ -174,8 +174,14 @@ test.describe('coding conversation', () => {
       const prompt = attachmentPrompt(receipt);
       expect(prompt).not.toBe(previousPrompt);
       previousPrompt = prompt;
-      if (i === 2) expect(receipt.replace(filename, '')).toMatch(/error|fail/i);
-      expect(receipt).not.toMatch(/function_call_start|parameter_start|END_COMMAND|timeout_ms/);
+      if (i === 2) {
+        expect(receipt.replace(filename, '')).toMatch(/error|fail/i);
+        expect(receipt).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 1/3]');
+        expect(receipt).toContain('[SELF-REFLECTION]: the tool call must');
+      } else {
+        expect(receipt).not.toMatch(/timeout_ms/);
+      }
+      expect(receipt).not.toMatch(/function_call_start|parameter_start|END_COMMAND/);
       const results = await uploads(lab.page);
       expect(results).toHaveLength(i + 1);
       expect(results[i]).toContain(expected);

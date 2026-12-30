@@ -371,7 +371,7 @@ describe('Phase 8 · #36 Local bridge dispatch consistency', () => {
       }),
     };
 
-    vi.doMock('../../apps/extension/src/background/native-transport', () => ({
+    vi.doMock('../../chrome-extension/src/background/native-transport', () => ({
       NativeMessagingTransport: class {
         close = vi.fn();
         exchange = vi.fn();
@@ -387,7 +387,7 @@ describe('Phase 8 · #36 Local bridge dispatch consistency', () => {
       },
     }));
 
-    const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
+    const { bridgeRequest } = await import('../../chrome-extension/src/background/protocol-service');
     const sender = {
       id: 'ext-id',
       url: 'chrome-extension://ext-id/options/index.html',
@@ -411,6 +411,6 @@ describe('Phase 8 · #36 Local bridge dispatch consistency', () => {
 
     const called = await bridgeRequest({ op: 'call', name: 'sample.echo', args: {} }, sender);
     expect(called).toMatchObject({ isToolError: false });
-    expect(callToolSpy).toHaveBeenCalledWith('sample.echo', {}, expect.any(Function));
+    expect(callToolSpy).toHaveBeenCalledWith('sample.echo', {});
   });
 });

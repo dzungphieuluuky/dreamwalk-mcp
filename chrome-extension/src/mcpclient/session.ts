@@ -1,7 +1,5 @@
 import { McpClient as CoreMcpClient, ProtocolError, type ServerInfo } from '../../../packages/core-protocol/src/client';
-import { SseTransport } from '../../../packages/core-protocol/src/sse-transport';
 import { isLoopback, StreamableHttpTransport } from '../../../packages/core-protocol/src/streamable-http';
-import { WebSocketTransport } from '../../../packages/core-protocol/src/ws-transport';
 import { createLogger } from '@extension/shared/lib/logger';
 import { classifyConnectionError } from '@extension/shared/lib/connection-diagnostics';
 import type {
@@ -13,7 +11,7 @@ import type {
 
 const logger = createLogger('McpSession');
 
-export type TransportType = 'sse' | 'websocket' | 'streamable-http';
+export type TransportType = 'streamable-http';
 export interface ConnectionRequest {
   uri: string;
   type: TransportType;
@@ -21,8 +19,6 @@ export interface ConnectionRequest {
 }
 export interface ClientConfig {
   plugins?: {
-    sse?: { connectionTimeout?: number };
-    websocket?: { protocols?: string[]; connectionTimeout?: number; binaryType?: 'blob' | 'arraybuffer' };
     'streamable-http'?: { connectionTimeout?: number };
   };
 }
@@ -38,37 +34,28 @@ export interface AllEvents {
 }
 
 type Listener<T> = (event: T) => void;
-type ManagedTransport = SseTransport | WebSocketTransport | StreamableHttpTransport;
 
 const PRIMITIVES_CACHE_TTL_MS = 5_000;
 const CONNECT_TIMEOUT_MS = 30_000;
 const HEALTH_PING_TIMEOUT_MS = 8_000;
-const DEFAULT_PLUGINS: NonNullable<ClientConfig['plugins']> = {
-  sse: { connectionTimeout: 5000 },
-  websocket: { protocols: ['mcp-v1'], binaryType: 'arraybuffer' },
-  'streamable-http': { connectionTimeout: 5000 },
-};
 
 export class McpSession {
   private listeners = new Map<keyof AllEvents, Set<Listener<any>>>();
-  private config: NonNullable<ClientConfig['plugins']>;
   private coreClient: CoreMcpClient | null = null;
-  private activeTransport: ManagedTransport | null = null;
+  private activeTransport: StreamableHttpTransport | null = null;
   private activeType: TransportType | null = null;
   private activeUri = '';
   private isConnectedFlag = false;
   private disconnecting = false;
+  private connectEpoch = 0;
   private connectionPromise: Promise<void> | null = null;
-  private transportUnsubscribers: Array<() => void> = [];
   private inflightToolCalls = 0;
   lastHealthFailure: 'timeout' | 'unreachable' | null = null;
   private primitivesCache: PrimitivesResponse | null = null;
   private primitivesCacheTime = 0;
   private lastDiscoveryStatus: DiscoveryStatus | null = null;
 
-  constructor(config: ClientConfig = {}) {
-    this.config = { ...DEFAULT_PLUGINS, ...config.plugins };
-  }
+  constructor(_config: ClientConfig = {}) {}
 
   on<K extends keyof AllEvents>(event: K, listener: Listener<AllEvents[K]>): this {
     let set = this.listeners.get(event);
@@ -118,27 +105,17 @@ export class McpSession {
     }
   }
 
-  private createTransport(request: ConnectionRequest, token?: string): ManagedTransport {
-    const { uri, type, config } = request;
-    if (type === 'websocket') {
-      const ws = { ...this.config.websocket, ...config };
-      const endpoint = new URL(uri);
-      if (token) endpoint.searchParams.set('token', token);
-      return new WebSocketTransport(endpoint.href, {
-        protocols: ws.protocols,
-        connectTimeoutMs: ws.connectionTimeout,
-        binaryType: ws.binaryType,
-      });
-    }
-    if (type === 'streamable-http') return new StreamableHttpTransport(uri, token ? async () => token : undefined);
-    const sse = { ...this.config.sse, ...config };
-    return new SseTransport(uri, { token, connectTimeoutMs: sse.connectionTimeout });
+  private createTransport(request: ConnectionRequest, getToken?: () => Promise<string>): StreamableHttpTransport {
+    return new StreamableHttpTransport(request.uri, getToken);
   }
 
   private async performConnection(request: ConnectionRequest): Promise<void> {
     const { uri, type } = request;
+    let transport: StreamableHttpTransport | null = null;
+    let epoch = ++this.connectEpoch;
     try {
       if (this.isConnectedFlag) await this.disconnect();
+      epoch = ++this.connectEpoch;
       this.disconnecting = false;
       const endpoint = new URL(uri);
       let token: string | undefined;
@@ -146,9 +123,11 @@ export class McpSession {
         const { mcpProxyAuth } = await chrome.storage.session.get<{ mcpProxyAuth?: { uri: string; token: string } }>(
           'mcpProxyAuth',
         );
+        if (epoch !== this.connectEpoch || this.disconnecting) return;
         if (mcpProxyAuth?.uri === endpoint.href) token = mcpProxyAuth.token;
       }
-      const transport = this.createTransport(request, token);
+      const authToken = token;
+      transport = this.createTransport(request, authToken ? async () => authToken : undefined);
       const client = new CoreMcpClient(`mcp-${type}`, transport, undefined, {
         acceptCompatVersions: true,
         skipDiscover: true,
@@ -157,27 +136,11 @@ export class McpSession {
       this.activeType = type;
       this.coreClient = client;
 
-      const onDrop = (droppedType: TransportType, detail: string) => {
-        if (this.activeTransport !== transport || this.disconnecting) return;
-        this.isConnectedFlag = false;
-        this.emit('connection:status-changed', { isConnected: false, type: droppedType, dropped: true, detail });
-        void this.cleanup();
-      };
-      if (transport instanceof SseTransport) {
-        this.transportUnsubscribers.push(transport.onStreamLoss(() => onDrop('sse', 'SSE stream disconnected')));
-      } else if (transport instanceof WebSocketTransport) {
-        this.transportUnsubscribers.push(
-          transport.onClose(() => onDrop('websocket', 'WebSocket disconnected: connection closed')),
-        );
-      }
-
+      const ownedTransport = transport;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          (async () => {
-            if (transport instanceof SseTransport || transport instanceof WebSocketTransport) await transport.connect();
-            await client.connect();
-          })(),
+          client.connect(),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
               () => reject(new Error(`MCP client connection timeout after ${CONNECT_TIMEOUT_MS}ms`)),
@@ -187,6 +150,11 @@ export class McpSession {
         ]);
       } finally {
         clearTimeout(timer);
+      }
+
+      if (epoch !== this.connectEpoch || this.activeTransport !== ownedTransport || this.disconnecting) {
+        await ownedTransport.close().catch(() => {});
+        return;
       }
 
       this.isConnectedFlag = true;
@@ -200,6 +168,10 @@ export class McpSession {
           ? error
           : new Error(`${type}: ${diagnosis.title}. ${diagnosis.cause}`);
       logger.error('Connection failed:', error);
+      if (epoch !== this.connectEpoch && this.activeTransport !== transport) {
+        if (transport) await transport.close().catch(() => {});
+        throw wrapped;
+      }
       await this.cleanup();
       this.emit('client:error', { error: wrapped, context: 'connection' });
       this.emit('connection:status-changed', { isConnected: false, type, error: wrapped.message });
@@ -208,6 +180,7 @@ export class McpSession {
   }
 
   async disconnect(): Promise<void> {
+    this.connectEpoch++;
     if (!this.isConnectedFlag && !this.activeTransport) return;
     const currentType = this.activeType;
     this.disconnecting = true;
@@ -226,7 +199,7 @@ export class McpSession {
   }
 
   private async cleanup(): Promise<void> {
-    for (const u of this.transportUnsubscribers.splice(0)) u();
+    this.connectEpoch++;
     const transport = this.activeTransport;
     this.activeTransport = null;
     this.coreClient = null;
@@ -254,15 +227,11 @@ export class McpSession {
     toolName: string,
     args: Record<string, any>,
     adapterName?: string,
-    onStreamLoss?: () => void,
+    _onStreamLoss?: () => void,
     meta?: Record<string, unknown>,
   ): Promise<any> {
     if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport)
       throw new Error('Not connected to any MCP server');
-    const unsubLoss =
-      this.activeTransport instanceof SseTransport && onStreamLoss
-        ? this.activeTransport.onStreamLoss(onStreamLoss)
-        : undefined;
     this.inflightToolCalls++;
     try {
       const callMeta =
@@ -274,7 +243,6 @@ export class McpSession {
       await this.handleFailureIfUnhealthy('Connection lost during tool call');
       throw error instanceof Error ? error : new Error(String(error));
     } finally {
-      unsubLoss?.();
       this.inflightToolCalls--;
     }
   }
@@ -386,6 +354,14 @@ export class McpSession {
     const { activeTransport: transport, coreClient: client } = this;
     try {
       await client.ping(HEALTH_PING_TIMEOUT_MS);
+      if (
+        this.connectionPromise ||
+        !this.isConnectedFlag ||
+        this.activeTransport !== transport ||
+        this.coreClient !== client
+      ) {
+        return false;
+      }
       this.lastHealthFailure = null;
       return true;
     } catch (error) {

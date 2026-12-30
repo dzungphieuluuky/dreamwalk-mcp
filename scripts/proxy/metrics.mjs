@@ -53,6 +53,34 @@ function measureResponseChars(response) {
   return measureChars(response.result);
 }
 
+class SampleRing {
+  constructor(capacity) {
+    this.capacity = Math.max(0, capacity);
+    this.buf = this.capacity > 0 ? new Float64Array(this.capacity) : null;
+    this.head = 0;
+    this.size = 0;
+  }
+  push(value) {
+    if (this.capacity === 0) return;
+    this.buf[this.head] = value;
+    this.head = (this.head + 1) % this.capacity;
+    if (this.size < this.capacity) this.size += 1;
+  }
+  toArray() {
+    if (this.size === 0) return [];
+    const out = new Array(this.size);
+    const start = this.size < this.capacity ? 0 : this.head;
+    for (let i = 0; i < this.size; i++) {
+      out[i] = this.buf[(start + i) % this.capacity];
+    }
+    return out;
+  }
+  clear() {
+    this.head = 0;
+    this.size = 0;
+  }
+}
+
 function pushBounded(list, item, max) {
   if (max <= 0) return;
   list.push(item);
@@ -106,9 +134,10 @@ export function estimateTokens(chars) {
 }
 
 export function computePercentiles(samples) {
+  const input = samples instanceof SampleRing ? samples.toArray() : samples;
   const valid = [];
-  if (Array.isArray(samples)) {
-    for (const sample of samples) {
+  if (Array.isArray(input)) {
+    for (const sample of input) {
       if (typeof sample === 'number' && Number.isFinite(sample) && sample >= 0) valid.push(sample);
     }
   }
@@ -144,8 +173,8 @@ export function createMetricsCollector({
   let totals = createEmptyTotals();
   let buckets = [];
   let events = [];
-  let latencySamples = [];
-  let ttftSamples = [];
+  let latencySamples = new SampleRing(maxGlobalSamples);
+  let ttftSamples = new SampleRing(maxGlobalSamples);
   let latestTtftMs = 0;
   let latestTokensPerSec = 0;
   let latestContextTokens = 0;
@@ -269,7 +298,7 @@ export function createMetricsCollector({
     totals.inputTokensEst += inputTokensEst;
     totals.outputTokensEst += outputTokensEst;
 
-    pushBounded(latencySamples, safeDuration, maxGlobalSamples);
+    latencySamples.push(safeDuration);
 
     const ts = safeNow();
     const bucket = getBucket(ts);
@@ -297,7 +326,7 @@ export function createMetricsCollector({
           toolErrors: 0,
           rpcErrors: 0,
           totalDurationMs: 0,
-          samples: [],
+          samples: new SampleRing(maxSamplesPerTool),
           inputChars: 0,
           outputChars: 0,
           inputTokensEst: 0,
@@ -317,7 +346,7 @@ export function createMetricsCollector({
       entry.outputChars += outputChars;
       entry.inputTokensEst += inputTokensEst;
       entry.outputTokensEst += outputTokensEst;
-      pushBounded(entry.samples, safeDuration, maxSamplesPerTool);
+      entry.samples.push(safeDuration);
     }
 
     const preview = isTool ? safeToolPreview(label, args) || started?.preview || '' : '';
@@ -498,7 +527,7 @@ export function createMetricsCollector({
       totals.outputChars += outputChars;
       totals.inputTokensEst += inputTokensEst;
       totals.outputTokensEst += outputTokensEst;
-      pushBounded(latencySamples, durationMs, maxGlobalSamples);
+      latencySamples.push(durationMs);
 
       const ts = safeNow();
       const bucket = getBucket(ts);
@@ -521,7 +550,7 @@ export function createMetricsCollector({
           toolErrors: 0,
           rpcErrors: 0,
           totalDurationMs: 0,
-          samples: [],
+          samples: new SampleRing(maxSamplesPerTool),
           inputChars: 0,
           outputChars: 0,
           inputTokensEst: 0,
@@ -537,7 +566,7 @@ export function createMetricsCollector({
       entry.outputChars += outputChars;
       entry.inputTokensEst += inputTokensEst;
       entry.outputTokensEst += outputTokensEst;
-      pushBounded(entry.samples, durationMs, maxSamplesPerTool);
+      entry.samples.push(durationMs);
 
       const preview = sanitizeText([adapter, site].filter(Boolean).join(' · ') || name, MAX_PREVIEW_CHARS);
       const event = {
@@ -621,7 +650,7 @@ export function createMetricsCollector({
     }
 
     if (ttftMs !== null) {
-      pushBounded(ttftSamples, ttftMs, maxGlobalSamples);
+      ttftSamples.push(ttftMs);
       latestTtftMs = round2(ttftMs);
       bucket.ttftSumMs += ttftMs;
       bucket.ttftCount += 1;
@@ -723,8 +752,8 @@ export function createMetricsCollector({
     totals = createEmptyTotals();
     buckets = [];
     events = [];
-    latencySamples = [];
-    ttftSamples = [];
+    latencySamples.clear();
+    ttftSamples.clear();
     latestTtftMs = 0;
     latestTokensPerSec = 0;
     latestContextTokens = 0;

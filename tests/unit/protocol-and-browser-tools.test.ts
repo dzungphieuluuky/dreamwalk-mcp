@@ -49,7 +49,7 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
       },
     });
 
-    vi.doMock('../../apps/extension/src/background/native-transport', () => ({
+    vi.doMock('../../chrome-extension/src/background/native-transport', () => ({
       NativeMessagingTransport: class {
         close = nativeClose;
         exchange = vi.fn();
@@ -65,7 +65,7 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
       },
     }));
 
-    const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
+    const { bridgeRequest } = await import('../../chrome-extension/src/background/protocol-service');
 
     const pendingReq = bridgeRequest({ op: 'list', turnId: 't1' }, {
       id: 'ext-id',
@@ -108,7 +108,7 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
       },
     });
 
-    vi.doMock('../../apps/extension/src/background/native-transport', () => ({
+    vi.doMock('../../chrome-extension/src/background/native-transport', () => ({
       NativeMessagingTransport: class {
         close = nativeClose;
         exchange = vi.fn();
@@ -124,7 +124,7 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
       },
     }));
 
-    const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
+    const { bridgeRequest } = await import('../../chrome-extension/src/background/protocol-service');
 
     const req = bridgeRequest({ op: 'list', turnId: 't-stale' }, {
       id: 'ext-id',
@@ -144,98 +144,6 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
     await expect(req).rejects.toThrow(/Bridge mode changed/i);
     expect(nativeClose).toHaveBeenCalled();
     expect(listToolsSpy).not.toHaveBeenCalled();
-  });
-
-  it('isolates RPC traces across concurrent calls from different tabs', async () => {
-    const callA = createDeferred<{ result: unknown; isToolError: boolean }>();
-    const callB = createDeferred<{ result: unknown; isToolError: boolean }>();
-
-    vi.stubGlobal('chrome', {
-      runtime: {
-        id: 'ext-id',
-        getURL: (p: string) => `chrome-extension://ext-id/${p}`,
-      },
-      storage: {
-        local: {
-          get: vi.fn(async (keys: string | string[]) => {
-            if (keys === 'mcpBridgeMode') return { mcpBridgeMode: 'loopback' };
-            return {
-              mcp_tool_enablement: ['tool_a', 'tool_b'],
-              mcpBridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
-              mcpTrustedBridges: ['loopback'],
-              mcpAllowedTools: [],
-            };
-          }),
-        },
-        onChanged: {
-          addListener: (fn: (changes: Record<string, unknown>, area: string) => void) => {
-            storageListeners.push(fn);
-          },
-        },
-      },
-    });
-
-    vi.doMock('../../packages/core-protocol/src/client', () => ({
-      McpClient: class {
-        async connect(trace?: (k: 'request' | 'response', m: unknown) => void) {
-          trace?.('request', { method: 'connect' });
-        }
-        async listTools(trace?: (k: 'request' | 'response', m: unknown) => void) {
-          trace?.('response', { method: 'tools/list' });
-          return {
-            catalog: {
-              manifest: () => [],
-              describe_tool: ({ name }: { name: string }) => ({
-                name,
-                annotations: { readOnlyHint: true, destructiveHint: false },
-              }),
-            },
-            warnings: [],
-          };
-        }
-        async callTool(
-          name: string,
-          _args: Record<string, unknown>,
-          trace?: (k: 'request' | 'response', m: unknown) => void,
-        ) {
-          trace?.('request', { tool: name });
-          const deferred = name === 'tool_a' ? callA : callB;
-          const out = await deferred.promise;
-          trace?.('response', { tool: name, done: true });
-          return out;
-        }
-      },
-    }));
-
-    const { bridgeRequest } = await import('../../apps/extension/src/background/protocol-service');
-    const { traces } = await import('../../apps/extension/src/background/trace-store');
-
-    const reqA = bridgeRequest({ op: 'call', turnId: 'turn-A', name: 'tool_a', args: {} }, {
-      id: 'ext-id',
-      tab: { id: 10 },
-      url: 'https://gemini.google.com/app',
-    } as chrome.runtime.MessageSender);
-    const reqB = bridgeRequest({ op: 'call', turnId: 'turn-B', name: 'tool_b', args: {} }, {
-      id: 'ext-id',
-      tab: { id: 20 },
-      url: 'https://chatgpt.com/',
-    } as chrome.runtime.MessageSender);
-
-    await Promise.resolve();
-    // Resolve B before A to stress interleaving
-    callB.resolve({ result: { content: [{ type: 'text', text: 'b' }] }, isToolError: false });
-    callA.resolve({ result: { content: [{ type: 'text', text: 'a' }] }, isToolError: false });
-    await Promise.all([reqA, reqB]);
-
-    const events = traces.snapshot();
-    for (const tab of [10, 20]) {
-      const rows = events.filter(e => e.tabId === tab);
-      const pair = rows.slice(-2);
-      expect(pair.map(e => e.reason)).toEqual(['request', 'reply']);
-      expect(pair[0].turnId).toBe(pair[1].turnId);
-    }
-    expect(new Set(events.map(e => e.turnId)).size).toBe(3);
-    expect(JSON.stringify(events)).not.toMatch(/tool_a|tool_b|turn-A|turn-B/);
   });
 });
 

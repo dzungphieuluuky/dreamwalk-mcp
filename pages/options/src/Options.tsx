@@ -150,7 +150,7 @@ const OptionsInner = () => {
   const [proxyToken, setProxyToken] = useState('');
   const savedAuthOriginRef = useRef<string | null>(null);
   const tokenDirtyRef = useRef(false);
-  const [ctype, setCtype] = useState<ConnectionType>('sse');
+  const [ctype, setCtype] = useState<ConnectionType>('streamable-http');
   const [connected, setConnected] = useState<boolean | null>(null);
   const [metricsSupported, setMetricsSupported] = useState(false);
   const statusRevisionRef = useRef<number>(0);
@@ -267,19 +267,6 @@ const OptionsInner = () => {
             material="tinted"
             size="sm"
             className={secondaryGlassClass}
-            onClick={() => {
-              if (chrome.sidePanel && windowId !== undefined)
-                void chrome.sidePanel
-                  .open({ windowId })
-                  .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') }));
-              else void chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
-            }}>
-            Open Trace
-          </GlassButton>
-          <GlassButton
-            material="tinted"
-            size="sm"
-            className={secondaryGlassClass}
             disabled={!dashUrl}
             onClick={() => {
               if (dashUrl) void chrome.tabs.create({ url: dashUrl });
@@ -388,7 +375,7 @@ const OptionsInner = () => {
             <div className="flex items-center gap-3">
               <input
                 className={inputClass}
-                placeholder="http://localhost:3006/sse"
+                placeholder="http://localhost:3006/mcp"
                 value={uri}
                 onChange={e => setUri(e.target.value)}
               />
@@ -419,8 +406,6 @@ const OptionsInner = () => {
               className={inputClass}
               value={ctype}
               onChange={e => setCtype(e.target.value as ConnectionType)}>
-              <option value="sse">SSE</option>
-              <option value="websocket">WebSocket</option>
               <option value="streamable-http">Streamable HTTP</option>
             </select>
           </Field>

@@ -8,16 +8,16 @@ test('script eligibility, effect badges and repeat protection agree across short
 }, info) => {
   const { page } = lab;
   await lab.connect();
-  const command = (id: number, value: string) => call('start_process', id, value).replace('"message"', '"command"');
+  const command = (id: number, value: string, tool = 'sample.start_process') =>
+    [`@@DW_CALL SHRPOL ${JSON.stringify({ id, tool, timeout_ms: 30000 })}`, value, `@@DW_END SHRPOL ${id}`].join('\n');
   const arm = await turnAndRun(page, call('echo', 1, 'ready'));
   await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
-  const script = await turn(page, command(2, 'npm test').replace('sample.start_process', 'start_process'));
+  const script = await turn(page, command(2, 'npm test', 'start_process'));
   await expect(script.locator('.dw-risk-badge')).toContainText('Shell command');
   await expect(script.getByRole('status')).toHaveText('start_process finished');
   const repeat = await turn(page, command(3, 'npm test'));
   await expect(repeat).toContainText('requires manual approval');
   await expect(repeat.locator('.dw-lifecycle-pill')).toHaveText('Blocked');
-  await expect(repeat.getByRole('button', { name: 'Open Trace' })).toHaveCount(1);
   expect(lab.calls().map(c => c.name)).toEqual(['echo', 'start_process']);
   await page.screenshot({ path: info.outputPath('blocked-script.png') });
   await repeat.getByRole('button', { name: 'Run', exact: true }).click();

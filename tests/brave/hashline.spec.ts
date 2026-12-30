@@ -21,40 +21,6 @@ async function instructions(page: Page, hashline: boolean) {
   return (await pre.innerText()).match(/@@DW_CALL (\w+) /)![1];
 }
 
-test.describe('legacy tools', () => {
-  test.use({ provider: 'dreamwalk' });
-
-  test('blocks unsupported literal calls and keeps exact replacement available', async ({ lab }) => {
-    const { page } = lab;
-    await lab.connect();
-    const token = await instructions(page, false);
-    const run = (id: number, tool: string, fields: object, parts: string[]) =>
-      turnAndRun(
-        page,
-        [
-          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.' + tool, path: 'note.txt', ...fields })}`,
-          ...parts,
-          `@@DW_END ${token} ${id}`,
-        ].join('\n'),
-      );
-    const read = await run(1, 'read', { hashline: true }, []);
-    await expect(read).toContainText('does not advertise Hashline');
-    const readFalse = await run(2, 'read', { hashline: false }, []);
-    await expect(readFalse).toContainText('does not advertise Hashline');
-    const edit = await run(3, 'edit', { mode: 'hashline', snapshot: 'A7F29C81D402' }, [
-      `@@DW_PART ${token} patch`,
-      'CUT 1.=1',
-    ]);
-    await expect(edit).toContainText('does not advertise Hashline');
-    expect(lab.calls()).toEqual([]);
-    expect(lab.note()).toBe('before');
-    const exact = await run(4, 'edit', {}, [`@@DW_PART ${token} old`, 'before', `@@DW_PART ${token} new`, 'after']);
-    await expect(exact.getByRole('status')).toHaveText('dreamwalk.edit finished');
-    expect(lab.note()).toBe('after');
-    expect(lab.calls()).toHaveLength(1);
-  });
-});
-
 test('delivers a tagged partial read after a failed read without submitting the draft', async ({ lab }, info) => {
   const { page } = lab;
   await lab.connect();
@@ -70,14 +36,9 @@ test('delivers a tagged partial read after a failed read without submitting the 
     turnAndRun(
       page,
       [
-        { type: 'function_call_start', name: 'dreamwalk.read', call_id: id },
-        { type: 'parameter', key: 'path', value: path },
-        { type: 'parameter', key: 'hashline', value: true },
-        { type: 'parameter', key: 'start', value: 2 },
-        { type: 'function_call_end', call_id: id },
-      ]
-        .map(row => JSON.stringify(row))
-        .join('\n'),
+        `@@DW_CALL HSHRD1 ${JSON.stringify({ id, tool: 'dreamwalk.read', path, hashline: true, start: 2 })}`,
+        `@@DW_END HSHRD1 ${id}`,
+      ].join('\n'),
     );
 
   const missing = await read(1);
@@ -152,6 +113,7 @@ test('applies original coordinates once and recovers after a stale snapshot', as
   await expect(stale.getByRole('status')).toHaveText('dreamwalk.edit failed');
   await expect(stale).toContainText('EDIT_STALE_SNAPSHOT');
   await expect(stale).not.toContainText('Expected input_schema');
+  await expect(stale).not.toContainText('Expected signature:');
   await expect(stale).toContainText('No changes were written.');
   await expect(stale).toContainText('Read the affected lines again and rebuild the patch.');
   const current = (await stale.innerText()).match(/changed from ([A-F0-9]{12}) to ([A-F0-9]{12})/);
@@ -368,6 +330,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
     const invalidCard = page.locator('.function-block:visible').filter({ hasText: 'EDIT_INVALID_RANGE' }).last();
     await expect(invalidCard).toBeVisible();
     await expect(invalidCard).not.toContainText('Expected input_schema');
+    await expect(invalidCard).not.toContainText('Expected signature:');
 
     // Full read to enable overlap + stale + success tests.
     await send([hashlineCall(token, nextId++, 'read', { path: filePath, hashline: true })], 4);
@@ -528,6 +491,7 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
     await expect(stale.getByRole('status')).toHaveText('dreamwalk.edit failed');
     await expect(stale).toContainText('EDIT_STALE_SNAPSHOT');
     await expect(stale).not.toContainText('Expected input_schema');
+    await expect(stale).not.toContainText('Expected signature:');
     expect(readFileSync(filePath, 'utf8')).toBe(external);
     await expect.poll(async () => (await uploads(page)).length, { timeout: 12000 }).toBe(5);
 
@@ -616,6 +580,7 @@ test.describe('edit harness chained snapshots', () => {
     await expect(rejected.getByRole('status')).toHaveText('dreamwalk.edit failed');
     await expect(rejected).toContainText('EDIT_UNSEEN_RANGE');
     await expect(rejected).not.toContainText('Expected input_schema');
+    await expect(rejected).not.toContainText('Expected signature:');
 
     // 4. Editing unshifted line 2 above the shifted hunk MUST still succeed with the same tag.
     const above = await run('edit', {

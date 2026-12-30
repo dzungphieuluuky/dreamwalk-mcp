@@ -5,6 +5,7 @@ import * as schemaSanitizer from '../../packages/core-protocol/src/schema-saniti
 import * as callGate from '../../chrome-extension/src/background/callGate';
 import { normalizeToolsFromPrimitives } from '../../chrome-extension/src/mcpclient/index';
 import { updateToolEnablement } from '../../chrome-extension/src/background/tool-enablement';
+import { BUILTIN_TOOLS } from '../../scripts/proxy/builtin-tools.mjs';
 
 type NormalizeToolRecordFn = (raw: unknown) => Record<string, unknown> | null;
 type DescribeBridgePolicyStateFn = (input: {
@@ -308,6 +309,68 @@ describe('Phase 6 · #9 Provider/endpoint-scoped enablement & rug-pull pinning',
     expect(handler).toMatch(
       /waitForInitialization\(\)\s*\.then\(\(\) => updateToolEnablement\(message\.change,\s*activeRemoteScopeKey\(\)\)\)/,
     );
+  });
+
+  it('upgrades pinned v1 builtin hashes to v2 on legacy migration and scoped refresh while disabling mutated third-party tools', async () => {
+    const v1Hashes = {
+      'dreamwalk.read': 'df3e535507b7fe76',
+      'dreamwalk.edit': '5a9d60996e1c9a3a',
+      'dreamwalk.sh': '395629d00c413ea6',
+      'dreamwalk.search': 'bd611ac48779403d',
+    };
+    const liveV2Hashes = Object.fromEntries(
+      BUILTIN_TOOLS.map(t => [
+        `dreamwalk.${t.name}`,
+        schemaSanitizer.toolDefinitionHash({
+          name: `dreamwalk.${t.name}`,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          annotations: t.annotations,
+        }),
+      ]),
+    );
+    const incoming = { ...liveV2Hashes, 'sample.echo': HASH_B };
+    const storedEnabled = ['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.search', 'sample.echo'];
+    const storedKnown = ['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.sh', 'dreamwalk.search', 'sample.echo'];
+    const storedHashes = { ...v1Hashes, 'sample.echo': HASH_A };
+
+    // Case 1: scoped legacy migration from flat keys
+    data = {
+      mcp_tool_enablement: [...storedEnabled],
+      mcp_tool_known: [...storedKnown],
+      mcp_tool_hashes: { ...storedHashes },
+    };
+    const migrated = await updateToolEnablement({ scopeKey: SERVER_A, hashes: incoming });
+    expect(migrated).toEqual(expect.arrayContaining(['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.search']));
+    expect(migrated).not.toContain('dreamwalk.sh');
+    expect(migrated).not.toContain('sample.echo');
+    const migratedPrefs = data.mcp_tool_preferences_by_scope as Record<
+      string,
+      { enabled: string[]; known: string[] | null; hashes: Record<string, string> }
+    >;
+    expect(migratedPrefs[SERVER_A].hashes).toMatchObject(liveV2Hashes);
+
+    // Case 2: already-scoped refresh
+    data = {
+      mcp_tool_migrated_scope: SERVER_A,
+      mcp_tool_active_scope: SERVER_A,
+      mcp_tool_preferences_by_scope: {
+        [SERVER_A]: {
+          enabled: [...storedEnabled],
+          known: [...storedKnown],
+          hashes: { ...storedHashes },
+        },
+      },
+    };
+    const refreshed = await updateToolEnablement({ scopeKey: SERVER_A, hashes: incoming });
+    expect(refreshed).toEqual(expect.arrayContaining(['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.search']));
+    expect(refreshed).not.toContain('dreamwalk.sh');
+    expect(refreshed).not.toContain('sample.echo');
+    const refreshedPrefs = data.mcp_tool_preferences_by_scope as Record<
+      string,
+      { enabled: string[]; known: string[] | null; hashes: Record<string, string> }
+    >;
+    expect(refreshedPrefs[SERVER_A].hashes).toMatchObject(liveV2Hashes);
   });
 });
 

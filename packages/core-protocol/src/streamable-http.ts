@@ -5,11 +5,9 @@ export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].incl
 
 const REQUEST_TIMEOUT_MS = 300_000;
 
-export function assertTransportUrl(url: URL, websocket = false) {
-  const secure = websocket ? 'wss:' : 'https:';
-  const local = websocket ? 'ws:' : 'http:';
-  if (url.protocol !== secure && !(url.protocol === local && isLoopback(url))) {
-    throw new Error(websocket ? 'MCP requires WSS or loopback WS' : 'MCP requires HTTPS or loopback HTTP');
+export function assertTransportUrl(url: URL) {
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url))) {
+    throw new Error('MCP requires HTTPS or loopback HTTP');
   }
 }
 

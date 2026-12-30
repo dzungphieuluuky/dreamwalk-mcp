@@ -210,7 +210,17 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   //   destructive automated calls are still blocked while enabled non-destructive tools may auto-run.
   const isBrowserTool = isLocalBrowserTool(toolName);
   if (!isBrowserTool && input.automated === true) {
-    const policyState = describeBridgePolicyState(input);
+    const scopedPolicy =
+      input.bridgeMode && isPlainObject(input.bridgePolicies)
+        ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
+        : undefined;
+    const policyState: BridgePolicyState = scopedPolicy
+      ? 'explicit_policy'
+      : input.bridgeMode && LOCAL_BRIDGE_MODES.has(input.bridgeMode)
+        ? 'local_default_deny'
+        : Array.isArray(input.trustedBridges) || Array.isArray(input.allowedTools)
+          ? 'legacy_policy'
+          : 'no_policy';
     const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
     if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail)) {
       return {
@@ -220,10 +230,6 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
           'This command requires manual approval. Review the full block for destructive or unsupported operations.',
       };
     }
-    const scopedPolicy =
-      policyState === 'explicit_policy' && input.bridgeMode && isPlainObject(input.bridgePolicies)
-        ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
-        : undefined;
 
     if (policyState === 'local_default_deny') {
       return {

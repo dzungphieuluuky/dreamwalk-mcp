@@ -14,8 +14,13 @@ import {
   generateInstructionsCompact,
   generateInstructionsJson,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
+import { parseLiteralDirect } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import { useAppState } from '../../pages/content/src/stores/appState';
 import { initialUserPreferences } from '../../pages/content/src/stores/appState';
+
+function extractDwCallBlocks(text: string): string[] {
+  return [...text.matchAll(/^~~~text\n([\s\S]*?)\n~~~$/gm)].map(m => m[1]!);
+}
 
 describe('instructionsService (sidebar-independent instructions)', () => {
   beforeEach(() => {
@@ -71,17 +76,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     };
     const legacy = update({ path }, { path });
     expect(legacy).toContain('@@DW_PART');
-    for (const text of [
-      legacy,
-      update(read, { ...edit, mode: { type: 'number', enum: ['hashline'] } }),
-      update(read, { path }),
-      update({ path }, edit),
-      update(read, { ...edit, patch: undefined }),
-      update(read, { ...edit, snapshot: { type: 'number' } }),
-      update(read, { ...edit, mode: { enum: ['replace'] } }),
-    ]) {
-      expect(text).not.toContain('"mode":"hashline"');
-    }
+    expect(legacy).toContain('"mode":"hashline"');
     const modern = update(read, edit);
     expect(modern).toContain('"hashline":true');
     expect(modern).toMatch(/@@DW_PART \w+ patch/);
@@ -404,10 +399,167 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     }
     expect(largeCatalog.length).toBe(60);
     const largePrompt = generateInstructionsCompact(largeCatalog, undefined, false, 'unix', 'chatgpt.com', true);
-    expect(estimatePromptTokens(largePrompt)).toBeLessThan(1000);
-    expect(largePrompt).toContain('Other tools (use schema/describe if needed):');
+    expect(estimatePromptTokens(largePrompt)).toBeLessThanOrEqual(950);
+    expect(largePrompt).toContain('tool_lookup');
+    expect(largePrompt).toContain('get_tool_schema');
     expect(largePrompt).toContain('browser');
     expect(largePrompt).toContain('github');
+    // Prose dies first while names survive in names-only rung.
+    expect(largePrompt).not.toContain('with extra verbose description text');
+    expect(largePrompt).toContain('action_0_with_long_name');
+    expect(largePrompt).toContain('action_55_with_long_name');
+    expect(largePrompt).not.toContain('... +');
+
+    const token = /@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /.exec(largePrompt)?.[1];
+    expect(token).toBeTruthy();
+    const parsedCalls = extractDwCallBlocks(largePrompt).map(b => ({ raw: b, parsed: parseLiteralDirect(b) }));
+    const lookupCall = parsedCalls.find(c => c.parsed.tool === 'tool_lookup');
+    const schemaCall = parsedCalls.find(c => c.parsed.tool === 'get_tool_schema');
+    expect(lookupCall?.parsed.complete).toBe(true);
+    expect(lookupCall?.raw).toContain(`@@DW_CALL ${token} `);
+    expect(schemaCall?.parsed.complete).toBe(true);
+    expect(schemaCall?.raw).toContain(`@@DW_CALL ${token} `);
+  });
+
+  it('steps down the discovery-first budget ladder across core-only, small, medium, and huge catalogs', () => {
+    const coreSuite = [
+      {
+        name: 'dreamwalk.read',
+        description: 'Read a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          required: ['path'],
+          properties: {
+            path: { type: 'string', description: 'Path to file' },
+            start: { type: 'integer', minimum: 1 },
+            hashline: { type: 'boolean' },
+          },
+        }),
+      },
+      {
+        name: 'dreamwalk.edit',
+        description: 'Edit a file.',
+        schema: JSON.stringify({
+          type: 'object',
+          required: ['path'],
+          properties: {
+            path: { type: 'string' },
+            mode: { type: 'string', enum: ['replace', 'write', 'append', 'hashline'], default: 'replace' },
+            snapshot: { type: 'string' },
+            patch: { type: 'string' },
+          },
+        }),
+      },
+      {
+        name: 'dreamwalk.sh',
+        description: 'Run a shell command.',
+        schema: JSON.stringify({
+          type: 'object',
+          required: ['command'],
+          properties: { command: { type: 'string' } },
+        }),
+      },
+      {
+        name: 'dreamwalk.search',
+        description: 'Search files.',
+        schema: JSON.stringify({ type: 'object', properties: { query: { type: 'string' } } }),
+      },
+    ];
+
+    // Core-only 3- and 4-tool suites emit NO tool_lookup / get_tool_schema examples.
+    for (const suite of [coreSuite.slice(0, 3), coreSuite]) {
+      const prompt = generateInstructionsCompact(suite, undefined, false, 'unix', 'chatgpt.com', true);
+      expect(prompt).not.toContain('tool_lookup');
+      expect(prompt).not.toContain('get_tool_schema');
+    }
+
+    // Small extra catalog (core + 3 external tools): includes grouped oneLiner (first sentence <=120 chars) + parseable examples sharing session token.
+    const smallCatalog = [
+      ...coreSuite,
+      {
+        name: 'jira.create_issue',
+        description: 'Create a Jira issue ticket. Extra sentence omitted.',
+        schema: JSON.stringify({ type: 'object', properties: { summary: { type: 'string' } } }),
+      },
+      {
+        name: 'jira.get_issue',
+        description: 'Fetch a Jira issue by key. Second sentence omitted.',
+        schema: JSON.stringify({ type: 'object', properties: { key: { type: 'string' } } }),
+      },
+      {
+        name: 'slack.post_message',
+        description: 'Post a message to a Slack channel.',
+        schema: JSON.stringify({ type: 'object', properties: { text: { type: 'string' } } }),
+      },
+    ];
+    const smallPrompt = generateInstructionsCompact(smallCatalog, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(estimatePromptTokens(smallPrompt)).toBeLessThanOrEqual(950);
+    expect(smallPrompt).toContain('create_issue — Create a Jira issue ticket.');
+    expect(smallPrompt).not.toContain('Extra sentence omitted.');
+    expect(smallPrompt).toContain('post_message — Post a message to a Slack channel.');
+
+    const smallToken = /@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /.exec(smallPrompt)?.[1];
+    expect(smallToken).toBeTruthy();
+    const smallBlocks = extractDwCallBlocks(smallPrompt).map(raw => ({ raw, parsed: parseLiteralDirect(raw) }));
+    const lookup = smallBlocks.find(b => b.parsed.tool === 'tool_lookup');
+    const schema = smallBlocks.find(b => b.parsed.tool === 'get_tool_schema');
+    expect(lookup?.parsed).toMatchObject({ complete: true, id: '5', tool: 'tool_lookup', args: { query: 'keyword' } });
+    expect(lookup?.raw).toContain(`@@DW_CALL ${smallToken} `);
+    expect(schema?.parsed).toMatchObject({
+      complete: true,
+      id: '6',
+      tool: 'get_tool_schema',
+      args: { names: ['provider.tool'] },
+    });
+    expect(schema?.raw).toContain(`@@DW_CALL ${smallToken} `);
+
+    // Medium extra catalog (core + 36 tools): drops prose first while keeping all names inside 950 tokens.
+    const mediumProviders = ['github', 'slack', 'linear', 'postgres'];
+    const mediumCatalog = [
+      ...coreSuite,
+      ...Array.from({ length: 36 }, (_, i) => ({
+        name: `${mediumProviders[i % mediumProviders.length]}.med_op_${i}`,
+        description: `Verbose medium operation description number ${i} with lots of filler prose words to exceed budget.`,
+        schema: JSON.stringify({ type: 'object', properties: { id: { type: 'string' } } }),
+      })),
+    ];
+    const mediumPrompt = generateInstructionsCompact(mediumCatalog, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(estimatePromptTokens(mediumPrompt)).toBeLessThanOrEqual(950);
+    expect(mediumPrompt).not.toContain('lots of filler prose');
+    for (let i = 0; i < 36; i++) {
+      expect(mediumPrompt).toContain(`med_op_${i}`);
+    }
+
+    // Huge catalog (core + 160 tools): steps down to maxPerProvider / provider-count summary within 950 tokens.
+    const hugeProviders = ['browser', 'github', 'slack', 'linear', 'postgres'];
+    const hugeCatalog = [
+      ...coreSuite,
+      ...Array.from({ length: 160 }, (_, i) => ({
+        name: `${hugeProviders[i % hugeProviders.length]}.huge_action_${i}_with_long_name`,
+        description: `Perform huge action ${i} with verbose explanation.`,
+        schema: JSON.stringify({ type: 'object', properties: { id: { type: 'string' } } }),
+      })),
+    ];
+    const hugePrompt = generateInstructionsCompact(hugeCatalog, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(estimatePromptTokens(hugePrompt)).toBeLessThanOrEqual(950);
+    expect(hugePrompt).toMatch(/\.\.\. \+\d+ more|\(\d+ tools\)/);
+    expect(hugePrompt).toContain('tool_lookup');
+    expect(hugePrompt).toContain('get_tool_schema');
+
+    // Full mode uses compact formatToolSignature lines instead of verbose parameter bullets.
+    const full = generateInstructionsJson(coreSuite, undefined, false, 'unix', 'chatgpt.com', true);
+    expect(full).toContain('## AVAILABLE TOOLS');
+    expect(full).toMatch(/^- `dreamwalk\.edit\(/m);
+    expect(full).toContain('(replace|write|append|hashline)');
+    expect(full).toContain('="replace"');
+    expect(full).toContain('[>=1]');
+    expect(full).toContain('Path to file');
+    expect(full).not.toContain('- `path`:');
+    expect(full).not.toContain('(required)');
+
+    const singleFull = generateInstructionsJson([coreSuite[2]!], undefined, false, 'unix', 'chatgpt.com', true);
+    expect(singleFull).toContain('## AVAILABLE TOOL\n');
+    expect(singleFull).toMatch(/^- `dreamwalk\.sh\(command: string\*\)`/m);
   });
 
   it('includes a single-line session handoff follow-up prompt in compact and full modes across suites, OSes, and RTK states', () => {

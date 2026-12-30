@@ -45,7 +45,15 @@ function serializeStorageValue(raw: unknown): string | null {
 function handleStorageChange(changes: Record<string, chrome.storage.StorageChange>, area: string): void {
   if (area !== 'local') return;
   for (const [key, change] of Object.entries(changes)) {
-    if (pendingWrites.has(key)) continue;
+    // Ignore external updates only while a local write is actively debouncing or in-flight.
+    // Once a flush has failed (failedWrites.has(key) with no armed timer), an authoritative
+    // external write supersedes the failed local value instead of leaving this tab permanently deaf.
+    if (pendingWrites.has(key) && !(failedWrites.has(key) && !writeTimers.has(key))) continue;
+    if (failedWrites.has(key)) {
+      failedWrites.delete(key);
+      pendingWrites.delete(key);
+      nextGeneration(key);
+    }
     const serialized = serializeStorageValue(change.newValue);
     if (serialized === (memory.get(key) ?? null)) continue;
     if (serialized === null) {

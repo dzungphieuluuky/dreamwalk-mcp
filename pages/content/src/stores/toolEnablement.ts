@@ -32,8 +32,29 @@ export function resolveEnablement(stored: Set<string>, known: Set<string> | null
 }
 
 /**
+ * Pinned hash transitions for approved first-party builtin upgrades (e.g. Step 4 descriptions & defaults).
+ * Unlisted transitions and all third-party tool mutations remain rug-pull blocked.
+ */
+export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
+  'dreamwalk.read': [['df3e535507b7fe76', 'f2587c64479e9678']],
+  'dreamwalk.edit': [
+    ['5a9d60996e1c9a3a', '392d49bc5ee5f782'],
+    ['5a9d60996e1c9a3a', 'ee53dd72425e4405'],
+    ['392d49bc5ee5f782', 'ee53dd72425e4405'],
+  ],
+  'dreamwalk.sh': [['395629d00c413ea6', '67ca99b495227122']],
+  'dreamwalk.search': [['bd611ac48779403d', '49f05be2a82c0256']],
+};
+
+function isApprovedBuiltinTransition(name: string, prev: string, next: string): boolean {
+  if (!Object.hasOwn(APPROVED_BUILTIN_HASH_TRANSITIONS, name)) return false;
+  return APPROVED_BUILTIN_HASH_TRANSITIONS[name].some(([from, to]) => from === prev && to === next);
+}
+
+/**
  * Rug-pull detection: compare stored full-definition hashes against the current catalog.
- * Any tool whose definition hash mutated since last approval is disabled until re-approved.
+ * Any tool whose definition hash mutated since last approval is disabled until re-approved,
+ * except for pinned transitions in APPROVED_BUILTIN_HASH_TRANSITIONS.
  */
 export function applyRugPullPinning(
   enabled: Set<string>,
@@ -46,7 +67,7 @@ export function applyRugPullPinning(
 
   for (const [name, hash] of Object.entries(currentHashes)) {
     const prev = storedHashes[name];
-    if (prev && prev !== hash) {
+    if (prev && prev !== hash && !isApprovedBuiltinTransition(name, prev, hash)) {
       mutated.push(name);
       nextEnabled.delete(name);
     }

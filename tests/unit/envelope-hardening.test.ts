@@ -142,31 +142,6 @@ describe('P0: base64 & utf8 encoding in @@DW_CALL envelopes', () => {
     const badHashRes = literalCommand.literalRows(badHashBlock);
     expect(badHashRes.finalError).toBe(true);
     expect(badHashRes.error).toBeTruthy();
-
-    // default replace (with empty new allowed for deletion)
-    const oldText = 'const obsolete = true;\n';
-    const replaceBlock = envelope(
-      { id: 5, tool: 'dreamwalk.edit', path: 'src/a.ts', encoding: 'base64' },
-      makeEditParts([
-        ['old', toB64(oldText)],
-        ['new', ''],
-      ]),
-    );
-    const replaceRes = literalCommand.literalRows(replaceBlock);
-    expect(replaceRes.error).toBeUndefined();
-    expect(parsedParams(replaceRes.records)).toEqual({ path: 'src/a.ts', old: oldText, new: '' });
-
-    // default replace with empty decoded old rejected with finalError: true
-    const emptyOldBlock = envelope(
-      { id: 6, tool: 'dreamwalk.edit', path: 'src/a.ts', encoding: 'base64' },
-      makeEditParts([
-        ['old', ''],
-        ['new', toB64('replacement')],
-      ]),
-    );
-    const emptyOldRes = literalCommand.literalRows(emptyOldBlock);
-    expect(emptyOldRes.finalError).toBe(true);
-    expect(emptyOldRes.error).toMatch(/empty old/i);
   });
 
   it('treats encoding:"utf8" identically to omitted encoding without leaking encoding', () => {
@@ -385,7 +360,7 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
     expect(jsonFunctionParser.extractJSONParameters(gStitched!).content).toContain('```js\nconst x = 1;\n```');
   });
 
-  it('aborts reassembly on competing call start, token/id mismatch, or legacy parameter_start', () => {
+  it('aborts reassembly on competing call start or token/id mismatch', () => {
     const reassemble = getOptionalFn<(el: HTMLElement, content: string) => unknown>(
       literalCommand as Record<string, unknown>,
       'reassembleSplitEnvelopeBlock',
@@ -403,17 +378,6 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
     t1.append(p1, competing, tail1);
     expect(reassemble!(p1, p1.textContent)).toBeNull();
 
-    // Competing function_call_start
-    const t2 = makeTurn();
-    const p2 = document.createElement('pre');
-    p2.textContent = `@@DW_CALL ${TOKEN} {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}\necho a`;
-    const competingLegacy = document.createElement('pre');
-    competingLegacy.textContent = '{"type":"function_call_start","name":"x","call_id":9}';
-    const tail2 = document.createElement('pre');
-    tail2.textContent = `@@DW_END ${TOKEN} 1`;
-    t2.append(p2, competingLegacy, tail2);
-    expect(reassemble!(p2, p2.textContent)).toBeNull();
-
     // Token/id mismatch
     const t3 = makeTurn();
     const p3 = document.createElement('pre');
@@ -422,20 +386,6 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
     wrongTail.textContent = `@@DW_END ${TOKEN} 99`;
     t3.append(p3, wrongTail);
     expect(reassemble!(p3, p3.textContent)).toBeNull();
-
-    // Legacy parameter_start
-    const t4 = makeTurn();
-    const p4 = document.createElement('pre');
-    p4.textContent = [
-      '{"type":"function_call_start","name":"desktop.start_process","call_id":13}',
-      '{"type":"parameter","key":"timeout_ms","value":30000}',
-      '{"type":"parameter_start","key":"command","delimiter":"END_13"}',
-      'echo a',
-    ].join('\n');
-    const tail4 = document.createElement('pre');
-    tail4.textContent = 'END_13\n{"type":"function_call_end","call_id":13}';
-    t4.append(p4, tail4);
-    expect(reassemble!(p4, p4.textContent)).toBeNull();
   });
 
   it('renderFunctionCall auto-reassembles split v2 @@DW_CALL, hides merged siblings, and extracts stitched params', () => {
@@ -464,58 +414,6 @@ describe('P1: split DOM block reassembly and pinpoint parser/split errors', () =
 
     expect(card.textContent).toContain('Stitched middle line');
     expect(card.textContent).toContain('Footer');
-  });
-
-  it('keeps legacy parameter_start split blocks un-stitched with enriched diagnostic text', () => {
-    const lastLine = '```rust';
-    const prefix = [
-      '{"type":"function_call_start","name":"desktop.start_process","call_id":13}',
-      '{"type":"parameter","key":"timeout_ms","value":30000}',
-      '{"type":"parameter_start","key":"command","delimiter":"END_13"}',
-      'echo "hello"',
-      lastLine,
-    ].join('\n');
-
-    // tail-match
-    const tTail = makeTurn();
-    const preTail = document.createElement('pre');
-    preTail.textContent = prefix;
-    const mid = document.createElement('p');
-    mid.textContent = 'let x = 0;';
-    const endPre = document.createElement('pre');
-    endPre.textContent = 'END_13\n{"type":"function_call_end","call_id":13}';
-    tTail.append(preTail, mid, endPre);
-
-    expect(renderFunctionCall(preTail, { current: false })).toBe(true);
-    const tailBlockId = preTail.getAttribute('data-block-id')!;
-    const tailCard = (getCardHost(tailBlockId)?.card ??
-      document.querySelector(`.function-block[data-block-id="${tailBlockId}"]`)) as HTMLDivElement;
-    const tailWarn = tailCard.querySelector('.literal-error[data-split-fence="true"]')?.textContent ?? '';
-    expect(tailCard.querySelector('.execute-button')).toBeNull();
-    expect(tailWarn).toContain('5');
-    expect(tailWarn).toContain(lastLine);
-    expect(tailWarn).toContain('END_13');
-    expect(tailWarn).toContain('~~~text');
-    expect(tailWarn).toContain('"encoding":"base64"');
-
-    // sibling-content
-    const tSib = makeTurn();
-    const preSib = document.createElement('pre');
-    preSib.textContent = prefix;
-    const prose = document.createElement('p');
-    prose.textContent = 'rust prose';
-    tSib.append(preSib, prose);
-
-    expect(renderFunctionCall(preSib, { current: false })).toBe(true);
-    const sibBlockId = preSib.getAttribute('data-block-id')!;
-    const sibCard = (getCardHost(sibBlockId)?.card ??
-      document.querySelector(`.function-block[data-block-id="${sibBlockId}"]`)) as HTMLDivElement;
-    const sibWarn = sibCard.querySelector('.literal-error[data-split-fence="true"]')?.textContent ?? '';
-    expect(sibCard.querySelector('.execute-button')).toBeNull();
-    expect(sibWarn).toContain('END_13');
-    expect(sibWarn).toContain('~~~text');
-    expect(sibWarn).toContain('"encoding":"base64"');
-    expect(sibWarn).not.toBe(tailWarn);
   });
 
   it('produces pinpoint Invalid @@DW_CALL header errors naming the offending field', () => {

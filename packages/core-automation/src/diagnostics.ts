@@ -106,6 +106,7 @@ const META_ENUMS = {
     'submit_error',
     'insert_unavailable',
     'adapter_unready',
+    'recovery_capped',
   ],
   control: ['input', 'send', 'fileInput', 'preview', 'composer'],
   transport: ['sse', 'streamable-http', 'websocket', 'local'],

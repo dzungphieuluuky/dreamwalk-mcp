@@ -58,6 +58,7 @@ export interface ChipAnchors {
   input: HTMLElement;
   container: HTMLElement;
   submitButtonSelector: string;
+  isSubmitTarget?: (target: Element) => boolean;
 }
 
 export interface AdapterPlugin {
@@ -80,6 +81,7 @@ export interface AdapterPlugin {
     },
   ): Promise<boolean>;
   getChipAnchors?(): ChipAnchors | null;
+  hasPendingChips?(): boolean;
   submitForm?(options?: { formElement?: HTMLFormElement; automatic?: boolean }): Promise<boolean>;
   attachFile?(file: File, options?: { inputElement?: HTMLInputElement }): Promise<boolean>;
   extractCodeBlockText?(pre: HTMLElement): string | null;

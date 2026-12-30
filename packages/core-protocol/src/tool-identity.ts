@@ -12,8 +12,8 @@ const browserTools = [
 ] as const;
 
 export type BrowserToolName = (typeof browserTools)[number];
-export const isLocalBrowserTool = (name: string): name is BrowserToolName =>
-  browserTools.includes(name as BrowserToolName);
+const BROWSER_TOOL_SET: ReadonlySet<string> = new Set(browserTools);
+export const isLocalBrowserTool = (name: string): name is BrowserToolName => BROWSER_TOOL_SET.has(name);
 
 export interface ToolIdentity {
   name: string;
@@ -27,7 +27,13 @@ export function toolParts({ name, providerId }: ToolIdentity) {
 }
 
 export function toolCapability(name: string, providerId?: string) {
-  const member = providerId ? toolParts({ name, providerId }).member : name.slice(name.lastIndexOf('.') + 1);
+  let member: string;
+  if (providerId) {
+    member = toolParts({ name, providerId }).member;
+  } else {
+    const dot = name.lastIndexOf('.');
+    member = dot === -1 ? name : name.slice(dot + 1);
+  }
   switch (member) {
     case 'read':
     case 'edit':
@@ -37,7 +43,16 @@ export function toolCapability(name: string, providerId?: string) {
       return member;
   }
   // Legacy flattened names such as mcp__desktop__start_process and server-start_process.
-  if (!providerId && /(?:__|-)start_process$/.test(member)) return 'start_process';
+  if (!providerId && member.endsWith('start_process')) {
+    const p = member.length - 13;
+    if (
+      p >= 1 &&
+      (member.charCodeAt(p - 1) === 45 ||
+        (p >= 2 && member.charCodeAt(p - 1) === 95 && member.charCodeAt(p - 2) === 95))
+    ) {
+      return 'start_process';
+    }
+  }
   return undefined;
 }
 
@@ -46,8 +61,27 @@ export function isProcessTool(name: string, providerId?: string) {
   return capability === 'sh' || capability === 'start_process';
 }
 
+const isBoundary = (code: number) => code === 46 || code === 95 || code === 45; // . _ -
+
 // Retain command validation for old aliases without granting a shell policy exception.
-export const needsCommandGuard = (name: string) => /(?:^|[._-])(?:start_process|sh)$/i.test(name);
+export function needsCommandGuard(name: string): boolean {
+  const len = name.length;
+  if (len >= 2) {
+    const c1 = name.charCodeAt(len - 2) | 32;
+    const c2 = name.charCodeAt(len - 1) | 32;
+    if (c1 === 115 && c2 === 104 && (len === 2 || isBoundary(name.charCodeAt(len - 3)))) return true;
+  }
+  if (len >= 13 && (len === 13 || isBoundary(name.charCodeAt(len - 14)))) {
+    const tail = 'start_process';
+    for (let i = 0; i < 13; i++) {
+      const ch = name.charCodeAt(len - 13 + i);
+      const t = tail.charCodeAt(i);
+      if (ch !== t && (ch | 32) !== t) return false;
+    }
+    return true;
+  }
+  return false;
+}
 
 export function hasCommandInput(schema: unknown): boolean | undefined {
   if (schema === undefined) return undefined;

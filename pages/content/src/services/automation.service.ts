@@ -13,8 +13,9 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { useAppState } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
-import { ResultDedup, toResultMarkdown } from './result-markdown';
+import { ResultDedup, toResultMarkdown, toResultMarkdownWithMeta } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
+import { getSessionToken } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
 import { metricsObserver, reportDeliveryMetrics } from './metrics-observer';
@@ -32,7 +33,26 @@ import {
   retireUnconfirmedSubmission,
   syncAutomationArmingForUrl,
 } from './automation-batch';
+import {
+  MAX_CONSECUTIVE_RECOVERY_LOOPS,
+  formatRecoveryPrompt,
+  isRecoveryEligibleErrorCode,
+  type RecoveryFailureKind,
+} from '../../../../packages/core-parser/src/self-reflection';
+import {
+  buildCompactInstructions,
+  syncInstructionsForConversation,
+} from '../components/sidebar/Instructions/instructionsService';
 import { PARSE_ERROR_FUNCTION_NAME, resetParseErrorState, resetParseErrorStreak } from './parse-error-announcer';
+import {
+  consumeRecoveryAttempt,
+  flushPendingSelfReflectionsFromLatestTurn,
+  isRecoveryCapped,
+  markAwaitingReflection,
+  resetRecoveryState,
+  resetRecoveryStreak,
+} from './self-reflection-recovery';
+import { promoteSelfReflectionsConversation } from './self-reflection-store';
 import {
   clearCardCountdown,
   formatLifecycleStatus,
@@ -56,6 +76,21 @@ const logger = createLogger('AutomationService');
 const navApi = () => (window as any).navigation;
 const ATTACH_SUB_REASONS = new Set(['missing_picker', 'dispatch_failed', 'busy_timeout', 'no_chip_timeout']);
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const extractErrorSummary = (result?: string): string => {
+  if (!result) return 'Tool call failed.';
+  const cleaned = result
+    .replace(/<\/?function_result(?:\s[^>]*)?>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Tool call failed.';
+};
+const safeCompactInstructions = (): string => {
+  try {
+    return buildCompactInstructions();
+  } catch {
+    return '';
+  }
+};
 type CardEntry = { card: HTMLElement; anchor: Element };
 type FailOpts = {
   control?: DiagnosticMeta['control'];
@@ -84,6 +119,8 @@ export class AutomationService {
   private pendingCompletions = 0;
   private completionQueue: Promise<void> = Promise.resolve();
   private promptedTurn?: string;
+  private recoveryPromptedTurn?: string;
+  private recoveryCappedTurn?: string;
   private trailerDiagnosesSent = new Set<string>();
   private fallbackLogged = new Set<string>();
   private conversationKey = normalizeConversationKey(globalThis.location?.href ?? '');
@@ -160,7 +197,8 @@ export class AutomationService {
 
   private findLatestCompletedCard(): HTMLElement | null {
     const cards = this.collectCards().map(e => e.card);
-    for (let i = cards.length - 1; i >= 0; i--) if (cards[i]!.classList.contains('exec-success')) return cards[i]!;
+    for (let i = cards.length - 1; i >= 0; i--)
+      if (cards[i]!.classList.contains('exec-success') || cards[i]!.classList.contains('exec-error')) return cards[i]!;
     return cards[cards.length - 1] ?? null;
   }
 
@@ -251,12 +289,19 @@ export class AutomationService {
     syncAutomationArmingForUrl();
     const nextKey = normalizeConversationKey(location.href);
     if (nextKey !== this.conversationKey) {
-      const promoted = Boolean(this.conversationKey && canPromoteConversation(this.conversationKey, nextKey));
+      const prevKey = this.conversationKey;
+      const promoted = Boolean(prevKey && canPromoteConversation(prevKey, nextKey));
       this.conversationKey = nextKey;
-      if (promoted) activeAutomationBatch()?.promoteIfPossible(location.href);
-      else {
+      if (promoted) {
+        activeAutomationBatch()?.promoteIfPossible(location.href);
+        promoteSelfReflectionsConversation(prevKey, nextKey);
+      } else {
         this.clearResults();
         metricsObserver.cancelPending();
+        this.recoveryPromptedTurn = undefined;
+        this.recoveryCappedTurn = undefined;
+        resetRecoveryState();
+        syncInstructionsForConversation();
       }
     }
     const activeTurn = this.machine.activeTurn;
@@ -329,6 +374,9 @@ export class AutomationService {
     this.submitInFlight = false;
     this.pendingCompletions = 0;
     this.submission = undefined;
+    this.recoveryPromptedTurn = undefined;
+    this.recoveryCappedTurn = undefined;
+    resetRecoveryState();
     this.trailerDiagnosesSent.clear();
     this.fallbackLogged.clear();
     this.clearResults();
@@ -386,6 +434,9 @@ export class AutomationService {
       ) {
         record(this.submission, 'draft');
         this.clearPendingSubmit();
+        this.recoveryPromptedTurn = undefined;
+        this.recoveryCappedTurn = undefined;
+        resetRecoveryStreak();
         this.machine.cancelTurn('user_edit');
         retireAutomationBatch();
       }
@@ -457,6 +508,7 @@ export class AutomationService {
   private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
     const detail = event.detail;
     if (!detail || this.checkConversation()) return;
+    flushPendingSelfReflectionsFromLatestTurn();
     const trace = deliveries.get(detail);
     retireUnconfirmedSubmission();
     if (!this.machine.activeTurn || this.machine.activeTurn.outcome)
@@ -472,7 +524,11 @@ export class AutomationService {
         record(trace, 'noInsert', undefined, { subReason: 'not_armed' });
         return;
       }
-      if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) resetParseErrorStreak();
+      if (!detail.isError && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
+        resetParseErrorStreak();
+        this.recoveryPromptedTurn = undefined;
+        this.recoveryCappedTurn = undefined;
+      }
       let editLoopTripped = false;
       if (detail.filePath) {
         if (isReadToolName(detail.functionName) && !detail.isError)
@@ -488,7 +544,9 @@ export class AutomationService {
       }
       const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit);
       if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
-      if (inserted && state.autoSubmit) {
+      if (this.recoveryCappedTurn === turn.turnId) {
+        record(trace, 'noSubmit', undefined, { subReason: 'recovery_capped' });
+      } else if (inserted && state.autoSubmit) {
         this.submission = trace && { ...trace, attemptId: undefined };
         record(this.submission, 'pending', undefined, editLoopTripped ? { subReason: 'edit_loop_nudge' } : undefined);
         this.scheduleCoalescedSubmit(state.autoSubmitDelay);
@@ -549,6 +607,62 @@ export class AutomationService {
       if (attachmentSupported && attachFile && health?.capabilities.attachment.status === 'broken')
         record(trace, 'selectorBroken', undefined, { control: 'fileInput' });
 
+      const isParseError = detail.functionName === PARSE_ERROR_FUNCTION_NAME;
+      const callId = detail.callId ?? 'result';
+      const isDuplicateError =
+        detail.errorCode === 'duplicate_completed' ||
+        detail.errorCode === 'duplicate_unknown' ||
+        detail.recoveryKind === 'duplicate_completed' ||
+        detail.recoveryKind === 'duplicate_unknown';
+      const isRecoveryEligible =
+        detail.isError === true &&
+        !isParseError &&
+        detail.recoveryEligible !== false &&
+        isRecoveryEligibleErrorCode(detail.errorCode) &&
+        !(isDuplicateError && detail.isAutomated === false);
+      const inferRecoveryKind = (): RecoveryFailureKind => {
+        if (detail.recoveryKind) return detail.recoveryKind;
+        if (detail.errorCode === 'duplicate_completed') return 'duplicate_completed';
+        if (detail.errorCode === 'duplicate_unknown') return 'duplicate_unknown';
+        if (detail.errorCode === 'tool_result_error') return 'tool_error';
+        return 'exec_error';
+      };
+      const getTurnRecoverySuffix = (): { suffix: string; capped: boolean } => {
+        if (!isRecoveryEligible) return { suffix: '', capped: false };
+        if (this.recoveryCappedTurn === turn.turnId) return { suffix: '', capped: true };
+        if (this.recoveryPromptedTurn === turn.turnId) return { suffix: '', capped: false };
+        if (isRecoveryCapped()) {
+          this.recoveryCappedTurn = turn.turnId;
+          useAppState.getState().addNotification?.({
+            type: 'warning',
+            title: 'Auto-recovery limit reached',
+            message: `Stopped auto-retry after ${MAX_CONSECUTIVE_RECOVERY_LOOPS} consecutive failed turns.`,
+          });
+          return { suffix: '', capped: true };
+        }
+        const attempt = consumeRecoveryAttempt();
+        if (attempt === null) return { suffix: '', capped: true };
+        this.recoveryPromptedTurn = turn.turnId;
+        markAwaitingReflection();
+        return {
+          suffix: `\n\n${formatRecoveryPrompt({
+            failures: [
+              {
+                id: callId,
+                kind: inferRecoveryKind(),
+                toolName: detail.functionName,
+                callId,
+                message: extractErrorSummary(detail.result),
+              },
+            ],
+            attempt,
+            maxAttempts: MAX_CONSECUTIVE_RECOVERY_LOOPS,
+            compactInstructions: safeCompactInstructions(),
+          })}`,
+          capped: false,
+        };
+      };
+
       const guidance = () =>
         turnNudge(turn, detail.nudge, this.pendingCompletions > 1 || this.machine.hasPendingCalls());
       const doInsert = async (
@@ -556,11 +670,16 @@ export class AutomationService {
         mode: DiagnosticMeta['deliveryMode'],
         extra?: DiagnosticMeta,
         onOk?: () => void,
+        recoverySuffix = '',
       ) => {
         if (!insertText) return false;
         const nudge = guidance(),
           isInline = mode === 'inline' || mode === 'inline_fallback';
-        const payload = isInline ? withResultTrailer(text, this.trailerDiagnosis(detail), nudge) : text;
+        const payload = isInline
+          ? recoverySuffix
+            ? `${[text, this.trailerDiagnosis(detail), nudge].filter(Boolean).join('\n')}${recoverySuffix}`
+            : withResultTrailer(text, this.trailerDiagnosis(detail), nudge)
+          : `${text}${recoverySuffix}`;
         const inserted = await insertText(payload, { source: 'tool-result' }).catch(
           err => (logger.error('Error inserting text:', err), false),
         );
@@ -570,31 +689,38 @@ export class AutomationService {
         } else this.probeAdapterHealth();
         record(trace, inserted ? 'inserted' : 'insertError', undefined, {
           deliveryMode: mode,
-          ...(inserted ? {} : { control: 'input' }),
+          ...(inserted
+            ? {}
+            : { control: 'input', ...(mode === 'inline_fallback' ? { subReason: 'inline_blocked' } : {}) }),
           ...extra,
           ...(isInline ? { payloadChars: text.length } : {}),
         });
         return inserted;
       };
-      const insertInline = (text: string, mode: 'inline' | 'inline_fallback' = 'inline') =>
-        doInsert(text, mode, mode === 'inline_fallback' ? { subReason: 'inline_blocked' } : undefined);
+      const insertInline = (text: string, mode: 'inline' | 'inline_fallback' = 'inline') => {
+        const recovery = getTurnRecoverySuffix();
+        return doInsert(text, mode, undefined, undefined, recovery.suffix);
+      };
       const insertReceipt = async (name: string, mode: 'file' | 'stub' | 'delta' = 'file') => {
         if (!insertText) return false;
         await sleep(100);
         if (stale() || (batch?.validTurn && !batch.current)) return false;
+        const recovery = getTurnRecoverySuffix();
+        const receipt = attachmentReceipt(
+          name,
+          detail.isError,
+          this.trailerDiagnosis(detail),
+          this.promptedTurn !== turn.turnId,
+          guidance(),
+        );
         return doInsert(
-          attachmentReceipt(
-            name,
-            detail.isError,
-            this.trailerDiagnosis(detail),
-            this.promptedTurn !== turn.turnId,
-            guidance(),
-          ),
+          receipt,
           mode,
           undefined,
           () => {
             this.promptedTurn = turn.turnId;
           },
+          recovery.suffix,
         );
       };
 
@@ -602,7 +728,34 @@ export class AutomationService {
         const tryFallback = async (failReason: string) => {
           const text = await this.extractFileFallbackText(detail);
           if (text && insertText) {
-            if ((await insertInline(text, 'inline_fallback')) && !stale()) {
+            const callId = detail.callId ?? detail.file!.name;
+            const fileName =
+              detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
+                ? detail.fileName
+                : detail.file!.name;
+            const isError = detail.isError === true;
+            tokenLedger.trackConversation(globalThis.location?.href ?? '');
+            const full = toResultMarkdown(text, { applyCaps: false, isError });
+            const { markdown, continuation } = toResultMarkdownWithMeta(text, {
+              capScale: tokenLedger.capScale(),
+              isError,
+              callId,
+            });
+            const capped = full !== markdown;
+            const payload = capped
+              ? markdown +
+                fetchHintMarkdown(
+                  callId,
+                  fileName,
+                  cappedArtifactText(full),
+                  true,
+                  full.length,
+                  continuation,
+                  getSessionToken(),
+                )
+              : text;
+            if ((await insertInline(payload, 'inline_fallback')) && !stale()) {
+              if (capped) resultArtifacts.register(callId, fileName, full);
               this.machine.advanceDelivery('verified');
               return true;
             }
@@ -624,24 +777,54 @@ export class AutomationService {
         return outcome === 'attached';
       }
 
+      const isError = detail.isError === true;
+      const fileName =
+        detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
+          ? detail.fileName
+          : resultFilename(detail.functionName ?? 'mcp', callId);
+      let prepared:
+        | {
+            full: string;
+            markdown: string;
+            continuation?: { startLine: number; endLine: number; omittedEndLine: number };
+            capped: boolean;
+          }
+        | undefined;
+      const getPrepared = () => {
+        if (!detail.result || isParseError) return undefined;
+        if (!prepared) {
+          tokenLedger.trackConversation(globalThis.location?.href ?? '');
+          const full = toResultMarkdown(detail.result, { applyCaps: false, isError });
+          const { markdown, continuation } = toResultMarkdownWithMeta(detail.result, {
+            capScale: tokenLedger.capScale(),
+            isError,
+            callId,
+          });
+          prepared = { full, markdown, continuation, capped: full !== markdown };
+        }
+        return prepared;
+      };
+
       let attemptedFileAttachment = false;
-      if (detail.result && effectiveAttachFile && detail.functionName !== PARSE_ERROR_FUNCTION_NAME) {
+      if (detail.result && effectiveAttachFile && !isParseError) {
         attemptedFileAttachment = true;
-        const callId = detail.callId ?? 'result';
-        const fileName =
-          detail.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(detail.fileName)
-            ? detail.fileName
-            : resultFilename(detail.functionName ?? 'mcp', callId);
-        tokenLedger.trackConversation(globalThis.location?.href ?? '');
-        const isError = detail.isError === true;
-        const markdown = toResultMarkdown(detail.result, { capScale: tokenLedger.capScale(), isError });
-        const full = toResultMarkdown(detail.result, { applyCaps: false, isError });
-        const capped = full !== markdown;
-        const stub = capped || detail.isError ? null : this.resultDedup.peekStubFor(callId, fileName, markdown);
-        const delta = stub || detail.isError ? null : this.resultDelta.deltaFor(callId, fileName, markdown);
+        const prep = getPrepared()!;
+        const stub =
+          prep.capped || detail.isError ? null : this.resultDedup.peekStubFor(callId, fileName, prep.markdown);
+        const delta = stub || detail.isError ? null : this.resultDelta.deltaFor(callId, fileName, prep.markdown);
         const body =
-          (stub ?? delta?.markdown ?? markdown) +
-          (delta || capped ? fetchHintMarkdown(callId, fileName, cappedArtifactText(full), capped, full.length) : '');
+          (stub ?? delta?.markdown ?? prep.markdown) +
+          (delta || prep.capped
+            ? fetchHintMarkdown(
+                callId,
+                fileName,
+                cappedArtifactText(prep.full),
+                prep.capped,
+                prep.full.length,
+                prep.continuation,
+                getSessionToken(),
+              )
+            : '');
         const file = new File([body], fileName, { type: 'text/plain' });
         const outcome = await this.attachFileWithTimeout(effectiveAttachFile, file, callKey, trace, turn.turnId);
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
@@ -650,10 +833,10 @@ export class AutomationService {
           return false;
         }
         if (outcome === 'attached') {
-          if (delta || capped) resultArtifacts.register(callId, fileName, full);
+          if (delta || prep.capped) resultArtifacts.register(callId, fileName, prep.full);
           tokenLedger.addChars(body.length);
           reportDeliveryMetrics({
-            rawChars: full.length,
+            rawChars: prep.full.length,
             deliveredChars: body.length,
             sessionEstTokens: tokenLedger.estimatedTokens,
             deliveryMode: stub ? 'stub' : delta ? 'delta' : 'file',
@@ -667,7 +850,9 @@ export class AutomationService {
             return false;
           }
           if (stale()) return false;
-          if (autoSubmit && !stub && !detail.isError) this.pendingResults.push({ callId, fileName, markdown, capped });
+          if (autoSubmit && !stub && !detail.isError) {
+            this.pendingResults.push({ callId, fileName, markdown: prep.markdown, capped: prep.capped });
+          }
           this.machine.advanceDelivery('verified');
           return true;
         }
@@ -675,9 +860,38 @@ export class AutomationService {
 
       if (detail.result && insertText) {
         if (stale()) return false;
-        if ((await insertInline(detail.result, attemptedFileAttachment ? 'inline_fallback' : 'inline')) && !stale()) {
-          this.machine.advanceDelivery('verified');
-          return true;
+        const mode = attemptedFileAttachment ? 'inline_fallback' : 'inline';
+        if (isParseError) {
+          if ((await insertInline(detail.result, mode)) && !stale()) {
+            this.machine.advanceDelivery('verified');
+            return true;
+          }
+        } else {
+          const prep = getPrepared()!;
+          const payload = prep.capped
+            ? prep.markdown +
+              fetchHintMarkdown(
+                callId,
+                fileName,
+                cappedArtifactText(prep.full),
+                true,
+                prep.full.length,
+                prep.continuation,
+                getSessionToken(),
+              )
+            : detail.result;
+          if ((await insertInline(payload, mode)) && !stale()) {
+            if (prep.capped) resultArtifacts.register(callId, fileName, prep.full);
+            tokenLedger.addChars(payload.length);
+            reportDeliveryMetrics({
+              rawChars: prep.full.length,
+              deliveredChars: payload.length,
+              sessionEstTokens: tokenLedger.estimatedTokens,
+              deliveryMode: mode,
+            });
+            this.machine.advanceDelivery('verified');
+            return true;
+          }
         }
         if (!stale()) {
           useAppState.getState().addNotification({
@@ -952,9 +1166,20 @@ export class AutomationService {
       const { plugin, submitForm, isReady } = this.getActiveAdapter();
       if (!isReady || !submitForm)
         return void this.failTurn(trace, 'noSubmit', 'submit_unavailable', { subReason: 'submit_unavailable' });
-      if (!this.checkHealthGate(trace, 'allowAutoSubmit', 'send').ok) return;
       const input = plugin?.getChipAnchors?.()?.input;
-      if (input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim()) {
+      const hasComposerText = Boolean(
+        input && (input instanceof HTMLTextAreaElement ? input.value : input.textContent)?.trim(),
+      );
+      const deferSubmitProbe = !hasComposerText && plugin?.hasPendingChips?.() === true;
+      if (
+        !this.checkHealthGate(
+          trace,
+          deferSubmitProbe ? 'allowAutoInsert' : 'allowAutoSubmit',
+          deferSubmitProbe ? 'input' : 'send',
+        ).ok
+      )
+        return;
+      if (hasComposerText) {
         record(trace, 'draft');
         this.machine.cancelTurn('user_edit');
         retireAutomationBatch();
@@ -970,11 +1195,17 @@ export class AutomationService {
       if (!(await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm'))) {
         metricsObserver.cancelPending();
         if (stale()) return;
+        const postHealth = this.probeAdapterHealth();
+        if (postHealth && postHealth.restriction !== 'none') {
+          return void this.failTurn(trace, 'hostRestricted', 'host_restricted', { start });
+        }
+        if (deferSubmitProbe && postHealth && !postHealth.effectiveAutomation.allowAutoSubmit) {
+          return void this.failTurn(trace, 'selectorBroken', 'selector_broken', { control: 'send', start });
+        }
         return void this.failTurn(trace, 'unchecked', 'submit_failed', {
           subReason: 'submit_failed',
           control: 'send',
           start,
-          recheck: true,
         });
       }
       if (stale()) return;

@@ -3,7 +3,6 @@
 @import "../../../packages/tailwind-config/theme.css";
 @custom-variant dark (&:where(.dark, .dark *));
 @source "../../../packages/ui-glass/src/components/liquid-glass";
-@source "../../../apps/extension/src/sidepanel";
 
 html,
 body {

@@ -1,5 +1,12 @@
 import { isLocalBrowserTool, toolCapability, type ToolIdentity } from './tool-identity';
-import { toolHash } from '../../core-rust/src';
+
+function toolHash(text: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(text.charCodeAt(i))) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, '0');
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

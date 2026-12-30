@@ -1,4 +1,5 @@
 import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
+import type { RecoveryFailureKind } from '../../../../packages/core-parser/src/self-reflection';
 import type { Nudge } from './result-trailer';
 
 export type AttachmentOutcome = 'attached' | 'failed' | 'unknown';
@@ -17,6 +18,10 @@ export interface ToolExecutionCompleteDetail {
   callId?: string;
   functionName?: string;
   filePath?: string;
+  errorCode?: string;
+  isAutomated?: boolean;
+  recoveryEligible?: boolean;
+  recoveryKind?: RecoveryFailureKind;
 }
 
 export interface AutomationState {
@@ -39,6 +44,7 @@ export function isReadToolName(name?: string): boolean {
 
 export const USER_TURN_SELECTOR = [
   '[data-message-author-role="user"]',
+  '[data-content-search-unit-key$=":user"]',
   '[data-turn-role="User"]',
   '[data-testid="user-message"]',
   'user-query',

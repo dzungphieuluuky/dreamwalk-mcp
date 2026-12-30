@@ -138,4 +138,146 @@ test.describe('manual-start gate for automation chain', () => {
     await expect.poll(() => submissions(page)).toHaveLength(2);
     expect(calls().map(c => c.args.message)).toEqual(['new-chat-turn-1', 'promoted-turn-2']);
   });
+
+  test('lazy-loaded and remounted past turns in an old chat never auto-rerun after running the first tool call', async ({
+    lab,
+  }, info) => {
+    test.setTimeout(45000);
+    const { page, calls } = lab;
+    await lab.connect();
+
+    await turn(page, call('echo', 301, 'PAST_TURN_1'));
+    await turn(page, call('echo', 302, 'PAST_TURN_2'));
+    await page.locator('main').evaluate(main => {
+      const u = document.createElement('article');
+      u.dataset.messageAuthorRole = 'user';
+      u.textContent = 'thanks, run next';
+      main.append(u);
+    });
+    const card3 = await turn(page, call('echo', 303, 'CURRENT_TURN_3'));
+
+    await page.waitForTimeout(1000);
+    expect(calls()).toEqual([]);
+
+    await card3.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(card3.getByRole('status')).toHaveText('sample.echo finished');
+    await expect.poll(() => submissions(page)).toHaveLength(1);
+
+    // Simulate both real-world DOM mutations in an old chat session:
+    // (a) prepend a lazy-loaded older assistant turn at the top of <main>
+    // (b) remount Turn 2's <pre> node in place
+    await page.locator('main').evaluate(
+      (main, { lazyText, remountText }) => {
+        const turns = main.querySelectorAll('[data-message-author-role="assistant"]');
+        const turn2 = turns[1];
+        if (turn2) {
+          turn2.innerHTML = '';
+          const freshPre = document.createElement('pre');
+          freshPre.textContent = remountText;
+          turn2.append(freshPre);
+        }
+
+        const older = document.createElement('div');
+        older.dataset.messageAuthorRole = 'assistant';
+        const olderPre = document.createElement('pre');
+        olderPre.textContent = lazyText;
+        older.append(olderPre);
+        main.prepend(older);
+      },
+      {
+        lazyText: call('echo', 300, 'LAZY_LOADED_PAST_TURN_0'),
+        remountText: call('echo', 302, 'PAST_TURN_2'),
+      },
+    );
+
+    await page.waitForTimeout(2500);
+    expect(calls().map(c => c.args.message)).toEqual(['CURRENT_TURN_3']);
+    expect(await submissions(page)).toHaveLength(1);
+    await page.screenshot({ path: info.outputPath('old-chat-no-past-rerun.png') });
+  });
+
+  test('switching from an armed /new chat to an old chat disarms and does not auto-run old calls', async ({
+    lab,
+  }, info) => {
+    test.setTimeout(45000);
+    const { page, calls } = lab;
+    await page.context().route('https://chatgpt.com/new', route => route.fulfill({ path: 'tests/brave/chat.html' }));
+    await page.goto('https://chatgpt.com/new');
+    const expand = page.getByTitle('Expand sidebar', { exact: true });
+    const settings = page.getByTitle('Server settings', { exact: true });
+    await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
+    if (await expand.isVisible()) await expand.click();
+    await lab.connect();
+
+    const card1 = await turn(page, call('echo', 310, 'NEW_CHAT_ARM'));
+    await card1.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(card1.getByRole('status')).toHaveText('sample.echo finished');
+    await expect.poll(() => submissions(page)).toHaveLength(1);
+
+    // Simulate SPA navigation from armed /new to an old chat whose DOM replaces the arming card.
+    await page.evaluate(
+      ({ old1, old2 }) => {
+        history.pushState({}, '', '/c/old-history-chat');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        const main = document.querySelector('main')!;
+        main.innerHTML = '<h2>Old Chat</h2>';
+        for (const text of [old1, old2]) {
+          const assistant = document.createElement('div');
+          assistant.dataset.messageAuthorRole = 'assistant';
+          const pre = document.createElement('pre');
+          pre.textContent = text;
+          assistant.append(pre);
+          main.append(assistant);
+        }
+      },
+      {
+        old1: call('echo', 311, 'OLD_HISTORY_1'),
+        old2: call('echo', 312, 'OLD_HISTORY_2'),
+      },
+    );
+
+    await page.waitForTimeout(2500);
+    expect(calls().map(c => c.args.message)).toEqual(['NEW_CHAT_ARM']);
+    expect(await submissions(page)).toHaveLength(1);
+    await page.screenshot({ path: info.outputPath('ephemeral-to-old-chat-disarmed.png') });
+  });
+
+  test('ephemeral /new -> /c/promoted-history stores execution history under the promoted chat URL', async ({
+    lab,
+  }, info) => {
+    test.setTimeout(45000);
+    const { page } = lab;
+    await page.context().route('https://chatgpt.com/new', route => route.fulfill({ path: 'tests/brave/chat.html' }));
+    await page.goto('https://chatgpt.com/new');
+    const expand = page.getByTitle('Expand sidebar', { exact: true });
+    const settings = page.getByTitle('Server settings', { exact: true });
+    await expect(expand.or(settings).filter({ visible: true })).toBeVisible();
+    if (await expand.isVisible()) await expand.click();
+    await lab.connect();
+
+    const card1 = await turn(page, call('slow', 320, 'PROMOTED_HISTORY_CALL'));
+    await card1.getByRole('button', { name: 'Run', exact: true }).click();
+
+    await page.waitForTimeout(500);
+    await page.evaluate(() => {
+      history.replaceState({}, '', '/c/promoted-history');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+
+    await expect(card1.getByRole('status')).toHaveText('sample.slow finished');
+    await expect.poll(() => submissions(page)).toHaveLength(1);
+
+    await expect
+      .poll(async () => {
+        return lab.worker.evaluate(async () => {
+          const data = await chrome.storage.local.get('mcp_url_based_function_history');
+          const raw = data.mcp_url_based_function_history;
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw && typeof raw === 'object' ? raw : {};
+          return Object.keys(parsed);
+        });
+      })
+      .toContain('https://chatgpt.com/c/promoted-history');
+
+    await page.screenshot({ path: info.outputPath('promoted-history-bucket.png') });
+  });
 });

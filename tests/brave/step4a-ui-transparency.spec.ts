@@ -126,7 +126,7 @@ test.describe('self-sufficient popover status bar', () => {
 
     const endpoint = await lab.startProxy();
     await lab.worker.evaluate(async (url: string) => {
-      await chrome.storage.local.set({ mcpServerUrl: url, mcpConnectionType: 'sse' });
+      await chrome.storage.local.set({ mcpServerUrl: url, mcpConnectionType: 'streamable-http' });
     }, endpoint);
     await restartWorker(page, lab.worker);
     await page.reload();

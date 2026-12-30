@@ -5,7 +5,7 @@ import type { DropCause } from '../../utils/telemetry-core';
 import {
   ConnectionAttemptController,
   DEFAULT_CONNECTION_TYPE,
-  DEFAULT_SSE_URL,
+  DEFAULT_STREAMABLE_HTTP_URL,
   defaultServerUrlFor,
   resolveServerConfig,
 } from './connectionLifecycle';
@@ -19,7 +19,7 @@ export const connectionAttempts = new ConnectionAttemptController();
 
 const logger = createLogger('BACKGROUND');
 
-let serverUrl: string = DEFAULT_SSE_URL;
+let serverUrl: string = DEFAULT_STREAMABLE_HTTP_URL;
 let connectionType: ConnectionType = DEFAULT_CONNECTION_TYPE;
 let isConnected = false;
 let connectionCount = 0;

@@ -188,6 +188,27 @@ const SUCCESS_BODY_BUDGET = 24_000;
 const ERROR_HEAD_CHARS = 1_500;
 const ERROR_TAIL_CHARS = 2_500;
 const ERROR_MIDDLE_BUDGET = 6_000;
+const MAX_RANGE_LINES = 200;
+
+export interface ResultContinuation {
+  startLine: number;
+  endLine: number;
+  omittedEndLine: number;
+}
+
+export interface ResultMarkdownMeta {
+  markdown: string;
+  continuation?: ResultContinuation;
+}
+
+function countNewlines(text: string, endExclusive: number): number {
+  let count = 0;
+  const limit = Math.min(text.length, Math.max(0, endExclusive));
+  for (let i = 0; i < limit; i++) {
+    if (text.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
 
 const INTERNAL_FRAME_RE = /^\s+at\s+.*(?:node_modules\/|node:internal\/|webpack-internal:)/;
 const ERROR_SIGNAL_RE =
@@ -252,16 +273,42 @@ export function compactJsonBody(body: string): string {
   }
 }
 
-function elideMiddle(body: string, budget: number): string {
+function elideMiddle(
+  body: string,
+  budget: number,
+  ctx?: { callId?: string; bodyStartLine?: number },
+): { text: string; continuation?: ResultContinuation } {
   budget = Math.max(budget, 64);
-  if (body.length <= budget) return body;
-  const markerFor = (removed: number) => `\n… ${removed} chars truncated …\n`;
-  const headLen = Math.ceil(budget / 2);
-  let tailLen = budget - headLen - markerFor(body.length).length;
-  let removed = body.length - headLen - tailLen;
-  tailLen = budget - headLen - markerFor(removed).length;
-  removed = body.length - headLen - tailLen;
-  return body.slice(0, headLen) + markerFor(removed) + body.slice(body.length - tailLen);
+  if (body.length <= budget) return { text: body };
+  const computeMarker = (removed: number, headLen: number, tailLen: number) => {
+    if (ctx?.callId && ctx.bodyStartLine !== undefined) {
+      const startLine = ctx.bodyStartLine + countNewlines(body, headLen);
+      const omittedEndLine = Math.max(startLine, ctx.bodyStartLine + countNewlines(body, body.length - tailLen));
+      const endLine = Math.min(omittedEndLine, startLine + MAX_RANGE_LINES - 1);
+      return {
+        marker: `\n… ${removed} chars truncated (lines ${startLine}-${omittedEndLine}; call get_tool_result_range(call_id="${ctx.callId}", start_line=${startLine}, end_line=${endLine})) …\n`,
+        continuation: { startLine, endLine, omittedEndLine } satisfies ResultContinuation,
+      };
+    }
+    return { marker: `\n… ${removed} chars truncated …\n`, continuation: undefined };
+  };
+  let headLen = Math.ceil(budget / 2);
+  let tailLen = 0;
+  let marker = computeMarker(body.length, headLen, tailLen).marker;
+  for (let pass = 0; pass < 2; pass++) {
+    const remaining = Math.max(0, budget - marker.length);
+    headLen = Math.min(Math.ceil(budget / 2), remaining);
+    tailLen = Math.max(0, remaining - headLen);
+    const removed = Math.max(0, body.length - headLen - tailLen);
+    marker = computeMarker(removed, headLen, tailLen).marker;
+  }
+  const removed = Math.max(0, body.length - headLen - tailLen);
+  const final = computeMarker(removed, headLen, tailLen);
+  const tail = tailLen > 0 ? body.slice(body.length - tailLen) : '';
+  return {
+    text: body.slice(0, headLen) + final.marker + tail,
+    ...(final.continuation ? { continuation: final.continuation } : {}),
+  };
 }
 
 function extractErrorClusters(middle: string, budget: number): string[] {
@@ -293,25 +340,45 @@ function extractErrorClusters(middle: string, budget: number): string[] {
   return chunks;
 }
 
-function capSectionBody(body: string, errorTier: boolean, scale: number): string {
-  if (!errorTier) return elideMiddle(body, Math.round(SUCCESS_BODY_BUDGET * scale));
+function capSectionBody(
+  body: string,
+  errorTier: boolean,
+  scale: number,
+  ctx?: { callId?: string; bodyStartLine?: number },
+): { text: string; continuation?: ResultContinuation } {
+  if (!errorTier) return elideMiddle(body, Math.round(SUCCESS_BODY_BUDGET * scale), ctx);
   const headChars = Math.max(1000, Math.round(ERROR_HEAD_CHARS * scale));
   const tailChars = Math.max(1000, Math.round(ERROR_TAIL_CHARS * scale));
   const kept = headChars + tailChars;
-  if (body.length <= kept + 64) return body;
+  if (body.length <= kept + 64) return { text: body };
   const head = body.slice(0, headChars);
   const middle = body.slice(headChars, body.length - tailChars);
   const tail = body.slice(body.length - tailChars);
+  let suffix = '';
+  let continuation: ResultContinuation | undefined;
+  if (ctx?.callId && ctx.bodyStartLine !== undefined) {
+    const startLine = ctx.bodyStartLine + countNewlines(body, headChars);
+    const omittedEndLine = Math.max(startLine, ctx.bodyStartLine + countNewlines(body, body.length - tailChars));
+    const endLine = Math.min(omittedEndLine, startLine + MAX_RANGE_LINES - 1);
+    continuation = { startLine, endLine, omittedEndLine };
+    suffix = ` (lines ${startLine}-${omittedEndLine}; call get_tool_result_range(call_id="${ctx.callId}", start_line=${startLine}, end_line=${endLine}))`;
+  }
   const clusters = extractErrorClusters(middle, Math.round(ERROR_MIDDLE_BUDGET * scale));
   if (clusters.length === 0) {
-    return `${head}\n… ${middle.length} chars removed …\n${tail}`;
+    return {
+      text: `${head}\n… ${middle.length} chars removed${suffix} …\n${tail}`,
+      ...(continuation ? { continuation } : {}),
+    };
   }
   const clusterChars = clusters.reduce((sum, c) => sum + c.length, 0);
   const removed = Math.max(0, middle.length - clusterChars);
-  return `${head}\n… ${removed} chars removed …\n${clusters.join('\n…\n')}\n…\n${tail}`;
+  return {
+    text: `${head}\n… ${removed} chars removed${suffix} …\n${clusters.join('\n…\n')}\n…\n${tail}`,
+    ...(continuation ? { continuation } : {}),
+  };
 }
 
-export function toResultMarkdown(
+export function toResultMarkdownWithMeta(
   raw: string,
   options?: {
     applyCaps?: boolean;
@@ -319,8 +386,9 @@ export function toResultMarkdown(
     isError?: boolean;
     structured?: boolean;
     maxHashlineChars?: number;
+    callId?: string;
   },
-): string {
+): ResultMarkdownMeta {
   const applyCaps = options?.applyCaps !== false;
   const structured = options?.structured !== false;
   const capScale = Math.min(1, Math.max(0.05, options?.capScale ?? 1));
@@ -329,18 +397,33 @@ export function toResultMarkdown(
   if (!isErrorDoc) {
     const rawEnv = unwrapResultEnvelope(raw);
     if (HASHLINE_READ_HEADER_RE.test(rawEnv.body)) {
-      const blocks: string[] = ['# Tool result'];
+      const blocks: string[] = [];
+      let fullLineCount = 0;
+      const pushBlock = (block: string) => {
+        const start = fullLineCount === 0 ? 1 : fullLineCount + 2;
+        blocks.push(block);
+        fullLineCount = start + block.split('\n').length - 1;
+      };
+      pushBlock('# Tool result');
       if (rawEnv.callId) {
-        blocks.push(['| Field | Value |', '| --- | --- |', `| Call ID | ${rawEnv.callId} |`].join('\n'));
+        pushBlock(['| Field | Value |', '| --- | --- |', `| Call ID | ${rawEnv.callId} |`].join('\n'));
       }
+      const blockStart = fullLineCount === 0 ? 1 : fullLineCount + 2;
+      const bodyStartLine = blockStart + 1;
       const hashlineBudget = options?.maxHashlineChars ?? HASHLINE_BODY_BUDGET;
-      const capped =
+      const effectiveCallId = options?.callId ?? rawEnv.callId;
+      const elided =
         applyCaps && rawEnv.body.length > hashlineBudget
-          ? stripHashlineSnapshot(elideMiddle(rawEnv.body, hashlineBudget))
-          : rawEnv.body;
+          ? elideMiddle(rawEnv.body, hashlineBudget, { callId: effectiveCallId, bodyStartLine })
+          : { text: rawEnv.body };
+      const capped =
+        applyCaps && rawEnv.body.length > hashlineBudget ? stripHashlineSnapshot(elided.text) : elided.text;
       const fence = fenceFor(capped);
       blocks.push(`${fence}text\n${capped}\n${fence}`);
-      return `${blocks.join('\n\n')}\n`;
+      return {
+        markdown: `${blocks.join('\n\n')}\n`,
+        ...(elided.continuation ? { continuation: elided.continuation } : {}),
+      };
     }
   }
 
@@ -355,21 +438,41 @@ export function toResultMarkdown(
     callId = openMatch[1];
     text = cleanLines(text.slice(openMatch[0].length, closeIdx));
   }
+  const effectiveCallId = options?.callId ?? callId;
 
   const meta: Array<[string, string]> = [];
   if (callId) meta.push(['Call ID', callId]);
 
+  const blocks: string[] = [];
+  let fullLineCount = 0;
+  let continuation: ResultContinuation | undefined;
+  const pushBlock = (block: string) => {
+    const start = fullLineCount === 0 ? 1 : fullLineCount + 2;
+    blocks.push(block);
+    fullLineCount = start + block.split('\n').length - 1;
+  };
+  const pushSection = (heading: string | null, rawBody: string, errorTier: boolean) => {
+    const blockStart = fullLineCount === 0 ? 1 : fullLineCount + 2;
+    const bodyStartLine = blockStart + (heading ? 3 : 1);
+    const res = applyCaps
+      ? capSectionBody(rawBody, errorTier, capScale, { callId: effectiveCallId, bodyStartLine })
+      : { text: rawBody };
+    if (!continuation && res.continuation) continuation = res.continuation;
+    const fence = fenceFor(res.text);
+    blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${res.text}\n${fence}`);
+    fullLineCount = bodyStartLine + rawBody.split('\n').length;
+  };
+
   if (!structured) {
-    const blocks: string[] = ['# Tool result'];
+    pushBlock('# Tool result');
     if (meta.length) {
-      blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
+      pushBlock(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
     }
-    if (text) {
-      const capped = applyCaps ? capSectionBody(text, isErrorDoc, capScale) : text;
-      const fence = fenceFor(capped);
-      blocks.push(`${fence}text\n${capped}\n${fence}`);
-    }
-    return `${blocks.join('\n\n')}\n`;
+    if (text) pushSection(null, text, isErrorDoc);
+    return {
+      markdown: `${blocks.join('\n\n')}\n`,
+      ...(continuation ? { continuation } : {}),
+    };
   }
 
   const started = /^Process started with PID (\d+) \((.*)\)$/m.exec(text);
@@ -402,23 +505,38 @@ export function toResultMarkdown(
   }
   for (const section of sections) section.body = section.body.replace(/^\n+/, '').replace(/\n+$/, '');
 
-  const blocks: string[] = ['# Tool result'];
+  pushBlock('# Tool result');
   if (meta.length) {
-    blocks.push(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
+    pushBlock(['| Field | Value |', '| --- | --- |', ...meta.map(([k, v]) => `| ${k} | ${v} |`)].join('\n'));
   }
   for (const section of sections) {
     section.body = compactJsonBody(compactStackFrames(compactTests(floodGate(section.body))));
   }
   const summary = testSummary(sections[0].body);
-  if (summary) blocks.push(`## Summary\n\n- ${summary}`);
+  if (summary) pushBlock(`## Summary\n\n- ${summary}`);
   sections.forEach((section, index) => {
     if (!section.body) return;
-    const capped = applyCaps ? capSectionBody(section.body, isErrorDoc && index === 0, capScale) : section.body;
-    const fence = fenceFor(capped);
     const heading = section.title ?? (sections.length > 1 ? 'Output' : null);
-    blocks.push(`${heading ? `## ${heading}\n\n` : ''}${fence}text\n${capped}\n${fence}`);
+    pushSection(heading, section.body, isErrorDoc && index === 0);
   });
-  return `${blocks.join('\n\n')}\n`;
+  return {
+    markdown: `${blocks.join('\n\n')}\n`,
+    ...(continuation ? { continuation } : {}),
+  };
+}
+
+export function toResultMarkdown(
+  raw: string,
+  options?: {
+    applyCaps?: boolean;
+    capScale?: number;
+    isError?: boolean;
+    structured?: boolean;
+    maxHashlineChars?: number;
+    callId?: string;
+  },
+): string {
+  return toResultMarkdownWithMeta(raw, options).markdown;
 }
 
 // Exact-duplicate stub: when the same post-processed result text is delivered

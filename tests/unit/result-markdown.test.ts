@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import * as resultMarkdown from '../../pages/content/src/services/result-markdown';
 import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
+import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
 
 type HashlineResultMarkdownModule = typeof resultMarkdown & {
   HASHLINE_READ_HEADER_RE?: RegExp;
@@ -461,5 +462,167 @@ describe('Phase A smart tool-output compressors', () => {
     const md = toResultMarkdown(big);
     expect(md).toContain('chars truncated');
     expect(md.length).toBeLessThan(25_000);
+  });
+});
+
+type ResultContinuationLike = { startLine: number; endLine: number; omittedEndLine: number };
+type ResultMarkdownMetaLike = { markdown: string; continuation?: ResultContinuationLike };
+type MetaResultMarkdownModule = typeof resultMarkdown & {
+  toResultMarkdownWithMeta?: (
+    raw: string,
+    options?: ResultMarkdownOptions & { callId?: string },
+  ) => ResultMarkdownMetaLike;
+};
+const metaModule = resultMarkdown as MetaResultMarkdownModule;
+
+describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () => {
+  it('emits exact continuation params for oversized success body via <function_result call_id> and { callId }', () => {
+    expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
+    const lines = Array.from({ length: 1200 }, (_, i) => `line-${String(i + 1).padStart(4, '0')} ${'x'.repeat(35)}`);
+    const rawBody = lines.join('\n');
+    const wrapped = `---\n<function_result call_id="401">\n${rawBody}\n</function_result>`;
+
+    const withTag = metaModule.toResultMarkdownWithMeta!(wrapped);
+    const fullWrapped = toResultMarkdown(wrapped, { applyCaps: false });
+    expect(withTag.markdown).toBe(toResultMarkdown(wrapped));
+    expect(withTag.continuation).toBeDefined();
+    const c = withTag.continuation!;
+    expect(c.endLine).toBe(Math.min(c.omittedEndLine, c.startLine + 199));
+    expect(c.endLine - c.startLine + 1).toBeLessThanOrEqual(200);
+    expect(withTag.markdown).toMatch(
+      new RegExp(
+        `\\n… \\d+ chars truncated \\(lines ${c.startLine}-${c.omittedEndLine}; call get_tool_result_range\\(call_id="401", start_line=${c.startLine}, end_line=${c.endLine}\\)\\) …\\n`,
+      ),
+    );
+    const store = new ResultArtifactStore();
+    store.register('401', 'mcp-401.md', fullWrapped);
+    const firstOmitted = fullWrapped.split('\n')[c.startLine - 1];
+    expect(store.getRange('401', c.startLine, c.endLine)?.text).toContain(firstOmitted);
+
+    const viaOpt = metaModule.toResultMarkdownWithMeta!(rawBody, { callId: '401' });
+    const fullPlain = toResultMarkdown(rawBody, { applyCaps: false });
+    expect(viaOpt.markdown).not.toContain('| Call ID | 401 |');
+    expect(viaOpt.continuation).toBeDefined();
+    const c2 = viaOpt.continuation!;
+    expect(viaOpt.markdown).toContain(
+      `call get_tool_result_range(call_id="401", start_line=${c2.startLine}, end_line=${c2.endLine})`,
+    );
+    store.register('401', 'mcp-401.md', fullPlain);
+    expect(store.getRange('401', c2.startLine, c2.endLine)?.text).toContain(fullPlain.split('\n')[c2.startLine - 1]);
+  });
+
+  it('emits exact continuation params for oversized error bodies with and without middle error clusters', () => {
+    expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
+    const store = new ResultArtifactStore();
+
+    // Without middle error clusters
+    const quietLines = Array.from(
+      { length: 400 },
+      (_, i) => `step-${String(i + 1).padStart(4, '0')} ok ${'a'.repeat(25)}`,
+    );
+    const quietRaw = quietLines.join('\n');
+    const quietRes = metaModule.toResultMarkdownWithMeta!(quietRaw, { isError: true, callId: '501' });
+    const quietFull = toResultMarkdown(quietRaw, { isError: true, applyCaps: false });
+    expect(quietRes.markdown).toContain('chars removed');
+    expect(quietRes.continuation).toBeDefined();
+    const q = quietRes.continuation!;
+    expect(q.endLine).toBe(Math.min(q.omittedEndLine, q.startLine + 199));
+    expect(quietRes.markdown).toMatch(
+      new RegExp(
+        `\\d+ chars removed \\(lines ${q.startLine}-${q.omittedEndLine}; call get_tool_result_range\\(call_id="501", start_line=${q.startLine}, end_line=${q.endLine}\\)\\)`,
+      ),
+    );
+    store.register('501', 'mcp-501.md', quietFull);
+    expect(store.getRange('501', q.startLine, q.endLine)?.text).toContain(quietFull.split('\n')[q.startLine - 1]);
+
+    // With middle error clusters
+    const head = 'setup '.repeat(400);
+    const fillerBefore = Array.from({ length: 200 }, (_, i) => `ok step ${i}`).join('\n');
+    const cluster = [
+      'ctx before 1',
+      'ctx before 2',
+      'AssertionError: expected 42 to equal 99',
+      'ctx after 1',
+      'ctx after 2',
+    ].join('\n');
+    const fillerAfter = Array.from({ length: 200 }, (_, i) => `cleanup step ${i}`).join('\n');
+    const tail = 'exit summary '.repeat(260);
+    const clusterRaw = `${head}\n${fillerBefore}\n${cluster}\n${fillerAfter}\n${tail}`;
+    const clusterRes = metaModule.toResultMarkdownWithMeta!(clusterRaw, { isError: true, callId: '502' });
+    const clusterFull = toResultMarkdown(clusterRaw, { isError: true, applyCaps: false });
+    expect(clusterRes.markdown).toContain('chars removed');
+    expect(clusterRes.markdown).toContain('AssertionError: expected 42 to equal 99');
+    expect(clusterRes.continuation).toBeDefined();
+    const k = clusterRes.continuation!;
+    expect(k.endLine).toBe(Math.min(k.omittedEndLine, k.startLine + 199));
+    expect(clusterRes.markdown).toMatch(
+      new RegExp(
+        `\\d+ chars removed \\(lines ${k.startLine}-${k.omittedEndLine}; call get_tool_result_range\\(call_id="502", start_line=${k.startLine}, end_line=${k.endLine}\\)\\)`,
+      ),
+    );
+    store.register('502', 'mcp-502.md', clusterFull);
+    expect(store.getRange('502', k.startLine, k.endLine)?.text).toContain(clusterFull.split('\n')[k.startLine - 1]);
+  });
+
+  it('strips snapshot tag and emits continuation params when Hashline read exceeds maxHashlineChars with callId', () => {
+    expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
+    const tag = 'A7F29C81D402';
+    const lines = Array.from(
+      { length: 40 },
+      (_, i) => `${i + 1}: line-${String(i + 1).padStart(3, '0')} ${'a'.repeat(20)}`,
+    );
+    const raw = `[src/capped.ts#${tag} · lines 1-40 of 40]\n${lines.join('\n')}`;
+
+    const res = metaModule.toResultMarkdownWithMeta!(raw, { maxHashlineChars: 600, callId: '601' });
+    const full = toResultMarkdown(raw, { applyCaps: false });
+    expect(res.markdown).toContain(OMITTED_NOTICE);
+    expect(res.markdown).not.toMatch(/#[A-F0-9]{12}/);
+    expect(res.continuation).toBeDefined();
+    const c = res.continuation!;
+    expect(res.markdown).toContain(
+      `lines ${c.startLine}-${c.omittedEndLine}; call get_tool_result_range(call_id="601", start_line=${c.startLine}, end_line=${c.endLine})`,
+    );
+    const store = new ResultArtifactStore();
+    store.register('601', 'mcp-601.md', full);
+    expect(store.getRange('601', c.startLine, c.endLine)?.text).toContain(full.split('\n')[c.startLine - 1]);
+  });
+
+  it('accounts for all prior section lines when a later section is truncated in multi-section output', () => {
+    expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
+    const firstSection = Array.from({ length: 20 }, (_, i) => `build-step-${i + 1}`).join('\n');
+    const gitStatus = Array.from(
+      { length: 1200 },
+      (_, i) => ` M src/module-${String(i + 1).padStart(4, '0')}.ts ${'p'.repeat(20)}`,
+    ).join('\n');
+    const raw = `---\n<function_result call_id="701">\n${firstSection}\n\n=== GIT STATUS ===\n${gitStatus}\n</function_result>`;
+
+    const res = metaModule.toResultMarkdownWithMeta!(raw);
+    const full = toResultMarkdown(raw, { applyCaps: false });
+    expect(res.continuation).toBeDefined();
+    const c = res.continuation!;
+    expect(c.startLine).toBeGreaterThan(25);
+    expect(res.markdown).toContain(
+      `lines ${c.startLine}-${c.omittedEndLine}; call get_tool_result_range(call_id="701", start_line=${c.startLine}, end_line=${c.endLine})`,
+    );
+    const fullLine = full.split('\n')[c.startLine - 1];
+    expect(fullLine).toContain('src/module-');
+    const store = new ResultArtifactStore();
+    store.register('701', 'mcp-701.md', full);
+    expect(store.getRange('701', c.startLine, c.endLine)?.text).toContain(fullLine);
+  });
+
+  it('keeps truncation markers plain when neither options.callId nor envelope call_id is present', () => {
+    expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
+    const bigSuccess = Array.from({ length: 1200 }, (_, i) => `plain-${i} ${'x'.repeat(35)}`).join('\n');
+    const successRes = metaModule.toResultMarkdownWithMeta!(bigSuccess);
+    expect(successRes.markdown).toContain('chars truncated');
+    expect(successRes.markdown).not.toContain('get_tool_result_range');
+    expect(successRes.continuation).toBeUndefined();
+
+    const bigError = Array.from({ length: 400 }, (_, i) => `err-${i} ${'e'.repeat(25)}`).join('\n');
+    const errorRes = metaModule.toResultMarkdownWithMeta!(bigError, { isError: true });
+    expect(errorRes.markdown).toContain('chars removed');
+    expect(errorRes.markdown).not.toContain('get_tool_result_range');
+    expect(errorRes.continuation).toBeUndefined();
   });
 });

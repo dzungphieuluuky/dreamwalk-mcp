@@ -92,7 +92,7 @@ describe('Phase 9 · #37 Native framing & request identity', () => {
       },
     };
 
-    const { NativeMessagingTransport } = await import('../../apps/extension/src/background/native-transport');
+    const { NativeMessagingTransport } = await import('../../chrome-extension/src/background/native-transport');
 
     // 1. Sole pending call with missing id (id: undefined) correlates cleanly.
     const single = new NativeMessagingTransport(onDisconnect);

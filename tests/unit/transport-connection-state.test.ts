@@ -172,23 +172,17 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
         ResolveTransportFn | undefined;
       expect(typeof resolveTransportType).toBe('function');
 
-      // Must NOT guess 'sse' for HTTP(S) endpoints when transportType is omitted.
-      expect(() => resolveTransportType!('http://127.0.0.1:3006/mcp')).toThrow(/transport/i);
-      expect(() => resolveTransportType!('https://example.com/mcp')).toThrow(/transport/i);
-
-      // Explicit valid transports pass.
-      expect(resolveTransportType!('http://127.0.0.1:3006/sse', 'sse')).toBe('sse');
+      // HTTP(S) defaults to 'streamable-http' and accepts explicit 'streamable-http'.
+      expect(resolveTransportType!('http://127.0.0.1:3006/mcp')).toBe('streamable-http');
+      expect(resolveTransportType!('https://example.com/mcp')).toBe('streamable-http');
       expect(resolveTransportType!('http://127.0.0.1:3006/mcp', 'streamable-http')).toBe('streamable-http');
-      expect(resolveTransportType!('ws://127.0.0.1:3006/message', 'websocket')).toBe('websocket');
 
-      // Protocol mismatches are rejected.
-      expect(() => resolveTransportType!('ws://127.0.0.1:3006/message', 'sse')).toThrow();
+      // Retired transports and ws:// schemes are rejected.
+      expect(() => resolveTransportType!('http://127.0.0.1:3006/sse', 'sse')).toThrow();
+      expect(() => resolveTransportType!('ws://127.0.0.1:3006/message', 'websocket')).toThrow();
+      expect(() => resolveTransportType!('ws://127.0.0.1:3006/message')).toThrow();
+      expect(() => resolveTransportType!('wss://example.com/ws')).toThrow();
       expect(() => resolveTransportType!('ws://127.0.0.1:3006/message', 'streamable-http')).toThrow();
-      expect(() => resolveTransportType!('http://127.0.0.1:3006/mcp', 'websocket')).toThrow();
-
-      // ws:// and wss:// allow omitted transportType.
-      expect(resolveTransportType!('ws://127.0.0.1:3006/message')).toBe('websocket');
-      expect(resolveTransportType!('wss://example.com/ws')).toBe('websocket');
     });
 
     it('McpSession.connect with resolveTransportType reconnects when called with a different (uri, type)', async () => {
@@ -610,9 +604,7 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
 
       // Browser claims Linux, proxy reports Windows -> PowerShell syntax wins.
       restoreNavigator = stubNavigatorPlatform('Linux x86_64', 'Mozilla/5.0 (X11; Linux x86_64)');
-      (
-        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
-      ).setState({
+      (connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }).setState({
         serverInfo: { name: 'dreamwalk-proxy', version: '0.8.0', hostOs: 'windows' },
       });
       const winText = buildCurrentInstructions();
@@ -621,18 +613,14 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
       // Browser claims Windows, proxy reports Unix -> Bash syntax wins.
       restoreNavigator();
       restoreNavigator = stubNavigatorPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
-      (
-        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
-      ).setState({
+      (connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }).setState({
         serverInfo: { name: 'dreamwalk-proxy', version: '0.8.0', hostOs: 'unix' },
       });
       const unixText = buildCurrentInstructions();
       expect(unixText).toContain('Bash');
 
       // Without serverInfo.hostOs, fallback matches browser navigator (Windows -> PowerShell).
-      (
-        connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }
-      ).setState({
+      (connectionStoreModule.useAppState as unknown as { setState: (s: Record<string, unknown>) => void }).setState({
         serverInfo: undefined,
       });
       const fallbackText = buildCurrentInstructions();

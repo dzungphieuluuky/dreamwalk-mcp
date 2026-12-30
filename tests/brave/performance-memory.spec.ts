@@ -109,7 +109,7 @@ baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async
 
     // Seed only mcpServerUrl; leave sidebar hidden by default (no dreamwalk-ui-store).
     await worker.evaluate(async serverOrigin => {
-      await chrome.storage.local.set({ mcpServerUrl: serverOrigin + '/sse' });
+      await chrome.storage.local.set({ mcpServerUrl: serverOrigin + '/mcp' });
     }, origin);
 
     const page = await context.newPage();
@@ -125,9 +125,11 @@ baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async
     expect(await mountedSidebarCount(page)).toBe(0);
 
     // Wait for background MCP connection while sidebar remains unmounted, then run a real tool call.
-    await expect
-      .poll(() => existsSync(log) && readFileSync(log, 'utf8').includes('Client connected'), { timeout: 12_000 })
-      .toBe(true);
+    await expect(page.getByRole('button', { name: /MCP Settings -/ })).toHaveAttribute(
+      'title',
+      /Connected · \d+ tools?/,
+      { timeout: 12_000 },
+    );
     expect(await mountedSidebarCount(page)).toBe(0);
 
     const hiddenCard = await turn(page, call('echo', 1, 'hidden-sidebar-call'));
@@ -241,7 +243,7 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
       }));
 
     await worker.evaluate(async serverOrigin => {
-      await chrome.storage.local.set({ mcpServerUrl: serverOrigin + '/sse' });
+      await chrome.storage.local.set({ mcpServerUrl: serverOrigin + '/mcp' });
     }, origin);
 
     const page = await context.newPage();
@@ -249,9 +251,11 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
     await restartWorker(page, worker);
     await page.reload();
 
-    await expect
-      .poll(() => existsSync(log) && readFileSync(log, 'utf8').includes('Client connected'), { timeout: 12_000 })
-      .toBe(true);
+    await expect(page.getByRole('button', { name: /MCP Settings -/ })).toHaveAttribute(
+      'title',
+      /Connected · \d+ tools?/,
+      { timeout: 12_000 },
+    );
     expect(await mountedSidebarCount(page)).toBe(0);
 
     // 1. Hover menu -> Insert (without ever showing sidebar)

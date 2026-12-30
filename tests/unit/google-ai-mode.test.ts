@@ -25,7 +25,7 @@ it.each([generateInstructionsCompact, generateInstructionsJson])('reinforces the
 });
 
 it('recognizes only a byte-for-byte repeat after the complete literal body', () => {
-  expect(literalRows(incident()).trailing).toEqual({ tool: 'sample.start_process', id: '5', repeated: true });
+  expect(literalRows(incident()).trailing).toMatchObject({ tool: 'sample.start_process', id: '5', repeated: true });
   for (const other of [
     literal.replace('script.sh', 'other.sh'),
     literal.replace('5000', '5001'),
@@ -33,7 +33,7 @@ it('recognizes only a byte-for-byte repeat after the complete literal body', () 
   ]) {
     expect(literalRows(incident(other)).trailing?.repeated).toBe(false);
   }
-  expect(literalRows(incident().replace('end","call_id":5', 'end","call_id":4')).trailing).toBeUndefined();
+  expect(literalRows(incident().replace('@@DW_END GGLTST 5', '@@DW_END GGLTST 4')).trailing).toBeUndefined();
 });
 
 it('reserves one reminder before sending and stops after a second rejection', async () => {
@@ -71,7 +71,7 @@ it('leaves ambiguous or historical turns for manual review', () => {
 it('requires a confirmed send and a single clean replacement with matching identity', async () => {
   for (const texts of [
     [literal, literal],
-    [literal.replaceAll(':5}', ':6}')],
+    [literal.replaceAll('"id":5', '"id":6').replace('GGLTST 5', 'GGLTST 6')],
     [literal.replace('sample.', 'other.')],
   ]) {
     const request = new GoogleRequest();
@@ -89,14 +89,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('reads highlighted JSONL spans without including the language label or copy footer', () => {
+it('reads highlighted @@DW_CALL spans without including the language label or copy footer', () => {
   document.body.innerHTML = `<div class="aiModeUiCodeBlock__Container">
-    <div class="GlO4G">jsonl</div><pre><code><span>{"type":"function_call_start","name":"sample.echo","call_id":1}</span>
-<span>{"type":"parameter","key":"message","value":</span><span>"Hello 🦀"</span><span>}</span></code></pre>
+    <div class="GlO4G">text</div><pre><code><span>@@DW_CALL GGLTST {"id":1,"tool":"sample.echo"}</span>
+<span>{"message":"Hello 🦀"}</span></code></pre>
     <button aria-label="Copy code text to clipboard.">Use code with caution.</button></div>`;
   const block = document.querySelector('pre')!;
   expect(containsJSONFunctionCalls(block).isComplete).toBe(false);
-  block.querySelector('code')!.append('\n{"type":"function_call_end","call_id":1}');
+  block.querySelector('code')!.append('\n@@DW_END GGLTST 1');
   expect(containsJSONFunctionCalls(block)).toMatchObject({ isComplete: true, invokeName: 'sample.echo' });
   expect(extractJSONParameters(jsonBlockText(block))).toEqual({ message: 'Hello 🦀' });
 });

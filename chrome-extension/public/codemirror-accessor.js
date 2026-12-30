@@ -16,18 +16,8 @@
 
   const ATTRIBUTE_PREFIX = 'cm-editor-data-attribute';
 
-  // Function call pattern detection
-  const FUNCTION_CALL_PATTERNS = [
-    // XML patterns
-    /<function_calls>/i,
-    /<invoke\s+name=/i,
-    /<function_calls>/i,
-    // JSON / v2 envelope patterns
-    /"type"\s*:\s*"function_call_start"/i,
-    /"type"\s*:\s*"parameter"/i,
-    /\{\s*"type"\s*:\s*"function_call/i,
-    /@@DW_CALL\b/,
-  ];
+  // Function call pattern detection (v2 @@DW_CALL envelope only)
+  const FUNCTION_CALL_PATTERNS = [/@@DW_CALL\b/, /@@DW_END\b/];
 
   // Track monitored editors and their data
   const monitoredEditors = new WeakSet();
@@ -161,22 +151,7 @@
       '',
     );
 
-    // Check for XML patterns (opening tags that indicate function calls)
-    const hasXMLPattern =
-      cleanedContent.includes('<function_calls>') ||
-      cleanedContent.includes('<invoke ') ||
-      cleanedContent.match(/<[a-zA-Z_][a-zA-Z0-9_-]*\s*[^>]*>/);
-
-    // Check for JSON or v2 envelope patterns
-    const hasJSONPattern =
-      cleanedContent.includes('@@DW_CALL') ||
-      (cleanedContent.includes('"type"') &&
-        (cleanedContent.includes('function_call_start') ||
-          cleanedContent.includes('function_call') ||
-          cleanedContent.includes('parameter'))) ||
-      cleanedContent.match(/\{\s*"type"\s*:\s*"function_call/i);
-
-    return hasXMLPattern || hasJSONPattern;
+    return cleanedContent.includes('@@DW_CALL') || cleanedContent.includes('@@DW_END');
   }
 
   function hideEditor(cmEditor) {

@@ -1,14 +1,9 @@
 import { expect } from '@playwright/test';
 import { test, turn } from './fixture';
 
-const INCOMPLETE_ECHO = [
-  { type: 'function_call_start', name: 'sample.echo', call_id: 1 },
-  { type: 'parameter', key: 'message', value: 'hello-stream' },
-]
-  .map(row => JSON.stringify(row))
-  .join('\n');
+const INCOMPLETE_ECHO = ['@@DW_CALL STLREC {"id":1,"tool":"sample.echo"}', '{"message":"hello-stream"}'].join('\n');
 
-const END_ECHO = JSON.stringify({ type: 'function_call_end', call_id: 1 });
+const END_ECHO = '@@DW_END STLREC 1';
 
 test.describe('stalled stream recovery', () => {
   test.use({ automation: { autoExecute: false } });

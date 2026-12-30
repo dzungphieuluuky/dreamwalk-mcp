@@ -255,12 +255,16 @@ describe('consecutive per-file edit retry limit pause', () => {
     document.body.appendChild(block);
 
     const jsonCall = [
-      '{"type":"function_call_start","name":"dreamwalk.edit","call_id":"approval-1"}',
-      '{"type":"parameter","key":"path","value":"src/app.ts"}',
-      '{"type":"parameter","key":"old","value":"a"}',
-      '{"type":"parameter","key":"new","value":"b"}',
-      '{"type":"function_call_end","call_id":"approval-1"}',
+      '@@DW_CALL ERPTST {"id":1,"tool":"dreamwalk.edit","path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402"}',
+      '@@DW_PART ERPTST patch',
+      'PUT 1.=1:',
+      '+b',
+      '@@DW_END ERPTST 1',
     ].join('\n');
+    const sourcePre = document.createElement('pre');
+    sourcePre.textContent = jsonCall;
+    document.body.appendChild(sourcePre);
+    (block as unknown as { _mcpSource?: HTMLElement })._mcpSource = sourcePre;
 
     (window as any).mcpClient = {
       isReady: () => true,

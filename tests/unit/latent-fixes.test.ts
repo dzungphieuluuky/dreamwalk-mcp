@@ -39,9 +39,7 @@ describe('NativeMessagingTransport pending timeout', () => {
         lastError: undefined,
       },
     };
-    const { NativeMessagingTransport } = await import(
-      '../../apps/extension/src/background/native-transport'
-    );
+    const { NativeMessagingTransport } = await import('../../chrome-extension/src/background/native-transport');
     const transport = new NativeMessagingTransport();
     const pending = transport.exchange({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: {} });
     const assertion = expect(pending).rejects.toThrow(/timed out/i);

@@ -482,11 +482,13 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     fnBlock.appendChild(buttons);
     document.body.appendChild(fnBlock);
 
-    const jsonCall = [
-      '{"type":"function_call_start","name":"read_file"}',
-      '{"type":"parameter","key":"path","value":"/tmp/a.txt"}',
-      '{"type":"function_call_end"}',
-    ].join('\n');
+    const jsonCall = ['@@DW_CALL IMMFIX {"id":1,"tool":"read_file","path":"/tmp/a.txt"}', '@@DW_END IMMFIX 1'].join(
+      '\n',
+    );
+    const sourcePre = document.createElement('pre');
+    sourcePre.textContent = jsonCall;
+    document.body.appendChild(sourcePre);
+    (fnBlock as unknown as { _mcpSource?: HTMLElement })._mcpSource = sourcePre;
 
     let resolveCall!: (v: unknown) => void;
     (window as any).mcpClient = {
@@ -512,7 +514,7 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     expect(rawBtn.getAttribute('aria-expanded')).toBe('false');
 
     expect(execBtn.getAttribute('type')).toBe('button');
-    expect(resultsPanel.getAttribute('data-call-id')).toBe('card-123');
+    expect(resultsPanel.getAttribute('data-call-id')).toBe('1');
 
     const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
     armAutomationSession();
@@ -585,5 +587,166 @@ describe('Sidebar hook safety, polling removal, and Shadow DOM focus', () => {
     const root = tab1.getRootNode() as Document | ShadowRoot;
     (root.getElementById?.('sidebar-tab-instructions') ?? document.getElementById('sidebar-tab-instructions'))?.focus();
     expect(shadow.activeElement).toBe(tab2);
+  });
+});
+
+describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
+  async function setupAdapter(opts: { attachFile?: (file: File) => Promise<boolean>; autoSubmit?: boolean }) {
+    vi.useFakeTimers();
+    vi.stubGlobal('File', NodeFile);
+    const { useAppState } = await import('../../pages/content/src/stores/appState');
+    const { AutomationService } = await import('../../pages/content/src/services/automation.service');
+    const insertText = vi.fn(async (_text: string) => true);
+    const submitForm = vi.fn(async () => true);
+    const plugin: Record<string, unknown> = {
+      name: 'TestAdapter',
+      insertText,
+      submitForm,
+      ...(opts.attachFile ? { attachFile: opts.attachFile } : {}),
+    };
+    vi.spyOn(useAppState, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(useAppState, 'getState').mockReturnValue({
+      preferences: {
+        autoExecute: true,
+        autoInsert: true,
+        autoSubmit: opts.autoSubmit ?? false,
+        autoExecuteDelay: 0,
+        autoInsertDelay: 0,
+        autoSubmitDelay: 0,
+      },
+      addNotification: vi.fn(),
+      lastAdapterError: null,
+      getActiveAdapter: () => ({ status: 'active', plugin }),
+    } as any);
+    const service = AutomationService.getInstance();
+    service.cleanup();
+    (service as any).resultDedup = new ResultDedup();
+    resultArtifacts.clear();
+    await service.initialize();
+    const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
+    armAutomationSession();
+    return { service, insertText, submitForm };
+  }
+
+  it('caps oversized inline-only results, appends exact continuation hint, and registers artifact without pushing pendingResults', async () => {
+    const { service, insertText } = await setupAdapter({});
+    try {
+      const payload = Array.from(
+        { length: 1200 },
+        (_, i) => `line-${String(i + 1).padStart(4, '0')} ${'x'.repeat(35)}`,
+      ).join('\n');
+      expect(payload.length).toBeGreaterThan(45_000);
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '601', functionName: 'sample.echo', result: payload },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(insertText).toHaveBeenCalledTimes(1);
+      const inserted = insertText.mock.calls[0][0];
+      expect(inserted).toContain('chars truncated');
+      expect(inserted.length).toBeLessThan(35_000);
+      expect(inserted).toContain('line-0001');
+      expect(inserted).toContain('line-1200');
+      expect(inserted).not.toContain('line-0350');
+      expect(inserted).not.toContain('line-0600');
+      expect(inserted).not.toContain('start_line=N');
+      expect(inserted).toContain('@@DW_CALL');
+      const match = /get_tool_result_range\(call_id="601", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
+      expect(match).not.toBeNull();
+      const startLine = Number(match![1]);
+      const endLine = Number(match![2]);
+      expect(resultArtifacts.has('601')).toBe(true);
+      const slice = resultArtifacts.getRange('601', startLine, endLine);
+      expect(slice).not.toBeNull();
+      expect(slice!.text).toContain('line-0350');
+      expect((service as any).pendingResults).toHaveLength(0);
+    } finally {
+      resultArtifacts.clear();
+      service.cleanup();
+    }
+  });
+
+  it('caps inline_fallback results, registers artifact, and does not push pendingResults or poison ResultDedup', async () => {
+    let allowAttach = false;
+    const attachFile = vi.fn(async (_file: File) => allowAttach);
+    const { service, insertText, submitForm } = await setupAdapter({ attachFile, autoSubmit: true });
+    document.body.innerHTML = '<form><textarea id="prompt-textarea"></textarea></form>';
+    submitForm.mockImplementation(async () => {
+      document.body.insertAdjacentHTML('beforeend', '<article data-message-author-role="user"></article>');
+      return true;
+    });
+    try {
+      // 1. Oversized inline_fallback registers artifact and caps payload
+      const payload = Array.from(
+        { length: 1200 },
+        (_, i) => `line-${String(i + 1).padStart(4, '0')} ${'y'.repeat(35)}`,
+      ).join('\n');
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '602', functionName: 'sample.echo', result: payload },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(1);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      const inserted = insertText.mock.calls[0][0];
+      expect(inserted).toContain('chars truncated');
+      expect(inserted).not.toContain('start_line=N');
+      expect(inserted).toContain('@@DW_CALL');
+      expect((service as any).pendingResults).toHaveLength(0);
+      const match = /get_tool_result_range\(call_id="602", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
+      expect(match).not.toBeNull();
+      expect(resultArtifacts.getRange('602', Number(match![1]), Number(match![2]))?.text).toContain('line-0350');
+
+      // 2. Short inline_fallback must not push to pendingResults or poison ResultDedup after confirmed submit
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '603', functionName: 'sample.echo', result: 'short-repeat-payload' },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(8000);
+      expect((service as any).pendingResults).toHaveLength(0);
+
+      allowAttach = true;
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '604', functionName: 'sample.echo', result: 'short-repeat-payload' },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(attachFile).toHaveBeenCalledTimes(3);
+      const attachedText = await attachFile.mock.calls[2][0].text();
+      expect(attachedText).toContain('short-repeat-payload');
+      expect(attachedText).not.toContain('Duplicate of');
+    } finally {
+      resultArtifacts.clear();
+      document.body.innerHTML = '';
+      service.cleanup();
+    }
+  });
+
+  it('passes PARSE_ERROR_FUNCTION_NAME through verbatim on inline path without markdown wrapping or capping', async () => {
+    const { PARSE_ERROR_FUNCTION_NAME } = await import('../../pages/content/src/services/parse-error-announcer');
+    const { service, insertText } = await setupAdapter({});
+    try {
+      const raw = `Parse error details:\n${'z'.repeat(30_000)}`;
+      document.dispatchEvent(
+        new CustomEvent('mcp:tool-execution-complete', {
+          detail: { callId: '605', functionName: PARSE_ERROR_FUNCTION_NAME, result: raw },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      const inserted = insertText.mock.calls[0][0];
+      expect(inserted).toContain(raw);
+      expect(inserted).not.toContain('# Tool result');
+      expect(inserted).not.toContain('chars truncated');
+      expect(resultArtifacts.has('605')).toBe(false);
+    } finally {
+      resultArtifacts.clear();
+      service.cleanup();
+    }
   });
 });

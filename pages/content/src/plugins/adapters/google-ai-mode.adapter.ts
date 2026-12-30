@@ -1,6 +1,4 @@
 import { previews } from '../../services/diagnostics';
-import { createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import {
   attachmentsReady,
   countVisiblePreviews,
@@ -14,7 +12,7 @@ import {
 } from '../../../../../packages/host-adapters/src/result-attachments';
 import { activeAutomationBatch, clickWhenReady, hostBusy } from '../../services/automation-batch';
 import { useAppState } from '../../stores/appState';
-import { MCPPopover } from '../../components/mcpPopover/mcpPopover';
+import { ensureUiDeps, loadPopoverChunk } from '../../components/ui-deps';
 import { BaseAdapterPlugin, type AdapterCapability } from '../adapter-controller';
 import { resolveFirstHealthyElement, type AdapterHealthSpec } from '../../../../../packages/host-adapters/src/health';
 
@@ -62,7 +60,9 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
   readonly hostnames = ['www.google.com'];
   readonly capabilities: AdapterCapability[] = ['text-insertion', 'form-submission', 'file-attachment'];
   private readonly host = document.createElement('span');
-  private root?: ReturnType<typeof createRoot>;
+  private root?: { unmount: () => void };
+  private popoverMountGen = 0;
+  private mountingPopover = false;
   private readonly confirmedAttachments = new Map<string, AttachmentConfirmMode>();
 
   findSendButton(input: HTMLTextAreaElement): HTMLButtonElement | null {
@@ -139,7 +139,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     if (this.host === anchor.nextSibling) return;
     anchor.parentElement?.querySelector(':scope > [data-dreamwalk-settings]')?.remove();
     anchor.after(this.host);
-    if (!this.root) {
+    if (!this.root && !this.mountingPopover) {
       this.host.dataset.dreamwalkSettings = '';
       Object.assign(this.host.style, {
         display: 'inline-flex',
@@ -147,15 +147,33 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
         alignSelf: 'center',
         marginInlineStart: '6px',
       });
-      this.root = createRoot(this.host);
-      this.root.render(createElement(MCPPopover, { toggleStateManager: toggles, adapterName: this.name }));
+      this.mountingPopover = true;
+      const gen = ++this.popoverMountGen;
+      void loadPopoverChunk()
+        .then(({ mountPopover }) => {
+          if (gen !== this.popoverMountGen || !this.host.isConnected) return;
+          this.root = mountPopover(this.host, ensureUiDeps(), {
+            toggleStateManager: toggles,
+            adapterName: this.name,
+          });
+        })
+        .catch(err => {
+          console.error('Failed to mount Google AI Mode MCP popover:', err);
+        })
+        .finally(() => {
+          if (gen === this.popoverMountGen) this.mountingPopover = false;
+        });
     }
   }
 
   async cleanup() {
+    this.popoverMountGen++;
+    this.mountingPopover = false;
     this.root?.unmount();
+    this.root = undefined;
     this.host.remove();
     document.getElementById('mcp-popover-styles')?.remove();
+    document.getElementById('mcp-popover-glass-styles')?.remove();
     await super.cleanup();
   }
 

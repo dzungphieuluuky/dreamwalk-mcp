@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { attachmentPrompt, openTrace, call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
   await page.route('https://gemini.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -130,10 +130,6 @@ for (const scenario of [
       await expect(page.locator('#mcp-input-chips-host')).toBeVisible();
       await page.getByRole('button', { name: /^close dw-result/ }).click();
     }
-    if (scenario === 'TXT tile') {
-      const panel = await openTrace(lab);
-      await expect(panel.getByText(/Preview verification · Confirmed/)).toBeVisible();
-    }
     const editor = page.locator('[contenteditable=true]');
     if (scenario === 'late Send' || scenario === 'navigation') {
       await expect(editor).toContainText('dw-result-042-sample-echo.txt');
@@ -182,7 +178,6 @@ test('an unrecognized Gemini tile falls back to inline text and auto-submits wit
   const { page } = lab;
   await lab.connect();
   await composer(page);
-  const panel = await openTrace(lab);
   await turnAndRun(page, call('echo', 7, 'secret'));
   await page.locator('.file-preview').evaluate(tile => {
     tile.setAttribute('class', 'unknown');
@@ -190,8 +185,243 @@ test('an unrecognized Gemini tile falls back to inline text and auto-submits wit
   });
   await enable(page);
   await expect.poll(() => sent(page), { timeout: 35000 }).toEqual([expect.stringContaining('secret')]);
-  await expect(panel.getByText(/Review needed/)).toHaveCount(0);
   await expect(page.locator('.function-block:visible .dw-action-strip')).toHaveCount(0);
   expect(lab.calls()).toHaveLength(1);
   expect(await page.evaluate(() => window.uploads.length)).toBe(1);
+});
+
+test('Gemini failed tool call inline fallback swaps Mic to Send and auto-submits', async ({ lab }) => {
+  test.setTimeout(45000);
+  const { page } = lab;
+  await lab.connect();
+  await composer(page);
+  await page.evaluate(() => {
+    const form = document.querySelector('form')!;
+    const editor = form.querySelector<HTMLElement>('[contenteditable]')!;
+    const preview = form.querySelector('.previews')!;
+    form.ondrop = e => {
+      e.preventDefault();
+    };
+    const picker = form.querySelector<HTMLInputElement>('input[type="file"]')!;
+    picker.onchange = () => {};
+
+    const sendBtn = form.querySelector<HTMLButtonElement>('[data-test-id="send-button"]')!;
+    sendBtn.remove();
+    const syncActionButton = () => {
+      const hasContent = Boolean(editor.textContent?.trim()) || preview.children.length > 0;
+      const existing = form.querySelector('[data-test-id="send-button"]');
+      if (hasContent && !existing) {
+        sendBtn.disabled = false;
+        form.append(sendBtn);
+      } else if (!hasContent && existing) {
+        existing.remove();
+      }
+    };
+    editor.addEventListener('input', syncActionButton);
+    new MutationObserver(syncActionButton).observe(editor, { childList: true, subtree: true, characterData: true });
+    new MutationObserver(syncActionButton).observe(preview, { childList: true });
+    syncActionButton();
+  });
+  await turnAndRun(page, call('fail', 99, 'inline-fail-mic-swap'));
+  await expect.poll(() => sent(page), { timeout: 30000 }).toEqual([expect.stringContaining('Fixture rejected')]);
+  expect(lab.calls().map(c => c.name)).toEqual(['fail']);
+});
+
+test('Gemini capped failed tool call inline fallback auto-submits despite fetch-hint filename', async ({
+  lab,
+}, info) => {
+  test.setTimeout(45000);
+  const { page } = lab;
+  await lab.connect();
+  await composer(page);
+  await page.evaluate(() => {
+    const form = document.querySelector('form')!;
+    form.ondrop = e => {
+      e.preventDefault();
+    };
+    const picker = form.querySelector<HTMLInputElement>('input[type="file"]')!;
+    picker.onchange = () => {};
+  });
+  await enable(page);
+
+  await page
+    .getByRole('radio', { name: 'Instructions' })
+    .or(page.getByRole('tab', { name: 'Instructions' }))
+    .click();
+  const instructionsPre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+  await expect(instructionsPre).toBeVisible();
+  const token = ((await instructionsPre.textContent()) ?? '').match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
+
+  const block = [
+    '~~~text',
+    `@@DW_CALL ${token} ${JSON.stringify({ id: 1, tool: 'dreamwalk.sh', timeout_ms: 15000 })}`,
+    `node -e "for(let i=1;i<=1200;i++)console.error('err-line-'+i+' '+'x'.repeat(40));process.exit(1)"`,
+    `@@DW_END ${token} 1`,
+    '~~~',
+  ].join('\n');
+
+  const card = await turn(page, block);
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+
+  await expect.poll(() => sent(page), { timeout: 20000 }).toHaveLength(1);
+  const [submitted] = await sent(page);
+  expect(submitted).toContain('err-line-1');
+  expect(submitted).toContain('chars removed');
+  expect(submitted).toContain('get_tool_result_range');
+  expect(submitted).toContain('File: dw-result-');
+  await page.screenshot({ path: info.outputPath('capped-failed-inline-fallback.png') });
+});
+
+test('Gemini Run again failure auto-inserts and auto-submits', async ({ lab }, info) => {
+  test.setTimeout(45000);
+  const { page } = lab;
+  await lab.connect();
+  await composer(page);
+  await enable(page);
+
+  await turnAndRun(page, call('echo', 111, 'first-ok'));
+  await ready(page);
+  await expect.poll(() => sent(page), { timeout: 15000 }).toHaveLength(1);
+
+  await page.getByPlaceholder('Search tools...').fill('echo');
+  const echoCheckbox = page.getByRole('checkbox', { name: 'Enable echo' }).first();
+  await echoCheckbox.click();
+  await expect(echoCheckbox).not.toBeChecked();
+
+  await page.locator('.function-block .function-name').last().click();
+  await page.getByRole('button', { name: 'Run again', exact: true }).last().click();
+
+  const secondPreview = page.locator('.file-preview').last();
+  await expect(secondPreview).toBeVisible({ timeout: 10000 });
+  await secondPreview.evaluate(el => el.removeAttribute('aria-busy'));
+
+  await expect.poll(() => sent(page), { timeout: 15000 }).toHaveLength(2);
+  const submissions = await sent(page);
+  expect(submissions[1]).toContain('FAILED');
+  expect(submissions[1]).toContain('sample-echo');
+
+  const uploads = await page.evaluate(() => Promise.all(window.uploads.map(f => f.text())));
+  expect(uploads).toHaveLength(2);
+  expect(uploads[1]).toContain('disabled');
+  await page.screenshot({ path: info.outputPath('run-again-failed-autosubmit.png') });
+});
+
+test.describe('Gemini manual submit with staged chips', () => {
+  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false } });
+
+  test('Gemini manual Enter submit flushes staged tool result chip', async ({ lab }, info) => {
+    test.setTimeout(45000);
+    const { page } = lab;
+    await lab.connect();
+    await composer(page);
+    await enable(page);
+    await page.evaluate(() => {
+      const form = document.querySelector('form')!;
+      form.ondrop = e => {
+        e.preventDefault();
+      };
+      const picker = form.querySelector<HTMLInputElement>('input[type="file"]')!;
+      picker.onchange = () => {};
+      const editor = form.querySelector<HTMLElement>('.ql-editor')!;
+      editor.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          form.requestSubmit();
+        }
+      });
+    });
+
+    await turnAndRun(page, call('echo', 201, 'MANUAL_ENTER_RESULT'));
+    await expect(page.locator('#mcp-input-chips-host .chip')).toBeVisible({ timeout: 12000 });
+    await page.locator('.ql-editor').click();
+    await page.keyboard.type('user prompt');
+    await page.keyboard.press('Enter');
+
+    await expect.poll(() => sent(page), { timeout: 10000 }).toHaveLength(1);
+    const [submitted] = await sent(page);
+    expect(submitted).toContain('user prompt');
+    expect(submitted).toContain('MANUAL_ENTER_RESULT');
+    expect(await page.locator('#mcp-input-chips-host .chip').count()).toBe(0);
+    await page.screenshot({ path: info.outputPath('manual-enter-submit.png') });
+  });
+
+  test('Gemini manual click on localized ligature Send button flushes staged tool result chip', async ({
+    lab,
+  }, info) => {
+    test.setTimeout(45000);
+    const { page } = lab;
+    await lab.connect();
+    await composer(page);
+    await page.evaluate(() => {
+      const form = document.querySelector('form')!;
+      const area = document.createElement('div');
+      area.className = 'input-area-container';
+      area.innerHTML = `
+        <div class="text-input-field">
+          <div class="previews"></div>
+          <div contenteditable="true" role="textbox" class="ql-editor textarea new-input-ui"><p><br></p></div>
+          <div class="leading-actions-wrapper"><button type="button">Add files</button></div>
+          <input type="file" multiple hidden>
+          <button type="button" class="mdc-icon-button submit" aria-label="Gửi tin nhắn"><mat-icon>send</mat-icon></button>
+        </div>`;
+      form.replaceWith(area);
+      const editor = area.querySelector<HTMLElement>('.ql-editor')!;
+      const sendBtn = area.querySelector<HTMLButtonElement>('button.submit')!;
+      sendBtn.addEventListener('click', () => {
+        window.submissions.push(editor.innerText);
+        editor.innerHTML = '<p><br></p>';
+      });
+    });
+
+    await turnAndRun(page, call('echo', 202, 'LOCALIZED_CLICK_RESULT'));
+    await expect(page.locator('#mcp-input-chips-host .chip')).toBeVisible({ timeout: 12000 });
+    await page.locator('.ql-editor').click();
+    await page.keyboard.type('user prompt');
+    await page.locator('button.submit').click();
+
+    await expect.poll(() => sent(page), { timeout: 10000 }).toHaveLength(1);
+    const [submitted] = await sent(page);
+    expect(submitted).toContain('user prompt');
+    expect(submitted).toContain('LOCALIZED_CLICK_RESULT');
+    expect(await page.locator('#mcp-input-chips-host .chip').count()).toBe(0);
+    await page.screenshot({ path: info.outputPath('manual-localized-send-click.png') });
+  });
+
+  test('Gemini ignores hidden earlier ql-editor and appends chip after multi-paragraph user text', async ({
+    lab,
+  }, info) => {
+    test.setTimeout(45000);
+    const { page } = lab;
+    await lab.connect();
+    await composer(page);
+    await enable(page);
+    await page.evaluate(() => {
+      const form = document.querySelector('form')!;
+      form.ondrop = e => {
+        e.preventDefault();
+      };
+      const picker = form.querySelector<HTMLInputElement>('input[type="file"]')!;
+      picker.onchange = () => {};
+      const hiddenWrap = document.createElement('div');
+      hiddenWrap.style.display = 'none';
+      hiddenWrap.innerHTML = '<div class="ql-editor textarea new-input-ui" contenteditable="true"><p><br></p></div>';
+      document.querySelector('main')!.prepend(hiddenWrap);
+    });
+
+    await turnAndRun(page, call('echo', 203, 'MULTILINE_TAIL_RESULT'));
+    await expect(page.locator('#mcp-input-chips-host .chip')).toBeVisible({ timeout: 12000 });
+    await page.locator('form .ql-editor').evaluate(el => {
+      el.innerHTML = '<p>LINE_ONE</p><p>LINE_TWO</p>';
+    });
+    await page.locator('[data-test-id="send-button"]').click();
+
+    await expect.poll(() => sent(page), { timeout: 10000 }).toHaveLength(1);
+    const [submitted] = await sent(page);
+    expect(submitted).toContain('LINE_ONE');
+    expect(submitted).toContain('LINE_TWO');
+    expect(submitted).toContain('MULTILINE_TAIL_RESULT');
+    expect(submitted.indexOf('LINE_ONE')).toBeLessThan(submitted.indexOf('LINE_TWO'));
+    expect(submitted.indexOf('LINE_TWO')).toBeLessThan(submitted.indexOf('MULTILINE_TAIL_RESULT'));
+    await page.screenshot({ path: info.outputPath('manual-multiline-hidden-editor.png') });
+  });
 });

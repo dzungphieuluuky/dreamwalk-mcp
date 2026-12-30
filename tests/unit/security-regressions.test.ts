@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { autoRun, jsonObjects, stableHash } from '../../packages/core-rust/src';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { assertValidToken, authenticatedProxy } from '../../apps/native-host/src/proxy';
 import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
@@ -34,20 +33,6 @@ function post(
 }
 
 describe('Step 1 regressions: batch_call & callGate', () => {
-  it('never auto-runs batch_call or arbitrary tools via autoDiscovery when autoExecute is off', () => {
-    expect(autoRun('batch_call', false, true)).toBe(false);
-    expect(autoRun('browser_interact_tab', false, true)).toBe(false);
-    expect(autoRun('delete_file', false, true)).toBe(false);
-    expect(autoRun('', false, true)).toBe(false);
-    expect(autoRun(null, false, true)).toBe(false);
-    expect(autoRun(undefined, false, true)).toBe(false);
-
-    // Pure local discovery meta-tools remain allowed under autoDiscovery
-    expect(autoRun('get_tool_schema', false, true)).toBe(true);
-    expect(autoRun('tool_lookup', false, true)).toBe(true);
-    expect(autoRun('get_tool_result_range', false, true)).toBe(true);
-  });
-
   it('enforces fail-closed enablement and bridge trust revocation in evaluateCallGate', () => {
     // Empty tool name rejected
     expect(evaluateCallGate({ toolName: '' }).ok).toBe(false);
@@ -250,22 +235,6 @@ describe('Core Rust WASM & enablement regressions', () => {
     expect(() => resolveToolName('start_process', tools)).toThrow(/Ambiguous tool/);
     expect(resolveToolName('other.start_process', tools)).toBe('other.start_process');
     expect(resolveToolName('start_process', [...tools, { name: 'start_process' }])).toBe('start_process');
-  });
-
-  it('extracts JSON objects with escaped quotes and produces stable 16-char hashes', () => {
-    const sample = [
-      '{"type":"function_call_start","name":"read_file","call_id":1}',
-      '{"type":"parameter","key":"path","value":"/tmp/\\"quoted\\"/a.txt"}',
-      '{"type":"function_call_end","call_id":1}',
-    ].join('\n');
-    const objs = jsonObjects(sample, true);
-    expect(objs.length).toBe(3);
-    expect(JSON.parse(objs[1]).value).toBe('/tmp/"quoted"/a.txt');
-
-    const h1 = stableHash(sample);
-    const h2 = stableHash(sample);
-    expect(h1).toBe(h2);
-    expect(h1).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it('preserves user disabled choices across server disconnects and reconnects', () => {

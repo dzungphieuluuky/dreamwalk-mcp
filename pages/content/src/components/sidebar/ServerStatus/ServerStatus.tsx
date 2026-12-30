@@ -42,9 +42,7 @@ const WARN_ICON = 'text-amber-600 dark:text-amber-400 mt-0.5';
 const NOTE_BOX = 'p-2 rounded-md border border-slate-200 dark:border-slate-700';
 const AMBER_NOTE = 'bg-amber-50 dark:bg-amber-900/10 border-amber-200/60 dark:border-amber-800/40';
 const TYPE_INFO: Record<ConnectionType, [string, string, string]> = {
-  sse: ['SSE', 'HTTP-based streaming connection (traditional)', 'http://localhost:3006/sse'],
-  websocket: ['WebSocket', 'Full-duplex WebSocket connection (faster, more features)', 'ws://localhost:3006/message'],
-  'streamable-http': ['Streamable HTTP', 'Advanced HTTP streaming (modern MCP protocol)', 'http://localhost:3006/mcp'],
+  'streamable-http': ['Streamable HTTP', 'HTTP streaming (MCP protocol)', 'http://localhost:3006/mcp'],
 };
 const ERROR_RULES: [RegExp, string][] = [
   [/404|not found/i, 'Server URL not found (404). Please verify your MCP server URL and ensure the server is running.'],
@@ -106,7 +104,9 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [lastReconnectTime, setLastReconnectTime] = useState('');
   const [serverUri, setServerUri] = useState(serverConfig.uri || '');
-  const [connectionType, setConnectionType] = useState<ConnectionType>(serverConfig.connectionType || 'sse');
+  const [connectionType, setConnectionType] = useState<ConnectionType>(
+    serverConfig.connectionType || 'streamable-http',
+  );
   const [statusMessage, setStatusMessage] = useState('');
   const [hasBackgroundError, setHasBackgroundError] = useState(false);
   const [isEditingUri, setIsEditingUri] = useState(false);
@@ -217,8 +217,6 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
     try {
       setServerConfig({ uri: serverUri, connectionType });
       await runtimeBridge.updateServerConfig({ uri: serverUri, connectionType });
-      setIsEditingUri(false);
-      setIsEditingConnectionType(false);
       const ok = await runtimeBridge.forceReconnect();
       await waitSince(start, 1500);
       if (!ok) {
@@ -227,6 +225,8 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
         setStatusMessage(fail);
         throw new Error(fail);
       }
+      setIsEditingUri(false);
+      setIsEditingConnectionType(false);
       setStatusMessage('Successfully connected to MCP server');
       await runtimeBridge.getAvailableTools(true).catch(e => logMessage(`[ServerStatus] Refresh error: ${e}`));
       setShowSettings(false);
@@ -351,8 +351,6 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
                   }}
                   onFocus={() => setIsEditingConnectionType(true)}
                   className={FIELD_CLS}>
-                  <option value="sse">Server-Sent Events (SSE)</option>
-                  <option value="websocket">WebSocket</option>
                   <option value="streamable-http">Streamable HTTP</option>
                 </select>
                 <p className={cn('mt-1 text-xs', MUTED_XS)}>{TYPE_INFO[connectionType][1]}</p>
@@ -383,7 +381,7 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
                   </div>
                   <div className="mt-2 space-y-1">
                     <div>
-                      Available transports: <code>streamableHttp</code>, <code>sse</code>, <code>ws</code>
+                      Available transport: <code>streamableHttp</code>
                     </div>
                     <div className={cn(NOTE_BOX, 'bg-slate-50 dark:bg-slate-800/50 space-y-1')}>
                       <div className="font-medium text-slate-700 dark:text-slate-200">Public Endpoints Supported:</div>

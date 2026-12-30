@@ -1,24 +1,15 @@
 import { expect } from '@playwright/test';
 import { call, test, turn } from './fixture';
 
-const xmlEcho = (callId: string, value: string) =>
-  [
-    '<function_calls>',
-    `<invoke name="sample.echo" call_id="${callId}">`,
-    `<parameter name="message" type="string">${value}</parameter>`,
-    '</invoke>',
-    '</function_calls>',
-  ].join('\n');
-
-test('XML type="string" preserves exact string arguments end-to-end', async ({ lab }, info) => {
+test('@@DW_CALL preserves exact string arguments end-to-end', async ({ lab }, info) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
-  const leadingZero = await turn(page, xmlEcho('701', '007'));
+  const leadingZero = await turn(page, call('echo', 701, '007'));
   await leadingZero.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(leadingZero.getByRole('status')).toHaveText('sample.echo finished');
 
-  const boolLike = await turn(page, xmlEcho('702', 'true'));
+  const boolLike = await turn(page, call('echo', 702, 'true'));
   await boolLike.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(boolLike.getByRole('status')).toHaveText('sample.echo finished');
 
@@ -39,7 +30,7 @@ test.describe('typed error routing', () => {
     lab,
   }, info) => {
     const { page, calls } = lab;
-    await lab.connect('sse');
+    await lab.connect('streamable-http');
 
     // 1. tool_disabled: disable sample.echo in sidebar and run manually.
     await page.getByPlaceholder('Search tools...').fill('echo');
@@ -60,9 +51,9 @@ test.describe('typed error routing', () => {
     await page.locator('.mcp-close-button').click();
 
     const processCall = [
-      JSON.stringify({ type: 'function_call_start', name: 'sample.start_process', call_id: 802 }),
-      JSON.stringify({ type: 'parameter', key: 'command', value: 'rm -rf example-dir' }),
-      JSON.stringify({ type: 'function_call_end', call_id: 802 }),
+      '@@DW_CALL TYPERR {"id":802,"tool":"sample.start_process","timeout_ms":30000}',
+      'rm -rf example-dir',
+      '@@DW_END TYPERR 802',
     ].join('\n');
     const blockedCard = await turn(page, processCall);
     await expect(blockedCard).toContainText(/requires manual approval/i);

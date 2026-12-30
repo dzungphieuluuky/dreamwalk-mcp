@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_TOOLS, executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
+import * as builtinToolsMod from '../../scripts/proxy/builtin-tools.mjs';
+import { formatToolSignature } from '../../packages/core-protocol/src/tool-signature';
+import { generateInstructionsCompact } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
 import { snapshots } from '../../scripts/proxy/hashline.mjs';
 import { DreamwalkServerManager } from '../../scripts/proxy/server-manager.mjs';
 
@@ -24,6 +27,123 @@ describe('BUILTIN_TOOLS metadata', () => {
     expect(byName.edit.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
     expect(byName.sh.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(byName.search.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  });
+
+  it('preserves public exports, line budget, required arrays, enum, and pattern constraints', () => {
+    expect(Object.keys(builtinToolsMod).sort()).toEqual([
+      'BUILTIN_TOOLS',
+      'DEFAULT_READ_MAX_LINES',
+      'DEFAULT_SEARCH_MAX_RESULTS',
+      'MAX_SEARCH_RESULTS',
+      'executeBuiltinTool',
+      'sanitizeShellEnv',
+    ]);
+    const sourceLines = readFileSync(resolve('scripts/proxy/builtin-tools.mjs'), 'utf8').split('\n').length;
+    expect(sourceLines).toBeLessThan(1200);
+
+    const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
+    expect(byName.read.inputSchema.required).toEqual(['path']);
+    expect(byName.edit.inputSchema.required).toEqual(['path']);
+    expect(byName.sh.inputSchema.required).toEqual(['command']);
+    expect(byName.search.inputSchema.required).toEqual(['query']);
+    expect(byName.edit.inputSchema.properties.mode.enum).toEqual(['hashline', 'write', 'append']);
+    expect(byName.edit.inputSchema.properties.snapshot.pattern).toBe('^[A-F0-9]{12}$');
+  });
+
+  it('provides upgraded on-demand descriptions with bounded lead sentence, limits, return shape, and valid JSON examples', () => {
+    const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
+    for (const tool of BUILTIN_TOOLS) {
+      const leadSentence = tool.description.split(/(?<=[.!?])\s/)[0] ?? '';
+      expect(leadSentence.length, `${tool.name} lead sentence too long: "${leadSentence}"`).toBeLessThanOrEqual(100);
+      expect(tool.description, `${tool.name} should describe return shape`).toContain('Returns');
+      const exampleMatch = tool.description.match(/Example:\s*(\{[^\n]*\})/);
+      expect(exampleMatch, `${tool.name} should include JSON Example`).not.toBeNull();
+      const parsed = JSON.parse(exampleMatch![1]!);
+      expect(typeof parsed).toBe('object');
+      expect(parsed).not.toBeNull();
+    }
+
+    expect(byName.read.description).toMatch(/\bUse\b/);
+    expect(byName.read.description).toMatch(/do not use/i);
+    for (const token of ['10 MiB', '250', '65536', '262144']) {
+      expect(byName.read.description, `read missing ${token}`).toContain(token);
+    }
+
+    expect(byName.edit.description).toMatch(/\bUse\b/);
+    for (const token of ['10 MiB', 'hashline', 'write', 'append', 'EDIT_']) {
+      expect(byName.edit.description, `edit missing ${token}`).toContain(token);
+    }
+
+    expect(byName.sh.description).toMatch(/\bUse\b/);
+    expect(byName.sh.description).toMatch(/\bprefer\b/i);
+    for (const token of ['30000', '100', '300000', '131072']) {
+      expect(byName.sh.description, `sh missing ${token}`).toContain(token);
+    }
+
+    expect(byName.search.description).toMatch(/\bUse\b/);
+    expect(byName.search.description).toMatch(/do not use/i);
+    for (const token of ['50', '200']) {
+      expect(byName.search.description, `search missing ${token}`).toContain(token);
+    }
+  });
+
+  it('declares structured JSON Schema defaults matching runtime constants', () => {
+    const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
+    expect(byName.read.inputSchema.properties.start.default).toBe(1);
+    expect(byName.read.inputSchema.properties.hashline.default).toBe(false);
+    expect(byName.read.inputSchema.properties.max_bytes.default).toBe(65536);
+    expect(byName.read.inputSchema.properties.end.default).toBeUndefined();
+
+    expect(byName.edit.inputSchema.properties.mode.default).toBe('hashline');
+
+    expect(byName.sh.inputSchema.properties.timeout_ms.default).toBe(30000);
+
+    expect(byName.search.inputSchema.properties.case_sensitive.default).toBe(true);
+    expect(byName.search.inputSchema.properties.fixed_strings.default).toBe(false);
+    expect(byName.search.inputSchema.properties.max_results.default).toBe(50);
+  });
+
+  it('renders JSON Schema defaults in formatToolSignature within 500 chars per tool', () => {
+    const byName: Record<string, string> = Object.fromEntries(
+      BUILTIN_TOOLS.map(t => [
+        t.name,
+        formatToolSignature({ name: `dreamwalk.${t.name}`, inputSchema: t.inputSchema }),
+      ]),
+    );
+    for (const [name, sig] of Object.entries(byName)) {
+      expect(sig.length, `${name} signature exceeds 500 chars: ${sig}`).toBeLessThanOrEqual(500);
+    }
+
+    expect(byName.read).toContain('=1');
+    expect(byName.read).toContain('=false');
+    expect(byName.read).toContain('=65536');
+
+    expect(byName.edit).toContain('="hashline"');
+
+    expect(byName.sh).toContain('=30000');
+
+    expect(byName.search).toContain('=true');
+    expect(byName.search).toContain('=false');
+    expect(byName.search).toContain('=50');
+  });
+
+  it('keeps generateInstructionsCompact within budget without leaking on-demand prose', () => {
+    const tools = BUILTIN_TOOLS.map(t => ({
+      name: `dreamwalk.${t.name}`,
+      schema: JSON.stringify(t.inputSchema),
+      description: t.description,
+    }));
+
+    const withoutRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', false);
+    const withRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', true);
+
+    expect(withoutRtk.length).toBeLessThanOrEqual(1450);
+    expect(withRtk.length).toBeLessThanOrEqual(1600);
+    for (const prompt of [withoutRtk, withRtk]) {
+      expect(prompt).not.toContain('Example:');
+      expect(prompt).not.toContain('sensitive env');
+      expect(prompt).not.toContain('atomic write');
+    }
   });
 });
 
@@ -412,125 +532,6 @@ describe('builtin hashline edits', () => {
 });
 
 describe('builtin edit tool', () => {
-  it('preserves every byte on rejected single and multi-hunk replacements', async () => {
-    const path = join(workDir, 'target');
-    const hunk = { old: 'needle', new: 'changed' };
-    const limit = 10 * 1024 * 1024;
-    for (const args of [hunk, { edits: [hunk] }]) {
-      for (const offset of [0, 1, 4096, 8191, 8192, 16384, limit]) {
-        for (const byte of offset === limit ? [65] : [0, 255]) {
-          const original = Buffer.alloc(Math.max(offset + 1, 32), 65);
-          original.write('needle', offset < 6 ? 8 : 0);
-          original[offset] = byte;
-          writeFileSync(path, original);
-          const result = await executeBuiltinTool('edit', { path, ...args });
-          expect(result.isError).toBe(true);
-          expect(result.content[0].text).toMatch(offset === limit ? /too large/i : /binary|UTF-8/i);
-          expect(readFileSync(path).equals(original)).toBe(true);
-        }
-      }
-    }
-  });
-
-  it('allows a UTF-8 replacement at exactly 10 MiB', async () => {
-    const path = join(workDir, 'limit');
-    const original = Buffer.alloc(10 * 1024 * 1024, 65);
-    original.write('needle');
-    writeFileSync(path, original);
-    const result = await executeBuiltinTool('edit', { path, old: 'needle', new: 'café!' });
-    expect(result.isError).toBeFalsy();
-    original.write('café!');
-    expect(readFileSync(path).equals(original)).toBe(true);
-  });
-
-  it('replaces a single hunk verbatim and returns a compact diff snippet', async () => {
-    const file = join(workDir, 'code.ts');
-    const original = 'const msg = `hi $HOME`;\n  const raw = "a\\\\b";\n';
-    writeFileSync(file, original);
-    const res = await executeBuiltinTool('edit', {
-      path: file,
-      old: '  const raw = "a\\\\b";',
-      new: "  const raw = 'c\\nd' + `$USER`;",
-    });
-    expect(res.isError).toBeFalsy();
-    expect(res.content[0].text).toContain('-  const raw = "a\\\\b";');
-    expect(res.content[0].text).toContain("+  const raw = 'c\\nd' + `$USER`;");
-    expect(readFileSync(file, 'utf8')).toBe("const msg = `hi $HOME`;\n  const raw = 'c\\nd' + `$USER`;\n");
-  });
-
-  it('deletes matched text when new is empty string', async () => {
-    const file = join(workDir, 'del.txt');
-    writeFileSync(file, 'keep\nremove\nend\n');
-    const res = await executeBuiltinTool('edit', { path: file, old: 'remove\n', new: '' });
-    expect(res.isError).toBeFalsy();
-    expect(readFileSync(file, 'utf8')).toBe('keep\nend\n');
-  });
-
-  it('errors when old is not found or matches multiple times without replace_all', async () => {
-    const file = join(workDir, 'multi.txt');
-    writeFileSync(file, 'foo\nbar\nfoo\n');
-    const notFound = await executeBuiltinTool('edit', { path: file, old: 'baz', new: 'qux' });
-    expect(notFound.isError).toBe(true);
-    expect(notFound.content[0].text).toMatch(/not found/i);
-
-    const dup = await executeBuiltinTool('edit', { path: file, old: 'foo', new: 'FOO' });
-    expect(dup.isError).toBe(true);
-    expect(dup.content[0].text).toContain('matched 2 times');
-    expect(readFileSync(file, 'utf8')).toBe('foo\nbar\nfoo\n');
-
-    const all = await executeBuiltinTool('edit', { path: file, old: 'foo', new: 'FOO', replace_all: true });
-    expect(all.isError).toBeFalsy();
-    expect(readFileSync(file, 'utf8')).toBe('FOO\nbar\nFOO\n');
-  });
-
-  it('applies multi-hunk edits atomically and rejects missing or overlapping hunks without modifying file', async () => {
-    const file = join(workDir, 'atomic.txt');
-    const initial = 'line1\nline2\nline3\nline4\n';
-    writeFileSync(file, initial);
-
-    const ok = await executeBuiltinTool('edit', {
-      path: file,
-      edits: [
-        { old: 'line1', new: 'LINE_1' },
-        { old: 'line3', new: 'LINE_3' },
-      ],
-    });
-    expect(ok.isError).toBeFalsy();
-    expect(readFileSync(file, 'utf8')).toBe('LINE_1\nline2\nLINE_3\nline4\n');
-
-    const badMissing = await executeBuiltinTool('edit', {
-      path: file,
-      edits: [
-        { old: 'LINE_1', new: 'CHANGED' },
-        { old: 'MISSING', new: 'NOPE' },
-      ],
-    });
-    expect(badMissing.isError).toBe(true);
-    expect(readFileSync(file, 'utf8')).toBe('LINE_1\nline2\nLINE_3\nline4\n');
-
-    const badOverlap = await executeBuiltinTool('edit', {
-      path: file,
-      edits: [
-        { old: 'LINE_1\nline2', new: 'A' },
-        { old: 'line2\nLINE_3', new: 'B' },
-      ],
-    });
-    expect(badOverlap.isError).toBe(true);
-    expect(readFileSync(file, 'utf8')).toBe('LINE_1\nline2\nLINE_3\nline4\n');
-  });
-
-  it('preserves CRLF line endings when old/new use LF', async () => {
-    const file = join(workDir, 'crlf.txt');
-    writeFileSync(file, 'one\r\ntwo\r\nthree\r\n');
-    const res = await executeBuiltinTool('edit', {
-      path: file,
-      old: 'one\ntwo',
-      new: 'ONE\nTWO',
-    });
-    expect(res.isError).toBeFalsy();
-    expect(readFileSync(file, 'utf8')).toBe('ONE\r\nTWO\r\nthree\r\n');
-  });
-
   it('supports mode write and append with automatic parent directory creation', async () => {
     const file = join(workDir, 'nested', 'dir', 'out.md');
     const content = '```bash\necho "$HOME" \'hi\' \\n\n```\n';
@@ -676,7 +677,7 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     expect(byName['dreamwalk.read'].inputSchema.properties.hashline.type).toBe('boolean');
     expect(byName['dreamwalk.read'].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName['dreamwalk.edit'].inputSchema.properties).toMatchObject({
-      mode: { enum: ['replace', 'write', 'append', 'hashline'] },
+      mode: { enum: ['hashline', 'write', 'append'] },
       snapshot: { type: 'string' },
       patch: { type: 'string' },
     });

@@ -29,7 +29,7 @@ function parseRgb(color: string): [number, number, number] | null {
 test('Step 3 dashboard polish: in-flight strip, expandable activity detail, data-tone cells, neutral ticks, KPI tooltips, tab keyboard nav, and responsive chart width', async ({
   lab,
 }, info) => {
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
   const fixture = createKnownTotalsFixture();
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const dashboard = await lab.page.context().newPage();
@@ -183,69 +183,6 @@ test('Step 3 dashboard polish: in-flight strip, expandable activity detail, data
 
   await checkOverflow();
   await dashboard.screenshot({ path: info.outputPath('step3-900-light.png'), fullPage: true });
-
-  expect(pageErrors).toEqual([]);
-  expect(consoleErrors).toEqual([]);
-});
-
-test('Step 3 sidepanel polish: honest empty TTFT card, sub-ms fast RPC duration, and screenshots', async ({
-  lab,
-}, info) => {
-  await lab.connect('sse');
-  const resetResponse = await fetch(new URL('/metrics/reset', lab.origin), { method: 'POST' });
-  expect(resetResponse.ok).toBe(true);
-
-  await lab.page.bringToFront();
-  const echoCard = await turn(lab.page, call('echo', 1, 'echo-step3'));
-  await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
-
-  const failCard = await turn(lab.page, call('fail', 2, 'fail-step3'));
-  await failCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(failCard.getByRole('status')).toHaveText('sample.fail failed');
-
-  const panel = await lab.page.context().newPage();
-  const { pageErrors, consoleErrors } = trackErrors(panel);
-  await panel.setViewportSize({ width: 360, height: 780 });
-  await panel.emulateMedia({ colorScheme: 'light' });
-  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
-
-  await panel.getByRole('tab', { name: 'Metrics', exact: true }).click();
-  await expect(panel.getByText('Live', { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByText('sample.echo').first()).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByText('sample.fail').first()).toBeVisible({ timeout: 10_000 });
-
-  // Empty TTFT card shows a single em-dash and "no turns" sub-label (not stacked em-dashes).
-  const ttftCard = kpiCard(panel, 'TTFT');
-  await expect(ttftCard.locator('.mp-kpi-value')).toHaveText('—');
-  await expect(ttftCard.locator('.mp-kpi-sub')).toContainText(/no turns/i);
-  const ttftText = await ttftCard.innerText();
-  expect((ttftText.match(/—/g) ?? []).length).toBe(1);
-
-  // Fast ping/RPC row must not display "0 ms".
-  const activitySection = panel.locator('section', {
-    has: panel.getByRole('heading', { name: 'Recent activity', exact: true }),
-  });
-  const activityText = await activitySection.innerText();
-  expect(activityText).not.toMatch(/\b0 ms\b/);
-
-  const pingRow = activitySection.locator('li', { hasText: /ping|tools\/list|initialize/i }).first();
-  if ((await pingRow.count()) > 0) {
-    const pingText = await pingRow.innerText();
-    expect(pingText).not.toMatch(/\b0 ms\b/);
-    expect(pingText).toMatch(/<1 ms|\d+(?:\.\d+)?\s*(?:ms|s)/);
-  }
-
-  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
-    true,
-  );
-  await panel.screenshot({ path: info.outputPath('step3-sidepanel-light.png'), fullPage: true });
-
-  await panel.emulateMedia({ colorScheme: 'dark' });
-  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
-    true,
-  );
-  await panel.screenshot({ path: info.outputPath('step3-sidepanel-dark.png'), fullPage: true });
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);

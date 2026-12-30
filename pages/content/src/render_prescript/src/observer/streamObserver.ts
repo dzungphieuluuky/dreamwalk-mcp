@@ -136,11 +136,6 @@ export const touchStreamUpdated = (blockId: string, timestamp = Date.now()): voi
   setBounded(streamingLastUpdated, blockId, timestamp);
 };
 
-// Performance cache for pattern matching
-const PATTERN_CACHE = {
-  allFunctionPatterns: /(<function_calls>|<\/function_calls>|<invoke[^>]*>|<\/invoke>|<parameter[^>]*>|<\/parameter>)/g,
-};
-
 const pendingRenderBlocks = new Map<string, HTMLElement>();
 let renderScheduled = false;
 
@@ -165,27 +160,6 @@ const scheduleOptimizedRender = (blockId: string, target: HTMLElement): void => 
     renderScheduled = true;
     scheduleWork(flushPendingRenders);
   }
-};
-
-const hasUnclosedParameterTag = (text: string): boolean => {
-  let openCount = 0;
-  let idx = text.indexOf('<parameter');
-  while (idx !== -1) {
-    const next = text.charCodeAt(idx + 10);
-    if (next === 32 || next === 9 || next === 10 || next === 13 || next === 47 || next === 62) {
-      openCount++;
-    }
-    idx = text.indexOf('<parameter', idx + 10);
-  }
-  if (openCount === 0) return false;
-  let closeCount = 0;
-  idx = text.indexOf('</parameter>');
-  while (idx !== -1) {
-    closeCount++;
-    if (closeCount >= openCount) return false;
-    idx = text.indexOf('</parameter>', idx + 12);
-  }
-  return openCount > closeCount;
 };
 
 /**
@@ -264,18 +238,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const currentLength = currentContent.length;
 
     if (currentLength !== lastContentLength || currentLength !== lastEvaluatedLength) {
-      // Check if content has incomplete tags (XML or JSON)
-      const hasOpenFunctionCallsTag =
-        currentContent.includes('<function_calls>') && !currentContent.includes('</function_calls>');
-      const hasOpenInvokeTag = currentContent.includes('<invoke') && !currentContent.includes('</invoke>');
-      const hasOpenParameterTags = hasUnclosedParameterTag(currentContent);
-
-      const hasIncompleteJSON =
-        (currentContent.includes('function_call_start') || currentContent.includes('@@DW_CALL')) &&
-        isJSONFunctionStreaming(currentContent);
-
-      // Check the current snapshot; a previously partial call can now be complete or invalid.
-      lastDetectedIncomplete = hasOpenFunctionCallsTag || hasOpenInvokeTag || hasOpenParameterTags || hasIncompleteJSON;
+      lastDetectedIncomplete = currentContent.includes('@@DW_CALL') && isJSONFunctionStreaming(currentContent);
       lastEvaluatedLength = currentLength;
     }
 
@@ -351,12 +314,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
           const textContent = targetNode.textContent || '';
 
           if (!functionCallPattern) {
-            PATTERN_CACHE.allFunctionPatterns.lastIndex = 0;
-            const hasXMLPattern = PATTERN_CACHE.allFunctionPatterns.test(textContent);
-            const hasJSONPattern =
-              textContent.includes('"type"') &&
-              (textContent.includes('function_call') || textContent.includes('parameter'));
-            functionCallPattern = hasXMLPattern || hasJSONPattern;
+            functionCallPattern = textContent.includes('@@DW_CALL');
           }
 
           if (mutation.type === 'characterData') {

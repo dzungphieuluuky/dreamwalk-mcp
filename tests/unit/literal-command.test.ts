@@ -6,15 +6,13 @@ import {
   detectSplitLiteralBlock,
   extractJSONParameters,
   isJSONFunctionStreaming,
-  isSessionSentinel,
   jsonBlockText,
+  reassembleSplitEnvelopeBlock,
   splitJSONFunctionSegments,
   literalError,
 } from '../../pages/content/src/render_prescript/src/parser/jsonFunctionParser';
-import {
-  isSessionSentinel as isLiteralSessionSentinel,
-  literalRows,
-} from '../../pages/content/src/render_prescript/src/parser/literalCommand';
+import { diagnoseDrift } from '../../packages/core-parser/src/drift-detector';
+import { isSessionSentinel, literalRows } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import * as stalledHandler from '../../pages/content/src/render_prescript/src/observer/stalledStreamHandler';
 import {
   abruptlyEndedStreams,
@@ -42,592 +40,18 @@ import {
 
 import { incident, literal } from '../google-literal';
 
-it.each([literal, literal.replace('script.sh', 'other.sh')])('rejects a repeated fenced call %#', repeat => {
-  const text = incident(repeat);
-  expect(complete(text)).toBe(false);
-  expect(literalError(text)).toContain('only one call');
-  expect(extractJSONParameters(text)).toEqual({});
-  expect(isJSONFunctionStreaming(text)).toBe(false);
-});
-
-const start = '{"type":"function_call_start","name":"desktop.start_process","call_id":13}';
-const timeout = '{"type":"parameter","key":"timeout_ms","value":30000}';
-const header = '{"type":"parameter_start","key":"command","delimiter":"END_13"}';
-const end = '{"type":"function_call_end","call_id":13}';
-const body = [
-  '  printf \'%s\\n\' "$HOME"  ',
-  '',
-  'rg "a\\s+\\w+" 文件🦀',
-  "\tcat <<'EOF'",
-  start,
-  timeout,
-  end,
-  '```',
-  '<invoke name="foo">',
-  ' EOF ',
-  'EOF',
-  ' END_13',
-  'END_13 ',
-  'END_130',
-  '',
-].join('\n');
-const block = [start, timeout, header, body, 'END_13', end].join('\n');
 const pre = document.createElement('pre');
 function complete(text: string) {
   pre.textContent = text;
   return containsJSONFunctionCalls(pre).isComplete;
 }
 
-it('keeps all shell text literal and emits exactly one group', () => {
-  for (const text of [block, block.replaceAll('\n', '\r\n'), '````jsonl\n' + block + '\n````']) {
-    expect(complete(text)).toBe(true);
-    expect(isJSONFunctionStreaming(text)).toBe(false);
-    const segments = splitJSONFunctionSegments(text);
-    expect(segments).toHaveLength(1);
-    for (const input of [text, segments[0]!]) {
-      expect(analyzeJSONSegment(input)).toMatchObject({ isComplete: true, callId: '13' });
-      expect(extractJSONParameters(input)).toEqual({ command: body, timeout_ms: 30000 });
-    }
-  }
-});
-
-it('never completes a streaming prefix including embedded calls', () => {
-  for (let i = 0; i < block.length; i++) {
-    const prefix = block.slice(0, i);
-    expect(complete(prefix), String(i)).toBe(false);
-    expect(splitJSONFunctionSegments(prefix).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
-  }
-});
-
-it.each(
-  [
-    block.replace('END_13\n' + end, ' END_13\n' + end),
-    block.replace('parameter_start', 'parameter_star'),
-    block.replace('parameter_start', 'parameter'),
-    block.replace(body, ' '),
-    block.replace(body, 'a\0b'),
-    block.replace(body, 'x'.repeat(1048576)),
-    block.replace(body, 'echo ok\nEND_13\necho lost'),
-    block + '\n' + start,
-    block.replace(timeout, timeout + '\n' + timeout),
-    block.replace(timeout, ''),
-    block.replace(timeout, timeout.replace('30000', '"30000"')),
-    block.replace('30000', '-1'),
-    block.replace('30000', '1,"value":30000'),
-    block.replace('30000', '30000,'),
-    block.replace(header, header.replace('END_13', 'END 13')),
-    block.replace(header, header.replace('command', 'path')),
-    block.replace(header, '{"type":"parameter","key":"command","value":"other"}\n' + header),
-    block.replace(start, start.replace('13', '0')),
-    block.replace(start, start.replace('13', '14')),
-    block.slice(0, -end.length) + '{"type":"function_call_end"}',
-    block.replace(timeout, 'invalid line'),
-    block.replace(header, header + ' trailing'),
-  ].map((text, i) => [i, text] as const),
-)('rejects malformed literal case %i', (_, text) => {
+it.each([literal, literal.replace('script.sh', 'other.sh')])('rejects a repeated fenced call %#', repeat => {
+  const text = incident(repeat);
   expect(complete(text)).toBe(false);
-  expect(literalError(text)).toBeTruthy();
+  expect(literalError(text)).toMatch(/duplicate|conflicting/i);
   expect(extractJSONParameters(text)).toEqual({});
-  expect(splitJSONFunctionSegments(text).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
-});
-
-it('supports optional shell and timeout after the command', () => {
-  const text = [start, header, 'pwd', 'END_13', timeout, '{"type":"parameter","key":"shell","value":"bash"}', end].join(
-    '\n',
-  );
-  expect(complete(text)).toBe(true);
-  expect(extractJSONParameters(text)).toEqual({ command: 'pwd', timeout_ms: 30000, shell: 'bash' });
-});
-
-it('keeps legacy inline commands and multiple groups', () => {
-  const inline = [
-    start,
-    JSON.stringify({ type: 'parameter', key: 'command', value: body + header }),
-    timeout,
-    end,
-  ].join('\n');
-  expect(complete(inline)).toBe(true);
-  expect(extractJSONParameters(inline).command).toBe(body + header);
-  expect(splitJSONFunctionSegments(inline + inline)).toHaveLength(2);
-});
-
-it.each([generateInstructionsCompact, generateInstructionsJson])('parses the generated shell example', generate => {
-  const prompt = generate([{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }]);
-  expect(prompt).toContain('Always use the exact function name "desktop.start_process"');
-  expect(prompt).toContain('Never shorten it to "start_process"');
-  expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
-  expect(prompt).not.toContain('END_COMMAND_1');
-  expect(prompt).not.toContain('````jsonl');
-  const example = prompt.match(/^~~~text\n[\s\S]*?\n~~~$/m)![0];
-  expect(complete(example)).toBe(true);
-  expect(extractJSONParameters(example).command).toContain('npm test');
-
-  const lines = example.split('\n');
-  const headerLine = lines.find(line => line.startsWith('@@DW_CALL '))!;
-  const headerMatch = /^@@DW_CALL ([A-HJ-NP-Z2-9]{6}) (\{.*\})$/.exec(headerLine);
-  expect(headerMatch).toBeTruthy();
-  const token = headerMatch![1]!;
-  expect(isSessionSentinel(`DW_END_${token}`)).toBe(true);
-  const parsedHeader = JSON.parse(headerMatch![2]!) as { id: number; tool: string; timeout_ms: number };
-  expect(parsedHeader).toMatchObject({ id: 1, tool: 'desktop.start_process' });
-  expect(parsedHeader.timeout_ms).toBeGreaterThan(0);
-
-  const endIdx = lines.findIndex(line => line.startsWith('@@DW_END '));
-  expect(lines[endIdx]).toBe(`@@DW_END ${token} 1`);
-});
-
-it.each([generateInstructionsCompact, generateInstructionsJson])(
-  'emits PowerShell instructions on windows and keeps Bash on unix',
-  generate => {
-    const tools = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
-    const unixPrompt = generate(tools, undefined, false, 'unix');
-    expect(unixPrompt).toContain('Bash');
-    expect(unixPrompt).toContain("cd /repo && grep -rn 'foo' src/ && npm test");
-
-    const winPrompt = generate(tools, undefined, false, 'windows');
-    expect(winPrompt).toContain('PowerShell');
-    expect(winPrompt).toContain('Windows');
-    const example = winPrompt.match(/^~~~text\n[\s\S]*?\n~~~$/m)![0];
-    expect(complete(example)).toBe(true);
-    expect(extractJSONParameters(example).command).toContain('npm test');
-  },
-);
-
-it('accepts a closing Markdown fence left in the code by the host, without ignoring more records', () => {
-  for (const text of [block + '\n```', block + '\n``` 방', '```jsonl\n' + block + '\n``` 방']) {
-    expect(complete(text)).toBe(true);
-    expect(extractJSONParameters(text).command).toBe(body);
-    expect(complete(text + '\n' + block)).toBe(false);
-  }
-  expect(complete(block + '\n``` && pwd')).toBe(false);
-  expect(complete(block + '\n```\ninvalid')).toBe(false);
-  pre.textContent = block + '\n```\n';
-  const button = document.createElement('button');
-  button.textContent = 'Copy code';
-  pre.append(button);
-  expect(containsJSONFunctionCalls(pre).isComplete).toBe(true);
-});
-
-it('trims leading blank lines after opening fence and trailing blank lines before closing fence', () => {
-  const cases = [
-    ['```jsonl', '', block, '', '```'].join('\n'),
-    ['````jsonl', '', '   ', block, '', '  ', '````'].join('\n'),
-    ['```', block, '', '```'].join('\n'),
-    ['````jsonl', block, '', '', '````'].join('\n'),
-  ];
-  for (const text of cases) {
-    expect(complete(text), JSON.stringify(text)).toBe(true);
-    expect(literalError(text)).toBeUndefined();
-    expect(extractJSONParameters(text)).toEqual({ command: body, timeout_ms: 30000 });
-  }
-});
-
-it('still rejects Gemini-style ````sig leaked thought and duplicate call after function_call_end', () => {
-  const geminiLeak = [
-    '````jsonl',
-    start,
-    timeout,
-    header,
-    'echo "first"',
-    'END_13',
-    end,
-    '````sig',
-    'Let me verify that command before running it.',
-    start,
-    timeout,
-    header,
-    'echo "duplicate"',
-    'END_13',
-    end,
-    '````',
-  ].join('\n');
-  expect(complete(geminiLeak)).toBe(false);
-  expect(literalError(geminiLeak)).toBe('Expected only one call in this block.');
-  expect(extractJSONParameters(geminiLeak)).toEqual({});
-  expect(isJSONFunctionStreaming(geminiLeak)).toBe(false);
-});
-
-it('detects the wrong closing ID without treating it as streaming or exposing command parameters', () => {
-  const close = '{"type":"function_call_end","call_id":12}';
-  const prefix = block.slice(0, -end.length);
-  expect(isJSONFunctionStreaming(prefix)).toBe(true);
-  expect(isJSONFunctionStreaming(prefix + close.slice(0, -1))).toBe(true);
-  const malformed = prefix + close;
-  expect(isJSONFunctionStreaming(malformed)).toBe(false);
-  expect(literalError(malformed)).toContain(end);
-  expect(complete(malformed)).toBe(false);
-  expect(extractJSONParameters(malformed)).toEqual({});
-  expect(splitJSONFunctionSegments(malformed).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
-  expect(complete(prefix + end)).toBe(true);
-});
-
-it('allows blank metadata separators while preserving all command whitespace', () => {
-  const text = [start, '', timeout, '  ', header, body, 'END_13', '', end].join('\n');
-  expect(complete(text)).toBe(true);
-  expect(extractJSONParameters(text)).toEqual({ command: body, timeout_ms: 30000 });
-});
-
-it('preserves embedded triple-backtick fences inside a 4-backtick outer fence', () => {
-  const reviewBody = [
-    "gh pr review 42 --comment --body \"$(cat <<'EOF'",
-    'Looks good, minor note:',
-    '```rust',
-    'let x = 0.0;',
-    '```',
-    'EOF',
-    ')"',
-  ].join('\n');
-  const fenced = ['````jsonl', start, timeout, header, reviewBody, 'END_13', end, '````'].join('\n');
-  expect(complete(fenced)).toBe(true);
-  expect(literalError(fenced)).toBeUndefined();
-  expect(extractJSONParameters(fenced)).toEqual({ command: reviewBody, timeout_ms: 30000 });
-});
-
-it('accepts language-tag-agnostic outer fences and rejects shorter or invalid fences', () => {
-  const accepted = [
-    ['```', block, '```'].join('\n'),
-    ['````', block, '````'].join('\n'),
-    ['````text', block, '````'].join('\n'),
-    ['```json', block, '```'].join('\n'),
-    ['```txt', block, '```'].join('\n'),
-    ['````mcp', block, '````'].join('\n'),
-    ['````jsonl   ', block, '````  '].join('\n'),
-    ['````jsonl', block, '`````'].join('\n'),
-  ];
-  for (const text of accepted) {
-    expect(complete(text), text.split('\n')[0]).toBe(true);
-    expect(extractJSONParameters(text).command).toBe(body);
-  }
-
-  const rejected = [
-    ['````jsonl', block, '```'].join('\n'),
-    '```',
-    '````',
-    ['```jsonl && pwd', block, '```'].join('\n'),
-    ['``` Let me correct that.', block, '```'].join('\n'),
-    ['```{"type":"function_call_start"}', block, '```'].join('\n'),
-  ];
-  for (const text of rejected) {
-    expect(complete(text), text.split('\n')[0]).toBe(false);
-    expect(extractJSONParameters(text)).toEqual({});
-  }
-  expect(literalRows('```').error).toBeTruthy();
-  expect(literalRows([start, timeout, header, 'echo hi'].join('\n')).missingDelimiter).toBe('END_13');
-});
-
-describe('split literal block detection and renderer integration', () => {
-  // Real host-rendered <pre> text after an inner triple-backtick splits the block:
-  // the outer fence was consumed by the host Markdown parser.
-  const splitPrefix = [start, timeout, header, "gh pr review 42 --body \"$(cat <<'EOF'", '```rust'].join('\n');
-
-  function makeTurn() {
-    const turn = document.createElement('div');
-    turn.setAttribute('data-message-author-role', 'assistant');
-    document.body.appendChild(turn);
-    return turn;
-  }
-
-  function makeStopButton(): HTMLButtonElement {
-    const stopBtn = document.createElement('button');
-    stopBtn.setAttribute('data-testid', 'stop-button');
-    stopBtn.textContent = 'Stop generating';
-    stopBtn.getClientRects = () =>
-      [{ width: 24, height: 24, x: 0, y: 0, top: 0, left: 0, right: 24, bottom: 24 }] as unknown as DOMRectList;
-    document.body.appendChild(stopBtn);
-    return stopBtn;
-  }
-
-  beforeEach(() => {
-    document.body.innerHTML = '';
-    performanceCleanup.clearAllCaches();
-    stalledHandler.stalledStreams.clear();
-    stalledHandler.stalledStreamRetryCount.clear();
-    stalledHandler.preExistingIncompleteBlocks.clear();
-    abruptlyEndedStreams.clear();
-    completedStreams.clear();
-    streamingLastUpdated.clear();
-    streamingObservers.forEach(observer => observer.disconnect());
-    streamingObservers.clear();
-    window._stalledStreams = new Set<string>();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    streamingObservers.forEach(observer => observer.disconnect());
-    streamingObservers.clear();
-    performanceCleanup.clearAllCaches();
-    document.body.innerHTML = '';
-  });
-
-  it('detects tail-match split literal block and renders diagnostic without stitching', () => {
-    const turn = makeTurn();
-    const firstPre = document.createElement('pre');
-    firstPre.textContent = splitPrefix;
-    const midParagraph = document.createElement('p');
-    midParagraph.textContent = 'let x = 0.0;';
-    const tailPre = document.createElement('pre');
-    tailPre.textContent = ['END_13', end].join('\n');
-    turn.append(firstPre, midParagraph, tailPre);
-
-    expect(detectSplitLiteralBlock(firstPre, splitPrefix)).toEqual({
-      reason: 'tail-match',
-      delimiter: 'END_13',
-    });
-
-    expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
-    const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = findCardById(blockId);
-    expect(card).toBeTruthy();
-    expect(card.dataset.splitFence).toBe('true');
-    expect(card.classList.contains('function-loading')).toBe(false);
-    expect(card.querySelector('.spinner')).toBeNull();
-    expect(card.querySelector('.execute-button')).toBeNull();
-
-    const warning = card.querySelector('.literal-error[data-split-fence="true"]');
-    expect(warning).toBeTruthy();
-    expect(warning?.getAttribute('role')).toBe('status');
-    expect(warning?.textContent).toContain('~~~text');
-
-    // Sibling text must never be stitched into the parsed command or DOM parameter.
-    expect(extractJSONParameters(firstPre.textContent)).toEqual({});
-    expect(card.textContent).not.toContain('let x = 0.0;');
-  });
-
-  it('detects sibling-content split literal block when only prose follows', () => {
-    const turn = makeTurn();
-    const firstPre = document.createElement('pre');
-    firstPre.textContent = splitPrefix;
-    const prose = document.createElement('p');
-    prose.textContent = 'rust';
-    turn.append(firstPre, prose);
-
-    expect(detectSplitLiteralBlock(firstPre, splitPrefix)).toEqual({
-      reason: 'sibling-content',
-      delimiter: 'END_13',
-    });
-
-    expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
-    const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = findCardById(blockId);
-    expect(card.dataset.splitFence).toBe('true');
-    expect(card.querySelector('.literal-error[data-split-fence="true"]')?.textContent).toContain('~~~text');
-    expect(card.querySelector('.execute-button')).toBeNull();
-  });
-
-  it('detects split literal block when outer fence is present but unclosed', () => {
-    const turn = makeTurn();
-    const fencedSplit = ['````jsonl', splitPrefix].join('\n');
-    const firstPre = document.createElement('pre');
-    firstPre.textContent = fencedSplit;
-    const prose = document.createElement('p');
-    prose.textContent = 'let x = 0.0;';
-    const tailPre = document.createElement('pre');
-    tailPre.textContent = ['END_13', end].join('\n');
-    turn.append(firstPre, prose, tailPre);
-
-    expect(literalRows(fencedSplit).error).toBe('Missing closing code fence.');
-    expect(detectSplitLiteralBlock(firstPre, fencedSplit)).toMatchObject({ reason: 'tail-match' });
-  });
-
-  it('gates split-fence diagnostic on hostBusy and triggers via monitorNode within 2s after stop clears', async () => {
-    vi.useFakeTimers();
-    const abruptEvents: Event[] = [];
-    const onAbrupt = (event: Event) => {
-      abruptEvents.push(event);
-      const detail = (event as CustomEvent).detail;
-      if (detail?.blockId && detail?.element) {
-        stalledHandler.createStalledIndicator(detail.blockId, detail.element, true);
-      }
-    };
-    document.addEventListener('stream-abruptly-ended', onAbrupt);
-
-    try {
-      const turn = makeTurn();
-      const firstPre = document.createElement('pre');
-      firstPre.textContent = splitPrefix;
-      const midParagraph = document.createElement('p');
-      midParagraph.textContent = 'let x = 0.0;';
-      const tailPre = document.createElement('pre');
-      tailPre.textContent = ['END_13', end].join('\n');
-      turn.append(firstPre, midParagraph, tailPre);
-
-      const stopBtn = makeStopButton();
-      expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
-      const blockId = firstPre.getAttribute('data-block-id')!;
-      const card = findCardById(blockId);
-
-      // While host is busy, split-fence diagnostic must NOT be rendered yet.
-      expect(card.dataset.splitFence).toBeUndefined();
-      expect(card.querySelector('[data-split-fence="true"]')).toBeNull();
-      expect(card.querySelector('.execute-button')).toBeNull();
-
-      monitorNode(firstPre, blockId);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(card.dataset.splitFence).toBeUndefined();
-      expect(card.querySelector('[data-split-fence="true"]')).toBeNull();
-      expect(abruptEvents).toHaveLength(0);
-      expect(card.querySelector('.stalled-indicator')).toBeNull();
-
-      // Once host finishes streaming, monitorNode's 1s interval triggers split-fence diagnostic immediately (no 8s wait).
-      stopBtn.remove();
-      await vi.advanceTimersByTimeAsync(2_000);
-
-      expect(card.dataset.splitFence).toBe('true');
-      const warning = card.querySelector('.literal-error[data-split-fence="true"]');
-      expect(warning).toBeTruthy();
-      expect(warning?.getAttribute('role')).toBe('status');
-      expect(warning?.textContent).toContain('~~~text');
-      expect(card.querySelector('.function-loading')).toBeNull();
-      expect(card.querySelector('.spinner')).toBeNull();
-      expect(card.querySelector('.execute-button')).toBeNull();
-      expect(card.querySelector('.stalled-indicator')).toBeNull();
-      expect(abruptEvents).toHaveLength(0);
-
-      // Even past 8s, abrupt-end banner must never fire for a diagnosed split block.
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(abruptEvents).toHaveLength(0);
-      expect(card.querySelector('.stalled-indicator')).toBeNull();
-    } finally {
-      document.removeEventListener('stream-abruptly-ended', onAbrupt);
-    }
-  });
-
-  it('ignores trailing buttons, toolbars, and content in other assistant turns', () => {
-    const turn = makeTurn();
-    const firstPre = document.createElement('pre');
-    firstPre.textContent = splitPrefix;
-    const copyBtn = document.createElement('button');
-    copyBtn.textContent = 'Copy code';
-    const toolbar = document.createElement('div');
-    toolbar.setAttribute('role', 'toolbar');
-    const likeBtn = document.createElement('button');
-    likeBtn.textContent = 'Like';
-    toolbar.appendChild(likeBtn);
-    turn.append(firstPre, copyBtn, toolbar);
-
-    const otherTurn = makeTurn();
-    const otherParagraph = document.createElement('p');
-    otherParagraph.textContent = 'let x = 0.0;';
-    const otherPre = document.createElement('pre');
-    otherPre.textContent = ['END_13', end].join('\n');
-    otherTurn.append(otherParagraph, otherPre);
-
-    expect(detectSplitLiteralBlock(firstPre, splitPrefix)).toBeNull();
-
-    // Unscoped element whose fallback container is document.body must also return null.
-    const orphanPre = document.createElement('pre');
-    orphanPre.textContent = splitPrefix;
-    const orphanP = document.createElement('p');
-    orphanP.textContent = 'after';
-    document.body.append(orphanPre, orphanP);
-    expect(detectSplitLiteralBlock(orphanPre, splitPrefix)).toBeNull();
-
-    // Final error (mismatched call_id) must not be classified as split fence.
-    const badCallId = block.slice(0, -end.length) + '{"type":"function_call_end","call_id":12}';
-    const badPre = document.createElement('pre');
-    badPre.textContent = badCallId;
-    const badTail = document.createElement('p');
-    badTail.textContent = 'after';
-    turn.append(badPre, badTail);
-    expect(detectSplitLiteralBlock(badPre, badCallId)).toBeNull();
-  });
-
-  it('clears split-fence diagnostic when the block is updated to a complete literal command', () => {
-    const turn = makeTurn();
-    const firstPre = document.createElement('pre');
-    firstPre.textContent = splitPrefix;
-    const midParagraph = document.createElement('p');
-    midParagraph.textContent = 'let x = 0.0;';
-    turn.append(firstPre, midParagraph);
-
-    expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
-    const blockId = firstPre.getAttribute('data-block-id')!;
-    const card = findCardById(blockId);
-    expect(card.dataset.splitFence).toBe('true');
-    expect(card.querySelector('.literal-error[data-split-fence="true"]')).toBeTruthy();
-    expect(card.querySelector('.execute-button')).toBeNull();
-
-    firstPre.textContent = ['````jsonl', start, timeout, header, body, 'END_13', end, '````'].join('\n');
-    expect(renderFunctionCall(firstPre, { current: false })).toBe(true);
-
-    expect(card.dataset.splitFence).toBeUndefined();
-    expect(card.querySelector('.literal-error')).toBeNull();
-    expect(card.querySelector('.execute-button')).toBeTruthy();
-    expect(card.classList.contains('function-complete')).toBe(true);
-  });
-
-  it('mounts View raw inside expandable-content on rejected and split-fence cards and refreshes on update', () => {
-    const turn = makeTurn();
-
-    // 1. Multiple calls / trailing ````sig block
-    const geminiLeak = [
-      '````jsonl',
-      start,
-      timeout,
-      header,
-      'echo "first"',
-      'END_13',
-      end,
-      '````sig',
-      'thought',
-      start,
-      timeout,
-      header,
-      'echo "repeat"',
-      'END_13',
-      end,
-      '````',
-    ].join('\n');
-    const dupPre = document.createElement('pre');
-    dupPre.textContent = geminiLeak;
-    turn.appendChild(dupPre);
-
-    expect(renderFunctionCall(dupPre, { current: false })).toBe(true);
-    const dupCard = findCardById(dupPre.getAttribute('data-block-id')!);
-    expect(dupCard.querySelector('.execute-button')).toBeNull();
-    expect(dupCard.querySelector('.literal-error')?.textContent).toContain('Expected only one call in this block.');
-    const dupExpandable = dupCard.querySelector('.expandable-content')!;
-    const dupToggle = dupExpandable.querySelector('.raw-toggle');
-    expect(dupToggle).toBeTruthy();
-    expect(dupToggle?.textContent).toContain('View raw');
-    expect(dupCard.querySelector('.xml-results-panel pre')?.textContent).toBe(geminiLeak);
-
-    // 2. Mismatched call_id
-    const badCallId = block.slice(0, -end.length) + '{"type":"function_call_end","call_id":12}';
-    const badPre = document.createElement('pre');
-    badPre.textContent = badCallId;
-    turn.appendChild(badPre);
-
-    expect(renderFunctionCall(badPre, { current: false })).toBe(true);
-    const badCard = findCardById(badPre.getAttribute('data-block-id')!);
-    expect(badCard.querySelector('.execute-button')).toBeNull();
-    const badToggle = badCard.querySelector('.expandable-content .raw-toggle');
-    expect(badToggle?.textContent).toContain('View raw');
-    expect(badCard.querySelector('.xml-results-panel pre')?.textContent).toBe(badCallId);
-
-    // Updating the card from error to complete refreshes `.xml-results-panel pre` textContent.
-    const validBlock = ['````jsonl', start, timeout, header, body, 'END_13', end, '````'].join('\n');
-    badPre.textContent = validBlock;
-    expect(renderFunctionCall(badPre, { current: false })).toBe(true);
-    expect(badCard.querySelector('.execute-button')).toBeTruthy();
-    expect(badCard.querySelectorAll('.raw-toggle')).toHaveLength(1);
-    expect(badCard.querySelector('.xml-results-panel pre')?.textContent).toBe(validBlock);
-
-    // 3. splitFence card
-    const splitTurn = makeTurn();
-    const splitPre = document.createElement('pre');
-    splitPre.textContent = splitPrefix;
-    const midParagraph = document.createElement('p');
-    midParagraph.textContent = 'let x = 0.0;';
-    splitTurn.append(splitPre, midParagraph);
-
-    expect(renderFunctionCall(splitPre, { current: false })).toBe(true);
-    const splitCard = findCardById(splitPre.getAttribute('data-block-id')!);
-    expect(splitCard.dataset.splitFence).toBe('true');
-    expect(splitCard.querySelector('.execute-button')).toBeNull();
-    expect(splitCard.querySelector('.expandable-content .raw-toggle')?.textContent).toContain('View raw');
-    expect(splitCard.querySelector('.xml-results-panel pre')?.textContent).toBe(splitPrefix);
-  });
+  expect(isJSONFunctionStreaming(text)).toBe(false);
 });
 
 describe('per-session sentinel delimiter', () => {
@@ -649,7 +73,6 @@ describe('per-session sentinel delimiter', () => {
   });
 
   it('re-exports isSessionSentinel and validates sentinel format strictly', () => {
-    expect(isSessionSentinel).toBe(isLiteralSessionSentinel);
     expect(isSessionSentinel('DW_END_7K2M9Q')).toBe(true);
     expect(isSessionSentinel('DW_END_7K2M9Q_2')).toBe(true);
     expect(isSessionSentinel('DW_END_ABCD')).toBe(true);
@@ -718,111 +141,6 @@ describe('per-session sentinel delimiter', () => {
       window.history.pushState({}, '', originalUrl || '/');
       resetSessionDelimiterForTests();
     }
-  });
-
-  it('accepts indented/trailing-spaced session sentinels and escape-hatch suffix while preserving body whitespace', () => {
-    const sentinel = 'DW_END_7K2M9Q';
-    const sentinelBody = [
-      '  leading spaces preserved  ',
-      '\tindented line',
-      'echo ' + sentinel,
-      sentinel + '0',
-      'END_COMMAND_1',
-      'EOF',
-      '```rust',
-      'let x = 0.0;',
-      '```',
-      '',
-    ].join('\n');
-
-    for (const closingLine of [`  ${sentinel}  `, `\t${sentinel}`, sentinel]) {
-      const text = [
-        '````jsonl',
-        start,
-        timeout,
-        JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
-        sentinelBody,
-        closingLine,
-        end,
-        '````',
-      ].join('\n');
-      expect(complete(text), JSON.stringify(closingLine)).toBe(true);
-      expect(literalError(text)).toBeUndefined();
-      expect(extractJSONParameters(text)).toEqual({ command: sentinelBody, timeout_ms: 30000 });
-    }
-
-    const escaped = 'DW_END_7K2M9Q_2';
-    const escapedBody = `echo "${sentinel}"\n  keep indent  `;
-    const escapedText = [
-      '````jsonl',
-      start,
-      timeout,
-      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: escaped }),
-      escapedBody,
-      `  ${escaped}  `,
-      end,
-      '````',
-    ].join('\n');
-    expect(complete(escapedText)).toBe(true);
-    expect(extractJSONParameters(escapedText)).toEqual({ command: escapedBody, timeout_ms: 30000 });
-  });
-
-  it('never completes partial streaming prefixes containing embedded sentinel text', () => {
-    const sentinel = 'DW_END_7K2M9Q';
-    const sentinelBlock = [
-      start,
-      timeout,
-      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
-      `echo ${sentinel}`,
-      `${sentinel}0`,
-      'printf "done\\n"',
-      sentinel,
-      end,
-    ].join('\n');
-
-    for (let i = 0; i < sentinelBlock.length; i++) {
-      const prefix = sentinelBlock.slice(0, i);
-      expect(complete(prefix), String(i)).toBe(false);
-      expect(splitJSONFunctionSegments(prefix).some(s => analyzeJSONSegment(s).isComplete)).toBe(false);
-    }
-  });
-
-  it('fails closed on EOF before the declared session sentinel', () => {
-    const sentinel = 'DW_END_7K2M9Q';
-    const truncated = [
-      start,
-      timeout,
-      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: sentinel }),
-      `echo ${sentinel}`,
-      'echo truncated',
-    ].join('\n');
-
-    expect(complete(truncated)).toBe(false);
-    expect(literalRows(truncated).missingDelimiter).toBe(sentinel);
-    expect(extractJSONParameters(truncated)).toEqual({});
-  });
-
-  it('statelessly parses historical self-declared sentinels regardless of active session sentinel', () => {
-    const activeSentinel = getSessionDelimiter();
-    const historicalSentinel = 'DW_END_OLD99X';
-    expect(activeSentinel).not.toBe(historicalSentinel);
-
-    const historical = [
-      '````jsonl',
-      start,
-      timeout,
-      JSON.stringify({ type: 'parameter_start', key: 'command', delimiter: historicalSentinel }),
-      'echo "from old chat turn"',
-      historicalSentinel,
-      end,
-      '````',
-    ].join('\n');
-
-    expect(complete(historical)).toBe(true);
-    expect(extractJSONParameters(historical)).toEqual({
-      command: 'echo "from old chat turn"',
-      timeout_ms: 30000,
-    });
   });
 });
 
@@ -933,10 +251,6 @@ describe('v2 @@DW_CALL / @@DW_END envelope format', () => {
     expect(complete(tildeCall)).toBe(true);
     expect(literalError(tildeCall)).toBeUndefined();
     expect(extractJSONParameters(tildeCall)).toEqual({ command: ghBody, timeout_ms: 30000 });
-
-    const mismatchedLegacy = ['~~~jsonl', block, '```'].join('\n');
-    expect(complete(mismatchedLegacy)).toBe(false);
-    expect(literalRows(mismatchedLegacy).error).toBe('Missing closing code fence.');
   });
 
   it('accepts harmless stray trailing noise after @@DW_END', () => {
@@ -1149,12 +463,72 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     expect(complete(badRange)).toBe(false);
   });
 
+  it('coerces quoted scalars and drops optional nulls in read/search/sh headers while failing closed on bad values', () => {
+    const readCoerced = [
+      '~~~text',
+      hdr({ id: 1, tool: 'dreamwalk.read', path: 'a.ts', start: '2', end: '10', max_bytes: null, hashline: 'false' }),
+      endLine(1),
+      '~~~',
+    ].join('\n');
+    expect(complete(readCoerced)).toBe(true);
+    expect(extractJSONParameters(readCoerced)).toEqual({ path: 'a.ts', start: 2, end: 10, hashline: false });
+
+    const searchCoerced = [
+      '~~~text',
+      hdr({
+        id: 2,
+        tool: 'dreamwalk.search',
+        query: 'needle',
+        path: null,
+        glob: null,
+        case_sensitive: 'TRUE',
+        fixed_strings: 'false',
+        max_results: ' 25 ',
+      }),
+      endLine(2),
+      '~~~',
+    ].join('\n');
+    expect(complete(searchCoerced)).toBe(true);
+    expect(extractJSONParameters(searchCoerced)).toEqual({
+      query: 'needle',
+      case_sensitive: true,
+      fixed_strings: false,
+      max_results: 25,
+    });
+
+    const shCoerced = [
+      '~~~text',
+      hdr({ id: 3, tool: 'dreamwalk.sh', timeout_ms: '1500', shell: null, cwd: null }),
+      'echo ok',
+      endLine(3),
+      '~~~',
+    ].join('\n');
+    expect(complete(shCoerced)).toBe(true);
+    expect(extractJSONParameters(shCoerced)).toEqual({ timeout_ms: 1500, command: 'echo ok' });
+
+    for (const bad of [
+      [hdr({ id: 4, tool: 'dreamwalk.read', path: 'a.ts', start: 'abc' }), endLine(4)].join('\n'),
+      [hdr({ id: 5, tool: 'dreamwalk.read', path: 'a.ts', start: '-1' }), endLine(5)].join('\n'),
+      [hdr({ id: 6, tool: 'dreamwalk.read', path: 'a.ts', hashline: 'maybe' }), endLine(6)].join('\n'),
+      [hdr({ id: 7, tool: 'dreamwalk.search', query: 'x', max_results: '0' }), endLine(7)].join('\n'),
+      [hdr({ id: 8, tool: 'dreamwalk.sh', timeout_ms: '-5' }), 'pwd', endLine(8)].join('\n'),
+      [hdr({ id: 9, tool: 'dreamwalk.edit', path: 'a.ts', mode: 'replace' }), part('content'), 'x', endLine(9)].join(
+        '\n',
+      ),
+    ]) {
+      expect(literalRows(bad).finalError, bad).toBe(true);
+      expect(complete(bad), bad).toBe(false);
+    }
+  });
+
   it('preserves Hashline payloads and keeps every incomplete prefix inert', () => {
     const path = 'a b.ts';
     const snapshot = 'A7F29C81D402';
     const read = [hdr({ id: 1, tool: 'read', path, hashline: true }), endLine()].join('\n');
     expect(extractJSONParameters(read)).toEqual({ path, hashline: true });
-    expect(complete(read.replace('true', '"true"'))).toBe(false);
+    expect(complete(read.replace('true', '"true"'))).toBe(true);
+    expect(extractJSONParameters(read.replace('true', '"true"'))).toEqual({ path, hashline: true });
+    expect(complete(read.replace('true', '"maybe"'))).toBe(false);
     const patch =
       'PUT 2.=3:\n+\t雪  \n+\n++literal\n+@@DW_END 7K2M9Q 1\n+{"type":"function_call_end","call_id":1}\nCUT 5.=6';
     const args = { path, mode: 'hashline', snapshot };
@@ -1208,70 +582,6 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     }
   });
 
-  it('parses single-hunk and multi-hunk edit calls verbatim with @@DW_PART sections', () => {
-    const single = [
-      '~~~text',
-      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'src/app.ts' }),
-      part('old'),
-      '  const a = `hello`;',
-      '@@DW_PART OTHER1 old',
-      part('new'),
-      '  const a = "world\\n";',
-      endLine(1),
-      '~~~',
-    ].join('\n');
-    expect(complete(single)).toBe(true);
-    expect(literalError(single)).toBeUndefined();
-    expect(extractJSONParameters(single)).toEqual({
-      path: 'src/app.ts',
-      old: '  const a = `hello`;\n@@DW_PART OTHER1 old',
-      new: '  const a = "world\\n";',
-    });
-
-    // Empty `new` section is a valid deletion.
-    const del = [
-      '~~~text',
-      hdr({ id: 2, tool: 'dreamwalk.edit', path: 'src/app.ts', replace_all: true }),
-      part('old'),
-      'remove me',
-      part('new'),
-      endLine(2),
-      '~~~',
-    ].join('\n');
-    expect(complete(del)).toBe(true);
-    expect(extractJSONParameters(del)).toEqual({
-      path: 'src/app.ts',
-      replace_all: true,
-      old: 'remove me',
-      new: '',
-    });
-
-    // 2+ pairs emit `edits: [{ old, new }, ...]`.
-    const multi = [
-      '~~~text',
-      hdr({ id: 3, tool: 'dreamwalk.edit', path: 'src/app.ts', mode: 'replace' }),
-      part('old'),
-      '  first',
-      part('new'),
-      '  FIRST',
-      part('old'),
-      '  second  ',
-      part('new'),
-      '  SECOND  ',
-      endLine(3),
-      '~~~',
-    ].join('\n');
-    expect(complete(multi)).toBe(true);
-    expect(extractJSONParameters(multi)).toEqual({
-      path: 'src/app.ts',
-      mode: 'replace',
-      edits: [
-        { old: '  first', new: '  FIRST' },
-        { old: '  second  ', new: '  SECOND  ' },
-      ],
-    });
-  });
-
   it('parses write and append edit calls with a single content section', () => {
     const content = ['```bash', 'echo "$HOME" \'ok\' \\n', '```', '  keep indent  '].join('\n');
     for (const mode of ['write', 'append'] as const) {
@@ -1295,12 +605,10 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
   it('rejects malformed edit calls with finalError', () => {
     const textBeforePart = [
       '~~~text',
-      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt', mode: 'write' }),
       'stray preamble',
-      part('old'),
+      part('content'),
       'x',
-      part('new'),
-      'y',
       endLine(1),
       '~~~',
     ].join('\n');
@@ -1330,7 +638,7 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
 
     const unknownSection = [
       '~~~text',
-      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt', mode: 'write' }),
       part('bogus'),
       'x',
       endLine(1),
@@ -1353,10 +661,8 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
 
   it('distinguishes duplicate vs conflicting trailing edit calls', () => {
     const first = [
-      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
-      part('old'),
-      'a',
-      part('new'),
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt', mode: 'write' }),
+      part('content'),
       'b',
       endLine(1),
     ].join('\n');
@@ -1367,10 +673,8 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     });
 
     const different = [
-      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt' }),
-      part('old'),
-      'a',
-      part('new'),
+      hdr({ id: 1, tool: 'dreamwalk.edit', path: 'a.txt', mode: 'write' }),
+      part('content'),
       'c',
       endLine(1),
     ].join('\n');
@@ -1556,27 +860,6 @@ describe('Phase 5 compact Hashline instructions', () => {
     }
   });
 
-  it('omits Hashline syntax and keeps exact-replacement example when Hashline is not supported', () => {
-    for (const os of oses) {
-      for (const host of hosts) {
-        const label = `legacy ${os}/${host ?? 'default'}`;
-        const prompt = generateInstructionsCompact(legacyTools, undefined, false, os, host);
-        const examples = expectSharedInvariants(prompt, label, 3, 1250);
-        expect(prompt, label).not.toContain('hashline');
-        expect(prompt, label).not.toContain('PUT ');
-        expect(prompt, label).not.toContain('CUT ');
-        expect(prompt, label).not.toContain('dreamwalk.search');
-        expect(prompt, label).not.toContain('4) Search');
-        expect(examples[1]!, label).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} old/);
-        expect(examples[1]!, label).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} new/);
-        expect(extractJSONParameters(examples[1]!)).toMatchObject({
-          old: 'const value = 1;',
-          new: 'const value = 2;',
-        });
-      }
-    }
-  });
-
   it('generateInstructionsJson inherits Hashline ops and rules cleanly', async () => {
     const hashlineTools = await loadHashlineTools();
     for (const os of oses) {
@@ -1594,13 +877,331 @@ describe('Phase 5 compact Hashline instructions', () => {
         patch: 'PUT 2.=2:\n+const value = 2;',
       });
       expect(extractJSONParameters(examples[3]!)).toMatchObject({ query: 'foo', path: 'src' });
-
-      const legacyJson = generateInstructionsJson(legacyTools, undefined, false, os, 'chatgpt.com');
-      expect(legacyJson).not.toContain('PUT N.=M:');
-      expect(legacyJson).not.toContain('CUT N.=M');
-      expect(legacyJson).not.toContain('dreamwalk.search');
-      expect(legacyJson).not.toContain('4) Search');
-      expect(legacyJson).toMatch(/@@DW_PART [A-HJ-NP-Z2-9]{6} old/);
     }
+  });
+});
+
+describe('v2 generic @@DW_CALL envelope for meta-tools and external tools', () => {
+  const TOKEN = '7K2M9Q';
+  const hdr = (fields: Record<string, unknown>, token = TOKEN) => `@@DW_CALL ${token} ${JSON.stringify(fields)}`;
+  const endLine = (id = 1, token = TOKEN) => `@@DW_END ${token} ${id}`;
+  const wrap = (lines: string[], fence = '~~~text') => {
+    const marker = fence.match(/^(?:~+|`+)/)![0];
+    return [fence, ...lines, marker].join('\n');
+  };
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    performanceCleanup.clearAllCaches();
+  });
+
+  afterEach(() => {
+    performanceCleanup.clearAllCaches();
+    document.body.innerHTML = '';
+  });
+
+  it('parses meta-tools with inline header arguments including nested arrays and objects', () => {
+    const cases: Array<{ id: number; header: Record<string, unknown>; expected: Record<string, unknown> }> = [
+      {
+        id: 1,
+        header: { id: 1, tool: 'tool_lookup', query: 'read file' },
+        expected: { query: 'read file' },
+      },
+      {
+        id: 2,
+        header: { id: 2, tool: 'get_tool_schema', names: ['a.b', 'c.d'] },
+        expected: { names: ['a.b', 'c.d'] },
+      },
+      {
+        id: 3,
+        header: { id: 3, tool: 'get_tool_result_range', call_id: '104', start_line: 10, end_line: 50 },
+        expected: { call_id: '104', start_line: 10, end_line: 50 },
+      },
+      {
+        id: 4,
+        header: {
+          id: 4,
+          tool: 'batch_call',
+          calls: [{ name: 'a', arguments: { x: 1 } }],
+        },
+        expected: { calls: [{ name: 'a', arguments: { x: 1 } }] },
+      },
+    ];
+
+    for (const c of cases) {
+      const text = wrap([hdr(c.header), endLine(c.id)]);
+      expect(complete(text), c.header.tool as string).toBe(true);
+      expect(literalError(text), c.header.tool as string).toBeUndefined();
+      expect(isJSONFunctionStreaming(text), c.header.tool as string).toBe(false);
+      expect(analyzeJSONSegment(text), c.header.tool as string).toMatchObject({
+        isComplete: true,
+        functionName: c.header.tool,
+        callId: String(c.id),
+      });
+      expect(extractJSONParameters(text), c.header.tool as string).toEqual(c.expected);
+    }
+  });
+
+  it('parses zero-arg external/browser tools with empty or whitespace-only body', () => {
+    for (const body of [[], ['   ', '\t  ']]) {
+      const text = wrap([hdr({ id: 1, tool: 'browser_list_tabs' }), ...body, endLine(1)]);
+      expect(complete(text)).toBe(true);
+      expect(literalError(text)).toBeUndefined();
+      expect(analyzeJSONSegment(text)).toMatchObject({
+        isComplete: true,
+        functionName: 'browser_list_tabs',
+        callId: '1',
+      });
+      expect(extractJSONParameters(text)).toEqual({});
+    }
+  });
+
+  it('parses JSON-body form with nested arrays/objects, multiline strings, reserved key names, and null/falsy values', () => {
+    const interactBody = {
+      tabId: 7,
+      actions: [
+        { action: 'click', index: 3 },
+        { action: 'type', index: 5, text: 'line 1\nline 2\n  indented' },
+      ],
+    };
+    const interact = wrap([
+      hdr({ id: 1, tool: 'browser_interact_tab' }),
+      JSON.stringify(interactBody, null, 2),
+      endLine(1),
+    ]);
+    expect(complete(interact)).toBe(true);
+    expect(literalError(interact)).toBeUndefined();
+    expect(extractJSONParameters(interact)).toEqual(interactBody);
+
+    // Body keys literally named id, tool, encoding, args must not collide with envelope metadata or unwrap args.
+    const reservedBody = {
+      id: 'LIN-123',
+      tool: 'cli',
+      encoding: 'utf8',
+      args: ['--all'],
+    };
+    const reserved = wrap([hdr({ id: 2, tool: 'linear.get_issue' }), JSON.stringify(reservedBody), endLine(2)]);
+    expect(complete(reserved)).toBe(true);
+    expect(literalError(reserved)).toBeUndefined();
+    expect(extractJSONParameters(reserved)).toEqual(reservedBody);
+
+    // Preserve explicit null, false, 0, empty string, and string values containing `":`.
+    const falsyBody = {
+      cursor: null,
+      enabled: false,
+      count: 0,
+      empty: '',
+      note: '"a": 1',
+    };
+    const falsy = wrap([hdr({ id: 3, tool: 'search.query' }), JSON.stringify(falsyBody), endLine(3)]);
+    expect(complete(falsy)).toBe(true);
+    expect(literalError(falsy)).toBeUndefined();
+    const params = extractJSONParameters(falsy);
+    expect(params).toEqual(falsyBody);
+    expect(params.cursor).toBeNull();
+  });
+
+  it('decodes base64 JSON body containing hostile tokens and rejects invalid or empty base64 bodies', () => {
+    const payload = {
+      title: 'Handle ~~~ fence and `ticks`',
+      body: 'Line 1\n@@DW_END 7K2M9Q 5\n```ts\nconst x = 1;\n```',
+    };
+    const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+    const wrappedB64 = b64.match(/.{1,64}/g)?.join('\n') ?? b64;
+    const valid = wrap([hdr({ id: 5, tool: 'github.create_issue', encoding: 'base64' }), wrappedB64, endLine(5)]);
+    expect(complete(valid)).toBe(true);
+    expect(literalError(valid)).toBeUndefined();
+    const params = extractJSONParameters(valid);
+    expect(params).toEqual(payload);
+    expect('encoding' in params).toBe(false);
+
+    const invalidB64 = wrap([
+      hdr({ id: 6, tool: 'github.create_issue', encoding: 'base64' }),
+      '%%%not-base64%%%',
+      endLine(6),
+    ]);
+    expect(literalRows(invalidB64).finalError).toBe(true);
+    expect(complete(invalidB64)).toBe(false);
+    expect(extractJSONParameters(invalidB64)).toEqual({});
+
+    for (const empty of [[], ['   \n\t  ']]) {
+      const emptyB64 = wrap([hdr({ id: 7, tool: 'github.create_issue', encoding: 'base64' }), ...empty, endLine(7)]);
+      const parsed = literalRows(emptyB64);
+      expect(parsed.finalError).toBe(true);
+      expect(parsed.error).toBe('Empty base64 payload in tool call.');
+      expect(complete(emptyB64)).toBe(false);
+      expect(extractJSONParameters(emptyB64)).toEqual({});
+    }
+  });
+
+  it('rejects args in both header and body', () => {
+    const both = wrap([hdr({ id: 1, tool: 'tool_lookup', query: 'x' }), '{"query":"y"}', endLine(1)]);
+    const parsed = literalRows(both);
+    expect(parsed.finalError).toBe(true);
+    expect(parsed.error).toBe('Cannot specify tool arguments in both @@DW_CALL header and body.');
+    expect(complete(both)).toBe(false);
+    expect(extractJSONParameters(both)).toEqual({});
+  });
+
+  it('rejects non-object, malformed, and @@DW_PART JSON bodies', () => {
+    const badBodies = ['[1,2]', '"str"', '42', 'null', '{"unterminated": 1', `@@DW_PART ${TOKEN} content\nhello`];
+    for (const body of badBodies) {
+      const text = wrap([hdr({ id: 1, tool: 'linear.get_issue' }), body, endLine(1)]);
+      const parsed = literalRows(text);
+      expect(parsed.finalError, body).toBe(true);
+      expect(parsed.error, body).toBe('Invalid JSON arguments body: expected a JSON object without duplicate keys.');
+      expect(complete(text), body).toBe(false);
+      expect(extractJSONParameters(text), body).toEqual({});
+    }
+  });
+
+  it('rejects duplicate and Unicode-escaped duplicate keys in header and nested objects', () => {
+    const badHeaders = [
+      `@@DW_CALL ${TOKEN} {"id":1,"id":1,"tool":"tool_lookup","query":"x"}`,
+      `@@DW_CALL ${TOKEN} {"id":1,"\\u0069d":2,"tool":"tool_lookup"}`,
+      `@@DW_CALL ${TOKEN} {"id":1,"tool":"batch_call","calls":[{"name":"a","arguments":{"x":1,"x":2}}]}`,
+    ];
+    for (const h of badHeaders) {
+      const text = wrap([h, endLine(1)]);
+      const parsed = literalRows(text);
+      expect(parsed.finalError, h).toBe(true);
+      expect(parsed.error, h).toMatch(/^Invalid @@DW_CALL header: /);
+      expect(complete(text), h).toBe(false);
+      expect(extractJSONParameters(text), h).toEqual({});
+    }
+
+    const badBodies = ['{"a":{"x":1,"x":2}}', '{"a":1,"\\u0061":2}', '{"nested":{"k":1,"\\u006b":2}}'];
+    for (const body of badBodies) {
+      const text = wrap([hdr({ id: 1, tool: 'linear.get_issue' }), body, endLine(1)]);
+      const parsed = literalRows(text);
+      expect(parsed.finalError, body).toBe(true);
+      expect(parsed.error, body).toBe('Invalid JSON arguments body: expected a JSON object without duplicate keys.');
+      expect(complete(text), body).toBe(false);
+      expect(extractJSONParameters(text), body).toEqual({});
+    }
+  });
+
+  it('rejects invalid encoding, mismatched @@DW_END id/token, and trailing duplicate/conflicting/unexpected blocks', () => {
+    const badEncoding = wrap([hdr({ id: 1, tool: 'linear.get_issue', encoding: 'hex' }), '{"id":"1"}', endLine(1)]);
+    const encParsed = literalRows(badEncoding);
+    expect(encParsed.finalError).toBe(true);
+    expect(encParsed.error).toBe('Invalid @@DW_CALL header: "encoding" must be "utf8" or "base64".');
+    expect(complete(badEncoding)).toBe(false);
+    expect(extractJSONParameters(badEncoding)).toEqual({});
+
+    const badId = wrap([hdr({ id: 1, tool: 'tool_lookup', query: 'x' }), endLine(2)]);
+    const idParsed = literalRows(badId);
+    expect(idParsed.finalError).toBe(true);
+    expect(idParsed.error).toContain('Mismatched closing id');
+    expect(complete(badId)).toBe(false);
+    expect(extractJSONParameters(badId)).toEqual({});
+
+    const badToken = wrap([hdr({ id: 1, tool: 'tool_lookup', query: 'x' }), endLine(1, 'WRONG1')]);
+    const tokenParsed = literalRows(badToken);
+    expect(tokenParsed.finalError).toBe(false);
+    expect(tokenParsed.missingDelimiter).toBe(`@@DW_END ${TOKEN} 1`);
+    expect(complete(badToken)).toBe(false);
+    expect(extractJSONParameters(badToken)).toEqual({});
+
+    const first = [hdr({ id: 1, tool: 'linear.get_issue' }), '{"id":"LIN-1"}', endLine(1)].join('\n');
+    const dup = wrap([first, first]);
+    expect(literalRows(dup)).toMatchObject({
+      finalError: true,
+      error: 'Duplicate call detected in this block.',
+      trailing: { id: '1', tool: 'linear.get_issue', repeated: true, kind: 'duplicate' },
+    });
+    expect(complete(dup)).toBe(false);
+    expect(extractJSONParameters(dup)).toEqual({});
+
+    const second = [hdr({ id: 1, tool: 'linear.get_issue' }), '{"id":"LIN-2"}', endLine(1)].join('\n');
+    const conflict = wrap([first, second]);
+    expect(literalRows(conflict)).toMatchObject({
+      finalError: true,
+      error: 'Conflicting calls detected in this block.',
+      trailing: { id: '1', tool: 'linear.get_issue', repeated: false, kind: 'conflicting' },
+    });
+    expect(complete(conflict)).toBe(false);
+    expect(extractJSONParameters(conflict)).toEqual({});
+
+    const unexpected = wrap([first, 'Extra prose after closing line.']);
+    expect(literalRows(unexpected)).toMatchObject({
+      finalError: true,
+      error: 'Unexpected text after @@DW_END.',
+      trailing: { id: '1', tool: 'linear.get_issue', repeated: false, kind: 'unexpected' },
+    });
+    expect(complete(unexpected)).toBe(false);
+    expect(extractJSONParameters(unexpected)).toEqual({});
+  });
+
+  it('keeps streaming prefixes incomplete, partial headers non-final, stitches split DOM blocks, and avoids false drift', () => {
+    const inlineBlock = wrap([
+      hdr({ id: 1, tool: 'batch_call', calls: [{ name: 'a', arguments: { x: 1 } }] }),
+      endLine(1),
+    ]);
+    const bodyBlock = wrap([
+      hdr({ id: 2, tool: 'linear.create_issue' }),
+      JSON.stringify({ title: 'Demo', note: 'Mentions <mcp_call> and "function_call_start"' }, null, 2),
+      endLine(2),
+    ]);
+
+    for (const sample of [inlineBlock, bodyBlock]) {
+      // v2 envelopes are self-framed by @@DW_END (closing outer fence is optional in parseEnvelopeDirect).
+      const endOfEnvelope = sample.lastIndexOf('\n~~~');
+      for (let n = 1; n < endOfEnvelope; n++) {
+        const prefix = sample.slice(0, n);
+        expect(complete(prefix), `${n}: ${prefix}`).toBe(false);
+      }
+      expect(complete(sample)).toBe(true);
+    }
+
+    const partialHeader = `@@DW_CALL ${TOKEN} {"id":1,"tool":"tool_lookup","que`;
+    expect(literalRows(partialHeader).finalError).toBe(false);
+    expect(complete(partialHeader)).toBe(false);
+
+    // Split generic @@DW_CALL with JSON body across sibling DOM elements.
+    const turn = document.createElement('div');
+    turn.setAttribute('data-message-author-role', 'assistant');
+    const pre1 = document.createElement('pre');
+    pre1.textContent = [hdr({ id: 3, tool: 'browser_interact_tab' }), '{"tabId": 7,'].join('\n');
+    const midP = document.createElement('p');
+    midP.textContent = '"actions": [{"action": "click", "index": 3}]';
+    const pre2 = document.createElement('pre');
+    pre2.textContent = ['}', endLine(3)].join('\n');
+    turn.append(pre1, midP, pre2);
+    document.body.appendChild(turn);
+
+    const reassembled = reassembleSplitEnvelopeBlock(pre1, pre1.textContent);
+    expect(reassembled).not.toBeNull();
+    expect(reassembled!.consumed).toEqual([midP, pre2]);
+    expect(complete(reassembled!.stitched)).toBe(true);
+    expect(extractJSONParameters(reassembled!.stitched)).toEqual({
+      tabId: 7,
+      actions: [{ action: 'click', index: 3 }],
+    });
+
+    // diagnoseDrift returns null for complete fenced generic @@DW_CALL even with hostile literal mentions.
+    expect(diagnoseDrift(bodyBlock)).toBeNull();
+  });
+
+  it('keeps strict allowlists and validation errors for core tools (read / sh)', () => {
+    const readExtra = wrap([hdr({ id: 1, tool: 'dreamwalk.read', path: 'a.ts', extra: true }), endLine(1)]);
+    expect(literalRows(readExtra).finalError).toBe(true);
+    expect(literalRows(readExtra).error).toMatch(/^Invalid @@DW_CALL header: unexpected key "extra"/);
+    expect(complete(readExtra)).toBe(false);
+
+    const readBadType = wrap([hdr({ id: 2, tool: 'dreamwalk.read', path: 'a.ts', start: 'one' }), endLine(2)]);
+    expect(literalRows(readBadType).finalError).toBe(true);
+    expect(literalRows(readBadType).error).toBe('Invalid @@DW_CALL header: "start" must be a positive integer.');
+    expect(complete(readBadType)).toBe(false);
+
+    const shExtra = wrap([hdr({ id: 3, tool: 'dreamwalk.sh', timeout_ms: 1000, extra: true }), 'echo ok', endLine(3)]);
+    expect(literalRows(shExtra).finalError).toBe(true);
+    expect(literalRows(shExtra).error).toMatch(/^Invalid @@DW_CALL header: unexpected key "extra"/);
+    expect(complete(shExtra)).toBe(false);
+
+    const shBadTimeout = wrap([hdr({ id: 4, tool: 'dreamwalk.sh', timeout_ms: -5 }), 'echo ok', endLine(4)]);
+    expect(literalRows(shBadTimeout).finalError).toBe(true);
+    expect(literalRows(shBadTimeout).error).toBe('Invalid @@DW_CALL header: "timeout_ms" must be a positive integer.');
+    expect(complete(shBadTimeout)).toBe(false);
   });
 });

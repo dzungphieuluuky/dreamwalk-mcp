@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import * as resultArtifactsModule from '../../pages/content/src/services/result-artifacts';
 import { ResultArtifactStore, fetchHintMarkdown, lineIndex } from '../../pages/content/src/services/result-artifacts';
+import { parseLiteralDirect } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 
 const TEXT = Array.from({ length: 500 }, (_, i) => `line ${i + 1}`).join('\n');
 const SECTIONED = '# Tool result\n\n## Output\n\na\nb\n\n## Git status\n\nc\nd';
@@ -152,5 +154,53 @@ describe('lineIndex and fetchHintMarkdown', () => {
     expect(hint).toContain('get_tool_result_range(call_id="104"');
     expect(hint).toContain('Git status (lines 8-11)');
     expect(hint).toContain('mcp-104.md');
+  });
+
+  it('exports MAX_ARTIFACTS = 10 and MAX_RANGE_LINES = 200', () => {
+    const mod = resultArtifactsModule as typeof resultArtifactsModule & {
+      MAX_ARTIFACTS?: number;
+      MAX_RANGE_LINES?: number;
+    };
+    expect(mod.MAX_ARTIFACTS).toBe(10);
+    expect(mod.MAX_RANGE_LINES).toBe(200);
+  });
+
+  it('never emits placeholder N/M, defaults to 1..min(totalLines, 200), and clamps explicit continuation', () => {
+    const hintFn = fetchHintMarkdown as (
+      callId: string,
+      fileName: string,
+      storedText: string,
+      truncated?: boolean,
+      sourceChars?: number,
+      continuation?: { startLine: number; endLine: number },
+      sessionToken?: string,
+    ) => string;
+
+    const defaultLong = hintFn('104', 'mcp-104.md', TEXT);
+    expect(defaultLong).not.toContain('start_line=N');
+    expect(defaultLong).not.toContain('end_line=M');
+    expect(defaultLong).toContain(
+      'Fetch more with `get_tool_result_range(call_id="104", start_line=1, end_line=200)` ' +
+        '(call via `@@DW_CALL <token> {"id":1,"tool":"get_tool_result_range","call_id":"104","start_line":1,"end_line":200}`; max 200 lines per call).',
+    );
+
+    const defaultShort = hintFn('105', 'mcp-105.md', SECTIONED);
+    expect(defaultShort).toContain('get_tool_result_range(call_id="105", start_line=1, end_line=11)');
+
+    const clampedSpan = hintFn('104', 'mcp-104.md', TEXT, true, undefined, { startLine: 120, endLine: 400 }, 'AB23CD');
+    expect(clampedSpan).toContain(
+      'Fetch more with `get_tool_result_range(call_id="104", start_line=120, end_line=319)` ' +
+        '(call via `@@DW_CALL AB23CD {"id":1,"tool":"get_tool_result_range","call_id":"104","start_line":120,"end_line":319}`; max 200 lines per call).',
+    );
+
+    const clampedEnd = hintFn('104', 'mcp-104.md', TEXT, true, undefined, { startLine: 450, endLine: 999 }, 'AB23CD');
+    expect(clampedEnd).toContain('get_tool_result_range(call_id="104", start_line=450, end_line=500)');
+
+    const snippetMatch = /`((?:@@DW_CALL) [^`]+)`/.exec(clampedSpan);
+    expect(snippetMatch).not.toBeNull();
+    const parsed = parseLiteralDirect(`~~~text\n${snippetMatch![1]}\n@@DW_END AB23CD 1\n~~~`);
+    expect(parsed.complete).toBe(true);
+    expect(parsed.tool).toBe('get_tool_result_range');
+    expect(parsed.args).toMatchObject({ call_id: '104', start_line: 120, end_line: 319 });
   });
 });

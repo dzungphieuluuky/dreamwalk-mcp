@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, openTrace, restartWorker, test, turn, turnAndRun } from './fixture';
+import { call, restartWorker, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
@@ -64,19 +64,22 @@ test('3. repeated model-generated mutating command with new call_id requires man
 }, info) => {
   const { page } = lab;
   await lab.connect();
-  const panel = await openTrace(lab);
   await page.getByRole('button', { name: /MCP Settings -/ }).click();
   await expect(page.locator('#command-guardrail-toggle')).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
 
-  const cmd = (id: number) => call('start_process', id, 'rm temp-demo').replace('"message"', '"command"');
+  const cmd = (id: number) =>
+    [
+      `@@DW_CALL DEDUPE ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 30000 })}`,
+      'rm temp-demo',
+      `@@DW_END DEDUPE ${id}`,
+    ].join('\n');
   const first = await turnAndRun(page, cmd(1));
   await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
   expect(lab.calls()).toHaveLength(1);
 
   const second = await turn(page, cmd(2));
   await expect(second).toContainText('requires manual approval');
-  await expect(panel.locator('summary').filter({ hasText: /Repeated model call/ })).toBeVisible();
   await page.screenshot({ path: info.outputPath('blocked-repeat.png') });
   expect(lab.calls()).toHaveLength(1);
 
@@ -90,12 +93,11 @@ test('4. unknown outcome after proxy disconnect blocks auto-retry and requires t
 }, info) => {
   const { page } = lab;
   await lab.connect();
-  const panel = await openTrace(lab);
   const block = call('slow', 9, 'mid-disconnect');
   const card = await turnAndRun(page, block);
   await expect.poll(lab.calls).toHaveLength(1);
   await lab.stopProxy();
-  await expect(panel.locator('summary')).toContainText('Execution unknown');
+  await expect(card.getByRole('status')).toContainText(/unknown|failed/i, { timeout: 15_000 });
 
   await lab.startProxy();
   await page.reload();
@@ -148,10 +150,9 @@ test('5. worker killed mid-call sweeps record to unknown and never auto-re-execu
   expect(lab.calls()).toHaveLength(1);
 });
 
-test('6. intentional manual rerun via Run again executes cleanly and Trace marks Rerun', async ({ lab }) => {
+test('6. intentional manual rerun via Run again executes cleanly', async ({ lab }) => {
   const { page } = lab;
   await lab.connect();
-  const panel = await openTrace(lab);
   const card = await turnAndRun(page, call('echo', 15, 'run-twice'));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
   expect(lab.calls()).toHaveLength(1);
@@ -159,16 +160,11 @@ test('6. intentional manual rerun via Run again executes cleanly and Trace marks
   await card.locator('.function-name').click();
   await card.getByRole('button', { name: 'Run again', exact: true }).click();
   await expect.poll(() => lab.calls().length).toBe(2);
-  await panel.locator('summary').last().click();
-  await expect(panel.getByText(/Rerun · Started/)).toBeVisible();
 });
 
-test('7. privacy check keeps secrets out of execution ledger, session trace, Trace UI, and copied diagnostics', async ({
-  lab,
-}) => {
+test('7. privacy check keeps secrets out of execution ledger and session trace', async ({ lab }) => {
   const { page, worker } = lab;
   await lab.connect();
-  const panel = await openTrace(lab);
   const sentinel = 'SECRET_LEDGER_SENTINEL';
   const card = await turnAndRun(page, call('echo', 21, sentinel));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
@@ -180,20 +176,4 @@ test('7. privacy check keeps secrets out of execution ledger, session trace, Tra
   expect(localDump).not.toContain('sample.echo');
   expect(localDump).not.toContain('chatgpt.com');
   expect(sessionDump).not.toContain(sentinel);
-  await expect(panel.locator('body')).not.toContainText(sentinel);
-
-  await panel.bringToFront();
-  await panel.evaluate(() =>
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          window.name = text;
-        },
-      },
-    }),
-  );
-  await panel.getByRole('button', { name: 'Copy diagnostics' }).click();
-  await expect(panel.getByText('Diagnostics copied.')).toBeVisible();
-  expect(await panel.evaluate(() => window.name)).not.toContain(sentinel);
 });

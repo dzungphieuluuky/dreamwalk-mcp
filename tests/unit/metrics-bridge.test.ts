@@ -382,7 +382,7 @@ describe('McpSession.sendMetrics()', () => {
     }) as typeof globalThis.fetch;
   });
 
-  async function startProxy(outputTransport: 'streamableHttp' | 'sse', metrics = true) {
+  async function startProxy(_outputTransport: 'streamableHttp', metrics = true) {
     const { DreamwalkServerManager } = await loadServerManager();
     const { createProxyServer } = await loadTransports();
     const manager = new DreamwalkServerManager({ logger: createSilentLogger(), metrics });
@@ -391,17 +391,16 @@ describe('McpSession.sendMetrics()', () => {
       manager,
       host: '127.0.0.1',
       port: 0,
-      outputTransport,
       logger: createSilentLogger(),
     });
     servers.push(proxy);
     const { port } = await proxy.start();
-    const uri = outputTransport === 'streamableHttp' ? `http://127.0.0.1:${port}/mcp` : `http://127.0.0.1:${port}/sse`;
-    const type = outputTransport === 'streamableHttp' ? ('streamable-http' as const) : ('sse' as const);
+    const uri = `http://127.0.0.1:${port}/mcp`;
+    const type = 'streamable-http' as const;
     return { manager, proxy, port, uri, type };
   }
 
-  it.each(['streamableHttp', 'sse'] as const)(
+  it.each(['streamableHttp'] as const)(
     'delivers metrics to local proxy over %s and returns true',
     async outputTransport => {
       const { manager, uri, type } = await startProxy(outputTransport, true);

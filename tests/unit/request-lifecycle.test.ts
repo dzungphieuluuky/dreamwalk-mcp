@@ -117,7 +117,7 @@ describe('request lifecycle (#4, #5, #9)', () => {
     };
 
     try {
-      const { NativeMessagingTransport } = await import('../../apps/extension/src/background/native-transport');
+      const { NativeMessagingTransport } = await import('../../chrome-extension/src/background/native-transport');
 
       // Single in-flight request: id: null resolves unambiguously.
       const single = new NativeMessagingTransport(onDisconnect);
@@ -138,59 +138,6 @@ describe('request lifecycle (#4, #5, #9)', () => {
       expect(onDisconnect).toHaveBeenCalledTimes(1);
     } finally {
       delete (globalThis as any).chrome;
-    }
-  });
-
-  it('WebSocketTransport rejects sends while disconnected or closed and never replays them on open', async () => {
-    const sent: string[] = [];
-    const OriginalWebSocket = globalThis.WebSocket;
-    class FakeWebSocket {
-      static readonly CONNECTING = 0;
-      static readonly OPEN = 1;
-      static readonly CLOSING = 2;
-      static readonly CLOSED = 3;
-      readyState = FakeWebSocket.CONNECTING;
-      binaryType = 'arraybuffer';
-      onopen?: () => void;
-      onclose?: (ev: { code: number; reason: string }) => void;
-      onerror?: (err: unknown) => void;
-      onmessage?: (ev: { data: unknown }) => void;
-      constructor(public url: string) {
-        queueMicrotask(() => {
-          this.readyState = FakeWebSocket.OPEN;
-          this.onopen?.();
-        });
-      }
-      send(data: string) {
-        sent.push(data);
-      }
-      close() {
-        this.readyState = FakeWebSocket.CLOSED;
-        this.onclose?.({ code: 1000, reason: 'closed' });
-      }
-    }
-    (globalThis as any).WebSocket = FakeWebSocket;
-    try {
-      const { WebSocketTransport } = await import('../../packages/core-protocol/src/ws-transport');
-      const transport = new WebSocketTransport('ws://127.0.0.1:3006/message');
-
-      // Sending before connect must reject immediately, not queue for replay on open.
-      await expect(transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/call' })).rejects.toThrow(/not connected/i);
-
-      await transport.connect();
-      expect(sent).toEqual([]);
-
-      await transport.send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-      expect(sent).toHaveLength(1);
-
-      await transport.close();
-      await expect(transport.send({ jsonrpc: '2.0', id: 3, method: 'tools/call' })).rejects.toThrow(/not connected/i);
-
-      // Reconnecting later must not replay id 1 or id 3.
-      await transport.connect();
-      expect(sent).toHaveLength(1);
-    } finally {
-      (globalThis as any).WebSocket = OriginalWebSocket;
     }
   });
 

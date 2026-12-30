@@ -678,7 +678,10 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
   async function withMcpClient(
     run: (ctx: {
       callTool: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
-      sendSpy: { mockResolvedValueOnce: (value: unknown) => unknown };
+      sendSpy: {
+        mockResolvedValueOnce: (value: unknown) => unknown;
+        mockRejectedValueOnce: (value: unknown) => unknown;
+      };
       ToolResultErrorCtor: new (...args: never[]) => Error;
     }) => Promise<void>,
   ): Promise<void> {
@@ -780,7 +783,7 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
     }
   }
 
-  it('suppresses Expected input_schema for structured EDIT_* error codes while keeping errorCode', async () => {
+  it('suppresses Expected signature and Expected input_schema for structured EDIT_* error codes while keeping errorCode', async () => {
     await withMcpClient(async ({ callTool, sendSpy, ToolResultErrorCtor }) => {
       for (const code of EDIT_CODES) {
         sendSpy.mockResolvedValueOnce({
@@ -807,11 +810,12 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
         expect(caught).toBeInstanceOf(ToolResultErrorCtor);
         expect(caught?.errorCode).toBe(code);
         expect(caught?.message).not.toContain('Expected input_schema');
+        expect(caught?.message).not.toContain('Expected signature:');
       }
     });
   });
 
-  it('still appends Expected input_schema for non-EDIT_* validation errors', async () => {
+  it('appends compact Expected signature (not pretty JSON) for non-EDIT_* validation errors', async () => {
     await withMcpClient(async ({ callTool, sendSpy, ToolResultErrorCtor }) => {
       sendSpy.mockResolvedValueOnce({
         isError: true,
@@ -824,7 +828,57 @@ describe('McpClient.appendSchemaHint structured EDIT_* suppression', () => {
         caught = err as Error;
       }
       expect(caught).toBeInstanceOf(ToolResultErrorCtor);
-      expect(caught?.message).toContain('Expected input_schema');
+      expect(caught?.message).toContain('Expected signature: dreamwalk.edit(');
+      expect(caught?.message).toContain('(replace|write|append|hashline)');
+      expect(caught?.message).not.toContain('Expected input_schema');
+      expect(caught?.message).not.toContain('"properties": {');
+
+      // Does not duplicate Expected signature: when already present in the result text.
+      sendSpy.mockResolvedValueOnce({
+        isError: true,
+        content: [
+          { type: 'text', text: 'Invalid parameter: path\n\nExpected signature: dreamwalk.edit(path: string*)' },
+        ],
+      });
+      let dup: Error | undefined;
+      try {
+        await callTool('dreamwalk.edit', { path: 123 });
+      } catch (err) {
+        dup = err as Error;
+      }
+      expect(dup?.message.match(/Expected signature:/g)).toHaveLength(1);
+    });
+  });
+
+  it('appends compact Expected signature (without duplication) on rejected callTool validation_error', async () => {
+    await withMcpClient(async ({ callTool, sendSpy }) => {
+      const rejected = Object.assign(new Error('Invalid parameter: path must be a string'), {
+        code: 'validation_error',
+      });
+      sendSpy.mockRejectedValueOnce(rejected);
+      let caught: Error | undefined;
+      try {
+        await callTool('dreamwalk.edit', { path: 123 });
+      } catch (err) {
+        caught = err as Error;
+      }
+      expect(caught?.message).toContain('Expected signature: dreamwalk.edit(');
+      expect(caught?.message).toContain('(replace|write|append|hashline)');
+      expect(caught?.message).not.toContain('Expected input_schema');
+      expect(caught?.message).not.toContain('"properties": {');
+
+      const alreadyHinted = Object.assign(
+        new Error('Invalid parameter: path\n\nExpected signature: dreamwalk.edit(path: string*)'),
+        { code: 'validation_error' },
+      );
+      sendSpy.mockRejectedValueOnce(alreadyHinted);
+      let dup: Error | undefined;
+      try {
+        await callTool('dreamwalk.edit', { path: 123 });
+      } catch (err) {
+        dup = err as Error;
+      }
+      expect(dup?.message.match(/Expected signature:/g)).toHaveLength(1);
     });
   });
 });

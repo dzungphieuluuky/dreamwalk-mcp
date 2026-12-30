@@ -1,5 +1,3 @@
-// Re-export all parser functionality
-export * from './functionParser';
-export * from './languageParser';
-export * from './parameterParser';
+// Canonical parser entrypoint: @@DW_CALL v2 envelopes only.
+export * from './literalCommand';
 export * from './jsonFunctionParser';

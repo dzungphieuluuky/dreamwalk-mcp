@@ -9,10 +9,11 @@ export interface SidebarDeps {
   appState: Record<string, unknown>;
   runtimeBridge: unknown;
   initialPreferences: UserPreferences;
+  [key: string]: unknown;
 }
 
 declare global {
-  var __DW_SIDEBAR_DEPS__: SidebarDeps | undefined;
+  var __DW_SIDEBAR_DEPS__: Record<string, unknown> | undefined;
 }
 
 export function mountSidebar(container: HTMLElement, deps: SidebarDeps, existingRoot?: Root | null): Root {

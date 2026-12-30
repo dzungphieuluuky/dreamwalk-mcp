@@ -7,6 +7,7 @@ export type ManualApprovalMode = 'manual' | 'rerun';
 export interface McpClientLike {
   isReady?: () => boolean;
   resolveToolName?: (name: string, trace?: Context) => string;
+  prepareToolArgs?: (toolName: string, args: Record<string, unknown>) => Record<string, unknown>;
   callTool: (
     toolName: string,
     parameters: Record<string, any>,
@@ -27,8 +28,8 @@ export function checkMcpClientReady(mcpClient: McpClientLike | null | undefined,
   return null;
 }
 
-export function armManualInteraction(googleRequest?: { restored: boolean } | null): void {
-  armAutomationSession();
+export function armManualInteraction(googleRequest?: { restored: boolean } | null, anchor?: Element | null): void {
+  armAutomationSession(undefined, anchor);
   automationMachine.breaker.clearEditLoop();
   if (googleRequest) googleRequest.restored = false;
 }
@@ -73,12 +74,13 @@ export async function invokeToolCall(opts: {
   const { mcpClient, functionName, parameters, callId, isAutomated, mode, confirmUnknown, trace, isStale, beforeCall } =
     opts;
   const toolName = isAutomated ? functionName : (mcpClient.resolveToolName?.(functionName, trace) ?? functionName);
+  const effectiveParams = mcpClient.prepareToolArgs?.(toolName, parameters) ?? parameters;
   const manualApprovalToken = !isAutomated
-    ? await mintManualApprovalToken(toolName, parameters, mode, confirmUnknown)
+    ? await mintManualApprovalToken(toolName, effectiveParams, mode, confirmUnknown)
     : undefined;
   if (isStale?.()) return { stale: true };
   if (beforeCall && !beforeCall()) return { stale: true };
-  const result = await mcpClient.callTool(toolName, parameters, callId, {
+  const result = await mcpClient.callTool(toolName, effectiveParams, callId, {
     automated: isAutomated,
     manualApprovalToken,
     executionMode: isAutomated ? 'automatic' : mode,

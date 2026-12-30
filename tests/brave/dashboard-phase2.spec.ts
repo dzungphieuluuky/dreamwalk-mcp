@@ -22,7 +22,7 @@ test('live LLM TTFT and streaming throughput flow from chat page to /dashboard w
   lab,
 }, info) => {
   const { page } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const metricsUrl = new URL('/metrics', lab.origin).href;
@@ -100,7 +100,7 @@ test.describe('delivery savings metrics with autoInsert', () => {
 
   test('reports real delivery savings when large sample.echo output is capped and attached', async ({ lab }) => {
     const { page } = lab;
-    await lab.connect('sse');
+    await lab.connect('streamable-http');
 
     const dashboardUrl = new URL('/dashboard', lab.origin).href;
     const metricsUrl = new URL('/metrics', lab.origin).href;

@@ -25,6 +25,13 @@ export {
   type ClientMetricPayload,
 } from './metrics-observer';
 
+export {
+  SelfReflectionObserver,
+  selfReflectionObserver,
+  initializeSelfReflectionObserver,
+  cleanupSelfReflectionObserver,
+} from './self-reflection-recovery';
+
 // Export initialization function for all services
 export async function initializeAllServices(): Promise<void> {
   logger.debug('[Services] Initializing all application services...');
@@ -35,6 +42,8 @@ export async function initializeAllServices(): Promise<void> {
     initializeAutomationService();
     const { initializeMetricsObserver } = await import('./metrics-observer');
     initializeMetricsObserver();
+    const { initializeSelfReflectionObserver } = await import('./self-reflection-recovery');
+    initializeSelfReflectionObserver();
 
     logger.debug('[Services] All services initialized successfully');
   } catch (error) {
@@ -53,6 +62,8 @@ export async function cleanupAllServices(): Promise<void> {
     cleanupAutomationService();
     const { cleanupMetricsObserver } = await import('./metrics-observer');
     cleanupMetricsObserver();
+    const { cleanupSelfReflectionObserver } = await import('./self-reflection-recovery');
+    cleanupSelfReflectionObserver();
 
     logger.debug('[Services] All services cleaned up successfully');
   } catch (error) {

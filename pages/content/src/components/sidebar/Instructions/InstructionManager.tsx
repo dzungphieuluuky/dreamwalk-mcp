@@ -5,6 +5,13 @@ import { useUserPreferences, useToolEnablement, useAppState } from '../../../sto
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { instructionsState, ensureInstructionsSync } from './instructionsService';
+import {
+  clearSelfReflections,
+  getSelfReflections,
+  hydrateSelfReflections,
+  subscribeSelfReflections,
+} from '../../../services/self-reflection-store';
+import { MAX_SELF_REFLECTIONS } from '../../../../../../packages/core-parser/src/self-reflection';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 
 export { instructionsState };
@@ -61,6 +68,7 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
     preferences.customInstructionsEnabled || false,
   );
   const [isEditingCustom, setIsEditingCustom] = useState(false);
+  const [selfReflections, setSelfReflections] = useState<string[]>(() => getSelfReflections());
   const isEditingCustomRef = useRef(false);
   isEditingCustomRef.current = isEditingCustom;
 
@@ -90,11 +98,32 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
 
   const currentInstructions = useMemo(() => {
     const fn = preferences.promptMode === 'full' ? generateInstructionsJson : generateInstructionsCompact;
-    return fn(enabledTools, customInstructions, customInstructionsEnabled, hostOs, undefined, rtkAvailable);
-  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, hostOs, rtkAvailable]);
+    return fn(
+      enabledTools,
+      customInstructions,
+      customInstructionsEnabled,
+      hostOs,
+      undefined,
+      rtkAvailable,
+      selfReflections,
+    );
+  }, [
+    enabledTools,
+    customInstructions,
+    customInstructionsEnabled,
+    preferences.promptMode,
+    hostOs,
+    rtkAvailable,
+    selfReflections,
+  ]);
 
   useEffect(() => {
     ensureInstructionsSync();
+    void hydrateSelfReflections();
+    setSelfReflections(getSelfReflections());
+    return subscribeSelfReflections(() => {
+      setSelfReflections(getSelfReflections());
+    });
   }, []);
 
   useEffect(() => {
@@ -149,6 +178,10 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
     isEditingCustomRef.current = false;
     setIsEditingCustom(false);
   }, [preferences]);
+
+  const handleClearReflections = useCallback(() => {
+    clearSelfReflections();
+  }, []);
 
   return (
     <div className="space-y-3 pt-1">
@@ -228,6 +261,37 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
           ) : (
             <div className={cn('max-h-64', SCROLL_CLS)}>
               <pre className={PRE_CLS}>{instructions}</pre>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className={CARD_CLS}>
+        <div className={HDR_CLS}>
+          <span className={LBL_CLS}>{`Self-Reflections (${selfReflections.length}/${MAX_SELF_REFLECTIONS})`}</span>
+          <div className={ACT_CLS}>
+            <ActionButton
+              onClick={handleClearReflections}
+              color="red"
+              label="Clear"
+              disabled={selfReflections.length === 0}
+            />
+          </div>
+        </div>
+        <div className={BODY_CLS}>
+          {selfReflections.length > 0 ? (
+            <ul
+              className="space-y-1 text-xs font-mono text-slate-700 dark:text-slate-300"
+              aria-label="Learned self-reflections">
+              {selfReflections.map((rule, idx) => (
+                <li key={`${idx}-${rule}`} className="break-words">
+                  {`- [SELF-REFLECTION]: ${rule}`}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-xs text-slate-500 dark:text-slate-400 italic p-3">
+              No self-reflections recorded for this conversation
             </div>
           )}
         </div>

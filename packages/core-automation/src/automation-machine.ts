@@ -366,10 +366,13 @@ export class AutomationStateMachine {
   }
 
   reopenSkippedCall(callKey: string): void {
-    const call = this.currentTurn?.calls.get(callKey);
+    const turn = this.currentTurn;
+    if (!turn || turn.outcome || turn.signal.aborted) return;
+    const call = turn.calls.get(callKey);
     if (call?.outcome === 'skipped') {
       delete call.outcome;
       delete call.reason;
+      this.notify();
     }
   }
 
@@ -761,6 +764,9 @@ export class AutomationStateMachine {
   }
 
   reset(): void {
+    // Intentionally preserve attachmentActive / slotHeldByTimeout across reset()
+    // while an unsettled timed-out DOM attachment promise is still in flight
+    // (prevents overlapping DOM uploads; see tests/unit/immediate-fixes.test.ts).
     if (this.currentTurn && !this.currentTurn.outcome) {
       this.abortQueuedAttachmentsForTurn(this.currentTurn, 'reset');
       this.currentTurn.controller.abort('reset');

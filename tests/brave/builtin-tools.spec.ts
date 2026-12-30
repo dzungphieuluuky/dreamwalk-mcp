@@ -55,12 +55,12 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await expect(writeCard.getByRole('status')).toHaveText('dreamwalk.edit finished');
       expect(readFileSync(targetFile, 'utf8')).toBe(initialContent);
 
-      // 2. Read file via dreamwalk.read.
+      // 2. Read file via dreamwalk.read with hashline: true.
       const readCard = await turn(
         page,
         [
           '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id: 2, tool: 'dreamwalk.read', path: targetFile })}`,
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 2, tool: 'dreamwalk.read', path: targetFile, hashline: true })}`,
           `@@DW_END ${token} 2`,
           '~~~',
         ].join('\n'),
@@ -70,35 +70,36 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await readCard.getByRole('button', { name: 'Run', exact: true }).click();
       await expect(readCard.getByRole('status')).toHaveText('dreamwalk.read finished');
       await readCard.getByRole('button', { name: 'Show details', exact: true }).click();
-      await expect(readCard.locator('.result-pre')).toContainText('BEFORE_EDIT');
+      const readOut = (await readCard.locator('.result-pre').textContent()) ?? '';
+      expect(readOut).toContain('BEFORE_EDIT');
+      const snapshot = readOut.match(/#([A-F0-9]{12})/)?.[1]!;
+      expect(snapshot).toMatch(/^[A-F0-9]{12}$/);
 
       const binaryPath = join(dir, 'binary.dat');
       const binary = Buffer.from('BEFORE_EDIT\0');
       writeFileSync(binaryPath, binary);
       const draft = page.getByPlaceholder('Message');
       await draft.fill('Keep this draft');
-      const replace = (id: number, path: string) =>
+      const hashlineEdit = (id: number, path: string, tag: string) =>
         turn(
           page,
           [
             '~~~text',
-            `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path })}`,
-            `@@DW_PART ${token} old`,
-            'BEFORE_EDIT',
-            `@@DW_PART ${token} new`,
-            'AFTER_EDIT',
+            `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path, mode: 'hashline', snapshot: tag })}`,
+            `@@DW_PART ${token} patch`,
+            'PUT 4.=4:',
+            '+AFTER_EDIT',
             `@@DW_END ${token} ${id}`,
             '~~~',
           ].join('\n'),
         );
-      const rejected = await replace(3, binaryPath);
+      const rejected = await hashlineEdit(3, binaryPath, snapshot);
       await rejected.getByRole('button', { name: 'Run', exact: true }).click();
       await expect(rejected.getByRole('status')).toHaveText('dreamwalk.edit failed');
-      await expect(rejected).toContainText('binary file');
       expect(readFileSync(binaryPath).equals(binary)).toBe(true);
       await expect(draft).toHaveValue('Keep this draft');
 
-      const editCard = await replace(4, targetFile);
+      const editCard = await hashlineEdit(4, targetFile, snapshot);
       await expect(editCard).toBeVisible();
       await expect(editCard).toContainText('Modifies state');
       await editCard.getByRole('button', { name: 'Run', exact: true }).click();
@@ -129,7 +130,31 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
 
       const source = join(dir, 'app.ts');
       writeFileSync(source, 'export const label = "BEFORE_EDIT";');
-      const codeEdit = await replace(6, source);
+      const srcRead = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 60, tool: 'dreamwalk.read', path: source, hashline: true })}`,
+          `@@DW_END ${token} 60`,
+          '~~~',
+        ].join('\n'),
+      );
+      await srcRead.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(srcRead.getByRole('status')).toHaveText('dreamwalk.read finished');
+      await srcRead.getByRole('button', { name: 'Show details', exact: true }).click();
+      const srcTag = ((await srcRead.locator('.result-pre').textContent()) ?? '').match(/#([A-F0-9]{12})/)![1]!;
+      const codeEdit = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 6, tool: 'dreamwalk.edit', path: source, mode: 'hashline', snapshot: srcTag })}`,
+          `@@DW_PART ${token} patch`,
+          'PUT 1.=1:',
+          '+export const label = "AFTER_EDIT";',
+          `@@DW_END ${token} 6`,
+          '~~~',
+        ].join('\n'),
+      );
       await codeEdit.getByRole('button', { name: 'Run', exact: true }).click();
       await expect(codeEdit.getByRole('status')).toHaveText('dreamwalk.edit finished');
       expect(readFileSync(source, 'utf8')).toContain('AFTER_EDIT');
@@ -152,13 +177,13 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
   }, info) => {
     const { page, worker } = lab;
     const secret = 'brave-secret-token-999';
-    const endpoint = await lab.startProxy('sse', secret);
+    const endpoint = await lab.startProxy('streamable-http', secret);
 
     const options = await page.context().newPage();
     await options.goto(new URL('/options/index.html', worker.url()).href);
-    const url = options.getByPlaceholder('http://localhost:3006/sse');
+    const url = options.getByPlaceholder('http://localhost:3006/mcp');
     await expect(url).not.toHaveValue('');
-    await options.getByLabel('Transport', { exact: true }).selectOption('sse');
+    await options.getByLabel('Transport', { exact: true }).selectOption('streamable-http');
     await url.fill(endpoint);
     await options.getByLabel('Proxy token').fill(secret);
     await options.getByRole('button', { name: 'Save', exact: true }).click();
@@ -236,98 +261,6 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
-  test('supports Tier 3 indentation-preserving replace and renders actionable edit error diagnostics', async ({
-    lab,
-  }, info) => {
-    const { page } = lab;
-    await lab.connect();
-
-    await page
-      .getByRole('radio', { name: 'Instructions' })
-      .or(page.getByRole('tab', { name: 'Instructions' }))
-      .click();
-    const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
-    await expect(pre).toContainText('dreamwalk.edit');
-    const text = (await pre.textContent()) ?? '';
-    const token = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
-
-    const dir = mkdtempSync(join(tmpdir(), 'dreamwalk-e2e-edit-harness-'));
-    const targetFile = join(dir, 'service.ts');
-    writeFileSync(
-      targetFile,
-      [
-        'class Service {',
-        '    run() {',
-        '        if (ready) {',
-        '            return computeValue(input);',
-        '        }',
-        '    }',
-        '}',
-        'const marker = 1;',
-        'const marker = 1;',
-      ].join('\n') + '\n',
-    );
-
-    const draft = page.getByPlaceholder('Message');
-    await draft.fill('Keep harness draft');
-
-    const replaceCall = (id: number, oldText: string, newText: string) =>
-      turn(
-        page,
-        [
-          '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path: targetFile })}`,
-          `@@DW_PART ${token} old`,
-          oldText,
-          `@@DW_PART ${token} new`,
-          newText,
-          `@@DW_END ${token} ${id}`,
-          '~~~',
-        ].join('\n'),
-      );
-
-    try {
-      // 1. Tier 3 indentation-preserving replace.
-      const tier3 = await replaceCall(
-        1,
-        'if (ready) {\n  return computeValue(input);\n}',
-        'if (ready) {\n  return computeValue(input) + 1;\n}',
-      );
-      await tier3.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(tier3.getByRole('status')).toHaveText('dreamwalk.edit finished');
-      await tier3.getByRole('button', { name: 'Show details', exact: true }).click();
-      await expect(tier3.locator('.result-pre')).toContainText('indentation-preserving');
-      expect(readFileSync(targetFile, 'utf8')).toContain('            return computeValue(input) + 1;');
-
-      // 2. EDIT_AMBIGUOUS_TARGET lists line numbers without schema hint.
-      const ambiguous = await replaceCall(2, 'const marker = 1;', 'const marker = 2;');
-      await ambiguous.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(ambiguous.getByRole('status')).toHaveText('dreamwalk.edit failed');
-      await expect(ambiguous).toContainText('EDIT_AMBIGUOUS_TARGET');
-      await expect(ambiguous).toContainText('8:');
-      await expect(ambiguous).toContainText('9:');
-      await expect(ambiguous).not.toContainText('Expected input_schema');
-
-      // 3. EDIT_TARGET_NOT_FOUND shows closest match preview without schema hint.
-      const notFound = await replaceCall(
-        3,
-        'if (ready) {\n  return computeOther(payload);\n}',
-        'if (ready) {\n  return 0;\n}',
-      );
-      await notFound.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(notFound.getByRole('status')).toHaveText('dreamwalk.edit failed');
-      await expect(notFound).toContainText('EDIT_TARGET_NOT_FOUND');
-      await expect(notFound).toContainText('Closest match around lines');
-      await expect(notFound).not.toContainText('Expected input_schema');
-
-      await expect(draft).toHaveValue('Keep harness draft');
-      expect(await page.evaluate(() => window.submissions)).toEqual([]);
-      await page.screenshot({ path: info.outputPath('edit-harness-diagnostics.png') });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 test.describe('edit retry limit pause', () => {
@@ -352,16 +285,15 @@ test.describe('edit retry limit pause', () => {
     const targetFile = join(dir, 'target.ts');
     writeFileSync(targetFile, 'export const x = 1;\n');
 
-    const failEdit = (id: number, oldText: string) =>
+    const failEdit = (id: number, label: string) =>
       turn(
         page,
         [
           '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path: targetFile })}`,
-          `@@DW_PART ${token} old`,
-          oldText,
-          `@@DW_PART ${token} new`,
-          'X',
+          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.edit', path: targetFile, mode: 'hashline', snapshot: '000000000000' })}`,
+          `@@DW_PART ${token} patch`,
+          'PUT 1.=1:',
+          `+${label}`,
           `@@DW_END ${token} ${id}`,
           '~~~',
         ].join('\n'),

@@ -157,8 +157,8 @@ export interface AppState extends ConnectionSlice, ToolSlice, UiSlice, AdapterSl
 }
 
 const DEFAULT_SERVER_CONFIG: ServerConfig = {
-  uri: ['http:', '', 'localhost:3006', 'sse'].join('/'),
-  connectionType: 'sse',
+  uri: ['http:', '', 'localhost:3006', 'mcp'].join('/'),
+  connectionType: 'streamable-http',
   timeout: 5000,
   retryAttempts: 3,
   retryDelay: 2000,
@@ -279,7 +279,20 @@ export const useAppState = create<AppState>()(
           adapterHealth: null,
 
           setStatus: status => set({ status }),
-          setServerConfig: config => set(s => ({ serverConfig: { ...s.serverConfig, ...config } })),
+          setServerConfig: config =>
+            set(s => {
+              const nextUri = config.uri
+                ? config.uri.replace(/^(https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+)\/sse\/?$/i, '$1/mcp')
+                : s.serverConfig.uri;
+              return {
+                serverConfig: {
+                  ...s.serverConfig,
+                  ...config,
+                  uri: nextUri,
+                  connectionType: 'streamable-http',
+                },
+              };
+            }),
           setLastError: error => set({ error }),
           incrementAttempts: () => set(s => ({ connectionAttempts: s.connectionAttempts + 1 })),
           resetAttempts: () => set({ connectionAttempts: 0 }),

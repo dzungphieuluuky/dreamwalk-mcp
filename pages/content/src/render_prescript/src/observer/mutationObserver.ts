@@ -12,7 +12,6 @@ import {
   streamingLastUpdated,
   startProgressiveUpdates,
 } from './streamObserver';
-import { streamingContentLengths } from '../parser/index';
 import {
   clearStalledIndicator,
   preExistingIncompleteBlocks,
@@ -65,10 +64,6 @@ const cleanupBlockState = (blockId: string): void => {
     .forEach(k => renderedFunctionBlocks.delete(k));
   streamingLastUpdated.delete(blockId);
   clearStalledIndicator(blockId);
-  // Clean up keys starting with blockId- from streamingContentLengths
-  Array.from(streamingContentLengths.keys())
-    .filter(key => key.startsWith(`${blockId}-`))
-    .forEach(key => streamingContentLengths.delete(key));
 };
 
 /**
@@ -103,9 +98,13 @@ export const processUpdateQueue = (): void => {
       renderFunctionCall(node as HTMLPreElement, { current: isProcessing });
     });
 
-    const hasLargeStreaming = Array.from(streamingContentLengths.values()).some(
-      length => length > CONFIG.largeContentThreshold,
-    );
+    let hasLargeStreaming = false;
+    for (const node of validUpdates.values()) {
+      if ((node.textContent?.length ?? 0) > CONFIG.largeContentThreshold) {
+        hasLargeStreaming = true;
+        break;
+      }
+    }
 
     if (hasLargeStreaming) {
       startProgressiveUpdates();
@@ -233,7 +232,7 @@ export const checkMutatedCandidates = (addedNodes: Iterable<Node>, changedTarget
       if (ancestor instanceof HTMLElement) candidates.add(ancestor);
     }
 
-    if (node.nodeType === Node.ELEMENT_NODE) {
+    if (node.nodeType === Node.ELEMENT_NODE && el.childElementCount > 0) {
       const nested = el.querySelectorAll<HTMLElement>(targetSelJoined);
       for (const match of nested) {
         candidates.add(match);
@@ -274,14 +273,8 @@ export const checkForUnprocessedFunctionCalls = (): number => {
   return processedCount;
 };
 
-// XML or (lenient, possibly partial/streaming) JSON function-call text. textContent is read once by
-// the caller; the regex avoids trim() copying large subtrees' text.
-const hasCallPattern = (text: string, allowArray = false): boolean =>
-  text.includes('<function_calls>') ||
-  text.includes('<invoke') ||
-  text.includes('@@DW_CALL') ||
-  (text.includes('"type"') && (text.includes('function_call') || text.includes('parameter'))) ||
-  (text.length < 50 && (allowArray ? /^\s*[{[]/ : /^\s*\{/).test(text));
+// @@DW_CALL v2 envelope text. textContent is read once by the caller.
+const hasCallPattern = (text: string, _allowArray = false): boolean => text.includes('@@DW_CALL');
 
 /**
  * Start direct monitoring of content for function calls

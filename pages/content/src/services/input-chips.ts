@@ -387,6 +387,11 @@ class InputChipManager {
     return true;
   }
 
+  hasPendingChips(adapter?: AdapterPlugin | null): boolean {
+    this.discardStaleResults();
+    return this.chips.length > 0 && (!adapter || this.adapter === adapter);
+  }
+
   private discardStaleResults(): void {
     const nextKey = normalizeConversationKey(location.href);
     const kept: Chip[] = [];
@@ -679,7 +684,10 @@ class InputChipManager {
   };
   private onClick = (e: MouseEvent): void => {
     if (!e.isTrusted) return;
-    this.interceptSubmit(e, a => !!(e.target as Element | null)?.closest?.(a.submitButtonSelector));
+    const target = e.target as Element | null;
+    this.interceptSubmit(e, a =>
+      Boolean(target && (target.closest?.(a.submitButtonSelector) || a.isSubmitTarget?.(target))),
+    );
   };
   private ensureListeners(): void {
     if (this.listenersAttached) return;

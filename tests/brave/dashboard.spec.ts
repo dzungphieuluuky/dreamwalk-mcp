@@ -5,7 +5,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   lab,
 }, info) => {
   const { page } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const dashboard = await page.context().newPage();

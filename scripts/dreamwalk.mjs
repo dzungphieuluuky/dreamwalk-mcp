@@ -27,7 +27,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --config <path>            Path to MCP server config JSON (default: ~/.dreamwalk/config.json)\n' +
       '  --host <host>              Bind host (default: 127.0.0.1)\n' +
       '  --port <port>              Bind port (default: 3006)\n' +
-      '  --outputTransport <type>   sse | streamableHttp | ws (default: sse)\n' +
+      '  --outputTransport <type>   streamableHttp (default: streamableHttp; sse/ws retired)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
@@ -107,17 +107,14 @@ if (!configPath) {
 }
 
 const VALID_TRANSPORTS = {
-  sse: 'sse',
   streamableHttp: 'streamableHttp',
   'streamable-http': 'streamableHttp',
-  ws: 'ws',
-  websocket: 'ws',
 };
 
-const rawTransport = getFlagValue(args, 'outputTransport') ?? 'sse';
+const rawTransport = getFlagValue(args, 'outputTransport') ?? 'streamableHttp';
 const outputTransport = VALID_TRANSPORTS[rawTransport];
 if (!outputTransport) {
-  console.error(`Invalid Argument: outputTransport (${rawTransport}). Expected sse, streamableHttp, or ws.`);
+  console.error(`Invalid Argument: outputTransport (${rawTransport}). Only streamableHttp is supported.`);
   process.exit(1);
 }
 
@@ -175,7 +172,6 @@ const proxy = createProxyServer({
   manager,
   host,
   port,
-  outputTransport,
   cors,
   authToken,
   dashboard: !noDashboard,

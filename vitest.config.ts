@@ -12,6 +12,8 @@ export default defineConfig({
   test: {
     include: [
       'tests/unit/**/*.test.ts',
+      'tests/properties/**/*.test.ts',
+      'formal/**/*.test.ts',
       'packages/core-*/**/*.test.ts',
       'packages/host-adapters/**/*.test.ts',
       'packages/ui-cards/**/*.test.ts',

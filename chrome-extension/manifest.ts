@@ -57,11 +57,10 @@ const manifest = {
     '*://*.kagi.com/*',
   ],
 
-  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms', 'sidePanel'],
+  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms'],
   optional_permissions: ['nativeMessaging'],
   optional_host_permissions: ['<all_urls>'],
   options_page: 'options/index.html',
-  side_panel: { default_path: 'options/trace.html' },
   commands: {
     'capture-page': {
       suggested_key: {
@@ -81,7 +80,7 @@ const manifest = {
       48: 'icon-48.png',
       128: 'icon-128.png',
     },
-    default_title: 'Dreamwalk MCP — Open Trace',
+    default_title: 'Dreamwalk MCP',
   },
   icons: {
     16: 'icon-16.png',
@@ -206,6 +205,8 @@ const manifest = {
         'content/index.css',
         'content/sidebar.js',
         'content/sidebar.css',
+        'content/popover.js',
+        'content/ui-shared.js',
         'icon-34.png',
         'icon-128.png',
         'codemirror-accessor.js',

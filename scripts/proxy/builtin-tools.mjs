@@ -4,21 +4,16 @@ import { constants as fsConstants } from 'node:fs';
 import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import {
-  alignHunkToFile,
+  applyHashline,
   buildContextDiff,
-  buildLineStartOffsets,
   buildStaleSnapshotPreview,
-  formatAmbiguousTarget,
-  formatTargetNotFound,
-  formatTierNote,
-  isDominantCrlf,
-  lineIndexAtOffset,
+  computeChainedIntervals,
+  HashlineError,
   opsToDiffHunks,
-  replaceSpansToDiffHunks,
+  snapshotDigest,
+  snapshots,
   splitLinesPreserveCount,
-  TIER_RANK,
-} from './edit-match.mjs';
-import { applyHashline, computeChainedIntervals, HashlineError, snapshotDigest, snapshots } from './hashline.mjs';
+} from './hashline.mjs';
 import { createBoundedCollector, DEFAULT_SEARCH_MAX_RESULTS, MAX_SEARCH_RESULTS, runSearch } from './search.mjs';
 import {
   errMsg,
@@ -42,37 +37,41 @@ const O_NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
 
 const p = (type, description, extra) => ({ type, ...extra, description });
 const str = (d, e) => p('string', d, e);
-const bool = d => p('boolean', d);
-const int = (d, min, max) => p('integer', d, max ? { minimum: min, maximum: max } : { minimum: min });
+const bool = (d, def) => p('boolean', d, def !== undefined ? { default: def } : undefined);
+const int = (d, min, max, def) =>
+  p('integer', d, {
+    minimum: min,
+    ...(max !== undefined ? { maximum: max } : {}),
+    ...(def !== undefined ? { default: def } : {}),
+  });
 const defTool = (name, desc, properties, required, ro, des) => ({
   name,
   description: desc,
   inputSchema: { type: 'object', properties, required },
   annotations: { readOnlyHint: ro, destructiveHint: des },
 });
-const HUNK_ITEM = {
-  type: 'object',
-  properties: { old: { type: 'string' }, new: { type: 'string' } },
-  required: ['old', 'new'],
-};
 const maxBytesDesc = `Maximum output bytes (default ${DEFAULT_READ_MAX_BYTES}, max ${MAX_READ_MAX_BYTES}).`;
 const maxResDesc = `Maximum matching lines returned (default ${DEFAULT_SEARCH_MAX_RESULTS}, max ${MAX_SEARCH_RESULTS}).`;
 const shTimeoutDesc = `Timeout in milliseconds (default ${DEFAULT_SH_TIMEOUT_MS}).`;
-const endDesc = '1-indexed end line (inclusive; defaults to 250 lines from start when omitted).';
+const endDesc = `1-indexed end line (inclusive; defaults to ${DEFAULT_READ_MAX_LINES} lines from start when omitted).`;
+const maxReadMiB = MAX_READ_FILE_BYTES / (1024 * 1024);
 const patchDesc = 'Hashline PUT N.=M:, PUT <N:, PUT >N:, PUT >$: with + lines, or CUT N.=M.';
-const searchDesc =
-  'Search text files by regex or literal query, returning bounded path:line:snippet hits (default 50, max 200).';
 
 export const BUILTIN_TOOLS = [
   defTool(
     'read',
-    'Read a text file with 1-indexed line numbers and optional start/end line range.',
+    `Read a text file with 1-indexed line numbers and optional start/end line range. ` +
+      `Use instead of \`sh\` (\`cat\`/\`sed\`/\`head\`) for inspecting files; do not use on directories or binary files (max ${maxReadMiB} MiB). ` +
+      `Defaults: start=1, end=start+${DEFAULT_READ_MAX_LINES - 1} (${DEFAULT_READ_MAX_LINES} lines), hashline=false, max_bytes=${DEFAULT_READ_MAX_BYTES} (max ${MAX_READ_MAX_BYTES}). ` +
+      `Set hashline=true before snapshot-based \`edit\` calls. ` +
+      `Returns "[path · lines A-B of N]" (plus "#TAG" when hashline=true) followed by numbered lines and continuation hints if truncated. ` +
+      `Example: {"path":"src/app.ts","start":1,"end":80,"hashline":true}.`,
     {
       path: str('Path to the file to read.'),
-      start: int('1-indexed start line (inclusive).', 1),
+      start: int('1-indexed start line (inclusive).', 1, undefined, 1),
       end: int(endDesc, 1),
-      hashline: bool('Include a snapshot tag and track fully returned lines.'),
-      max_bytes: int(maxBytesDesc, 1, MAX_READ_MAX_BYTES),
+      hashline: bool('Include a snapshot tag and track fully returned lines.', false),
+      max_bytes: int(maxBytesDesc, 1, MAX_READ_MAX_BYTES, DEFAULT_READ_MAX_BYTES),
     },
     ['path'],
     true,
@@ -80,16 +79,16 @@ export const BUILTIN_TOOLS = [
   ),
   defTool(
     'edit',
-    'Create, append, or edit a file using exact text or snapshot line ranges.',
+    `Create, append, or edit a UTF-8 text file using snapshot line ranges (hashline). ` +
+      `Use instead of \`sh\` heredocs or \`sed\` for file changes (max ${maxReadMiB} MiB, atomic write). ` +
+      `Modes (default "hashline"): "hashline" uses snapshot+patch from a hashline read; "write" creates/overwrites content; "append" appends content. ` +
+      `Returns a summary, new "#TAG", and context diff in hashline mode; fails with EDIT_* codes on stale snapshot, overlap, or invalid range without writing. ` +
+      `Example: {"path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402","patch":"PUT 2.=2:\\n+const x = 2;"}.`,
     {
       path: str('Path to the file to edit or write.'),
-      mode: str('Edit mode (default: replace).', { enum: ['replace', 'write', 'append', 'hashline'] }),
+      mode: str('Edit mode (default: hashline).', { enum: ['hashline', 'write', 'append'], default: 'hashline' }),
       snapshot: str('Tag from a hashline read.', { pattern: '^[A-F0-9]{12}$' }),
       patch: str(patchDesc),
-      old: str('Exact text to replace (single-hunk replace mode).'),
-      new: str('Replacement text (empty string deletes old).'),
-      edits: p('array', 'Non-overlapping list of { old, new } hunks applied atomically.', { items: HUNK_ITEM }),
-      replace_all: bool('Replace all occurrences of old (single-hunk mode).'),
       content: str('File content for write or append mode.'),
     },
     ['path'],
@@ -98,10 +97,14 @@ export const BUILTIN_TOOLS = [
   ),
   defTool(
     'sh',
-    'Execute a shell command with bounded stdout/stderr and timeout.',
+    `Execute a shell command with bounded stdout/stderr and timeout. ` +
+      `Use for builds, tests, git, or system tools; prefer \`read\`, \`edit\`, and \`search\` for file inspection, edits, and text search. ` +
+      `Defaults: timeout_ms=${DEFAULT_SH_TIMEOUT_MS} (min ${MIN_SH_TIMEOUT_MS}, max ${MAX_SH_TIMEOUT_MS}), stream cap=${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
+      `Returns "[exit code · duration]" (or timeout header) plus captured stdout and optional "[stderr]" section. ` +
+      `Example: {"command":"git status -s && npm test","timeout_ms":${DEFAULT_SH_TIMEOUT_MS},"cwd":"."}.`,
     {
       command: str('Shell command to execute.'),
-      timeout_ms: int(shTimeoutDesc, MIN_SH_TIMEOUT_MS, MAX_SH_TIMEOUT_MS),
+      timeout_ms: int(shTimeoutDesc, MIN_SH_TIMEOUT_MS, MAX_SH_TIMEOUT_MS, DEFAULT_SH_TIMEOUT_MS),
       cwd: str('Working directory for the command.'),
       shell: str('Optional shell executable override.'),
     },
@@ -111,14 +114,18 @@ export const BUILTIN_TOOLS = [
   ),
   defTool(
     'search',
-    searchDesc,
+    `Search text files by regex or literal query, returning bounded path:line:snippet hits. ` +
+      `Use instead of \`sh\` (\`grep\`/\`rg\`) for codebase search; do not use to read whole files (use \`read\`). ` +
+      `Defaults: path=current working directory, case_sensitive=true, fixed_strings=false, max_results=${DEFAULT_SEARCH_MAX_RESULTS} (max ${MAX_SEARCH_RESULTS}); optional glob supports braces and leading ! negation. ` +
+      `Returns matching "path:line:snippet" lines and a truncation note when hits exceed max_results. ` +
+      `Example: {"query":"formatToolSignature","path":"packages","glob":"*.ts","max_results":${DEFAULT_SEARCH_MAX_RESULTS}}.`,
     {
       query: str('Regex pattern (or literal string when fixed_strings is true).'),
       path: str('File or directory to search (default: current working directory).'),
       glob: str('Optional glob filter (supports braces and leading ! negation).'),
-      case_sensitive: bool('Case-sensitive matching (default: true).'),
-      fixed_strings: bool('Treat query as a literal string (default: false).'),
-      max_results: int(maxResDesc, 1, MAX_SEARCH_RESULTS),
+      case_sensitive: bool('Case-sensitive matching (default: true).', true),
+      fixed_strings: bool('Treat query as a literal string (default: false).', false),
+      max_results: int(maxResDesc, 1, MAX_SEARCH_RESULTS, DEFAULT_SEARCH_MAX_RESULTS),
     },
     ['query'],
     true,
@@ -284,34 +291,13 @@ async function runEdit(args = {}) {
   const target = await realpath(resolved).catch(() => null);
   if (!target && args.mode === 'hashline') return editFailure(fileChanged('The file is no longer available.'));
   const key = target ?? resolved;
-  const task = (pendingEdits.get(key) ?? Promise.resolve()).then(() => editFile(resolved, target, args));
+  const task = (pendingEdits.get(key) ?? Promise.resolve()).catch(() => {}).then(() => editFile(resolved, target, args));
   pendingEdits.set(key, task);
   try {
     return await task;
   } finally {
     if (pendingEdits.get(key) === task) pendingEdits.delete(key);
   }
-}
-
-async function applyReplaceSpans(resolved, original, spansAsc, unitLabel, tier, score) {
-  let nextContent = original;
-  for (let i = spansAsc.length - 1; i >= 0; i--) {
-    const h = spansAsc[i];
-    nextContent = nextContent.slice(0, h.start) + h.replacement + nextContent.slice(h.end);
-  }
-  try {
-    await atomicWriteFile(resolved, nextContent);
-  } catch (err) {
-    return textResult(`Failed to write ${resolved}: ${errMsg(err)}`, true);
-  }
-  const { diff, added, removed, totalLines } = buildContextDiff(
-    original,
-    nextContent,
-    replaceSpansToDiffHunks(original, nextContent, spansAsc),
-  );
-  return textResult(
-    `Edited ${resolved} (${spansAsc.length} ${unitLabel}${spansAsc.length === 1 ? '' : 's'}, +${added}/-${removed}, ${totalLines} lines${formatTierNote(tier, score)}).\n${diff}`,
-  );
 }
 
 async function editHashline(resolved, target, args) {
@@ -368,120 +354,62 @@ async function editHashline(resolved, target, args) {
 }
 
 async function editFile(resolved, target, args) {
-  const mode = args.mode ?? 'replace';
+  const mode = args.mode ?? 'hashline';
   if (mode === 'hashline') return editHashline(resolved, target, args);
   if (args.patch !== undefined || args.snapshot !== undefined)
     return editFailure(new HashlineError('EDIT_INVALID_PATCH', 'snapshot and patch require hashline mode.'));
-  if (mode !== 'replace' && mode !== 'write' && mode !== 'append') {
-    return textResult(`Invalid edit mode: ${String(mode)}. Expected replace, write, append, or hashline.`, true);
+  if (mode !== 'write' && mode !== 'append') {
+    return textResult(`Invalid edit mode: ${String(mode)}. Expected hashline, write, or append.`, true);
   }
 
-  if (mode === 'write' || mode === 'append') {
-    if (typeof args.content !== 'string') return textResult(`content must be a string in ${mode} mode.`, true);
-    const [byteLen, lines] = [Buffer.byteLength(args.content, 'utf8'), splitLinesPreserveCount(args.content).length];
-    if (byteLen > MAX_READ_FILE_BYTES) return textResult(FILE_LIMIT_ERR, true);
-    if (mode === 'write') {
-      try {
-        await mkdir(dirname(resolved), { recursive: true });
-        await atomicWriteFile(resolved, args.content);
-        return textResult(`Wrote ${resolved} (${byteLen} bytes, ${lines} lines).`);
-      } catch (err) {
-        return textResult(`Failed to write ${resolved}: ${errMsg(err)}`, true);
-      }
-    }
-    const appendErr = info =>
-      !info.isFile()
-        ? `Cannot append to non-regular file: ${resolved}`
-        : info.size + byteLen > MAX_READ_FILE_BYTES
-          ? FILE_LIMIT_ERR
-          : null;
-    let targetPath = resolved;
-    let handle;
+  if (typeof args.content !== 'string') return textResult(`content must be a string in ${mode} mode.`, true);
+  const [byteLen, lines] = [Buffer.byteLength(args.content, 'utf8'), splitLinesPreserveCount(args.content).length];
+  if (byteLen > MAX_READ_FILE_BYTES) return textResult(FILE_LIMIT_ERR, true);
+  if (mode === 'write') {
     try {
-      try {
-        targetPath = await realpath(resolved);
-        const pre = appendErr(await stat(targetPath));
-        if (pre) return textResult(pre, true);
-      } catch (err) {
-        if (err?.code !== 'ENOENT') throw err;
-      }
       await mkdir(dirname(resolved), { recursive: true });
-      handle = await open(
-        targetPath,
-        fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | O_NONBLOCK,
-        0o666,
-      );
-      const post = appendErr(await handle.stat());
-      if (post) return textResult(post, true);
-      await handle.writeFile(args.content, 'utf8');
-      return textResult(`Appended ${byteLen} bytes (${lines} lines) to ${resolved}.`);
+      await atomicWriteFile(resolved, args.content);
+      return textResult(`Wrote ${resolved} (${byteLen} bytes, ${lines} lines).`);
     } catch (err) {
-      return textResult(
-        err?.code === 'ENXIO'
-          ? `Cannot append to non-regular file: ${resolved}`
-          : `Failed to append to ${resolved}: ${errMsg(err)}`,
-        true,
-      );
-    } finally {
-      await handle?.close().catch(() => {});
+      return textResult(`Failed to write ${resolved}: ${errMsg(err)}`, true);
     }
   }
-
-  const original = await loadTextFile(resolved, 'edit');
-  if (typeof original !== 'string') return original;
-  const dominantCrlf = isDominantCrlf(original);
-
-  if (Array.isArray(args.edits)) {
-    if (!args.edits.length) return textResult('edits must be a non-empty array of { old, new } objects.', true);
-    const planned = [];
-    let [worstTier, worstScore] = ['exact', 1];
-    for (let i = 0; i < args.edits.length; i++) {
-      const hunk = args.edits[i];
-      if (!isPlainObject(hunk) || typeof hunk.old !== 'string' || !hunk.old || typeof hunk.new !== 'string') {
-        return textResult(
-          `Invalid edit hunk at index ${i}: old must be non-empty string and new must be string.`,
-          true,
-        );
-      }
-      const aligned = alignHunkToFile(original, hunk.old, hunk.new, dominantCrlf, { allowFuzzy: true });
-      if (aligned.ambiguousCandidates?.length || aligned.matches.length > 1)
-        return formatAmbiguousTarget(original, aligned, i);
-      if (!aligned.matches.length) return formatTargetNotFound(original, hunk.old, i);
-      const score = aligned.score ?? 1;
-      if (TIER_RANK[aligned.tier] > TIER_RANK[worstTier]) [worstTier, worstScore] = [aligned.tier, score];
-      else if (aligned.tier === 'fuzzy' && score < worstScore) worstScore = score;
-      const { start, end, replacement } = aligned.matches[0];
-      planned.push({ index: i, start, end, replacement });
+  const appendErr = info =>
+    !info.isFile()
+      ? `Cannot append to non-regular file: ${resolved}`
+      : info.size + byteLen > MAX_READ_FILE_BYTES
+        ? FILE_LIMIT_ERR
+        : null;
+  let targetPath = resolved;
+  let handle;
+  try {
+    try {
+      targetPath = await realpath(resolved);
+      const pre = appendErr(await stat(targetPath));
+      if (pre) return textResult(pre, true);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
     }
-    const sortedAsc = planned.sort((a, b) => a.start - b.start);
-    const totalLinesBefore = splitLinesPreserveCount(original).length;
-    const beforeOffsets = buildLineStartOffsets(original);
-    const lineOf = off => lineIndexAtOffset(beforeOffsets, totalLinesBefore, off) + 1;
-    for (let i = 1; i < sortedAsc.length; i++) {
-      const [prev, curr] = [sortedAsc[i - 1], sortedAsc[i]];
-      if (curr.start < prev.end) {
-        const range = h => `${lineOf(h.start)}-${lineOf(Math.max(h.start, h.end - 1))}`;
-        return {
-          ...textResult(
-            `EDIT_OVERLAP: Overlapping edit hunks (${prev.index} at lines ${range(prev)} and ${curr.index} at lines ${range(curr)}). No changes were written.`,
-            true,
-          ),
-          structuredContent: { code: 'EDIT_OVERLAP' },
-        };
-      }
-    }
-    return applyReplaceSpans(resolved, original, sortedAsc, 'hunk', worstTier, worstScore);
+    await mkdir(dirname(resolved), { recursive: true });
+    handle = await open(
+      targetPath,
+      fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | O_NONBLOCK,
+      0o666,
+    );
+    const post = appendErr(await handle.stat());
+    if (post) return textResult(post, true);
+    await handle.writeFile(args.content, 'utf8');
+    return textResult(`Appended ${byteLen} bytes (${lines} lines) to ${resolved}.`);
+  } catch (err) {
+    return textResult(
+      err?.code === 'ENXIO'
+        ? `Cannot append to non-regular file: ${resolved}`
+        : `Failed to append to ${resolved}: ${errMsg(err)}`,
+      true,
+    );
+  } finally {
+    await handle?.close().catch(() => {});
   }
-
-  if (typeof args.old !== 'string' || !args.old || typeof args.new !== 'string') {
-    return textResult('Replace mode requires non-empty string old and string new (or edits array).', true);
-  }
-  const aligned = alignHunkToFile(original, args.old, args.new, dominantCrlf, { allowFuzzy: !args.replace_all });
-  if (aligned.ambiguousCandidates?.length || (aligned.matches.length > 1 && !args.replace_all)) {
-    return formatAmbiguousTarget(original, aligned, null);
-  }
-  if (aligned.matches.length === 0) return formatTargetNotFound(original, args.old, null);
-  return applyReplaceSpans(resolved, original, aligned.matches, 'replacement', aligned.tier, aligned.score);
 }
 
 function chooseShell(command, customShell) {

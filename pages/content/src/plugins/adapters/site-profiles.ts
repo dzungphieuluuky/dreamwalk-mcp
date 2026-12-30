@@ -14,7 +14,7 @@ import {
   waitForAttachmentResult,
   type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
-import { resolveFirstHealthyElement } from '../../../../../packages/host-adapters/src/health';
+import { isElementVisible, resolveFirstHealthyElement } from '../../../../../packages/host-adapters/src/health';
 
 const GEMINI_BUTTON_CSS = [
   '.mcp-gemini-button-base{display:inline-flex;align-items:center;justify-content:center;position:relative;height:40px;min-width:40px;padding:0 12px;gap:6px;border:none;border-radius:20px;background:transparent;color:var(--gem-sys-color--on-surface-variant,#5f6368);font-family:"Google Sans",Roboto,sans-serif;font-size:14px;font-weight:500;cursor:pointer;user-select:none;white-space:nowrap;transition:background-color 150ms ease,color 150ms ease}',
@@ -27,8 +27,30 @@ const GEMINI_BUTTON_CSS = [
   '@media (prefers-reduced-motion:reduce){.mcp-gemini-button-base{transition:none}}',
 ].join('');
 
+const GEMINI_INPUT_SELECTOR =
+  '[data-test-id="prompt-input"][contenteditable="true"], div.ql-editor.textarea.new-input-ui, .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"], div[contenteditable="true"]';
 const GEMINI_SEND_SELECTOR =
-  'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
+  'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="send"]), button:has(mat-icon[data-mat-icon-name="send"]), button.mat-mdc-icon-button.send-button, button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
+const GEMINI_SEND_ICONS = new Set(['send', 'arrow_upward']);
+const GEMINI_NON_SEND_ICONS = new Set(['stop', 'mic', 'mic_none', 'keyboard_voice', 'graphic_eq']);
+
+function isGeminiSendButton(button: HTMLButtonElement): boolean {
+  if (
+    button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
+    button.querySelector(
+      'mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="mic"]',
+    )
+  ) {
+    return false;
+  }
+  const iconText = button.querySelector('mat-icon')?.textContent?.trim();
+  if (iconText && GEMINI_NON_SEND_ICONS.has(iconText)) return false;
+  if (button.matches(GEMINI_SEND_SELECTOR)) return true;
+  if (iconText && GEMINI_SEND_ICONS.has(iconText)) return true;
+  return Boolean(
+    button.closest('.send-button-container') && !button.matches('[aria-label*="Mic" i], [aria-label*="Dictat" i]'),
+  );
+}
 
 let geminiDropBridgeToken: string | null = null;
 const geminiConfirmedAttachments = new Map<string, AttachmentConfirmMode>();
@@ -56,16 +78,13 @@ function findGeminiInsertionPoint(doc: Document): ButtonInsertionPoint | null {
 }
 
 function findGeminiSendButton(input: HTMLElement): HTMLButtonElement | null {
-  const root = input.closest('form, .input-area-container, .input-area') ?? document;
-  for (const el of root.querySelectorAll(GEMINI_SEND_SELECTOR)) {
-    const button = el instanceof HTMLButtonElement ? el : el.querySelector('button');
-    if (!button?.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) continue;
-    if (
-      button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
-      button.querySelector('mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]')
-    ) {
-      continue;
-    }
+  const root = input.closest('form, .input-area-container, .input-area, .text-input-field') ?? document;
+  for (const button of root.querySelectorAll<HTMLButtonElement>('button')) {
+    const visible =
+      typeof button.checkVisibility === 'function'
+        ? button.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+        : isElementVisible(button);
+    if (!visible || !isGeminiSendButton(button)) continue;
     return button;
   }
   return null;
@@ -1096,7 +1115,7 @@ export const SITE_PROFILES = {
     submitMode: 'click-when-ready',
     attachMode: 'drop-then-file-input',
     selectors: {
-      chatInput: 'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
+      chatInput: GEMINI_INPUT_SELECTOR,
       submitButton: GEMINI_SEND_SELECTOR,
       fileUploadButton: 'button[aria-label="Add files"], button[aria-label*="attach"]',
       fileInput: 'input[type="file"]',
@@ -1137,8 +1156,13 @@ export const SITE_PROFILES = {
           },
           {
             selector:
-              'button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button.mat-mdc-icon-button.send-button, button[aria-label*="Send"]',
+              'button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="send"]), button:has(mat-icon[data-mat-icon-name="send"]), button.mat-mdc-icon-button.send-button, button.send-button, button[aria-label*="Send"]',
             tier: 'fallback',
+          },
+          {
+            selector: '.send-button-container button, button:has(mat-icon)',
+            tier: 'fallback',
+            validate: el => el instanceof HTMLButtonElement && isGeminiSendButton(el),
           },
           { selector: 'form button[type="submit"]', tier: 'legacy' },
         ],
@@ -1153,10 +1177,15 @@ export const SITE_PROFILES = {
     isUrlSupported: url => url.protocol === 'https:' && url.hostname === 'gemini.google.com',
     findButtonInsertionPoint: findGeminiInsertionPoint,
     findSubmitButton: doc => {
-      const editor = doc.querySelector<HTMLElement>(
-        '[data-test-id="prompt-input"][contenteditable="true"], .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"]',
-      );
+      const editors = Array.from(doc.querySelectorAll<HTMLElement>(GEMINI_INPUT_SELECTOR));
+      const editor = editors.find(el => isElementVisible(el)) ?? editors[0] ?? null;
       return editor ? findGeminiSendButton(editor) : null;
+    },
+    isSubmitTarget: (target, input) => {
+      const btn = target.closest?.('button');
+      if (!btn) return false;
+      const root = input.closest('form, .input-area-container, .input-area, .text-input-field');
+      return (!root || root.contains(btn)) && isGeminiSendButton(btn);
     },
     popoverButton: {
       className: 'mcp-gemini-button-base',
@@ -1173,9 +1202,7 @@ export const SITE_PROFILES = {
         adapter.getChipAnchors()?.input ??
         (resolveFirstHealthyElement(adapter.getHealthSpec().selectors.composer ?? [])?.element as
           HTMLElement | undefined) ??
-        document.querySelector<HTMLElement>(
-          'div.ql-editor.textarea.new-input-ui p, .ql-editor p, div[contenteditable="true"]',
-        );
+        Array.from(document.querySelectorAll<HTMLElement>(GEMINI_INPUT_SELECTOR)).find(isElementVisible);
       if (!target) return false;
       try {
         const original = target.textContent || '';
@@ -1279,8 +1306,11 @@ export const SITE_PROFILES = {
       const auto = options?.automatic;
       if (!(await inputChips.flushBeforeSubmit(adapter)) || location.pathname !== path) return false;
 
-      const files = auto ? (input.innerText.match(/dw-result-[\w-]+\.txt/g) ?? []) : [];
-      if (auto && !files.length && !input.innerText.trim()) return false;
+      const text = input.innerText ?? input.textContent ?? '';
+      const files = auto
+        ? [...new Set(text.match(/dw-result-[\w-]+\.txt/g) ?? [])].filter(name => geminiConfirmedAttachments.has(name))
+        : [];
+      if (auto && !files.length && !text.trim()) return false;
 
       const findSend = () => findGeminiSendButton(input);
       try {

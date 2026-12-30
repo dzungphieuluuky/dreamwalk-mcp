@@ -3,8 +3,7 @@ import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
-import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
-import { bridgeRequest } from '../../../apps/extension/src/background/protocol-service';
+import { bridgeRequest } from './protocol-service';
 import {
   checkMcpServerConnection,
   getActiveServerInfo,
@@ -66,7 +65,9 @@ import {
 } from './tool-registry';
 import { categorizeToolError, inFlightToolCalls } from './tool-errors';
 
-void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch(() => {});
+chrome.action?.onClicked?.addListener(() => {
+  void chrome.runtime.openOptionsPage?.();
+});
 
 interface BaseMessage {
   type: string;
@@ -91,7 +92,7 @@ const STATUS_MAX_AGE = 10_000;
 const STATUS_WAIT = 4_000;
 const SPA_SCOPED_CHAT_URL_RE =
   /^https:\/\/(?:[^/]+\.)?(?:github\.com\/copilot(?:$|[/?#])|(?:x|twitter)\.com\/i\/grok(?:$|[/?#]))/i;
-const ALLOWED_TYPES = new Set<ConnectionType>(['sse', 'websocket', 'streamable-http']);
+const ALLOWED_TYPES = new Set<ConnectionType>(['streamable-http']);
 const BUILTIN_KINDS: Record<string, DiagMeta['toolKind']> = {
   'dreamwalk.read': 'builtin_read',
   'dreamwalk.edit': 'builtin_edit',
@@ -332,7 +333,7 @@ async function reconnectAndSync(
 }
 
 onMcpConnectionStatusChange(event => {
-  if (event.dropped) applyStatus(false, /websocket/i.test(event.detail ?? '') ? 'socket_closed' : 'call_lost');
+  if (event.dropped) applyStatus(false, 'call_lost');
 });
 
 function checkHealth(): Promise<boolean> {
@@ -436,7 +437,6 @@ void telemetryTick();
 void telemetry.setUninstallUrl();
 telemetryStorage.subscribe(() => void telemetry.setUninstallUrl());
 initCaptureFlow();
-installTraceInspector();
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes['browser-bridge-settings']) return;
@@ -583,24 +583,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       );
     return true;
   }
-  if (type === 'mcp:open-trace') {
-    if (sender.id !== chrome.runtime.id) return false;
-    const windowId = sender.tab?.windowId;
-    const openTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
-    void (
-      windowId !== undefined && typeof chrome.sidePanel?.open === 'function'
-        ? chrome.sidePanel.open({ windowId })
-        : openTab()
-    ).then(
-      () => sendResponse({ ok: true }),
-      () =>
-        openTab().then(
-          () => sendResponse({ ok: true }),
-          () => sendResponse({ ok: false }),
-        ),
-    );
-    return true;
-  }
   if (type === 'mcp:command-guardrail') {
     void commandGuardrail(sender, message.enabled).then(
       enabled => sendResponse({ enabled }),
@@ -617,13 +599,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         error => sendResponse({ error: String(error) }),
       );
     return true;
-  }
-  if (type === 'mcp:trace') {
-    if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === 'string') {
-      traces.append(sender.tab.id, message.event);
-    }
-    sendResponse({ ok: true });
-    return false;
   }
   if (type === 'mcp:metrics') {
     if (sender.id === chrome.runtime.id) forwardClientMetric(message.event, sender);
@@ -761,14 +736,7 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       : ALLOWED_TYPES.has(connType)
         ? connType
         : undefined;
-    const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
-      if (context && sender.tab?.id !== undefined) {
-        traces.append(
-          sender.tab.id,
-          diagnostic(context, reason, start === undefined ? undefined : Math.round(performance.now() - start), meta),
-        );
-      }
-    };
+    const observe = (_reason: Reason, _start?: number, _meta?: DiagMeta) => {};
     const revision = getConnectionRevision();
     const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
     if (manualApprovalToken !== undefined && !tokenInfo.valid) {
@@ -1077,15 +1045,12 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     }
     const normalizedUri = parsedUrl.toString();
     const rawType = config.connectionType;
-    let newType: ConnectionType;
+    const newType: ConnectionType = 'streamable-http';
     if (rawType !== undefined && rawType !== null && rawType !== '') {
       if (typeof rawType !== 'string' || !ALLOWED_TYPES.has(rawType as ConnectionType))
         throw new Error(`Invalid server connectionType: ${String(rawType)}`);
-      newType = rawType as ConnectionType;
-    } else {
-      newType = parsedUrl.protocol === 'ws:' || parsedUrl.protocol === 'wss:' ? 'websocket' : 'sse';
     }
-    assertTransportUrl(parsedUrl, newType === 'websocket');
+    assertTransportUrl(parsedUrl);
     const tokenAction = validateProxyTokenUpdate({ isOptionsPage, parsedUrl, proxyToken: config.proxyToken });
     if (tokenAction === 'set')
       await chrome.storage.session.set({ mcpProxyAuth: { uri: normalizedUri, token: config.proxyToken as string } });

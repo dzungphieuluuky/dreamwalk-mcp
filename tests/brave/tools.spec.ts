@@ -307,7 +307,7 @@ test('unambiguous local-only legacy keys migrate automatically without restricti
 
 test('proxy drop and manual reconnect during backoff recovers cleanly without duplicate calls', async ({ lab }) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const first = await turn(page, call('echo', 1, 'before-drop'));
   await first.getByRole('button', { name: 'Run', exact: true }).click();
@@ -321,7 +321,7 @@ test('proxy drop and manual reconnect during backoff recovers cleanly without du
   await expect(dropped.getByRole('status')).toHaveText('sample.echo failed');
 
   // Restart the proxy on the same endpoint and manually reconnect while backoff is active.
-  await lab.startProxy('sse');
+  await lab.startProxy('streamable-http');
   await page.getByTitle('Server settings', { exact: true }).click();
   await page.getByRole('button', { name: 'Save & Reconnect' }).click();
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
@@ -343,38 +343,11 @@ test('connects and executes tools over Streamable HTTP', async ({ lab }) => {
   expect(calls().map(c => c.name)).toEqual(['echo']);
 });
 
-test('connects and executes tools over WebSocket', async ({ lab }) => {
-  const { page, calls } = lab;
-  await lab.connect('websocket');
-  const card = await turn(page, call('echo', 1, 'ws-ok'));
-  await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
-  await card.getByRole('button', { name: 'Attach File' }).click();
-  await expect.poll(() => page.evaluate(() => window.uploads[0]?.text())).toBe('ws-ok');
-  expect(calls().map(c => c.name)).toEqual(['echo']);
-
-  // Drop WebSocket proxy, fail a call while down, reconnect, and verify the failed call is never replayed.
-  await lab.stopProxy();
-  const dropped = await turn(page, call('echo', 2, 'ws-while-down'));
-  await dropped.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(dropped.getByRole('status')).toHaveText('sample.echo failed');
-
-  await lab.startProxy('websocket');
-  await page.getByTitle('Server settings', { exact: true }).click();
-  await page.getByRole('button', { name: 'Save & Reconnect' }).click();
-  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-
-  const afterReconnect = await turn(page, call('echo', 3, 'ws-after-reconnect'));
-  await afterReconnect.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(afterReconnect.getByRole('status')).toHaveText('sample.echo finished');
-  expect(calls().map(c => c.args.message)).toEqual(['ws-ok', 'ws-after-reconnect']);
-});
-
 test('manual attach failure shows Failed and does not insert a fake receipt', async ({ lab }) => {
   const { page } = lab;
   const draft = page.getByPlaceholder('Message');
   await draft.fill('keep my draft');
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const card = await turn(page, call('echo', 1, 'attach-will-fail'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -412,7 +385,7 @@ test('server config derives default URL from resolved streamable-http transport'
   const optionsPage = await page.context().newPage();
   await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
   const serverCard = optionsPage.locator('section', { hasText: 'MCP server' });
-  await expect(serverCard.getByPlaceholder('http://localhost:3006/sse')).toHaveValue('http://localhost:3006/mcp');
-  await expect(serverCard.locator('select')).toHaveValue('streamable-http');
+  await expect(serverCard.getByPlaceholder('http://localhost:3006/mcp')).toHaveValue('http://localhost:3006/mcp');
+  await expect(serverCard).toContainText('Streamable HTTP');
   await optionsPage.close();
 });

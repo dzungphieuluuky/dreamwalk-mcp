@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, openTrace, test, turn, turnAndRun } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -113,7 +113,7 @@ test.describe('Phase 3 automation state machine', () => {
     expect(singleStages.indexOf('submitted')).toBeLessThan(singleStages.indexOf('completed'));
 
     // Multi-call turn
-    await turn(page, [call('echo', 2, 'multi-one'), call('echo', 3, 'multi-two')].join('\n'));
+    await turn(page, [call('echo', 2, 'multi-one'), call('echo', 3, 'multi-two')]);
     await expect.poll(() => submissions(page), { timeout: 14000 }).toHaveLength(2);
     await expect
       .poll(async () => {
@@ -147,7 +147,7 @@ test.describe('Phase 3 automation state machine', () => {
       window.submissions.length = 0;
       document.querySelector('main > div')?.remove();
     });
-    await turn(page, [call('slow', 1, 'slow-item'), call('echo', 2, 'fast-item')].join('\n'));
+    await turn(page, [call('slow', 1, 'slow-item'), call('echo', 2, 'fast-item')]);
     await expect.poll(() => submissions(page), { timeout: 14000 }).toHaveLength(1);
     await expect.poll(async () => (await readSnapshot())?.deliveryStage).toBe('completed');
     await page.waitForTimeout(1500);
@@ -172,7 +172,6 @@ test.describe('Phase 3 automation state machine', () => {
   }, info) => {
     await lab.connect();
     const { page } = lab;
-    const panel = await openTrace(lab);
     const { readSnapshot } = await getContentContext(page);
     const draft = page.getByPlaceholder('Message');
 
@@ -190,7 +189,6 @@ test.describe('Phase 3 automation state machine', () => {
     await page.waitForTimeout(2500);
     expect(await submissions(page)).toEqual([]);
     await expect(draft).toHaveValue('');
-    await expect(panel.getByText(/Navigation/)).toBeVisible();
     await page.screenshot({ path: info.outputPath('cancelled.png') });
 
     // Fresh call in new conversation succeeds
@@ -356,11 +354,8 @@ test.describe('Phase 3 automation state machine', () => {
     expect((await readSnapshot())?.deliveryStage).toBe('completed');
   });
 
-  test('7. privacy boundary hides SECRET_PHASE3_SENTINEL from snapshot, storage, Trace UI, and copied diagnostics', async ({
-    lab,
-  }) => {
+  test('7. privacy boundary hides SECRET_PHASE3_SENTINEL from snapshot and storage', async ({ lab }) => {
     const secret = 'SECRET_PHASE3_SENTINEL';
-    const panel = await openTrace(lab);
     await lab.connect();
     const { page } = lab;
     const { readSnapshot } = await getContentContext(page);
@@ -378,27 +373,5 @@ test.describe('Phase 3 automation state machine', () => {
     const stored = JSON.stringify(await lab.worker.evaluate(() => chrome.storage.session.get('automationTrace')));
     expect(stored).not.toContain(secret);
     expect(stored).not.toContain('sample.echo');
-
-    // 3. Trace UI
-    await expect(panel.locator('summary').first()).toBeVisible();
-    await expect(panel.locator('body')).not.toContainText(secret);
-
-    // 4. Copied diagnostics
-    await panel.bringToFront();
-    await panel.evaluate(() =>
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          writeText: async (text: string) => {
-            window.name = text;
-          },
-        },
-      }),
-    );
-    await panel.getByRole('button', { name: 'Copy diagnostics' }).click();
-    await expect(panel.getByText('Diagnostics copied.')).toBeVisible();
-    const copied = await panel.evaluate(() => window.name);
-    expect(copied).not.toContain(secret);
-    expect(copied).not.toContain('sample.echo');
   });
 });

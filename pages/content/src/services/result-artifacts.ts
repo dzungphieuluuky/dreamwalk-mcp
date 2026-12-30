@@ -11,8 +11,8 @@ import { isHashlineReadContent, stripHashlineSnapshot } from './result-markdown'
  * In-memory per conversation (same lifetime as the duplicate-stub registry).
  */
 
-const MAX_ARTIFACTS = 10;
-const MAX_RANGE_LINES = 200;
+export const MAX_ARTIFACTS = 10;
+export const MAX_RANGE_LINES = 200;
 
 export interface ResultRange {
   callId: string;
@@ -54,8 +54,14 @@ export function fetchHintMarkdown(
   storedText: string,
   truncated = true,
   sourceChars?: number,
+  continuation?: { startLine: number; endLine: number },
+  sessionToken?: string,
 ): string {
   const totalLines = storedText.split('\n').length;
+  const start = Math.max(1, Math.min(Math.floor(continuation?.startLine ?? 1) || 1, totalLines));
+  const rawEnd = Math.floor(continuation?.endLine ?? start + MAX_RANGE_LINES - 1) || start + MAX_RANGE_LINES - 1;
+  const end = Math.max(start, Math.min(rawEnd, start + MAX_RANGE_LINES - 1, totalLines));
+  const tok = sessionToken || '<token>';
   const sections = lineIndex(storedText)
     .slice(0, 8)
     .map(e => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
@@ -70,7 +76,8 @@ export function fetchHintMarkdown(
       : 'Complete text stored';
   return (
     `\n---\n\n_${lead} (${totalLines} lines, ${storedText.length} chars${capNote}).${sectionPart} ` +
-    `Fetch more with \`get_tool_result_range(call_id="${callId}", start_line=N, end_line=M)\` (max ${MAX_RANGE_LINES} lines per call). ` +
+    `Fetch more with \`get_tool_result_range(call_id="${callId}", start_line=${start}, end_line=${end})\` ` +
+    `(call via \`@@DW_CALL ${tok} {"id":1,"tool":"get_tool_result_range","call_id":"${callId}","start_line":${start},"end_line":${end}}\`; max ${MAX_RANGE_LINES} lines per call). ` +
     `File: ${fileName}._\n`
   );
 }

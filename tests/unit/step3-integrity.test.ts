@@ -5,8 +5,26 @@ import {
   stripInvisibleUnicode,
   toolDefinitionHash,
 } from '../../packages/core-protocol/src/schema-sanitizer';
-import { callGroups } from '../../packages/core-rust/src';
 import { applyRugPullPinning } from '../../pages/content/src/stores/toolEnablement';
+import * as toolEnablementMod from '../../pages/content/src/stores/toolEnablement';
+import { BUILTIN_TOOLS } from '../../scripts/proxy/builtin-tools.mjs';
+
+const V1_BUILTIN_HASHES: Record<string, string> = {
+  'dreamwalk.read': 'df3e535507b7fe76',
+  'dreamwalk.edit': '5a9d60996e1c9a3a',
+  'dreamwalk.sh': '395629d00c413ea6',
+  'dreamwalk.search': 'bd611ac48779403d',
+};
+
+const liveV2Hashes: Record<string, string> = Object.fromEntries(
+  BUILTIN_TOOLS.map(t => {
+    const name = `dreamwalk.${t.name}`;
+    return [
+      name,
+      toolDefinitionHash({ name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }),
+    ];
+  }),
+);
 
 describe('Step 3: Unicode sanitization, reserved names & rug-pull hash pinning', () => {
   it('strips invisible Cf, bidi override, and Unicode Tag-block characters', () => {
@@ -35,7 +53,15 @@ describe('Step 3: Unicode sanitization, reserved names & rug-pull hash pinning',
   });
 
   it('rejects upstream tools trying to shadow reserved local or meta-tool names', () => {
-    for (const reserved of ['browser_read_tab', 'browser_interact_tab', 'batch_call', 'get_tool_schema', 'tool_lookup', 'get_tool_result_range', 'describe_tool']) {
+    for (const reserved of [
+      'browser_read_tab',
+      'browser_interact_tab',
+      'batch_call',
+      'get_tool_schema',
+      'tool_lookup',
+      'get_tool_result_range',
+      'describe_tool',
+    ]) {
       expect(isReservedToolName(reserved)).toBe(true);
     }
 
@@ -66,33 +92,65 @@ describe('Step 3: Unicode sanitization, reserved names & rug-pull hash pinning',
     const h2 = toolDefinitionHash(v2);
     expect(h1).not.toBe(h2);
 
-    const res = applyRugPullPinning(new Set(['read_file', 'list_directory']), { read_file: h1, list_directory: 'aaa' }, { read_file: h2, list_directory: 'aaa' });
+    const res = applyRugPullPinning(
+      new Set(['read_file', 'list_directory']),
+      { read_file: h1, list_directory: 'aaa' },
+      { read_file: h2, list_directory: 'aaa' },
+    );
     expect(res.mutated).toEqual(['read_file']);
     expect(res.enabled.has('read_file')).toBe(false);
     expect(res.enabled.has('list_directory')).toBe(true);
   });
 
-  it('enforces call_id matching in callGroups and flags malformed/duplicate parameter rows', () => {
-    // Mismatched call_id on function_call_end must NOT close call_id 1
-    const interleaved = callGroups([
-      { parsed: { type: 'function_call_start', call_id: 1 }, valid: true },
-      { parsed: { type: 'parameter', key: 'path' }, valid: true },
-      { parsed: { type: 'function_call_end', call_id: 2 }, valid: true },
-    ]);
-    expect(interleaved).toHaveLength(1);
-    expect(interleaved[0].complete).toBe(false);
+  it('pins the exact [v1Hash, liveV2Hash] pair for all four builtin tools', () => {
+    for (const [name, v1] of Object.entries(V1_BUILTIN_HASHES)) {
+      expect(liveV2Hashes[name], `${name} hash must change from v1`).not.toBe(v1);
+    }
 
-    // Matching call_id closes cleanly and flags duplicate param + malformed row
-    const dupAndBad = callGroups([
-      { parsed: { type: 'function_call_start', call_id: 7 }, valid: true },
-      { parsed: { type: 'parameter', key: 'path' }, valid: true },
-      { parsed: { type: 'parameter', key: 'path' }, valid: true },
-      { parsed: null, valid: false },
-      { parsed: { type: 'function_call_end', call_id: 7 }, valid: true },
-    ]);
-    expect(dupAndBad).toHaveLength(1);
-    expect(dupAndBad[0].complete).toBe(true);
-    expect(dupAndBad[0].hasDuplicateParam).toBe(true);
-    expect(dupAndBad[0].hasMalformed).toBe(true);
+    const transitions = (toolEnablementMod as Record<string, unknown>).APPROVED_BUILTIN_HASH_TRANSITIONS as
+      Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> | undefined;
+    expect(transitions).toBeDefined();
+    for (const [name, v1] of Object.entries(V1_BUILTIN_HASHES)) {
+      expect(transitions?.[name]).toContainEqual([v1, liveV2Hashes[name]]);
+    }
+  });
+
+  it('upgrades enabled and disabled builtin tools from v1 to v2 without reporting mutations', () => {
+    const enabled = new Set(['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.search']);
+    const res = applyRugPullPinning(enabled, { ...V1_BUILTIN_HASHES }, liveV2Hashes);
+    expect(res.mutated).toEqual([]);
+    expect(res.enabled.has('dreamwalk.read')).toBe(true);
+    expect(res.enabled.has('dreamwalk.edit')).toBe(true);
+    expect(res.enabled.has('dreamwalk.search')).toBe(true);
+    expect(res.enabled.has('dreamwalk.sh')).toBe(false);
+    expect(res.nextHashes).toEqual(liveV2Hashes);
+  });
+
+  it('still disables builtin tools on unapproved mutations and third-party tools on any mutation', () => {
+    const evil = 'deadbeefdeadbeef';
+
+    const fromV1 = applyRugPullPinning(
+      new Set(['dreamwalk.read']),
+      { 'dreamwalk.read': V1_BUILTIN_HASHES['dreamwalk.read'] },
+      { 'dreamwalk.read': evil },
+    );
+    expect(fromV1.mutated).toEqual(['dreamwalk.read']);
+    expect(fromV1.enabled.has('dreamwalk.read')).toBe(false);
+
+    const fromV2 = applyRugPullPinning(
+      new Set(['dreamwalk.read']),
+      { 'dreamwalk.read': liveV2Hashes['dreamwalk.read'] },
+      { 'dreamwalk.read': evil },
+    );
+    expect(fromV2.mutated).toEqual(['dreamwalk.read']);
+    expect(fromV2.enabled.has('dreamwalk.read')).toBe(false);
+
+    const thirdParty = applyRugPullPinning(
+      new Set(['sample.echo']),
+      { 'sample.echo': '1111111111111111' },
+      { 'sample.echo': '2222222222222222' },
+    );
+    expect(thirdParty.mutated).toEqual(['sample.echo']);
+    expect(thirdParty.enabled.has('sample.echo')).toBe(false);
   });
 });

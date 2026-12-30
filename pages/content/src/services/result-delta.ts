@@ -1,4 +1,3 @@
-import { lcsTable } from '../../../../packages/core-rust/src';
 import { isHashlineReadContent } from './result-markdown';
 
 /**
@@ -63,16 +62,13 @@ function diffMiddle(oldLines: string[], newLines: string[]): DiffOp[] {
     ];
   }
   const width = newLines.length + 1;
-  let dp = lcsTable(oldLines, newLines);
-  if (!dp) {
-    dp = new Uint32Array(cells);
-    for (let i = oldLines.length - 1; i >= 0; i--) {
-      for (let j = newLines.length - 1; j >= 0; j--) {
-        dp[i * width + j] =
-          oldLines[i] === newLines[j]
-            ? dp[(i + 1) * width + j + 1] + 1
-            : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
-      }
+  const dp = new Uint32Array(cells);
+  for (let i = oldLines.length - 1; i >= 0; i--) {
+    for (let j = newLines.length - 1; j >= 0; j--) {
+      dp[i * width + j] =
+        oldLines[i] === newLines[j]
+          ? dp[(i + 1) * width + j + 1] + 1
+          : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
     }
   }
   const ops: DiffOp[] = [];

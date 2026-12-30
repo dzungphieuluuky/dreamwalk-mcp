@@ -1,6 +1,9 @@
 import { useAppState } from '../stores/appState';
-import { resultArtifacts } from '../services/result-artifacts';
+import { MAX_ARTIFACTS, MAX_RANGE_LINES, resultArtifacts } from '../services/result-artifacts';
 import { tokenLedger } from '../services/token-ledger';
+import { formatToolSignature, type ToolSignatureOptions } from '../../../../packages/core-protocol/src/tool-signature';
+
+export { formatToolSignature, type ToolSignatureOptions };
 
 /**
  * Meta-tools — client-side discovery helpers that never reach the background /
@@ -66,12 +69,6 @@ function schemaProps(tool: ToolLike): Array<[string, JsonProp]> {
   const props = schema.properties;
   if (typeof props !== 'object' || props === null) return [];
   return Object.entries(props).filter((e): e is [string, JsonProp] => typeof e[1] === 'object' && e[1] !== null);
-}
-
-function schemaRequired(tool: ToolLike): Set<string> {
-  const schema = tool.input_schema;
-  const required = typeof schema === 'object' && schema !== null && 'required' in schema ? schema.required : undefined;
-  return new Set(Array.isArray(required) ? required.filter((r): r is string => typeof r === 'string') : []);
 }
 
 function stem(word: string): string {
@@ -152,28 +149,6 @@ export function rankTools<T extends ToolLike>(tools: T[], query: string, limit =
     .filter(r => r.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
-}
-
-function typeOf(prop: JsonProp): string {
-  if (prop?.type === 'array') return `${prop.items?.type ?? 'any'}[]`;
-  if (prop?.properties) {
-    const keys = Object.keys(prop.properties);
-    return `object{${keys.slice(0, 6).join(', ')}${keys.length > 6 ? ', …' : ''}}`;
-  }
-  return prop?.type ?? 'any';
-}
-
-/** Compact one-line signature: `name(p: string*, q?: number — desc)`. */
-export function formatToolSignature(tool: ToolLike): string {
-  const required = schemaRequired(tool);
-  const parts = schemaProps(tool).map(([key, value]) => {
-    const enumPart = Array.isArray(value?.enum)
-      ? ` (${value.enum.slice(0, 5).join('|')}${value.enum.length > 5 ? '…' : ''})`
-      : '';
-    const descPart = value?.description ? ` — ${String(value.description).slice(0, 60)}` : '';
-    return `${key}: ${typeOf(value)}${required.has(key) ? '*' : '?'}${enumPart}${descPart}`;
-  });
-  return `${tool.name}(${parts.join(', ') || 'no params'})`.slice(0, 320);
 }
 
 function toLineNumber(value: unknown): number | undefined {
@@ -267,15 +242,17 @@ export function runMetaTool(
         content: [
           {
             type: 'text',
-            text: `No stored result for call_id "${callId}". Only the last 32 truncated results of this chat are kept.`,
+            text: `No stored result for call_id "${callId}". Only the last ${MAX_ARTIFACTS} truncated results of this chat are kept.`,
           },
         ],
       };
     }
     tokenLedger.trackConversation(globalThis.location?.href ?? '');
     tokenLedger.addChars(range.text.length);
+    const nextStart = range.endLine + 1;
+    const nextEnd = Math.min(range.totalLines, nextStart + MAX_RANGE_LINES - 1);
     const more = range.hasMoreAfter
-      ? `\n\nMore below: call get_tool_result_range again with start_line=${range.endLine + 1}.`
+      ? `\n\nMore below: call get_tool_result_range(call_id="${range.callId}", start_line=${nextStart}, end_line=${nextEnd}).`
       : '';
     return {
       content: [
@@ -287,7 +264,12 @@ export function runMetaTool(
     };
   }
 
-  const tools = useAppState.getState().availableTools as ToolLike[];
+  const state = useAppState.getState();
+  const allTools = state.availableTools as ToolLike[];
+  const tools =
+    typeof state.isToolEnabled === 'function' && !state.isLoadingEnablement
+      ? allTools.filter(t => state.isToolEnabled(t.name))
+      : allTools;
 
   if (name === GET_TOOL_SCHEMA) {
     const names: string[] = Array.isArray(args.names)

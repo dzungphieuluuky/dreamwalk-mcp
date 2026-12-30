@@ -4,13 +4,18 @@ import {
   supportsHashline,
   type CanonicalTool,
 } from '../../../../packages/core-protocol/src/schema-sanitizer';
+import {
+  coerceToolArgs,
+  formatValidationError,
+  validateToolArgs,
+} from '../../../../packages/core-protocol/src/tool-args';
 import { isLocalBrowserTool, toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
 import { record, type Context } from '../services/diagnostics';
 import { useAppState, type ConnectionSnapshot } from '../stores/appState';
 import { resolveToolName as resolveStoredToolName } from '../stores/toolEnablement';
 import type { ConnectionStatus, ServerConfig } from '../types/stores';
 import { ToolResultError } from '../types/mcp';
-import { META_TOOLS, runMetaTool, toolResultText } from './metaTools';
+import { formatToolSignature, META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 import { logMessage } from '../utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -39,6 +44,7 @@ export interface RuntimeBridgeContract {
   initialize(): void;
   cleanup(): void;
   send<T = unknown>(type: string, payload?: unknown, timeoutMs?: number): Promise<T>;
+  prepareToolArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown>;
   callTool(toolName: string, args: Record<string, unknown>, callId?: string, options?: CallToolMeta): Promise<unknown>;
   getAvailableTools(forceRefresh?: boolean): Promise<CanonicalTool[]>;
   forceReconnect(): Promise<boolean>;
@@ -515,6 +521,19 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     }
   }
 
+  prepareToolArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+    if (META_TOOLS.has(toolName)) return args ?? {};
+    const tools = useAppState.getState().availableTools;
+    let resolved = toolName;
+    try {
+      resolved = resolveStoredToolName(toolName, tools);
+    } catch {
+      // Fall back to raw toolName on ambiguity.
+    }
+    const tool = tools.find(t => t.name === resolved);
+    return tool ? coerceToolArgs(tool, args) : (args ?? {});
+  }
+
   async callTool(
     toolName: string,
     args: Record<string, unknown>,
@@ -562,16 +581,28 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     }
 
     const tool = state.availableTools.find(t => t.name === toolName);
+    const coercedArgs = tool ? coerceToolArgs(tool, args) : (args ?? {});
     const role = toolCapability(toolName, tool?.providerId);
-    if ((role === 'read' && args?.hashline !== undefined) || (role === 'edit' && args?.mode === 'hashline')) {
+    if (
+      (role === 'read' && coercedArgs?.hashline !== undefined) ||
+      (role === 'edit' && coercedArgs?.mode === 'hashline')
+    ) {
       if (!tool || !supportsHashline(tool)) {
         record(trace, 'invalid');
         throw new Error(`Tool "${toolName}" does not advertise Hashline support. Use the current tool instructions.`);
       }
     }
 
+    if (tool) {
+      const issues = validateToolArgs(tool, coercedArgs);
+      if (issues.length > 0) {
+        record(trace, 'invalid');
+        throw new McpCallError('validation_error', formatValidationError(tool, issues));
+      }
+    }
+
     const adapterName = state.activeAdapterName || 'unknown';
-    const executionId = state.startToolExecution(toolName, args);
+    const executionId = state.startToolExecution(toolName, coercedArgs);
     if (state.status === 'connected') record(trace, 'ready');
     const started = performance.now();
     let result: any;
@@ -582,7 +613,7 @@ export class RuntimeBridge implements RuntimeBridgeContract {
         'mcp:call-tool',
         {
           toolName,
-          args,
+          args: coercedArgs,
           adapterName,
           ...(diagnostic ? { diagnostic } : {}),
           idempotencyKey: callId ?? executionId,
@@ -608,10 +639,12 @@ export class RuntimeBridge implements RuntimeBridgeContract {
         useAppState.getState().setDisconnected(`Tool call failed: ${errorMessage}`);
       }
       const failedTool = useAppState.getState().availableTools.find(x => x.name === toolName);
-      if (failedTool && (errorCode === 'validation_error' || SCHEMA_HINT_TRIGGER.test(errorMessage))) {
-        throw new Error(
-          `${errorMessage}\n\nExpected input_schema for ${toolName}:\n${JSON.stringify(failedTool.input_schema, null, 2)}`,
-        );
+      if (
+        failedTool &&
+        !errorMessage.includes('Expected signature:') &&
+        (errorCode === 'validation_error' || SCHEMA_HINT_TRIGGER.test(errorMessage))
+      ) {
+        throw new Error(`${errorMessage}\n\nExpected signature: ${formatToolSignature(failedTool)}`);
       }
       throw error;
     }
@@ -634,10 +667,10 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       : undefined;
     if (!item) return;
     const text: string = item.text;
-    if (text.length > 600 || text.includes('Expected input_schema') || !SCHEMA_HINT_TRIGGER.test(text)) return;
+    if (text.length > 600 || text.includes('Expected signature:') || !SCHEMA_HINT_TRIGGER.test(text)) return;
     const tool = useAppState.getState().availableTools.find(t => t.name === toolName);
     if (!tool) return;
-    item.text = `${text}\n\nExpected input_schema for ${toolName}:\n${JSON.stringify(tool.input_schema, null, 2)}`;
+    item.text = `${text}\n\nExpected signature: ${formatToolSignature(tool)}`;
   }
 
   async getAvailableTools(forceRefresh = false): Promise<CanonicalTool[]> {

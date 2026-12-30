@@ -1011,35 +1011,29 @@ describe('createProxyServer dashboard and metrics routes', () => {
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body) as MetricsSnapshot;
     expect(body.connections).toMatchObject({
-      transport: 'sse',
-      sseSessions: expect.any(Number),
+      transport: 'streamableHttp',
       httpSessions: expect.any(Number),
-      openSseStreams: expect.any(Number),
-      wsSockets: expect.any(Number),
       dashboardStreams: expect.any(Number),
     });
     expect(Array.isArray(body.upstreams)).toBe(true);
     expect(body.upstreams.some(u => u.name === 'sample' && u.connected)).toBe(true);
   });
 
-  it('streams /metrics/stream independently from /sse stream limits and pushes metric events', async () => {
+  it('streams /metrics/stream and pushes metric events', async () => {
     const { createProxyServer } = await loadTransports();
     const { manager } = await startTestManager();
     const proxy = createProxyServer({
       manager,
       host: '127.0.0.1',
       port: 0,
-      outputTransport: 'sse',
-      maxSseStreams: 1,
+      dashboard: true,
       maxDashboardStreams: 1,
     });
     servers.push(proxy);
     const { port } = await proxy.start();
 
-    const mcpSse = await openSseStream(port, '/sse');
     const dash = await openSseStream(port, '/metrics/stream');
     try {
-      expect(mcpSse.res.statusCode).toBe(200);
       expect(dash.res.statusCode).toBe(200);
       expect(String(dash.res.headers['content-type'] ?? '')).toContain('text/event-stream');
 
@@ -1058,7 +1052,6 @@ describe('createProxyServer dashboard and metrics routes', () => {
       await expect.poll(() => dash.getFrames().some(f => f.event === 'metric')).toBe(true);
     } finally {
       dash.close();
-      mcpSse.close();
     }
 
     await expect

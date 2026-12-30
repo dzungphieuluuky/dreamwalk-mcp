@@ -9,9 +9,7 @@ import { watchGoogleMode } from './google-mode';
 import { logMessage } from '@src/utils/helpers';
 import { runtimeBridge } from './core/runtime-bridge';
 import { subscribeDomHub } from './core/dom-hub';
-import {
-  useAppState,
-} from './stores/appState';
+import { useAppState } from './stores/appState';
 import { META_TOOLS } from './core/metaTools';
 import { initializeLogger } from '@extension/shared/lib/logger';
 import { applicationInit, applicationCleanup, initializationUtils } from './core';
@@ -31,6 +29,7 @@ import {
 // Import the automation service
 import { initializeAllServices, cleanupAllServices } from './services';
 import { canPromoteConversation } from '../../../packages/core-automation/src/conversation-scope';
+import { promoteExecutedFunctionScope } from './render_prescript/src/mcpexecute/storage';
 import { EPHEMERAL_SCOPE_PATHS, syncAutomationArmingForUrl } from './services/automation-batch';
 import { receiveCapture } from './services/capture-receiver';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -169,6 +168,7 @@ function startChat() {
     syncAutomationArmingForUrl(nextHref);
     try {
       if (canPromoteConversation(prevHref, nextHref)) {
+        promoteExecutedFunctionScope(prevHref, nextHref);
         void chrome.runtime
           .sendMessage({ type: 'mcp:promote-execution-scope', payload: { oldUrl: prevHref, newUrl: nextHref } })
           .catch(() => {});

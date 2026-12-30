@@ -1,18 +1,49 @@
 import { callEffect, type ToolHints } from '../../../../../../chrome-extension/src/background/processCommand';
-import type { CallStage, TerminalOutcome, TurnSnapshot } from '../../../../../../packages/core-automation/src/automation-machine';
+import type {
+  CallStage,
+  TerminalOutcome,
+  TurnSnapshot,
+} from '../../../../../../packages/core-automation/src/automation-machine';
 import { automationMachine } from '../../../services/automation-batch';
 import { onDelegatedClick } from './delegatedEvents';
 import { getAllCardHosts } from '../../../../../../packages/ui-cards/src/card-host';
 
 export type CardRiskLevel = 'readonly' | 'mutating' | 'shell';
-export interface CardRiskInfo { level: CardRiskLevel; label: string; title: string; icon: string; }
+export interface CardRiskInfo {
+  level: CardRiskLevel;
+  label: string;
+  title: string;
+  icon: string;
+}
 export type CardLifecycleTone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
-export interface CardLifecycleDisplay { tone: CardLifecycleTone; label: string; detail?: string; }
-export interface CountdownOptions { phase: 'execute' | 'submit' | 'waiting'; endsAt?: number; totalMs?: number; label?: string; onCancel: () => void; }
-export interface ActionStripAction { label: string; kind?: 'primary' | 'secondary'; onClick: () => void; }
-export interface ActionStripOptions { tone: 'warning' | 'error' | 'info'; message: string; actions: ActionStripAction[]; }
+export interface CardLifecycleDisplay {
+  tone: CardLifecycleTone;
+  label: string;
+  detail?: string;
+}
+export interface CountdownOptions {
+  phase: 'execute' | 'submit' | 'waiting';
+  endsAt?: number;
+  totalMs?: number;
+  label?: string;
+  onCancel: () => void;
+}
+export interface ActionStripAction {
+  label: string;
+  kind?: 'primary' | 'secondary';
+  onClick: () => void;
+}
+export interface ActionStripOptions {
+  tone: 'warning' | 'error' | 'info';
+  message: string;
+  actions: ActionStripAction[];
+}
 
-const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
+const mk = <K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
   if (className) el.className = className;
   if (text !== undefined) el.textContent = text;
@@ -23,22 +54,39 @@ const insertAfterCardHeader = (card: HTMLElement, el: HTMLElement, afterCountdow
   const countdown = afterCountdown ? card.querySelector(':scope > .dw-countdown-bar') : null;
   const header = card.querySelector(':scope > .function-name');
   const anchor = countdown?.parentElement === card ? countdown : header?.parentElement === card ? header : null;
-  if (anchor) anchor.after(el); else card.appendChild(el);
+  if (anchor) anchor.after(el);
+  else card.appendChild(el);
 };
 
 const RISK_INFO: Record<string, CardRiskInfo> = {
   readonly: { level: 'readonly', label: 'Read-only', title: 'Read-only tool call', icon: '✓' },
-  shell: { level: 'shell', label: 'Shell command', title: 'Shell command may modify files or system state', icon: '>_' },
-  mutating: { level: 'mutating', label: 'Modifies state', title: 'Tool may modify files, data, or external state', icon: '!' },
+  shell: {
+    level: 'shell',
+    label: 'Shell command',
+    title: 'Shell command may modify files or system state',
+    icon: '>_',
+  },
+  mutating: {
+    level: 'mutating',
+    label: 'Modifies state',
+    title: 'Tool may modify files, data, or external state',
+    icon: '!',
+  },
 };
 const DEFAULT_RISK: CardRiskInfo = { level: 'mutating', label: 'Action', title: 'External tool call', icon: '•' };
 
-export const classifyCallRisk = (toolName: string, args?: Record<string, unknown>, toolMeta?: ToolHints): CardRiskInfo =>
-  RISK_INFO[callEffect(toolName, args, toolMeta)] ?? DEFAULT_RISK;
+export const classifyCallRisk = (
+  toolName: string,
+  args?: Record<string, unknown>,
+  toolMeta?: ToolHints,
+): CardRiskInfo => RISK_INFO[callEffect(toolName, args, toolMeta)] ?? DEFAULT_RISK;
 
 const CANCEL_DETAILS: Record<string, string> = {
-  user_abort: 'Cancelled by user', navigation: 'Stopped on page navigation',
-  user_edit: 'Paused — draft edited', turn_invalidated: 'Turn invalidated', superseded: 'Superseded by a newer turn',
+  user_abort: 'Cancelled by user',
+  navigation: 'Stopped on page navigation',
+  user_edit: 'Paused — draft edited',
+  turn_invalidated: 'Turn invalidated',
+  superseded: 'Superseded by a newer turn',
 };
 const BLOCK_DETAILS: Record<string, string> = {
   guardrail_denied: 'Command Guardrail requires manual approval',
@@ -62,17 +110,30 @@ export function formatLifecycleStatus(
   const reason = call?.outcome === 'skipped' ? call.reason : (turn?.reason ?? call?.reason);
 
   if (outcome === 'cancelled') {
-    return { tone: 'warning', label: 'Cancelled', detail: (reason && CANCEL_DETAILS[reason]) || (reason ? `Cancelled (${reason})` : 'Cancelled by user') };
+    return {
+      tone: 'warning',
+      label: 'Cancelled',
+      detail: (reason && CANCEL_DETAILS[reason]) || (reason ? `Cancelled (${reason})` : 'Cancelled by user'),
+    };
   }
   if (outcome === 'blocked') {
     const r = call?.reason ?? turn?.reason;
-    return { tone: 'warning', label: 'Blocked', detail: (r && BLOCK_DETAILS[r]) || (r ? `Blocked (${r})` : 'Blocked by safety policy') };
+    return {
+      tone: 'warning',
+      label: 'Blocked',
+      detail: (r && BLOCK_DETAILS[r]) || (r ? `Blocked (${r})` : 'Blocked by safety policy'),
+    };
   }
-  if (outcome === 'failed') return { tone: 'error', label: 'Failed', detail: call?.reason ?? turn?.reason ?? 'Tool execution failed' };
+  if (outcome === 'failed')
+    return { tone: 'error', label: 'Failed', detail: call?.reason ?? turn?.reason ?? 'Tool execution failed' };
   if (outcome === 'completed') return { tone: 'success', label: 'Completed' };
   if (outcome === 'skipped') {
     return reason === 'awaiting_manual_start'
-      ? { tone: 'neutral', label: 'Paused · Click Run', detail: 'Auto-run paused on page open — click Run on any tool to start automation' }
+      ? {
+          tone: 'neutral',
+          label: 'Paused · Click Run',
+          detail: 'Auto-run paused on page open — click Run on any tool to start automation',
+        }
       : { tone: 'neutral', label: 'Ready' };
   }
   if (turn?.deliveryStage && DELIVERY_DISPLAY[turn.deliveryStage]) return DELIVERY_DISPLAY[turn.deliveryStage];
@@ -82,7 +143,8 @@ export function formatLifecycleStatus(
 }
 
 export function renderRiskBadge(headerRow: HTMLElement, risk: CardRiskInfo): void {
-  const badge = headerRow.querySelector<HTMLSpanElement>(':scope > .dw-risk-badge') ?? headerRow.appendChild(mk('span'));
+  const badge =
+    headerRow.querySelector<HTMLSpanElement>(':scope > .dw-risk-badge') ?? headerRow.appendChild(mk('span'));
   const nextClass = `dw-risk-badge dw-risk-badge--${risk.level}`;
   if (badge.className !== nextClass) badge.className = nextClass;
   if (badge.dataset.riskLevel !== risk.level) badge.dataset.riskLevel = risk.level;
@@ -102,7 +164,8 @@ export function renderRiskBadge(headerRow: HTMLElement, risk: CardRiskInfo): voi
 }
 
 export function renderLifecyclePill(card: HTMLElement, display: CardLifecycleDisplay): void {
-  const container = card.querySelector<HTMLElement>('.function-name-left') ?? card.querySelector<HTMLElement>('.function-name') ?? card;
+  const container =
+    card.querySelector<HTMLElement>('.function-name-left') ?? card.querySelector<HTMLElement>('.function-name') ?? card;
   const pill = container.querySelector<HTMLSpanElement>('.dw-lifecycle-pill') ?? container.appendChild(mk('span'));
   const nextClass = `dw-lifecycle-pill dw-lifecycle-pill--${display.tone}`;
   const nextTitle = display.detail ?? display.label;
@@ -116,8 +179,10 @@ const activeCountdowns = new WeakMap<HTMLElement, { cleanup: () => void; onCance
 
 export function clearCardCountdown(card: HTMLElement): void {
   const active = activeCountdowns.get(card);
-  if (active) { activeCountdowns.delete(card); active.cleanup(); }
-  else card.querySelector(':scope > .dw-countdown-bar')?.remove();
+  if (active) {
+    activeCountdowns.delete(card);
+    active.cleanup();
+  } else card.querySelector(':scope > .dw-countdown-bar')?.remove();
 }
 
 export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): () => void {
@@ -126,7 +191,10 @@ export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): ()
     const existingBar = card.querySelector<HTMLElement>(':scope > .dw-countdown-bar[data-phase="waiting"]');
     if (existingBar && existingBar.querySelector('.dw-countdown-label')?.textContent === targetLabel) {
       const existing = activeCountdowns.get(card);
-      if (existing) { existing.onCancel = opts.onCancel; return existing.cleanup; }
+      if (existing) {
+        existing.onCancel = opts.onCancel;
+        return existing.cleanup;
+      }
       return () => existingBar.remove();
     }
   }
@@ -144,7 +212,11 @@ export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): ()
   progress.max = 100;
   progress.setAttribute(
     'aria-label',
-    opts.phase === 'submit' ? 'Countdown before sending reply' : opts.phase === 'waiting' ? 'Waiting for host reply to finish' : 'Countdown before auto-running tool',
+    opts.phase === 'submit'
+      ? 'Countdown before sending reply'
+      : opts.phase === 'waiting'
+        ? 'Waiting for host reply to finish'
+        : 'Countdown before auto-running tool',
   );
   bar.append(row, progress);
   insertAfterCardHeader(card, bar);
@@ -154,15 +226,28 @@ export function showCardCountdown(card: HTMLElement, opts: CountdownOptions): ()
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    if (timer !== undefined) { window.clearInterval(timer); timer = undefined; }
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+      timer = undefined;
+    }
     bar.remove();
     if (activeCountdowns.get(card) === entry) activeCountdowns.delete(card);
   };
   const entry = { cleanup, onCancel: opts.onCancel };
   activeCountdowns.set(card, entry);
-  onDelegatedClick(cancelBtn, ev => { ev.stopPropagation(); const cancel = entry.onCancel; cleanup(); cancel(); });
+  onDelegatedClick(cancelBtn, ev => {
+    ev.stopPropagation();
+    const cancel = entry.onCancel;
+    cleanup();
+    cancel();
+  });
 
-  if (opts.phase === 'waiting' || typeof opts.endsAt !== 'number' || typeof opts.totalMs !== 'number' || opts.totalMs <= 0) {
+  if (
+    opts.phase === 'waiting' ||
+    typeof opts.endsAt !== 'number' ||
+    typeof opts.totalMs !== 'number' ||
+    opts.totalMs <= 0
+  ) {
     progress.removeAttribute('value');
     labelEl.textContent = targetLabel;
     return cleanup;
@@ -197,7 +282,10 @@ export function showActionStrip(card: HTMLElement, opts: ActionStripOptions): vo
     for (const action of opts.actions) {
       const btn = mk('button', `dw-action-btn dw-action-btn--${action.kind ?? 'secondary'}`, action.label);
       btn.type = 'button';
-      onDelegatedClick(btn, ev => { ev.stopPropagation(); action.onClick(); });
+      onDelegatedClick(btn, ev => {
+        ev.stopPropagation();
+        action.onClick();
+      });
       wrap.appendChild(btn);
     }
     strip.appendChild(wrap);
@@ -206,11 +294,7 @@ export function showActionStrip(card: HTMLElement, opts: ActionStripOptions): vo
 }
 
 export async function openTraceViewer(): Promise<boolean> {
-  if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') return false;
-  try {
-    const resp = await chrome.runtime.sendMessage({ type: 'mcp:open-trace' });
-    return Boolean(resp?.ok || resp?.success || resp?.payload?.ok);
-  } catch { return false; }
+  return false;
 }
 
 export const isAdapterControlError = (message: string): boolean =>
@@ -228,7 +312,9 @@ export function ensureLifecycleCardSync(): void {
     if (!snapshot || typeof document === 'undefined') return;
     for (const call of snapshot.calls) {
       const cards = new Set<HTMLElement>([
-        ...getAllCardHosts().map(h => h.card).filter(c => c.dataset.callKey === call.callKey),
+        ...getAllCardHosts()
+          .map(h => h.card)
+          .filter(c => c.dataset.callKey === call.callKey),
         ...document.querySelectorAll<HTMLElement>(`.function-block[data-call-key="${call.callKey}"]`),
       ]);
       if (cards.size === 0) continue;

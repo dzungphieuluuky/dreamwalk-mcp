@@ -20,27 +20,28 @@ interface ManagerHandle {
 }
 
 describe('server config resolution', () => {
-  it('derives the default URL from the resolved transport type', () => {
-    expect(defaultServerUrlFor('sse')).toBe('http://localhost:3006/sse');
-    expect(defaultServerUrlFor('websocket')).toBe('ws://localhost:3006/message');
+  it('derives the default URL from Streamable HTTP and rewrites legacy SSE/WS defaults', () => {
     expect(defaultServerUrlFor('streamable-http')).toBe('http://localhost:3006/mcp');
     expect(DEFAULT_STREAMABLE_HTTP_URL).toBe('http://localhost:3006/mcp');
 
-    // Stored connectionType overrides fallbackType AND drives the default URL when uri is unset.
-    expect(resolveServerConfig({ mcpConnectionType: 'streamable-http' }, 'sse')).toEqual({
+    expect(resolveServerConfig({ mcpConnectionType: 'streamable-http' })).toEqual({
       uri: 'http://localhost:3006/mcp',
       connectionType: 'streamable-http',
     });
-    expect(resolveServerConfig({ mcpConnectionType: 'websocket' }, 'sse')).toEqual({
-      uri: 'ws://localhost:3006/message',
-      connectionType: 'websocket',
+    expect(resolveServerConfig({ mcpConnectionType: 'websocket' })).toEqual({
+      uri: 'http://localhost:3006/mcp',
+      connectionType: 'streamable-http',
+    });
+    expect(resolveServerConfig({ mcpServerUrl: 'http://localhost:3006/sse', mcpConnectionType: 'sse' })).toEqual({
+      uri: 'http://localhost:3006/mcp',
+      connectionType: 'streamable-http',
     });
     expect(resolveServerConfig({}, 'streamable-http')).toEqual({
       uri: 'http://localhost:3006/mcp',
       connectionType: 'streamable-http',
     });
     expect(
-      resolveServerConfig({ mcpServerUrl: 'http://127.0.0.1:4000/mcp', mcpConnectionType: 'streamable-http' }, 'sse'),
+      resolveServerConfig({ mcpServerUrl: 'http://127.0.0.1:4000/mcp', mcpConnectionType: 'streamable-http' }),
     ).toEqual({
       uri: 'http://127.0.0.1:4000/mcp',
       connectionType: 'streamable-http',

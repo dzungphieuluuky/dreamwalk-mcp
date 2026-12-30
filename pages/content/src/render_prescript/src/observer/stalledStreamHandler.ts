@@ -1,10 +1,27 @@
 import { cardStyle, getAllCardHosts, getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
-import { CONFIG } from '../core/config';
+import { CONFIG, getUserTurnSelector } from '../core/config';
 import { checkStreamingUpdates, abruptlyEndedStreams } from './streamObserver';
 import { renderedFunctionBlocks, renderFunctionCall } from '../renderer/index';
+import { hostBusy, isAutomationArmed, isInLatestTurn } from '../../../services/automation-batch';
+import { announceUnrunnableBlock } from '../../../services/parse-error-announcer';
+import { useAppState } from '../../../stores/appState';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('StalledStreamHandler');
+const USER_MESSAGE_SELECTOR =
+  getUserTurnSelector() ??
+  [
+    '[data-message-author-role="user"]',
+    '[data-content-search-unit-key$=":user"]',
+    '[data-testid="user-message"]',
+    '[data-message-bubble="right"]',
+    'user-query',
+    '[data-turn-role="User"]',
+    '[class*="UserMessage__"]',
+    '[class*="group/user"]',
+    'div._9663006',
+  ].join(', ');
+const isInUserMessage = (el: Element): boolean => Boolean(el.closest(USER_MESSAGE_SELECTOR));
 
 declare global {
   interface Window {
@@ -69,7 +86,7 @@ export const detectPreExistingIncompleteBlocks = (): void => {
   const functionBlocks = document.querySelectorAll('.function-block.function-loading');
   const potentialFunctionCalls = Array.from(document.querySelectorAll('pre, code')).filter(el => {
     const content = el.textContent || '';
-    return content.includes('<function_calls>') || content.includes('<invoke') || content.includes('<parameter');
+    return content.includes('@@DW_CALL') && !content.includes('@@DW_END');
   });
   const elementsToProcess = new Set([...shadowLoading, ...Array.from(functionBlocks), ...potentialFunctionCalls]);
 
@@ -168,6 +185,25 @@ export const createStalledIndicator = (blockId: string, block: HTMLElement, isAb
   indicator.appendChild(message);
   indicator.appendChild(retryButton);
   block.appendChild(indicator);
+
+  const prefs = useAppState.getState().preferences;
+  if (
+    (isAbrupt || !hostBusy()) &&
+    isAutomationArmed() &&
+    isInLatestTurn(block) &&
+    !isInUserMessage(block) &&
+    prefs?.autoExecute &&
+    prefs?.autoInsert
+  ) {
+    announceUnrunnableBlock({
+      cardId: blockId,
+      message: span.textContent || 'Stream ended abruptly before tool call completed.',
+      reason: 'stalled_stream',
+      callId: block.dataset.callId || undefined,
+      hostIsBusy: false,
+      autoAllowed: true,
+    });
+  }
 };
 
 export const startStalledStreamDetection = (): void => {

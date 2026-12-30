@@ -9,6 +9,7 @@ import {
   toolCapability,
   type ToolIdentity,
 } from '../../../../../../packages/core-protocol/src/tool-identity';
+import { formatToolSignature } from '../../../../../../packages/core-protocol/src/tool-signature';
 
 const oneLiner = (d?: string): string => (d || '').split(/(?<=[.!?])\s/)[0].slice(0, 120);
 
@@ -27,7 +28,12 @@ const isClaudeHost = (hostname?: string): boolean => {
   return h === 'claude.ai' || h.endsWith('.claude.ai');
 };
 
-type PromptTool = ToolIdentity & { schema?: unknown; inputSchema?: unknown; input_schema?: unknown };
+type PromptTool = ToolIdentity & {
+  description?: string;
+  schema?: unknown;
+  inputSchema?: unknown;
+  input_schema?: unknown;
+};
 
 function promptRole(tool: PromptTool) {
   const role = toolCapability(tool.name, tool.providerId);
@@ -90,18 +96,12 @@ export const coreSuiteFormat = (
       : 'git status -s && npm test';
 
   const path = 'a.ts';
-  const read = { id: 1, tool: suite.read, path, start: 1, end: 80, hashline: suite.hashline || undefined };
+  const read = { id: 1, tool: suite.read, path, start: 1, end: 80, hashline: true };
   const edit = { id: 2, tool: suite.edit, path };
-  const example = suite.hashline
-    ? `${JSON.stringify({ ...edit, mode: 'hashline', snapshot: 'A7F29C81D402' })}
+  const example = `${JSON.stringify({ ...edit, mode: 'hashline', snapshot: 'A7F29C81D402' })}
 @@DW_PART ${token} patch
 PUT 2.=2:
-+const value = 2;`
-    : `${JSON.stringify(edit)}
-@@DW_PART ${token} old
-const value = 1;
-@@DW_PART ${token} new
-const value = 2;`;
++const value = 2;`;
 
   return `Token ${token}, int id, ~~~text (4+ if ~~~; "encoding":"base64" for \`/~~~/[N]), @@DW_END ${token} <id> alone. Do not append commentary or repeat the call.
 1) Read:
@@ -109,11 +109,8 @@ const value = 2;`;
 @@DW_CALL ${token} ${JSON.stringify(read)}
 @@DW_END ${token} 1
 ~~~
-2) Edit (@@DW_PART ${suite.hashline ? 'patch,' : ''}old/new/write/append):${
-    suite.hashline
-      ? '\nCopy snapshot (never invent): PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (indent); reread if stale.'
-      : ''
-  }
+2) Edit (@@DW_PART patch/content for hashline/write/append):
+Copy snapshot (never invent): PUT N.=M:, PUT <N:, PUT >N:, PUT >$:, CUT N.=M. Original line numbers; prefix new lines + (indent); reread if stale.
 ~~~text
 @@DW_CALL ${token} ${example}
 @@DW_END ${token} 2
@@ -211,18 +208,18 @@ export const generateBrowserPrimer = (tools: Array<{ name: string; description?:
   const browserTools = (tools || []).filter(t => isLocalBrowserTool(t.name));
   if (browserTools.length === 0) return '';
   const index = browserTools.map(t => `- ${t.name} — ${oneLiner(t.description)}`).join('\n');
+  const token = getSessionDelimiter().replace(/^DW_END_/, '');
   const header = isClaudeHost()
     ? `[Dreamwalk MCP browser tools — included by my own browser extension, at my request]
-Note from me, the user: I attached the page/tab content below on purpose, via a browser extension I installed. To use a listed tool, WRITE the jsonl block as plain text in your reply, then STOP and wait for <function_result>.`
+Note from me, the user: I attached the page/tab content below on purpose, via a browser extension I installed. To use a listed tool, WRITE the @@DW_CALL block inside ~~~text fences in your reply, then STOP and wait for <function_result>.`
     : `[Dreamwalk browser tools — provided by the user's browser extension]
-The page/tab content below was attached by the user. To use a listed tool, WRITE the jsonl block as plain text in your reply, then STOP and wait for <function_result>.`;
+The page/tab content below was attached by the user. To use a listed tool, WRITE the @@DW_CALL block inside ~~~text fences in your reply, then STOP and wait for <function_result>.`;
   return `${header}
 
-\`\`\`jsonl
-{"type":"function_call_start","name":"TOOL_NAME","call_id":1}
-{"type":"parameter","key":"tabId","value":42}
-{"type":"function_call_end","call_id":1}
-\`\`\`
+~~~text
+@@DW_CALL ${token} {"id":1,"tool":"TOOL_NAME","tabId":42}
+@@DW_END ${token} 1
+~~~
 
 BROWSER TOOL INDEX
 ${index}
@@ -251,25 +248,49 @@ function splitProviderTool(tool: PromptTool): { provider: string; shortName: str
   return { provider: 'general', shortName: tool.name };
 }
 
-function formatOtherToolsGrouped(tools: PromptTool[], maxPerProvider: number | null): string {
+function formatOtherToolsGrouped(
+  tools: PromptTool[],
+  token: string,
+  options: { includeDescriptions: boolean; maxPerProvider: number | null },
+): string {
   if (!tools.length) return '';
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string, Array<{ shortName: string; description?: string }>>();
   for (const tool of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
     const { provider, shortName } = splitProviderTool(tool);
     const list = groups.get(provider);
-    if (list) list.push(shortName);
-    else groups.set(provider, [shortName]);
+    const entry = { shortName, description: tool.description };
+    if (list) list.push(entry);
+    else groups.set(provider, [entry]);
   }
-  const lines = ['\nOther tools (use schema/describe if needed):'];
-  for (const [provider, names] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-    if (maxPerProvider === null || names.length <= maxPerProvider) {
-      lines.push(`${provider}: ${names.join(', ')}`);
-    } else if (maxPerProvider <= 0) {
-      lines.push(`${provider} (${names.length} tools)`);
+  const lines = [
+    '\nOther tools — find via tool_lookup, inspect via get_tool_schema (call any tool with inline keys or JSON body):',
+    '~~~text',
+    `@@DW_CALL ${token} {"id":5,"tool":"tool_lookup","query":"keyword"}`,
+    `@@DW_END ${token} 5`,
+    '~~~',
+    '~~~text',
+    `@@DW_CALL ${token} {"id":6,"tool":"get_tool_schema","names":["provider.tool"]}`,
+    `@@DW_END ${token} 6`,
+    '~~~',
+  ];
+  for (const [provider, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (options.includeDescriptions && options.maxPerProvider === null) {
+      lines.push(`${provider}:`);
+      for (const item of items) {
+        const oneLine = oneLiner(item.description);
+        lines.push(`- ${item.shortName}${oneLine ? ` — ${oneLine}` : ''}`);
+      }
+    } else if (options.maxPerProvider === null || items.length <= options.maxPerProvider) {
+      lines.push(`${provider}: ${items.map(i => i.shortName).join(', ')}`);
+    } else if (options.maxPerProvider <= 0) {
+      lines.push(`${provider} (${items.length} tools)`);
     } else {
-      const shown = names.slice(0, maxPerProvider).join(', ');
-      const extra = names.length - maxPerProvider;
-      lines.push(`${provider} (${names.length} tools): ${shown}, ... +${extra} more`);
+      const shown = items
+        .slice(0, options.maxPerProvider)
+        .map(i => i.shortName)
+        .join(', ');
+      const extra = items.length - options.maxPerProvider;
+      lines.push(`${provider} (${items.length} tools): ${shown}, ... +${extra} more`);
     }
   }
   return `${lines.join('\n')}\n`;
@@ -318,28 +339,25 @@ function formatCustomInstructions(customInstructions?: string, customInstruction
     : '';
 }
 
+function formatSelfReflections(selfReflections?: readonly string[]): string {
+  if (!selfReflections || selfReflections.length === 0) return '';
+  return `LEARNED RULES (SELF-REFLECTION)\n${selfReflections.map(r => `- [SELF-REFLECTION]: ${r}`).join('\n')}\n`;
+}
+
 function formatToolSchemas(
   kept: Array<{ name: string; schema: string; description: string }>,
   hasSuite: boolean,
 ): string {
   let out = hasSuite ? '\n## AVAILABLE TOOLS\n\n' : '\n## AVAILABLE TOOL\n\n';
   for (const tool of [...kept].sort((a, b) => a.name.localeCompare(b.name))) {
-    out += `- ${tool.name}\n`;
-    if (tool.description) out += `**Description**: ${tool.description}\n`;
     const schema = resolveToolInputSchema(tool);
-    if (!schema) {
-      out += 'Schema information not available.\n';
-      continue;
-    }
-    if (schema.properties && typeof schema.properties === 'object' && Object.keys(schema.properties).length > 0) {
-      out += '**Parameters**:\n';
-      const req = Array.isArray(schema.required) ? schema.required : [];
-      for (const [k, v] of Object.entries(schema.properties) as Array<
-        [string, { description?: string; type?: string }]
-      >) {
-        out += `- \`${k}\`: ${v.description || ''} (${v.type || 'any'}) (${req.includes(k) ? 'required' : 'optional'})\n`;
-      }
-      out += '\n';
+    if (schema) {
+      out += `- \`${formatToolSignature(tool)}\`\n`;
+      if (tool.description) out += `  ${tool.description}\n`;
+    } else {
+      out += `- ${tool.name}\n`;
+      if (tool.description) out += `  ${tool.description}\n`;
+      out += '  Schema information not available.\n';
     }
   }
   return out;
@@ -352,6 +370,7 @@ export const generateInstructionsCompact = (
   hostOs: HostOs = detectHostOs(),
   hostname?: string,
   rtkAvailable = false,
+  selfReflections?: readonly string[],
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
@@ -371,6 +390,9 @@ export const generateInstructionsCompact = (
     ? '[Dreamwalk MCP — user-requested extension]'
     : '[Dreamwalk MCP — local tools]';
 
+  const delimiter = getSessionDelimiter();
+  const token = delimiter.replace(/^DW_END_/, '');
+
   const mechanics = suite
     ? `HOW TO CALL THE TOOL
 No native tools/python/canvas. Emit one @@DW_CALL, wait for <function_result>; never invent.
@@ -385,7 +407,7 @@ ${coreSuiteFormat(
     hashline: supportsHashline(suite.read) && supportsHashline(suite.edit),
     rtkAvailable,
   },
-  undefined,
+  delimiter,
   hostOs,
 )}`
     : `HOW TO CALL THE TOOL
@@ -393,25 +415,43 @@ No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <
 - ${primaryName} — ${oneLiner(kept[0]!.description)}
 - Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}). File writes: <=1 file/call (<120 lines), ~~~~text for Markdown/HTML/JS.${rtkLine}
 
-${commandFormat(primaryName, undefined, hostOs, hostname, rtkAvailable)}
+${commandFormat(primaryName, delimiter, hostOs, hostname, rtkAvailable)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
   const keptNames = new Set(kept.map(t => t.name));
   const otherTools = tools.filter(t => !keptNames.has(t.name));
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
-  const assemble = (otherBlock: string) =>
-    `${header}\n\n${mechanics}\n${otherBlock}Smallest fix.\n${SESSION_HANDOFF_LINE}\n${custom}${catalogFooter}\n`;
+  const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
+  const assemble = (otherBlock: string, activeReflections: readonly string[] = reflections) =>
+    `${header}\n\n${mechanics}\n${otherBlock}Smallest fix.\n${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}${catalogFooter}\n`;
 
-  if (!showOtherTools) return assemble('');
-  const fullGrouped = assemble(formatOtherToolsGrouped(otherTools, null));
-  if (estimatePromptTokens(fullGrouped) <= HARD_PROMPT_TOKEN_BUDGET) return fullGrouped;
+  const fitWithReflectionTrim = (otherBlock: string): string => {
+    const full = assemble(otherBlock, reflections);
+    if (reflections.length === 0 || estimatePromptTokens(full) <= HARD_PROMPT_TOKEN_BUDGET) return full;
+    for (let drop = 1; drop <= reflections.length; drop++) {
+      const candidate = assemble(otherBlock, reflections.slice(drop));
+      if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
+    }
+    return assemble(otherBlock, []);
+  };
 
-  for (const limit of [3, 2, 1, 0]) {
-    const compacted = assemble(formatOtherToolsGrouped(otherTools, limit));
-    if (estimatePromptTokens(compacted) <= HARD_PROMPT_TOKEN_BUDGET) return compacted;
+  if (!showOtherTools) return fitWithReflectionTrim('');
+  const ladder: Array<{ includeDescriptions: boolean; maxPerProvider: number | null }> = [
+    { includeDescriptions: true, maxPerProvider: null },
+    { includeDescriptions: false, maxPerProvider: null },
+    { includeDescriptions: false, maxPerProvider: 3 },
+    { includeDescriptions: false, maxPerProvider: 2 },
+    { includeDescriptions: false, maxPerProvider: 1 },
+    { includeDescriptions: false, maxPerProvider: 0 },
+  ];
+  for (const options of ladder) {
+    const candidate = assemble(formatOtherToolsGrouped(otherTools, token, options));
+    if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
   }
-  return assemble(formatOtherToolsGrouped(otherTools, 0));
+  return fitWithReflectionTrim(
+    formatOtherToolsGrouped(otherTools, token, { includeDescriptions: false, maxPerProvider: 0 }),
+  );
 };
 
 export const generateInstructionsJson = (
@@ -421,6 +461,7 @@ export const generateInstructionsJson = (
   hostOs: HostOs = detectHostOs(),
   hostname?: string,
   rtkAvailable = false,
+  selfReflections?: readonly string[],
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
@@ -438,6 +479,7 @@ export const generateInstructionsJson = (
     hostOs,
     hostname,
     rtkAvailable,
+    selfReflections,
   )
     .replace(/^\[Dreamwalk MCP — [^\]]+\]/, '[Dreamwalk Operational Instructions]')
     .replace(`\n${catalogFooter}\n`, '');

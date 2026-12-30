@@ -37,20 +37,6 @@ describe('atomicWriteFile rename failure handling', () => {
         return err;
       };
 
-      it('returns an error, preserves original bytes, and cleans up temp file on replace edit', async () => {
-        const file = join(workDir, 'target.txt');
-        writeFileSync(file, 'before', 'utf8');
-        renameMock.mockRejectedValueOnce(makeErr());
-
-        const res = await executeBuiltinTool('edit', { path: file, old: 'before', new: 'after' });
-
-        expect(renameMock).toHaveBeenCalledTimes(1);
-        expect(res.isError).toBe(true);
-        expect(res.content[0].text).toContain(`mock rename failure (${code})`);
-        expect(readFileSync(file, 'utf8')).toBe('before');
-        expect(readdirSync(workDir).filter(f => f.startsWith('.dw-tmp-'))).toEqual([]);
-      });
-
       it('returns an error, preserves original bytes, and cleans up temp file on mode: write', async () => {
         const file = join(workDir, 'target.txt');
         writeFileSync(file, 'before', 'utf8');

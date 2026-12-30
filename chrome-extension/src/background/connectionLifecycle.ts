@@ -1,26 +1,27 @@
 import { isLoopback } from '../../../packages/core-protocol/src/streamable-http';
 import type { TransportType } from '../mcpclient/index';
 
-export const DEFAULT_SSE_URL = 'http://localhost:3006/sse';
-export const DEFAULT_WEBSOCKET_URL = 'ws://localhost:3006/message';
 export const DEFAULT_STREAMABLE_HTTP_URL = 'http://localhost:3006/mcp';
-export const DEFAULT_CONNECTION_TYPE: TransportType = 'sse';
+export const DEFAULT_CONNECTION_TYPE: TransportType = 'streamable-http';
 
-export function defaultServerUrlFor(type: TransportType): string {
-  if (type === 'websocket') return DEFAULT_WEBSOCKET_URL;
-  if (type === 'streamable-http') return DEFAULT_STREAMABLE_HTTP_URL;
-  return DEFAULT_SSE_URL;
+export function defaultServerUrlFor(_type: TransportType = DEFAULT_CONNECTION_TYPE): string {
+  return DEFAULT_STREAMABLE_HTTP_URL;
 }
 
 export function resolveServerConfig(
-  stored: { mcpServerUrl?: string; mcpConnectionType?: TransportType },
-  fallbackType: TransportType = DEFAULT_CONNECTION_TYPE,
+  stored: { mcpServerUrl?: string; mcpConnectionType?: string },
+  _fallbackType: TransportType = DEFAULT_CONNECTION_TYPE,
 ): { uri: string; connectionType: TransportType } {
-  const connectionType = stored.mcpConnectionType || fallbackType;
-  return {
-    uri: stored.mcpServerUrl || defaultServerUrlFor(connectionType),
-    connectionType,
-  };
+  const rawUri = stored.mcpServerUrl?.trim() || '';
+  if (
+    !rawUri ||
+    rawUri === 'http://localhost:3006/sse' ||
+    rawUri === 'http://127.0.0.1:3006/sse' ||
+    /^wss?:\/\/(?:localhost|127\.0\.0\.1):3006\/message$/.test(rawUri)
+  ) {
+    return { uri: DEFAULT_STREAMABLE_HTTP_URL, connectionType: 'streamable-http' };
+  }
+  return { uri: rawUri, connectionType: 'streamable-http' };
 }
 
 export function validateProxyTokenUpdate(input: {

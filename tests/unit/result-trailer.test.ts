@@ -69,38 +69,21 @@ describe('coding guidance', () => {
 });
 
 describe('diagnoseDrift', () => {
-  it('steers legacy <mcp_call> output to jsonl (not read by prescript)', () => {
-    expect(diagnoseDrift('<mcp_call id="1" tool="read"><args>{"path":"x"}</args></mcp_call>')).toContain(
-      'not read here',
-    );
-    expect(diagnoseDrift('<mcp_call tool="read"><args>{}</args></mcp_call>')).toContain('jsonl');
-  });
-
-  it('classifies truncated jsonl (missing function_call_end)', () => {
-    expect(diagnoseDrift('{"type":"function_call_start","name":"read","call_id":1}')).toContain('truncated');
-  });
-
-  it('returns null for clean complete jsonl and antml calls', () => {
-    const jsonl =
-      '{"type":"function_call_start","name":"read","call_id":1}\n' +
-      '{"type":"parameter","key":"path","value":"x"}\n' +
-      '{"type":"function_call_end","call_id":1}';
-    expect(diagnoseDrift(jsonl)).toBeNull();
-    expect(
-      diagnoseDrift(
-        '<function_calls><invoke name="read" call_id="1"><parameter name="path">x</parameter></invoke></function_calls>',
-      ),
-    ).toBeNull();
-  });
-
-  it('classifies truncated antml (missing </invoke>)', () => {
+  it('steers retired legacy <mcp_call>, JSONL, and <invoke> output to @@DW_CALL', () => {
+    expect(diagnoseDrift('<mcp_call id="1" tool="read"><args>{"path":"x"}</args></mcp_call>')).toContain('retired');
+    expect(diagnoseDrift('<mcp_call tool="read"><args>{}</args></mcp_call>')).toContain('@@DW_CALL');
+    expect(diagnoseDrift('{"type":"function_call_start","name":"read","call_id":1}')).toContain('retired');
     expect(diagnoseDrift('<function_calls><invoke name="read" call_id="1"><parameter name="path">x')).toContain(
-      'truncated',
+      'retired',
     );
+    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toContain('@@DW_CALL');
   });
 
-  it('classifies invoke missing name', () => {
-    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toContain('missing its name');
+  it('returns null for clean fenced @@DW_CALL and diagnoses unfenced or truncated @@DW_CALL', () => {
+    const fenced = '~~~text\n@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}\n@@DW_END ABC123 1\n~~~';
+    expect(diagnoseDrift(fenced)).toBeNull();
+    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}\n@@DW_END ABC123 1')).toContain('fence');
+    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}')).toContain('truncated');
   });
 });
 

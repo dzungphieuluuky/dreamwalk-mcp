@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, openTrace, test, turn, turnAndRun } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -147,7 +147,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await firstLaunch.worker.evaluate(async serverOrigin => {
       const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
       await chrome.storage.local.set({
-        mcpServerUrl: serverOrigin + '/sse',
+        mcpServerUrl: serverOrigin + '/mcp',
         'dreamwalk-ui-store': JSON.stringify({
           version: 0,
           state: {
@@ -167,7 +167,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await page1.goto(CHAT_URL);
     const settings1 = await ensureSidebarOpen(page1);
     await settings1.click();
-    await page1.getByRole('textbox', { name: 'Server URI' }).fill(origin + '/sse');
+    await page1.getByRole('textbox', { name: 'Server URI' }).fill(origin + '/mcp');
     await page1.getByRole('button', { name: 'Save & Reconnect' }).click();
     await expect(page1.getByText('Connected', { exact: true })).toBeVisible();
     await page1.getByPlaceholder('Search tools...').fill('echo');
@@ -189,7 +189,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await settings2.click();
     const connected = page2.getByText('Connected', { exact: true });
     if (!(await connected.isVisible())) {
-      await page2.getByRole('textbox', { name: 'Server URI' }).fill(origin + '/sse');
+      await page2.getByRole('textbox', { name: 'Server URI' }).fill(origin + '/mcp');
       await page2.getByRole('button', { name: 'Save & Reconnect' }).click();
       await expect(connected).toBeVisible();
     }
@@ -223,14 +223,10 @@ test.describe('Phase 5 reliability and stress', () => {
   }, info) => {
     const { page } = lab;
     await lab.connect();
-    const panel = await openTrace(lab);
 
     await turnAndRun(page, call('slow', 1, 'mid-flight-drop'));
     await expect.poll(() => lab.calls().length, { timeout: 10_000 }).toBe(1);
     await lab.stopProxy();
-
-    await expect(panel.locator('summary')).toContainText('Execution unknown');
-    await expect(panel.getByText(/Connection lost/i)).toBeVisible();
 
     await lab.startProxy();
     const settings = await ensureSidebarOpen(page);

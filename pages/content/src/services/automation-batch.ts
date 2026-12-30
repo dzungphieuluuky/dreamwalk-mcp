@@ -1,4 +1,5 @@
 import { ASSISTANT_TURN_SELECTOR } from '../render_prescript/src/parser/literalCommand';
+import { USER_TURN_SELECTOR } from './automation-delivery';
 import {
   AutomationStateMachine,
   EPHEMERAL_SCOPE_PATHS,
@@ -21,6 +22,8 @@ interface ArmedSession {
   key: string;
   origin: string;
   pathname: string;
+  anchor?: Element | null;
+  promoted?: boolean;
 }
 
 // Strictly in-memory per content-script tab — never persisted to storage.
@@ -39,8 +42,11 @@ function parseUrlParts(href: string): ArmedSession {
   }
 }
 
-export function armAutomationSession(href = typeof location !== 'undefined' ? location.href : ''): void {
-  armedSession = parseUrlParts(href);
+export function armAutomationSession(
+  href = typeof location !== 'undefined' ? location.href : '',
+  anchor?: Element | null,
+): void {
+  armedSession = { ...parseUrlParts(href), anchor: anchor ? lightAnchor(anchor) : null, promoted: false };
 }
 
 export function disarmAutomationSession(): void {
@@ -50,13 +56,31 @@ export function disarmAutomationSession(): void {
 export function syncAutomationArmingForUrl(href = typeof location !== 'undefined' ? location.href : ''): boolean {
   if (!armedSession) return false;
   const next = parseUrlParts(href);
-  if (next.key === armedSession.key) return true;
+  const dead = () => Boolean(armedSession!.anchor && !armedSession!.anchor.isConnected);
+  if (next.key === armedSession.key) {
+    if (armedSession.promoted && dead()) {
+      armedSession = null;
+      return false;
+    }
+    return true;
+  }
   if (canPromoteConversation(armedSession.key, next.key)) {
-    armedSession = next;
+    if (dead()) {
+      armedSession = null;
+      return false;
+    }
+    armedSession = { ...next, anchor: armedSession.anchor, promoted: true };
     return true;
   }
   armedSession = null;
   return false;
+}
+
+export function confirmPromotedSession(): void {
+  if (armedSession?.promoted && (!armedSession.anchor || armedSession.anchor.isConnected)) {
+    armedSession.promoted = false;
+    armedSession.anchor = null;
+  }
 }
 
 export function isAutomationArmed(href = typeof location !== 'undefined' ? location.href : ''): boolean {
@@ -175,10 +199,18 @@ export function currentTurnFilter() {
   };
 }
 
+export function isInLatestTurn(node: Element): boolean {
+  const anchor = lightAnchor(node);
+  if (!anchor.isConnected || !currentTurnFilter()(anchor)) return false;
+  const u = document.querySelectorAll(USER_TURN_SELECTOR);
+  const last = u[u.length - 1];
+  return !last || !(anchor.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING);
+}
+
 export class AutomationBatch {
   trace?: Context;
   path = location.pathname;
-  readonly url = location.href;
+  url = location.href;
   conversationKey = normalizeConversationKey(location.href);
   readonly controller: AbortController;
   readonly signal: AbortSignal;
@@ -208,6 +240,7 @@ export class AutomationBatch {
   promoteIfPossible(href = location.href): boolean {
     if (!canPromoteConversation(this.conversationKey, href)) return false;
     this.conversationKey = normalizeConversationKey(href);
+    this.url = href;
     try {
       this.path = new URL(href).pathname;
     } catch {

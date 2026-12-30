@@ -23,7 +23,7 @@ type Automation = {
   sidebarVisible?: boolean;
   freshDefaults?: boolean;
 };
-type ProxyTransport = 'sse' | 'streamable-http' | 'websocket';
+type ProxyTransport = 'streamable-http';
 type Call = { name: string; args: Record<string, unknown>; start: number };
 type ExtensionWorker = Awaited<
   ReturnType<typeof chromium.launchPersistentContext>
@@ -103,12 +103,8 @@ function resetWorkspaceFiles(root: string) {
   }
 }
 
-function endpointFor(origin: string, port: number, transport: ProxyTransport): string {
-  return transport === 'streamable-http'
-    ? origin + '/mcp'
-    : transport === 'websocket'
-      ? `ws://127.0.0.1:${port}/message`
-      : origin + '/sse';
+function endpointFor(origin: string, _port: number, _transport: ProxyTransport): string {
+  return origin + '/mcp';
 }
 
 async function stopProcess(proc: ChildProcess | undefined) {
@@ -127,20 +123,10 @@ async function spawnProxyProcess(options: {
   token?: string;
   onData: (chunk: Buffer) => void;
 }): Promise<{ proc: ChildProcess; banner: string }> {
-  const outputTransport =
-    options.transport === 'streamable-http' ? 'streamableHttp' : options.transport === 'websocket' ? 'ws' : 'sse';
   let startupBuf = '';
   const proc = spawn(
     process.execPath,
-    [
-      'scripts/dreamwalk.mjs',
-      '--host',
-      '127.0.0.1',
-      '--port',
-      String(options.port),
-      '--outputTransport',
-      outputTransport,
-    ],
+    ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(options.port)],
     { env: { HOME: options.root, USERPROFILE: options.root, PATH: process.env.PATH, DREAMWALK_TOKEN: options.token } },
   );
   const onChunk = (data: Buffer) => {
@@ -213,7 +199,7 @@ async function wakeExtensionWorker(
       timeout: 10000,
     })
     .catch(() => undefined);
-  await parked.goto(`chrome-extension://${extensionId}/options/trace.html`, { waitUntil: 'domcontentloaded' });
+  await parked.goto(`chrome-extension://${extensionId}/options/index.html`, { waitUntil: 'domcontentloaded' });
   const live = getLiveWorker(context) ?? ((await swPromise) as ExtensionWorker | undefined);
   if (!live) throw new Error('Failed to wake extension service worker');
   await parked.goto('about:blank');
@@ -327,7 +313,7 @@ export const test = base.extend<
           const started = await spawnProxyProcess({
             root,
             port: internalPort,
-            transport: 'sse',
+            transport: 'streamable-http',
             onData: chunk => {
               if (workerState.activeLogPath) appendFileSync(workerState.activeLogPath, chunk);
             },
@@ -468,7 +454,7 @@ export const test = base.extend<
         await cdp.detach().catch(() => {});
       }
 
-      // Always navigate trace.html to wake the stopped worker after the first test
+      // Always navigate options/index.html to wake the stopped worker after the first test
       // (Playwright keeps the cached Worker handle in context.serviceWorkers()).
       worker = await wakeExtensionWorker(context, parked, extensionId, workerLab.hasRunTest);
       workerLab.hasRunTest = true;
@@ -498,7 +484,8 @@ export const test = base.extend<
           async ({ origin, automation, sidebarVisible }) => {
             const delays = { autoExecuteDelay: 0, autoInsertDelay: 0, autoSubmitDelay: 0 };
             await chrome.storage.local.set({
-              mcpServerUrl: origin + '/sse',
+              mcpServerUrl: origin + '/mcp',
+              mcpConnectionType: 'streamable-http',
               'dreamwalk-ui-store': JSON.stringify({
                 version: 0,
                 state: {
@@ -556,12 +543,12 @@ export const test = base.extend<
           }
         };
 
-        const startProxy = async (transport: ProxyTransport = 'sse', token?: string) => {
+        const startProxy = async (transport: ProxyTransport = 'streamable-http', token?: string) => {
           if (dedicatedProxy) {
             await stopProcess(dedicatedProxy);
             dedicatedProxy = undefined;
           }
-          if (isDefaultConfig && !token && transport === 'sse') {
+          if (isDefaultConfig && !token && transport === 'streamable-http') {
             await workerLab.ensureWarmProxy();
             activeRouting.allowedPorts.add(workerLab.port);
             if (!existsSync(log) && workerLab.warmBanner) {
@@ -569,7 +556,7 @@ export const test = base.extend<
             }
             workerLab.activeLogPath = log;
             workerLab.openWarmGate();
-            return endpointFor(workerLab.origin, workerLab.port, 'sse');
+            return endpointFor(workerLab.origin, workerLab.port, 'streamable-http');
           }
 
           workerLab.closeWarmGate();
@@ -596,12 +583,9 @@ export const test = base.extend<
           return endpointFor(targetOrigin, targetPort, transport);
         };
 
-        const connect = async (transport: ProxyTransport = 'sse') => {
+        const connect = async (transport: ProxyTransport = 'streamable-http') => {
           const endpoint = await startProxy(transport);
           await settings.click();
-          if (transport !== 'sse') {
-            await page!.getByLabel('Connection Type').selectOption(transport);
-          }
           await page!.getByRole('textbox', { name: 'Server URI' }).fill(endpoint);
           await page!.getByRole('button', { name: 'Save & Reconnect' }).click();
           await expect(page!.getByText('Connected', { exact: true })).toBeVisible();
@@ -707,24 +691,23 @@ export const test = base.extend<
 });
 
 export function call(name: string, id: number, message: string) {
-  return [
-    { type: 'function_call_start', name: 'sample.' + name, call_id: id },
-    { type: 'parameter', key: 'message', value: message },
-    { type: 'function_call_end', call_id: id },
-  ]
-    .map(row => JSON.stringify(row))
-    .join('\n');
+  return [`@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'sample.' + name, message })}`, '@@DW_END BRVTST ' + id].join(
+    '\n',
+  );
 }
 
-export async function turn(page: Page, text: string) {
-  await page.locator('main').evaluate((main, text) => {
+export async function turn(page: Page, text: string | string[]) {
+  const blocks = Array.isArray(text) ? text : [text];
+  await page.locator('main').evaluate((main, blocks) => {
     const assistant = document.createElement('div');
     assistant.dataset.messageAuthorRole = 'assistant';
-    const pre = document.createElement('pre');
-    pre.textContent = text;
-    assistant.append(pre);
+    for (const block of blocks) {
+      const pre = document.createElement('pre');
+      pre.textContent = block;
+      assistant.append(pre);
+    }
     main.append(assistant);
-  }, text);
+  }, blocks);
   return page.locator('main > div').last().locator('.function-block:visible');
 }
 
@@ -766,10 +749,4 @@ export async function restartWorker(extension: Page, worker: Lab['worker']) {
   await cdp.send('ServiceWorker.stopWorker', { versionId });
   await stopped;
   await cdp.detach();
-}
-
-export async function openTrace({ page, worker }: Lab) {
-  const panel = await page.context().newPage();
-  await panel.goto(new URL('/options/trace.html', worker.url()).href);
-  return panel;
 }

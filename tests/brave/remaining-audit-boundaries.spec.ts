@@ -3,7 +3,7 @@ import { call, test, turnAndRun } from './fixture';
 
 test('banner text in echo output does not fabricate Summary or Tests markdown', async ({ lab }, info) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const banner = '==== RELEASE NOTES ====\nLine 1\nLine 2\n';
   const cards = await turnAndRun(page, call('echo', 924, banner));
@@ -44,7 +44,7 @@ test('banner text in echo output does not fabricate Summary or Tests markdown', 
 
 test('failure and repeat-safe execution do not duplicate backend calls or overlap status UI', async ({ lab }, info) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   const cards = await turnAndRun(page, call('fail', 926, 'Already executed: not a dedupe'));
   await expect(cards.first().getByRole('status')).toContainText(/failed|error|sample\.fail/i);

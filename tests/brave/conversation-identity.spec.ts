@@ -1,4 +1,4 @@
-import { test, turn, turnAndRun, call, openTrace } from './fixture';
+import { test, turn, turnAndRun, call } from './fixture';
 import { expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -36,9 +36,8 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
 
     // Follow-up get_tool_result_range lookup stays scoped to /c/promoted-4
     const lookupCall = [
-      JSON.stringify({ type: 'function_call_start', name: 'get_tool_result_range', call_id: 402 }),
-      JSON.stringify({ type: 'parameter', key: 'call_id', value: '401' }),
-      JSON.stringify({ type: 'function_call_end', call_id: 402 }),
+      '@@DW_CALL CONV4 {"id":402,"tool":"get_tool_result_range","call_id":"401"}',
+      '@@DW_END CONV4 402',
     ].join('\n');
     const lookupCards = await turnAndRun(page, lookupCall);
     await expect(lookupCards.first().getByRole('status')).toContainText('get_tool_result_range');
@@ -49,24 +48,19 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
       window.history.pushState({}, '', '/c/other-4');
     });
     const isolatedCall = [
-      JSON.stringify({ type: 'function_call_start', name: 'get_tool_result_range', call_id: 403 }),
-      JSON.stringify({ type: 'parameter', key: 'call_id', value: '401' }),
-      JSON.stringify({ type: 'function_call_end', call_id: 403 }),
+      '@@DW_CALL CONV4 {"id":403,"tool":"get_tool_result_range","call_id":"401"}',
+      '@@DW_END CONV4 403',
     ].join('\n');
     const isolatedCards = await turnAndRun(page, isolatedCall);
     await expect(isolatedCards.first()).toContainText('No stored result');
   });
 
-  test('retry attempts on the same card render as Call 1 · Attempt 1 and Call 1 · Attempt 2 in Trace', async ({
-    lab,
-  }, info) => {
+  test('retry attempts on the same card run cleanly without duplication', async ({ lab }) => {
     const { page } = lab;
     await lab.connect();
-    const panel = await openTrace(lab);
-    await panel.setViewportSize({ width: 420, height: 820 });
 
     const cards = await turnAndRun(page, call('fail', 501, 'SECRET_RETRY'));
-    await expect(panel.locator('summary').first()).toContainText('Execution failed');
+    await expect(cards.first().getByRole('status')).toHaveText('sample.fail failed');
 
     // Retry on the same card
     const retryBtn = cards
@@ -75,31 +69,6 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
       .first();
     await retryBtn.click();
     await expect.poll(() => lab.calls().filter(c => c.name === 'fail').length, { timeout: 10000 }).toBe(2);
-
-    await expect(panel.locator('summary')).toHaveText([
-      'Call 1 · Attempt 1 · Execution failed',
-      'Call 1 · Attempt 2 · Execution failed',
-    ]);
-    await panel.screenshot({ path: info.outputPath('retry-trace.png'), fullPage: true });
-
-    await panel.bringToFront();
-    await panel.evaluate(() =>
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          writeText: async (text: string) => {
-            window.name = text;
-          },
-        },
-      }),
-    );
-    await panel.getByRole('button', { name: 'Copy diagnostics' }).click();
-    await expect(panel.getByText('Diagnostics copied.')).toBeVisible();
-    const report = await panel.evaluate(() => window.name);
-    expect(report).toContain('Call 1 · Attempt 1');
-    expect(report).toContain('Call 1 · Attempt 2');
-    expect(report).not.toContain('Call 2');
-    expect(report).not.toMatch(/SECRET_RETRY|sample\.fail|[a-f0-9]{8}-/);
   });
 
   test('provider-scoped dedupe blocks replay on same proxy and allows same call on a second proxy', async ({
@@ -138,11 +107,9 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
         }),
       );
       let log = '';
-      secondProxy = spawn(
-        process.execPath,
-        ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port2), '--outputTransport', 'sse'],
-        { env: { HOME: secondRoot, USERPROFILE: secondRoot, PATH: process.env.PATH } },
-      );
+      secondProxy = spawn(process.execPath, ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port2)], {
+        env: { HOME: secondRoot, USERPROFILE: secondRoot, PATH: process.env.PATH },
+      });
       secondProxy.stdout?.on('data', d => (log += d.toString()));
       secondProxy.stderr?.on('data', d => (log += d.toString()));
       await expect.poll(() => log.includes('Listening on'), { timeout: 10000 }).toBe(true);
@@ -153,7 +120,7 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
       // Reconnect UI to second proxy
       const settings = page.getByTitle('Server settings', { exact: true });
       await settings.click();
-      await page.getByRole('textbox', { name: 'Server URI' }).fill(`http://127.0.0.1:${port2}/sse`);
+      await page.getByRole('textbox', { name: 'Server URI' }).fill(`http://127.0.0.1:${port2}/mcp`);
       await page.getByRole('button', { name: 'Save & Reconnect' }).click();
       await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 

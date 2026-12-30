@@ -8,6 +8,11 @@ import {
   resetSessionDelimiterForTests,
 } from './instructionGeneratorCompact';
 import { useAppState } from '../../../stores/appState';
+import {
+  getSelfReflections,
+  hydrateSelfReflections,
+  subscribeSelfReflections,
+} from '../../../services/self-reflection-store';
 import { createLogger } from '@extension/shared/lib/logger';
 
 const logger = createLogger('instructionsService');
@@ -64,6 +69,7 @@ export const instructionsState = {
 
 function getNormalizedEnabledTools(): Array<{ name: string; description: string; schema: string }> {
   const { availableTools, isToolEnabled } = useAppState.getState();
+  if (!Array.isArray(availableTools) || typeof isToolEnabled !== 'function') return [];
   return availableTools
     .filter(tool => isToolEnabled(tool.name))
     .map(tool => ({
@@ -77,24 +83,30 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
 export function computeInstructionsInputSignature(): string {
   const { availableTools, isToolEnabled } = useAppState.getState();
   const { preferences } = useAppState.getState();
-  const allSig = availableTools
+  const safeTools = Array.isArray(availableTools) ? availableTools : [];
+  const canCheckEnabled = typeof isToolEnabled === 'function';
+  const allSig = safeTools
     .map(
       tool =>
         `${tool.providerId || ''}:${tool.name}:${tool.description || ''}:${supportsHashline(tool)}:${JSON.stringify(resolveToolInputSchema(tool) ?? {})}`,
     )
     .sort()
     .join('|');
-  const enabledSig = availableTools
-    .filter(tool => isToolEnabled(tool.name))
-    .map(tool => tool.name)
-    .sort()
-    .join('|');
+  const enabledSig = canCheckEnabled
+    ? safeTools
+        .filter(tool => isToolEnabled(tool.name))
+        .map(tool => tool.name)
+        .sort()
+        .join('|')
+    : '';
+  const reflectionsSig = getSelfReflections().join('\n');
   return [
     preferences.promptMode || 'compact',
     preferences.customInstructionsEnabled ? '1' : '0',
     preferences.customInstructions || '',
     useAppState.getState().serverInfo?.hostOs ?? '',
     useAppState.getState().serverInfo?.rtkAvailable ? '1' : '0',
+    reflectionsSig,
     allSig,
     enabledSig,
   ].join('\0');
@@ -107,6 +119,7 @@ export function buildCurrentInstructions(): string {
   const customInstructionsEnabled = !!preferences.customInstructionsEnabled;
   const hostOs = useAppState.getState().serverInfo?.hostOs;
   const rtkAvailable = Boolean(useAppState.getState().serverInfo?.rtkAvailable);
+  const selfReflections = getSelfReflections();
 
   return preferences.promptMode === 'full'
     ? generateInstructionsJson(
@@ -116,6 +129,7 @@ export function buildCurrentInstructions(): string {
         hostOs,
         undefined,
         rtkAvailable,
+        selfReflections,
       )
     : generateInstructionsCompact(
         enabledTools,
@@ -124,6 +138,7 @@ export function buildCurrentInstructions(): string {
         hostOs,
         undefined,
         rtkAvailable,
+        selfReflections,
       );
 }
 
@@ -133,7 +148,16 @@ export function buildCompactInstructions(): string {
   if (!enabledTools.length) return '';
   const hostOs = useAppState.getState().serverInfo?.hostOs;
   const rtkAvailable = Boolean(useAppState.getState().serverInfo?.rtkAvailable);
-  return generateInstructionsCompact(enabledTools, undefined, false, hostOs, undefined, rtkAvailable).trim();
+  const selfReflections = getSelfReflections();
+  return generateInstructionsCompact(
+    enabledTools,
+    undefined,
+    false,
+    hostOs,
+    undefined,
+    rtkAvailable,
+    selfReflections,
+  ).trim();
 }
 
 let syncUnsubscribers: Array<() => void> | null = null;
@@ -153,14 +177,20 @@ function syncIfChanged(): void {
  * ensures manual edits saved in `InstructionManager` persist until tools or
  * preferences actually change.
  */
+export function syncInstructionsForConversation(): void {
+  syncIfChanged();
+}
+
 export function ensureInstructionsSync(): () => void {
   if (!syncUnsubscribers) {
     lastSyncedSignature = null;
     const unsubTool = useAppState.subscribe(syncIfChanged);
     const unsubUI = useAppState.subscribe(syncIfChanged);
     const unsubConn = useAppState.subscribe(syncIfChanged);
-    syncUnsubscribers = [unsubTool, unsubUI, unsubConn];
+    const unsubReflections = subscribeSelfReflections(syncIfChanged);
+    syncUnsubscribers = [unsubTool, unsubUI, unsubConn, unsubReflections];
     syncIfChanged();
+    void hydrateSelfReflections();
   }
   return () => {
     // Singleton stays alive for the lifetime of the content script so popover

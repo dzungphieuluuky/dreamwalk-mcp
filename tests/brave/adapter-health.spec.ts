@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, openTrace, test, turn, turnAndRun } from './fixture';
+import { call, test, turn, turnAndRun } from './fixture';
 
 type CapabilityStatus = 'healthy' | 'degraded_fallback' | 'broken' | 'unsupported';
 type HealthCapability = 'composer' | 'attachment' | 'submit';
@@ -78,7 +78,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
   test('1. healthy baseline shows no warning and fallback selectors recover with Trace event', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;
-    const panel = await openTrace(lab);
     const { readHealth } = await getContentContext(page);
 
     // Healthy baseline
@@ -114,8 +113,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
       allowAutoSubmit: true,
       allowManualRun: true,
     });
-
-    await expect(panel.getByText(/Fallback selector used/)).toBeVisible();
   });
 
   test('2. broken submit button disables ONLY Auto Submit and recovers via Re-check page controls', async ({
@@ -123,7 +120,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
   }, info) => {
     await lab.connect();
     const { page } = lab;
-    const panel = await openTrace(lab);
     const { readHealth } = await getContentContext(page);
 
     await expect.poll(async () => (await readHealth())?.overall).toBe('healthy');
@@ -153,8 +149,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
       allowManualRun: true,
     });
 
-    await expect(panel.getByText(/Page control not found/)).toBeVisible();
-
     await popoverTrigger(page).click();
     await expect(warningBox(page)).toBeVisible();
     await expect(warningBox(page)).toHaveAttribute('data-adapter-health', 'degraded');
@@ -183,7 +177,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
   test('3. broken attachment controls disable ONLY attachment and fall back to text insertion', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;
-    const panel = await openTrace(lab);
     const { readHealth } = await getContentContext(page);
 
     // Remove all ChatGPT attachment selectors
@@ -207,7 +200,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
     expect(health?.capabilities.attachment.status).toBe('broken');
     expect(health?.effectiveAutomation.allowAutoAttach).toBe(false);
     expect(health?.effectiveAutomation.allowAutoInsert).toBe(true);
-    await expect(panel.getByText(/Page control not found/)).toBeVisible();
   });
 
   test.describe('broken composer with manual Run', () => {
@@ -252,7 +244,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
   test('5. host restriction detection (CAPTCHA and auth wall) pauses delivery and recovers', async ({ lab }, info) => {
     await lab.connect();
     const { page } = lab;
-    const panel = await openTrace(lab);
     const { readHealth } = await getContentContext(page);
 
     await expect.poll(async () => (await readHealth())?.overall).toBe('healthy');
@@ -280,7 +271,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
       allowAutoSubmit: false,
       allowManualRun: true,
     });
-    await expect(panel.getByText(/Website restricted automation/)).toBeVisible();
 
     await popoverTrigger(page).click();
     await expect(warningBox(page)).toBeVisible();
@@ -401,7 +391,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
     lab,
   }) => {
     const secret = 'SECRET_PHASE4_SENTINEL';
-    const panel = await openTrace(lab);
     await lab.connect();
     const { page } = lab;
     const { readHealth } = await getContentContext(page);
@@ -425,7 +414,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
 
     await turnAndRun(page, call('echo', 1, secret));
     await expect.poll(() => lab.calls().length, { timeout: 12000 }).toBe(1);
-    await expect(panel.getByText(/Page control not found/)).toBeVisible();
 
     // 1. window.__mcpAdapterHealth
     const healthJson = JSON.stringify(await readHealth());
@@ -438,7 +426,6 @@ test.describe('Phase 4 adapter health and recovery', () => {
     expect(stored).not.toContain('sample.echo');
 
     // 3. Trace UI
-    await expect(panel.locator('body')).not.toContainText(secret);
 
     // 4. Popover warning text
     await popoverTrigger(page).click();
@@ -446,21 +433,5 @@ test.describe('Phase 4 adapter health and recovery', () => {
     await expect(warningBox(page)).not.toContainText(secret);
 
     // 5. Copied diagnostics
-    await panel.bringToFront();
-    await panel.evaluate(() =>
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: {
-          writeText: async (text: string) => {
-            window.name = text;
-          },
-        },
-      }),
-    );
-    await panel.getByRole('button', { name: 'Copy diagnostics' }).click();
-    await expect(panel.getByText('Diagnostics copied.')).toBeVisible();
-    const copied = await panel.evaluate(() => window.name);
-    expect(copied).not.toContain(secret);
-    expect(copied).not.toContain('sample.echo');
   });
 });

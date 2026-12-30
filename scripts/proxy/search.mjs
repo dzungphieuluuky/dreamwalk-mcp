@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { open, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, relative, resolve } from 'node:path';
-import { splitLinesPreserveCount } from './edit-match.mjs';
+import { splitLinesPreserveCount } from './hashline.mjs';
 import {
   errMsg,
   isPositiveInt,

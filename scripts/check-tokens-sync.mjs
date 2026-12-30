@@ -93,8 +93,8 @@ function checkFile(relPath, canonical) {
 export function runTokenSyncCheck() {
   const canonical = loadCanonicalTokens();
   const targets = [
-    'pages/content/src/components/mcpPopover/mcpPopoverStyles.ts',
-    'pages/content/src/render_prescript/src/renderer/styles.ts',
+    'pages/content/src/components/mcpPopover/mcp-popover.css',
+    'pages/content/src/render_prescript/src/renderer/card-styles.css',
   ];
   const allErrors = [];
   const summary = [];

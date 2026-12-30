@@ -85,7 +85,7 @@ function contrastRatio(c1: [number, number, number], c2: [number, number, number
 test('Option A known-totals QA, salience, tabbed hover-scrub chart, drill-through, range pills, and multi-width screenshots', async ({
   lab,
 }, info) => {
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
   const fixture = createKnownTotalsFixture();
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const dashboard = await lab.page.context().newPage();
@@ -234,7 +234,7 @@ test('Option A known-totals QA, salience, tabbed hover-scrub chart, drill-throug
 });
 
 test('Loading skeleton, empty honest em-dashes, and stale snapshot preservation', async ({ lab }) => {
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const fixture = createKnownTotalsFixture();
   const emptySnapshot = createEmptySnapshot();
@@ -333,88 +333,4 @@ test('Loading skeleton, empty honest em-dashes, and stale snapshot preservation'
   await expect(kpiCard(stalePage, 'Requests')).toContainText(/\b20\b/);
   await expect(stalePage.locator('#live-status-text, [role="status"]').first()).toContainText(/reconnecting/i);
   await stalePage.close();
-});
-
-test('Chrome Side Panel balanced 2x2 + full-width Tokens layout, share bars, filtering, and zero dark-mode flash', async ({
-  lab,
-}, info) => {
-  await lab.connect('sse');
-  const resetResponse = await fetch(new URL('/metrics/reset', lab.origin), { method: 'POST' });
-  expect(resetResponse.ok).toBe(true);
-
-  await lab.page.bringToFront();
-  const echoCard = await turn(lab.page, call('echo', 1, 'echo-step2'));
-  await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
-
-  const failCard = await turn(lab.page, call('fail', 2, 'fail-step2'));
-  await failCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(failCard.getByRole('status')).toHaveText('sample.fail failed');
-
-  const panel = await lab.page.context().newPage();
-  const { pageErrors, consoleErrors } = trackErrors(panel);
-  await panel.setViewportSize({ width: 360, height: 780 });
-  await panel.emulateMedia({ colorScheme: 'light' });
-  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
-
-  await panel.getByRole('tab', { name: 'Metrics', exact: true }).click();
-  await expect(panel.getByText('Live', { exact: true })).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByText('sample.echo').first()).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByText('sample.fail').first()).toBeVisible({ timeout: 10_000 });
-
-  // Tokens KPI card spans full width (balanced 2x2 + full-width bottom card).
-  const requestsBox = await kpiCard(panel, 'Requests').boundingBox();
-  const tokensBox = await kpiCard(panel, 'Tokens').boundingBox();
-  expect(requestsBox).not.toBeNull();
-  expect(tokensBox).not.toBeNull();
-  expect(tokensBox?.width ?? 0).toBeGreaterThan((requestsBox?.width ?? 1) * 1.5);
-
-  // Share bars exist on tool rows and clicking a tool row filters Recent activity with a clearable chip.
-  const shareBars = panel.locator('[data-share-bar]');
-  await expect(shareBars.first()).toBeVisible();
-  expect(await shareBars.count()).toBeGreaterThanOrEqual(2);
-
-  const activitySection = panel.locator('section', {
-    has: panel.getByRole('heading', { name: 'Recent activity', exact: true }),
-  });
-  await panel.locator('tr, button, [role="button"]', { hasText: 'sample.fail' }).first().click();
-  await expect(activitySection).toContainText('sample.fail');
-  await expect(activitySection).not.toContainText('sample.echo');
-
-  const clearChip = panel.locator('button', { hasText: /sample\.fail|clear/i }).first();
-  await expect(clearChip).toBeVisible();
-  await clearChip.click();
-  await expect(activitySection).toContainText('sample.echo');
-
-  // Light screenshot first, then emulate dark and IMMEDIATELY capture + verify button contrast.
-  await panel.screenshot({ path: info.outputPath('sidepanel-redesign-light.png'), fullPage: true });
-  await panel.emulateMedia({ colorScheme: 'dark' });
-  await panel.screenshot({ path: info.outputPath('sidepanel-redesign-dark.png'), fullPage: true });
-
-  const buttonColors = await panel.getByRole('button', { name: 'Open Dashboard', exact: true }).evaluate(el => {
-    const style = getComputedStyle(el);
-    return { backgroundColor: style.backgroundColor, color: style.color };
-  });
-  const bgRgb = parseRgb(buttonColors.backgroundColor);
-  const fgRgb = parseRgb(buttonColors.color);
-  expect(bgRgb).not.toBeNull();
-  expect(fgRgb).not.toBeNull();
-  if (bgRgb && fgRgb) {
-    expect(contrastRatio(bgRgb, fgRgb)).toBeGreaterThanOrEqual(4.5);
-  }
-
-  // Zero horizontal overflow at 360x780 and 400x840 at 200% zoom.
-  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
-    true,
-  );
-  await panel.setViewportSize({ width: 400, height: 840 });
-  await panel.evaluate(() => {
-    document.body.style.zoom = '2';
-  });
-  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
-    true,
-  );
-
-  expect(pageErrors).toEqual([]);
-  expect(consoleErrors).toEqual([]);
 });

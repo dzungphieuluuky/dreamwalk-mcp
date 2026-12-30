@@ -166,4 +166,99 @@ describe('manual-start automation arming gate', () => {
 
     expect(isAutomationArmed()).toBe(false);
   });
+
+  it('restricts isInLatestTurn to connected nodes in the latest assistant turn not followed by a user turn', async () => {
+    const batchMod = (await import('../../pages/content/src/services/automation-batch')) as Record<string, any>;
+    expect(typeof batchMod.isInLatestTurn).toBe('function');
+    const isInLatestTurn: (node: Element) => boolean = batchMod.isInLatestTurn;
+
+    const root = document.createElement('div');
+    document.body.append(root);
+    try {
+      // Two <model-response> turns: Turn 1 -> false, Turn 2 -> true.
+      const turn1 = document.createElement('model-response');
+      const pre1 = document.createElement('pre');
+      turn1.append(pre1);
+      const turn2 = document.createElement('model-response');
+      const pre2 = document.createElement('pre');
+      turn2.append(pre2);
+      root.append(turn1, turn2);
+      expect(isInLatestTurn(pre1)).toBe(false);
+      expect(isInLatestTurn(pre2)).toBe(true);
+
+      // A <model-response> followed by <user-query> (user already replied) -> false.
+      const userAfter = document.createElement('user-query');
+      root.append(userAfter);
+      expect(isInLatestTurn(pre2)).toBe(false);
+
+      // A <user-query> followed by a new <model-response> -> true.
+      const turn3 = document.createElement('model-response');
+      const pre3 = document.createElement('pre');
+      turn3.append(pre3);
+      root.append(turn3);
+      expect(isInLatestTurn(pre3)).toBe(true);
+
+      // A disconnected <pre> -> false.
+      const detached = document.createElement('pre');
+      expect(isInLatestTurn(detached)).toBe(false);
+    } finally {
+      root.remove();
+    }
+  });
+
+  it('promotes AutomationBatch.url and migrates execution history scope on ephemeral-to-concrete transition', async () => {
+    const batchMod = (await import('../../pages/content/src/services/automation-batch')) as Record<string, any>;
+    const storage = (await import('../../pages/content/src/render_prescript/src/mcpexecute/storage')) as Record<
+      string,
+      any
+    >;
+    const origHref = window.location.href;
+    const base = window.location.origin;
+
+    try {
+      window.history.replaceState({}, '', `${base}/app`);
+      batchMod.retireAutomationBatch();
+      const batch = batchMod.automationBatch();
+      expect(batch.promoteIfPossible(`${base}/app/promoted-42`)).toBe(true);
+      expect.soft(batch.url).toBe(`${base}/app/promoted-42`);
+
+      expect(typeof storage.promoteExecutedFunctionScope).toBe('function');
+      storage.storeExecutedFunction('sample.echo', '320', { message: 'hi' }, 'sig320', 'https://gemini.google.com/app');
+      storage.promoteExecutedFunctionScope(
+        'https://gemini.google.com/app',
+        'https://gemini.google.com/app/promoted-42',
+      );
+      const promoted = storage.getExecutedFunctionsForUrl('https://gemini.google.com/app/promoted-42');
+      expect(promoted).toHaveLength(1);
+      expect(promoted[0].callId).toBe('320');
+      expect(storage.getExecutedFunctionsForUrl('https://gemini.google.com/app')).toHaveLength(0);
+    } finally {
+      batchMod.retireAutomationBatch();
+      window.history.replaceState({}, '', origHref);
+    }
+  });
+
+  it('disarms on ephemeral-to-old-chat transition when the arming anchor disconnects, while preserving legitimate promotion', () => {
+    const anchor = document.createElement('div');
+    document.body.append(anchor);
+    const anchor2 = document.createElement('div');
+    try {
+      // Legitimate promotion: anchor remains connected in DOM.
+      (armAutomationSession as (...args: any[]) => void)('https://gemini.google.com/app', anchor);
+      expect(isAutomationArmed('https://gemini.google.com/app/new-chat-1')).toBe(true);
+
+      // Simulate SPA unmount after URL push (old chat replaces DOM).
+      anchor.remove();
+      expect.soft(isAutomationArmed('https://gemini.google.com/app/new-chat-1')).toBe(false);
+
+      // Anchor removed before popstate / URL transition.
+      document.body.append(anchor2);
+      (armAutomationSession as (...args: any[]) => void)('https://gemini.google.com/app', anchor2);
+      anchor2.remove();
+      expect(isAutomationArmed('https://gemini.google.com/app/old-chat-3')).toBe(false);
+    } finally {
+      anchor.remove();
+      anchor2.remove();
+    }
+  });
 });

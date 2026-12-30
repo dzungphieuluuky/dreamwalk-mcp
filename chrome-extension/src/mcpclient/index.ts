@@ -33,19 +33,16 @@ export function resolveTransportType(uri: string, transportType?: TransportType)
   } catch {
     throw new Error(`Invalid MCP server URI: ${uri}`);
   }
-  const isWs = url.protocol === 'ws:' || url.protocol === 'wss:';
   const isHttp = url.protocol === 'http:' || url.protocol === 'https:';
-  if (transportType) {
-    if (transportType === 'websocket' && !isWs)
-      throw new Error(`Transport "websocket" requires ws:// or wss:// URI, got ${url.protocol}`);
-    if ((transportType === 'sse' || transportType === 'streamable-http') && !isHttp)
-      throw new Error(`Transport "${transportType}" requires http:// or https:// URI, got ${url.protocol}`);
-    return transportType;
+  if (!isHttp) {
+    throw new Error(
+      `Unsupported MCP server URI protocol: ${url.protocol} (only http/https Streamable HTTP is supported)`,
+    );
   }
-  if (isWs) return 'websocket';
-  if (isHttp)
-    throw new Error(`Explicit transport ("sse" or "streamable-http") is required for ${url.protocol}// endpoints`);
-  throw new Error(`Unsupported MCP server URI protocol: ${url.protocol}`);
+  if (transportType && transportType !== 'streamable-http') {
+    throw new Error(`Unsupported transport "${String(transportType)}": only "streamable-http" is supported`);
+  }
+  return 'streamable-http';
 }
 
 export const isMcpServerConnected = (): boolean => globalSession?.isConnected() ?? false;

@@ -193,7 +193,7 @@ function createTinyDataSnapshot(): QaMetricsSnapshot {
 test('Step 4-6 dashboard comparison line, big-value tooltip, keyboard scrub, table drill-through, pause ARIA, and reduced motion', async ({
   lab,
 }, info) => {
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
   const fixture = createKnownTotalsFixture();
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const dashboard = await lab.page.context().newPage();
@@ -305,7 +305,7 @@ test('Step 4-6 dashboard comparison line, big-value tooltip, keyboard scrub, tab
 test('Step 4-6 dashboard states: Loading, Stale, HTTP 500 Error + Retry, Auth 401, and Tiny Data', async ({
   lab,
 }, info) => {
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
   const dashboardUrl = new URL('/dashboard', lab.origin).href;
   const fixture = createKnownTotalsFixture();
   const allPageErrors: string[] = [];
@@ -518,134 +518,4 @@ test('Step 4-6 dashboard states: Loading, Stale, HTTP 500 Error + Retry, Auth 40
 
   expect(allPageErrors).toEqual([]);
   expect(allConsoleErrors).toEqual([]);
-});
-
-test('Step 4-6 sidepanel tokens, quiet connected upstreams, keyboard drill-through, and loading/stale/retry states', async ({
-  lab,
-}, info) => {
-  await lab.connect('sse');
-  const resetResponse = await fetch(new URL('/metrics/reset', lab.origin), { method: 'POST' });
-  expect(resetResponse.ok).toBe(true);
-
-  await lab.page.bringToFront();
-  const echoCard = await turn(lab.page, call('echo', 1, 'echo-s46'));
-  await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
-
-  const failCard = await turn(lab.page, call('fail', 2, 'fail-s46'));
-  await failCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(failCard.getByRole('status')).toHaveText('sample.fail failed');
-
-  const panel = await lab.page.context().newPage();
-  const { pageErrors, consoleErrors } = trackErrors(panel);
-  await panel.setViewportSize({ width: 360, height: 780 });
-  await panel.emulateMedia({ colorScheme: 'light' });
-  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
-
-  await panel.getByRole('tab', { name: 'Metrics', exact: true }).click();
-  const liveBadge = panel.locator('.mp-toolbar .mp-badge', { hasText: 'Live' });
-  await expect(liveBadge).toBeVisible({ timeout: 10_000 });
-  await expect(liveBadge).toHaveAttribute('data-tone', 'neutral-live');
-  await expect(panel.getByText('sample.echo').first()).toBeVisible({ timeout: 10_000 });
-  await expect(panel.getByText('sample.fail').first()).toBeVisible({ timeout: 10_000 });
-
-  // Quiet connected upstream badge: data-tone="neutral" and neutral grey dot.
-  const upstreamsSection = panel.locator('section', {
-    has: panel.getByRole('heading', { name: 'Upstreams', exact: true }),
-  });
-  const upstreamRow = upstreamsSection.locator('.mp-row', { hasText: /dreamwalk|sample/i }).first();
-  const upstreamBadge = upstreamRow.locator('.mp-badge');
-  await expect(upstreamBadge).toHaveAttribute('data-tone', 'neutral');
-  const dotBg = await upstreamBadge.locator('.mp-dot').evaluate(el => getComputedStyle(el).backgroundColor);
-  const dotRgb = parseRgb(dotBg);
-  expect(dotRgb).not.toBeNull();
-  if (dotRgb) {
-    const [r, g, b] = dotRgb;
-    expect(g - r).toBeLessThanOrEqual(30);
-    expect(g - b).toBeLessThanOrEqual(30);
-  }
-
-  // Click Error rate KPI card -> filters Recent activity to errors; Escape clears.
-  const activitySection = panel.locator('section', {
-    has: panel.getByRole('heading', { name: 'Recent activity', exact: true }),
-  });
-  await kpiCard(panel, 'Error rate').click();
-  await expect(activitySection).toContainText('sample.fail');
-  await expect(activitySection).not.toContainText('sample.echo');
-  await panel.keyboard.press('Escape');
-  await expect(activitySection).toContainText('sample.echo');
-
-  await checkNoHorizontalOverflow(panel);
-  await panel.screenshot({ path: info.outputPath('step4-6-sidepanel-states-light.png'), fullPage: true });
-
-  await panel.emulateMedia({ colorScheme: 'dark' });
-  await checkNoHorizontalOverflow(panel);
-  await panel.screenshot({ path: info.outputPath('step4-6-sidepanel-states-dark.png'), fullPage: true });
-
-  expect(pageErrors).toEqual([]);
-  expect(consoleErrors).toEqual([]);
-
-  // Fresh options/trace.html tab with intercepted /metrics/stream for loading and stale/retry states.
-  const fixture = createKnownTotalsFixture();
-  const statePanel = await lab.page.context().newPage();
-  const stateErrors = trackErrors(statePanel);
-  const traceUrl = new URL('/options/trace.html', lab.worker.url()).href;
-  let streamMode: 'loading' | 'stale' = 'loading';
-  let staleHits = 0;
-
-  await statePanel.route(
-    url => url.origin === lab.origin && url.pathname === '/metrics/stream',
-    async route => {
-      if (streamMode === 'loading') {
-        await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
-        await route.fulfill({
-          status: 200,
-          contentType: 'text/event-stream',
-          headers: {
-            'Cache-Control': 'no-cache',
-            'Access-Control-Allow-Origin': '*',
-          },
-          body: sseSnapshotBody(fixture),
-        });
-        return;
-      }
-      staleHits += 1;
-      if (staleHits === 1) {
-        await route.fulfill({
-          status: 200,
-          contentType: 'text/event-stream',
-          headers: {
-            'Cache-Control': 'no-cache',
-            'Access-Control-Allow-Origin': '*',
-          },
-          body: sseSnapshotBody(fixture),
-        });
-        return;
-      }
-      await route.abort('connectionreset');
-    },
-  );
-
-  await statePanel.setViewportSize({ width: 360, height: 780 });
-
-  // (a) Loading state: aria-busy + skeleton placeholders, no premature empty state.
-  await statePanel.goto(traceUrl);
-  await statePanel.getByRole('tab', { name: 'Metrics', exact: true }).click();
-  await expect(statePanel.locator('.mp-root[aria-busy="true"]')).toBeVisible({ timeout: 2_000 });
-  await expect(statePanel.locator('.mp-skel').first()).toBeVisible();
-  await expect(statePanel.getByText('No tool calls recorded yet.')).toHaveCount(0);
-  await expect(statePanel.getByText('sample.fast').first()).toBeVisible({ timeout: 10_000 });
-
-  // (b) Stale state: returns snapshot then aborts -> data-stale, Stale · Reconnecting, Retry button.
-  streamMode = 'stale';
-  staleHits = 0;
-  await statePanel.reload();
-  await statePanel.getByRole('tab', { name: 'Metrics', exact: true }).click();
-  await expect(statePanel.getByText('sample.fast').first()).toBeVisible({ timeout: 10_000 });
-  await expect(statePanel.locator('.mp-root[data-stale="true"]')).toBeVisible({ timeout: 10_000 });
-  await expect(statePanel.locator('.mp-status .mp-badge')).toContainText('Stale · Reconnecting');
-  await expect(statePanel.getByRole('button', { name: 'Retry', exact: true })).toBeVisible();
-
-  expect(stateErrors.pageErrors).toEqual([]);
-  expect(stateErrors.consoleErrors).toEqual([]);
 });

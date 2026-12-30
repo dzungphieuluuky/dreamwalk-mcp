@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { call, test, turn } from './fixture';
 
-const TRANSPORTS = ['sse', 'streamable-http', 'websocket'] as const;
+const TRANSPORTS = ['streamable-http'] as const;
 
 for (const transport of TRANSPORTS) {
   test(`Options pairs a session token with the local ${transport} proxy`, async ({ lab }, info) => {
@@ -11,11 +11,11 @@ for (const transport of TRANSPORTS) {
     const endpoint = await lab.startProxy(transport, token);
     const options = await page.context().newPage();
     await options.goto(new URL('/options/index.html', worker.url()).href);
-    const url = options.getByPlaceholder('http://localhost:3006/sse');
+    const url = options.getByPlaceholder('http://localhost:3006/mcp');
     const save = options.getByRole('button', { name: 'Save', exact: true });
     await expect(url).not.toHaveValue('');
     await options.getByLabel('Transport', { exact: true }).selectOption(transport);
-    await url.fill(transport === 'websocket' ? 'ws://example.org/' : 'http://example.org/');
+    await url.fill('http://example.org/');
     await save.click();
     await expect(options.getByRole('alert')).toContainText('loopback');
     await url.fill(endpoint);
@@ -84,7 +84,7 @@ for (const transport of TRANSPORTS) {
 
 test('content-script world cannot change proxyToken via mcp:update-server-config', async ({ lab }) => {
   const { page, worker } = lab;
-  const endpoint = await lab.startProxy('sse');
+  const endpoint = await lab.startProxy('streamable-http');
   const session = await page.context().newCDPSession(page);
   try {
     let contextId = 0;
@@ -99,7 +99,7 @@ test('content-script world cannot change proxyToken via mcp:update-server-config
       returnByValue: true,
       expression: `chrome.runtime.sendMessage({
         type: 'mcp:update-server-config',
-        payload: { config: { uri: ${JSON.stringify(endpoint)}, connectionType: 'sse', proxyToken: 'stolen-token' } }
+        payload: { config: { uri: ${JSON.stringify(endpoint)}, connectionType: 'streamable-http', proxyToken: 'stolen-token' } }
       })`,
     });
     expect(result.exceptionDetails).toBeUndefined();
@@ -118,15 +118,15 @@ test('Options preserves saved proxy token during same-origin URL edits and clear
 }, info) => {
   const { page, worker } = lab;
   const token = 'fixture-only-token-123';
-  const endpoint = await lab.startProxy('sse', token);
+  const endpoint = await lab.startProxy('streamable-http', token);
   const options = await page.context().newPage();
   await options.goto(new URL('/options/index.html', worker.url()).href);
-  const url = options.getByPlaceholder('http://localhost:3006/sse');
+  const url = options.getByPlaceholder('http://localhost:3006/mcp');
   const field = options.getByLabel('Proxy token');
   const save = options.getByRole('button', { name: 'Save', exact: true });
 
   await expect(url).not.toHaveValue('');
-  await options.getByLabel('Transport', { exact: true }).selectOption('sse');
+  await options.getByLabel('Transport', { exact: true }).selectOption('streamable-http');
   await url.fill(endpoint);
   await field.fill(token);
   await save.click();
@@ -136,7 +136,7 @@ test('Options preserves saved proxy token during same-origin URL edits and clear
   await expect(url).toHaveValue(endpoint);
   await expect(field).toHaveValue(token);
 
-  await url.fill(endpoint.replace('/sse', '/ss'));
+  await url.fill(endpoint.replace('/mcp', '/mc'));
   await expect(field).toHaveValue(token);
   await url.fill(endpoint);
   await expect(field).toHaveValue(token);

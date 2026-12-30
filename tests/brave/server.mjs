@@ -18,6 +18,19 @@ const tools = [...writes, 'echo', 'read', 'fail', 'slow', 'large', 'read_calcula
     properties: { message: { type: 'string' }, command: { type: 'string' }, timeout_ms: { type: 'number' } },
   },
 }));
+tools.push({
+  name: 'validated_action',
+  description: 'Brave test validated generic action',
+  annotations: { destructiveHint: false, readOnlyHint: true },
+  inputSchema: {
+    type: 'object',
+    required: ['path'],
+    properties: {
+      path: { type: 'string' },
+      mode: { type: 'string', enum: ['hashline', 'write', 'append'] },
+    },
+  },
+});
 
 // Simulate the pre-Hashline tool catalog when this fixture owns the built-in namespace.
 if (process.argv[3] === 'dreamwalk') {

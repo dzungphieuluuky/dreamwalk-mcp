@@ -16,7 +16,7 @@ function readJsonl(filePath: string) {
 
 test('provider-scoped enablement isolates disabled state across two local proxies', async ({ lab }, info) => {
   const { page, calls } = lab;
-  await lab.connect('sse');
+  await lab.connect('streamable-http');
 
   // Uncheck sample.echo on proxy 1 and verify execution is blocked as disabled.
   const toggle = page.getByRole('checkbox', { name: 'Enable echo' }).first();
@@ -54,17 +54,15 @@ test('provider-scoped enablement isolates disabled state across two local proxie
 
     await page.context().route(`http://127.0.0.1:${port2}/**`, route => route.continue());
 
-    proxy2 = spawn(
-      process.execPath,
-      ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port2), '--outputTransport', 'sse'],
-      { env: { HOME: root2, USERPROFILE: root2, PATH: process.env.PATH } },
-    );
+    proxy2 = spawn(process.execPath, ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port2)], {
+      env: { HOME: root2, USERPROFILE: root2, PATH: process.env.PATH },
+    });
     for (const stream of [proxy2.stdout!, proxy2.stderr!]) stream.on('data', data => appendFileSync(log2, data));
     await expect.poll(() => existsSync(log2) && readFileSync(log2, 'utf8').includes('Listening on')).toBe(true);
 
     // Connect to proxy 2: sample.echo must start enabled independently of proxy 1.
     await page.getByTitle('Server settings', { exact: true }).click();
-    await page.getByRole('textbox', { name: 'Server URI' }).fill(`${origin2}/sse`);
+    await page.getByRole('textbox', { name: 'Server URI' }).fill(`${origin2}/mcp`);
     await page.getByRole('button', { name: 'Save & Reconnect' }).click();
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await page.getByPlaceholder('Search tools...').fill('echo');
@@ -79,7 +77,7 @@ test('provider-scoped enablement isolates disabled state across two local proxie
 
     // Switch back to proxy 1: sample.echo must still be unchecked/disabled.
     await page.getByTitle('Server settings', { exact: true }).click();
-    await page.getByRole('textbox', { name: 'Server URI' }).fill(`${lab.origin}/sse`);
+    await page.getByRole('textbox', { name: 'Server URI' }).fill(`${lab.origin}/mcp`);
     await page.getByRole('button', { name: 'Save & Reconnect' }).click();
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     await page.getByPlaceholder('Search tools...').fill('echo');

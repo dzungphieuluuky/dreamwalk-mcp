@@ -56,7 +56,6 @@ export function record(context: Context | undefined, reason: Reason, start?: num
       start === undefined ? undefined : Math.round(performance.now() - start),
       enrichedMeta,
     );
-    void chrome.runtime.sendMessage({ type: 'mcp:trace', event }).catch(() => {});
     return event;
   } catch {
     return;

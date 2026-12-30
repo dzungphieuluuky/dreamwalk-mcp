@@ -1,10 +1,7 @@
 import { useState } from 'react';
 import { telemetry } from '../../../utils/telemetry';
 
-const TRANSPORT_FLAG: Record<string, string> = { sse: 'sse', 'streamable-http': 'streamableHttp', websocket: 'ws' };
-
-/** The proxy command for the transport and port the extension is set to use. */
-export function proxyCommand(connectionType: string, serverUri: string): string {
+export function proxyCommand(_connectionType: string, serverUri: string): string {
   let port = '';
   try {
     const p = new URL(serverUri).port;
@@ -12,8 +9,7 @@ export function proxyCommand(connectionType: string, serverUri: string): string 
   } catch {
     /* keep the default port */
   }
-  const flag = TRANSPORT_FLAG[connectionType] ?? 'sse';
-  return `npx -y dzungphieuluuky/dreamwalk-mcp${flag === 'sse' ? '' : ' --outputTransport ' + flag}${port}`;
+  return `npx -y dzungphieuluuky/dreamwalk-mcp${port}`;
 }
 
 const Step = ({ n, title, code, onCopy }: { n: number; title: string; code?: string; onCopy?: () => void }) => {
@@ -65,7 +61,8 @@ const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serv
       {open && (
         <ol className="mt-2 space-y-2">
           <li className="text-slate-500 dark:text-slate-400">
-            Install Node.js 22.12+ and Git. The first run creates ~/.dreamwalk/config.json with Desktop Commander enabled. It can access files and run commands.
+            Install Node.js 22.12+ and Git. The first run creates ~/.dreamwalk/config.json with Desktop Commander
+            enabled. It can access files and run commands.
           </li>
           <Step
             n={1}

@@ -11,6 +11,78 @@ const STRAY_TICKS_RE = /^[ \t]*[`~]{1,2}[ \t]*$/;
 const STRAY_PUNCT_RE = /^[.,;:!?`~\s]{1,8}$/;
 const OPENING_FENCE_RE = /^(`{3,}|~{3,})(?:[ \t]*[A-Za-z0-9_+-]{1,24})?[ \t]*$/;
 const CLOSING_FENCE_RE = /^(`{3,}|~{3,})(?:[ \t]+\p{L}{1,32})?[ \t]*$/u;
+const SNAPSHOT_RE = /^[A-F0-9]{12}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const WHITESPACE_RE = /\s/;
+const ALL_WS_RE = /\s/g;
+const CRLF_RE = /\r\n/g;
+const RESERVED_PART_RE = /^[ \t]*@@DW_(?:PART|CALL|END)\b/m;
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+const READ_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes', 'hashline']);
+const EDIT_HASHLINE_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'mode', 'snapshot', 'encoding']);
+const EDIT_CONTENT_ALLOWED_KEYS = new Set(['id', 'tool', 'path', 'mode', 'encoding']);
+const SEARCH_ALLOWED_KEYS = new Set([
+  'id',
+  'tool',
+  'query',
+  'path',
+  'glob',
+  'case_sensitive',
+  'fixed_strings',
+  'max_results',
+]);
+const SHELL_ALLOWED_KEYS = new Set(['id', 'tool', 'timeout_ms', 'shell', 'cwd', 'encoding']);
+
+const isWordCharCode = (code: number) =>
+  (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+
+const isJsWsCode = (code: number) =>
+  code === 32 ||
+  code === 9 ||
+  code === 10 ||
+  code === 13 ||
+  code === 11 ||
+  code === 12 ||
+  code === 160 ||
+  code === 65279 ||
+  (code >= 8192 && code <= 8202) ||
+  code === 8232 ||
+  code === 8233 ||
+  code === 8239 ||
+  code === 8287 ||
+  code === 12288;
+
+const isBlankRange = (text: string, from: number, to: number): boolean => {
+  for (let i = from; i < to; i++) {
+    const c = text.charCodeAt(i);
+    if (c > 32 && !isJsWsCode(c)) return false;
+  }
+  return true;
+};
+
+const isHorizontalWs = (text: string, from: number, to: number): boolean => {
+  for (let i = from; i < to; i++) {
+    const c = text.charCodeAt(i);
+    if (c !== 32 && c !== 9) return false;
+  }
+  return true;
+};
+
+const lineStartAt = (text: string, pos: number, minStart: number): number => {
+  const nl = pos > minStart ? text.lastIndexOf('\n', pos - 1) : -1;
+  return nl < minStart ? minStart : nl + 1;
+};
+
+const lineEndNoCr = (text: string, pos: number, maxEnd: number): { nl: number; end: number } => {
+  const nl = text.indexOf('\n', pos);
+  if (nl === -1 || nl >= maxEnd) {
+    const end = maxEnd > pos && text.charCodeAt(maxEnd - 1) === 13 ? maxEnd - 1 : maxEnd;
+    return { nl: maxEnd, end };
+  }
+  const end = nl > pos && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+  return { nl, end };
+};
 
 export const INJECTED_UI_SELECTOR =
   'button, [role="button"], [role="toolbar"], sup[data-turn-source-index], [data-citation], .citation, svg';
@@ -18,14 +90,14 @@ export const INJECTED_UI_SELECTOR =
 export function stripInjectedNoise(el: Element): string {
   if (el.matches(INJECTED_UI_SELECTOR)) return '';
   let raw: string;
-  if (el.querySelector(INJECTED_UI_SELECTOR)) {
+  if (el.childElementCount > 0 && el.querySelector(INJECTED_UI_SELECTOR)) {
     const clone = el.cloneNode(true) as Element;
     for (const node of clone.querySelectorAll(INJECTED_UI_SELECTOR)) node.remove();
     raw = clone.textContent ?? '';
   } else {
     raw = el.textContent ?? '';
   }
-  return raw.replace(/\u200B/g, '');
+  return raw.includes('\u200B') ? raw.replace(/\u200B/g, '') : raw;
 }
 
 export function isSessionSentinel(delimiter: string): boolean {
@@ -33,29 +105,130 @@ export function isSessionSentinel(delimiter: string): boolean {
 }
 
 export function hasEnvelopeCall(text: string): boolean {
-  return ENVELOPE_CALL_LINE_RE.test(text);
+  let pos = 0;
+  for (;;) {
+    const hit = text.indexOf('@@DW_CALL', pos);
+    if (hit === -1) return false;
+    const after = hit + 9;
+    if (after >= text.length || !isWordCharCode(text.charCodeAt(after))) {
+      const ls = lineStartAt(text, hit, 0);
+      if (isHorizontalWs(text, ls, hit)) return true;
+    }
+    pos = hit + 9;
+  }
 }
 
-// Literal bodies must never reach the JSON object scanner, even while streaming.
 export function hasLiteralCommand(text: string): boolean {
-  if (hasEnvelopeCall(text)) return true;
-  if (!text.includes('parameter_start') && !text.includes('delimiter')) return false;
-  return (
-    /["']?type["']?\s*:\s*["']?parameter_start\b/.test(text) || /"key"\s*:\s*"command"\s*,\s*"delimiter"\s*:/.test(text)
-  );
+  return hasEnvelopeCall(text);
+}
+
+function hasDuplicateJsonKeys(text: string): boolean {
+  let i = 0;
+  const len = text.length;
+  const skipWs = () => {
+    while (i < len && text.charCodeAt(i) <= 32) i++;
+  };
+  const readString = (decode: boolean): string => {
+    const start = i++;
+    let escaped = false;
+    while (i < len) {
+      const code = text.charCodeAt(i);
+      if (code === 92) {
+        escaped = true;
+        i += 2;
+      } else if (code === 34) {
+        const end = i++;
+        if (!decode) return '';
+        return escaped ? (JSON.parse(text.slice(start, i)) as string) : text.slice(start + 1, end);
+      } else {
+        i++;
+      }
+    }
+    return '';
+  };
+  const scanValue = (): boolean => {
+    skipWs();
+    const code = text.charCodeAt(i);
+    if (code === 123) {
+      i++;
+      let smallKeys: string[] | null = null;
+      let largeKeys: Set<string> | null = null;
+      skipWs();
+      if (text.charCodeAt(i) === 125) {
+        i++;
+        return false;
+      }
+      while (i < len) {
+        skipWs();
+        const key = readString(true);
+        if (largeKeys !== null) {
+          if (largeKeys.has(key)) return true;
+          largeKeys.add(key);
+        } else {
+          if (smallKeys === null) smallKeys = [key];
+          else {
+            for (let k = 0; k < smallKeys.length; k++) {
+              if (smallKeys[k] === key) return true;
+            }
+            if (smallKeys.length >= 12) {
+              largeKeys = new Set(smallKeys);
+              largeKeys.add(key);
+              smallKeys = null;
+            } else {
+              smallKeys.push(key);
+            }
+          }
+        }
+        skipWs();
+        i++; // ':'
+        if (scanValue()) return true;
+        skipWs();
+        if (text.charCodeAt(i) === 44) {
+          i++;
+          continue;
+        }
+        i++; // '}'
+        return false;
+      }
+      return false;
+    }
+    if (code === 91) {
+      i++;
+      skipWs();
+      if (text.charCodeAt(i) === 93) {
+        i++;
+        return false;
+      }
+      while (i < len) {
+        if (scanValue()) return true;
+        skipWs();
+        if (text.charCodeAt(i) === 44) {
+          i++;
+          continue;
+        }
+        i++; // ']'
+        return false;
+      }
+      return false;
+    }
+    if (code === 34) {
+      readString(false);
+      return false;
+    }
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c === 44 || c === 125 || c === 93 || c <= 32) break;
+      i++;
+    }
+    return false;
+  };
+  return scanValue();
 }
 
 function metadata(line: string) {
   try {
     const row = JSON.parse(line);
-    // Metadata is flat. JSON.parse alone silently accepts repeated fields.
-    if (
-      !row ||
-      typeof row !== 'object' ||
-      Array.isArray(row) ||
-      Object.keys(row).length !== line.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length
-    )
-      return null;
+    if (!row || typeof row !== 'object' || Array.isArray(row) || hasDuplicateJsonKeys(line)) return null;
     return row;
   } catch {
     return null;
@@ -99,7 +272,7 @@ type EnvelopeHeader = {
   token: string;
   id: number;
   tool: string;
-  kind: 'read' | 'edit' | 'search' | 'shell';
+  kind: 'read' | 'edit' | 'search' | 'shell' | 'generic';
   encoding?: 'utf8' | 'base64';
   params: Record<string, unknown>;
 };
@@ -123,9 +296,9 @@ function decodeEnvelopeBody(
   encoding?: 'utf8' | 'base64',
 ): { ok: true; text: string } | { ok: false; error: string } {
   if (encoding !== 'base64') return { ok: true, text: raw };
-  const clean = raw.replace(/\s+/g, '');
+  const clean = WHITESPACE_RE.test(raw) ? raw.replace(ALL_WS_RE, '') : raw;
   if (!clean) return { ok: true, text: '' };
-  if (clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) {
+  if (clean.length % 4 !== 0 || !BASE64_RE.test(clean)) {
     return { ok: false, error: 'Invalid base64 payload.' };
   }
   let decoded: string;
@@ -133,7 +306,7 @@ function decodeEnvelopeBody(
     const binary = atob(clean);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    decoded = UTF8_DECODER.decode(bytes);
   } catch {
     return { ok: false, error: 'Invalid base64 payload: malformed base64 or invalid UTF-8.' };
   }
@@ -144,6 +317,37 @@ function decodeEnvelopeBody(
     return { ok: false, error: 'Invalid base64 payload: decoded text contains a NUL character.' };
   }
   return { ok: true, text: decoded };
+}
+
+const COERCE_POS_INT_RE = /^[+]?\d+$/;
+
+function coercePositiveInt(val: unknown): number | undefined | 'invalid' {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 1 ? val : 'invalid';
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (!COERCE_POS_INT_RE.test(s)) return 'invalid';
+    const n = Number(s);
+    return Number.isSafeInteger(n) && n >= 1 ? n : 'invalid';
+  }
+  return 'invalid';
+}
+
+function coerceOptionalBool(val: unknown): boolean | undefined | 'invalid' {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const low = val.trim().toLowerCase();
+    if (low === 'true') return true;
+    if (low === 'false') return false;
+  }
+  return 'invalid';
+}
+
+function coerceOptionalNonEmptyStr(val: unknown, forbidNul = false): string | undefined | 'invalid' {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'string' && val.trim().length > 0 && (!forbidNul || !val.includes('\0'))) return val;
+  return 'invalid';
 }
 
 function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error: string; finalError: boolean } {
@@ -173,57 +377,52 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
 
   const capability = toolCapability(tool);
   if (capability === 'read') {
-    const allowed = new Set(['id', 'tool', 'path', 'start', 'end', 'max_bytes', 'hashline']);
-    const keyErr = checkAllowedKeys(keys, allowed);
+    const keyErr = checkAllowedKeys(keys, READ_ALLOWED_KEYS);
     if (keyErr) return keyErr;
     if (typeof header.path !== 'string' || header.path.length === 0) {
       return headerError('"path" must be a non-empty string.');
     }
-    if (header.start !== undefined && (!Number.isSafeInteger(header.start) || header.start < 1)) {
+    const start = coercePositiveInt(header.start);
+    if (start === 'invalid') {
       return headerError('"start" must be a positive integer.');
     }
-    if (header.end !== undefined && (!Number.isSafeInteger(header.end) || header.end < 1)) {
+    const end = coercePositiveInt(header.end);
+    if (end === 'invalid') {
       return headerError('"end" must be a positive integer.');
     }
-    if (header.start !== undefined && header.end !== undefined && header.end < header.start) {
+    if (start !== undefined && end !== undefined && end < start) {
       return headerError('"end" must be >= "start".');
     }
-    if (header.max_bytes !== undefined && (!Number.isSafeInteger(header.max_bytes) || header.max_bytes < 1)) {
+    const maxBytes = coercePositiveInt(header.max_bytes);
+    if (maxBytes === 'invalid') {
       return headerError('"max_bytes" must be a positive integer.');
     }
-    if (header.hashline !== undefined && typeof header.hashline !== 'boolean') {
+    const hashline = coerceOptionalBool(header.hashline);
+    if (hashline === 'invalid') {
       return headerError('"hashline" must be a boolean.');
     }
     const params: Record<string, unknown> = { path: header.path };
-    if (header.start !== undefined) params.start = header.start;
-    if (header.end !== undefined) params.end = header.end;
-    if (header.max_bytes !== undefined) params.max_bytes = header.max_bytes;
-    if (header.hashline !== undefined) params.hashline = header.hashline;
+    if (start !== undefined) params.start = start;
+    if (end !== undefined) params.end = end;
+    if (maxBytes !== undefined) params.max_bytes = maxBytes;
+    if (hashline !== undefined) params.hashline = hashline;
     return { ok: true, token: token!, id: header.id, tool, kind: 'read', params };
   }
 
   if (capability === 'edit') {
-    const hashline = header.mode === 'hashline';
-    const allowed = new Set(['id', 'tool', 'path', 'mode', hashline ? 'snapshot' : 'replace_all', 'encoding']);
-    const keyErr = checkAllowedKeys(keys, allowed);
+    const mode = header.mode ?? 'hashline';
+    const hashline = mode === 'hashline';
+    const keyErr = checkAllowedKeys(keys, hashline ? EDIT_HASHLINE_ALLOWED_KEYS : EDIT_CONTENT_ALLOWED_KEYS);
     if (keyErr) return keyErr;
     if (typeof header.path !== 'string' || header.path.length === 0) {
       return headerError('"path" must be a non-empty string.');
     }
     if (hashline) {
-      if (typeof header.snapshot !== 'string' || !/^[A-F0-9]{12}$/.test(header.snapshot)) {
+      if (typeof header.snapshot !== 'string' || !SNAPSHOT_RE.test(header.snapshot)) {
         return headerError('"snapshot" must be a 12-character uppercase hex string.');
       }
-    } else if (
-      header.mode !== undefined &&
-      header.mode !== 'replace' &&
-      header.mode !== 'write' &&
-      header.mode !== 'append'
-    ) {
-      return headerError('"mode" must be "replace", "write", "append", or "hashline".');
-    }
-    if (header.replace_all !== undefined && typeof header.replace_all !== 'boolean') {
-      return headerError('"replace_all" must be a boolean.');
+    } else if (mode !== 'write' && mode !== 'append') {
+      return headerError('"mode" must be "hashline", "write", or "append".');
     }
     if (header.encoding !== undefined && header.encoding !== 'utf8' && header.encoding !== 'base64') {
       return headerError('"encoding" must be "utf8" or "base64".');
@@ -231,7 +430,6 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     const params: Record<string, unknown> = { path: header.path };
     if (header.mode !== undefined) params.mode = header.mode;
     if (hashline) params.snapshot = header.snapshot;
-    if (header.replace_all !== undefined) params.replace_all = header.replace_all;
     return {
       ok: true,
       token: token!,
@@ -244,63 +442,84 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
   }
 
   if (capability === 'search') {
-    const allowed = new Set(['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results']);
-    const keyErr = checkAllowedKeys(keys, allowed);
+    const keyErr = checkAllowedKeys(keys, SEARCH_ALLOWED_KEYS);
     if (keyErr) return keyErr;
     if (typeof header.query !== 'string' || header.query.length === 0 || header.query.includes('\0')) {
       return headerError('"query" must be a non-empty string without NUL characters.');
     }
-    if (
-      header.path !== undefined &&
-      (typeof header.path !== 'string' || header.path.trim().length === 0 || header.path.includes('\0'))
-    ) {
+    const searchPath = coerceOptionalNonEmptyStr(header.path, true);
+    if (searchPath === 'invalid') {
       return headerError('"path" must be a non-empty string without NUL characters.');
     }
-    if (
-      header.glob !== undefined &&
-      (typeof header.glob !== 'string' || header.glob.trim().length === 0 || header.glob.includes('\0'))
-    ) {
+    const glob = coerceOptionalNonEmptyStr(header.glob, true);
+    if (glob === 'invalid') {
       return headerError('"glob" must be a non-empty string without NUL characters.');
     }
-    if (header.case_sensitive !== undefined && typeof header.case_sensitive !== 'boolean') {
+    const caseSensitive = coerceOptionalBool(header.case_sensitive);
+    if (caseSensitive === 'invalid') {
       return headerError('"case_sensitive" must be a boolean.');
     }
-    if (header.fixed_strings !== undefined && typeof header.fixed_strings !== 'boolean') {
+    const fixedStrings = coerceOptionalBool(header.fixed_strings);
+    if (fixedStrings === 'invalid') {
       return headerError('"fixed_strings" must be a boolean.');
     }
-    if (header.max_results !== undefined && (!Number.isSafeInteger(header.max_results) || header.max_results < 1)) {
+    const maxResults = coercePositiveInt(header.max_results);
+    if (maxResults === 'invalid') {
       return headerError('"max_results" must be a positive integer.');
     }
     const params: Record<string, unknown> = { query: header.query };
-    if (header.path !== undefined) params.path = header.path;
-    if (header.glob !== undefined) params.glob = header.glob;
-    if (header.case_sensitive !== undefined) params.case_sensitive = header.case_sensitive;
-    if (header.fixed_strings !== undefined) params.fixed_strings = header.fixed_strings;
-    if (header.max_results !== undefined) params.max_results = header.max_results;
+    if (searchPath !== undefined) params.path = searchPath;
+    if (glob !== undefined) params.glob = glob;
+    if (caseSensitive !== undefined) params.case_sensitive = caseSensitive;
+    if (fixedStrings !== undefined) params.fixed_strings = fixedStrings;
+    if (maxResults !== undefined) params.max_results = maxResults;
     return { ok: true, token: token!, id: header.id, tool, kind: 'search', params };
   }
 
-  if (capability !== 'sh' && capability !== 'start_process') {
-    return headerError(`unsupported tool "${tool}".`);
+  if (capability === undefined) {
+    if (header.encoding !== undefined && header.encoding !== 'utf8' && header.encoding !== 'base64') {
+      return headerError('"encoding" must be "utf8" or "base64".');
+    }
+    const params: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (key === 'id' || key === 'tool' || key === 'encoding') continue;
+      Object.defineProperty(params, key, {
+        value: header[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return {
+      ok: true,
+      token: token!,
+      id: header.id,
+      tool,
+      kind: 'generic',
+      encoding: header.encoding,
+      params,
+    };
   }
-  const allowed = new Set(['id', 'tool', 'timeout_ms', 'shell', 'cwd', 'encoding']);
-  const keyErr = checkAllowedKeys(keys, allowed);
+  const keyErr = checkAllowedKeys(keys, SHELL_ALLOWED_KEYS);
   if (keyErr) return keyErr;
-  if (!Number.isSafeInteger(header.timeout_ms) || header.timeout_ms < 1) {
+  const timeoutMs = coercePositiveInt(header.timeout_ms);
+  if (typeof timeoutMs !== 'number') {
     return headerError('"timeout_ms" must be a positive integer.');
   }
-  if (header.shell !== undefined && (typeof header.shell !== 'string' || header.shell.trim().length === 0)) {
+  const shell = coerceOptionalNonEmptyStr(header.shell);
+  if (shell === 'invalid') {
     return headerError('"shell" must be a non-empty string.');
   }
-  if (header.cwd !== undefined && (typeof header.cwd !== 'string' || header.cwd.trim().length === 0)) {
+  const cwd = coerceOptionalNonEmptyStr(header.cwd);
+  if (cwd === 'invalid') {
     return headerError('"cwd" must be a non-empty string.');
   }
   if (header.encoding !== undefined && header.encoding !== 'utf8' && header.encoding !== 'base64') {
     return headerError('"encoding" must be "utf8" or "base64".');
   }
-  const params: Record<string, unknown> = { timeout_ms: header.timeout_ms };
-  if (header.shell !== undefined) params.shell = header.shell;
-  if (header.cwd !== undefined) params.cwd = header.cwd;
+  const params: Record<string, unknown> = { timeout_ms: timeoutMs };
+  if (shell !== undefined) params.shell = shell;
+  if (cwd !== undefined) params.cwd = cwd;
   return {
     ok: true,
     token: token!,
@@ -361,17 +580,54 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
   if (content.includes('\0')) return reject('Command contains a NUL character.');
 
-  const lines = content.trim().split(/\r?\n/);
-  const fence = OPENING_FENCE_RE.exec(lines[0] ?? '');
-  const closing = lines.length > (fence ? 1 : 0) ? CLOSING_FENCE_RE.exec(lines.at(-1) ?? '') : null;
-  if (fence) lines.shift();
-  if (closing && (!fence || (closing[1]![0] === fence[1]![0] && closing[1]!.length >= fence[1]!.length))) lines.pop();
-  while (lines.length > 0 && !lines[0]!.trim()) lines.shift();
-  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
+  // Zero-split trimming via offsets.
+  let start = 0;
+  let end = content.length;
+  while (start < end && isJsWsCode(content.charCodeAt(start))) start++;
+  while (end > start && isJsWsCode(content.charCodeAt(end - 1))) end--;
 
-  const header = parseEnvelopeHeader(lines[0] ?? '');
+  const first = lineEndNoCr(content, start, end);
+  const firstLine = content.slice(start, first.end);
+  const fence = OPENING_FENCE_RE.exec(firstLine);
+  const hasMultipleLines = first.nl < end;
+  let nextStart = start;
+  let nextEnd = end;
+  if (fence) {
+    nextStart = hasMultipleLines ? first.nl + 1 : end;
+  }
+
+  if (hasMultipleLines || !fence) {
+    const lastStart = lineStartAt(content, end, nextStart);
+    const lastEnd = end > lastStart && content.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    if (lastStart >= nextStart) {
+      const closing = CLOSING_FENCE_RE.exec(content.slice(lastStart, lastEnd));
+      if (closing && (!fence || (closing[1]![0] === fence[1]![0] && closing[1]!.length >= fence[1]!.length))) {
+        nextEnd =
+          lastStart > nextStart ? (content.charCodeAt(lastStart - 1) === 10 ? lastStart - 1 : lastStart) : nextStart;
+        if (nextEnd > nextStart && content.charCodeAt(nextEnd - 1) === 13) nextEnd--;
+      }
+    }
+  }
+
+  // Advance past leading blank lines and retract past trailing blank lines.
+  while (nextStart < nextEnd) {
+    const le = lineEndNoCr(content, nextStart, nextEnd);
+    if (!isBlankRange(content, nextStart, le.end)) break;
+    nextStart = le.nl < nextEnd ? le.nl + 1 : nextEnd;
+  }
+  while (nextEnd > nextStart) {
+    const ls = lineStartAt(content, nextEnd, nextStart);
+    const leNoCr = nextEnd > ls && content.charCodeAt(nextEnd - 1) === 13 ? nextEnd - 1 : nextEnd;
+    if (!isBlankRange(content, ls, leNoCr)) break;
+    nextEnd = ls > nextStart ? ls - 1 : nextStart;
+    if (nextEnd > nextStart && content.charCodeAt(nextEnd - 1) === 13) nextEnd--;
+  }
+
+  const hdr = lineEndNoCr(content, nextStart, nextEnd);
+  const headerLine = content.slice(nextStart, hdr.end);
+  const header = parseEnvelopeHeader(headerLine);
   if (!header.ok) {
-    const isStreamingPartial = header.error === 'Invalid @@DW_CALL header JSON.' && lines.length === 1;
+    const isStreamingPartial = header.error === 'Invalid @@DW_CALL header JSON.' && hdr.nl >= nextEnd;
     return reject(header.error, isStreamingPartial ? false : header.finalError);
   }
 
@@ -379,18 +635,32 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   id = String(header.id);
   items.push({ type: 'function_call_start', name: header.tool, call_id: header.id });
 
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i++) {
-    const match = ENVELOPE_END_RE.exec(lines[i]!);
-    if (!match || match[1] !== header.token) continue;
-    if (Number(match[2]) !== header.id) {
-      return reject(`Mismatched closing id. Expected @@DW_END ${header.token} ${header.id}.`, true);
+  const bodyStart = hdr.nl < nextEnd ? hdr.nl + 1 : nextEnd;
+  let endLineStart = -1;
+  let endLineNl = nextEnd;
+  let searchPos = bodyStart;
+  while (searchPos < nextEnd) {
+    const hit = content.indexOf('@@DW_END', searchPos);
+    if (hit === -1 || hit >= nextEnd) break;
+    const ls = lineStartAt(content, hit, bodyStart);
+    if (isHorizontalWs(content, ls, hit)) {
+      const le = lineEndNoCr(content, hit, nextEnd);
+      const match = ENVELOPE_END_RE.exec(content.slice(ls, le.end));
+      if (match && match[1] === header.token) {
+        if (Number(match[2]) !== header.id) {
+          return reject(`Mismatched closing id. Expected @@DW_END ${header.token} ${header.id}.`, true);
+        }
+        endLineStart = ls;
+        endLineNl = le.nl;
+        break;
+      }
+      searchPos = le.nl < nextEnd ? le.nl + 1 : nextEnd;
+    } else {
+      searchPos = hit + 8;
     }
-    endIdx = i;
-    break;
   }
 
-  if (endIdx < 0) {
+  if (endLineStart < 0) {
     const expected = `@@DW_END ${header.token} ${header.id}`;
     return {
       ...reject(`Missing closing line ${expected}.`, false),
@@ -398,39 +668,49 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
     };
   }
 
-  const bodyLines = lines.slice(1, endIdx);
-  const rawBody = bodyLines.join('\n');
+  // Body slice excludes the single line break immediately before @@DW_END.
+  let bodyEnd = endLineStart;
+  if (bodyEnd > bodyStart) {
+    if (content.charCodeAt(bodyEnd - 1) === 10) bodyEnd--;
+    if (bodyEnd > bodyStart && content.charCodeAt(bodyEnd - 1) === 13) bodyEnd--;
+  }
+  const hasBodySlice = bodyEnd > bodyStart;
+  const rawBodyRaw = hasBodySlice ? content.slice(bodyStart, bodyEnd) : '';
+  const rawBody = hasBodySlice && rawBodyRaw.includes('\r') ? rawBodyRaw.replace(CRLF_RE, '\n') : rawBodyRaw;
 
-  const tail = lines.slice(endIdx + 1);
-  if (!tail.every(isHarmlessTrailingLine)) {
-    const secondIdx = tail.findIndex(line => ENVELOPE_CALL_LINE_RE.test(line));
-    const call = { id, tool };
-    if (secondIdx >= 0) {
-      const second = parseTrailingEnvelope(tail.slice(secondIdx));
-      const isExactDuplicate =
-        second !== null &&
-        canonicalHeaderKey(second.header) === canonicalHeaderKey(header) &&
-        second.body === rawBody &&
-        second.afterEnd.every(isHarmlessTrailingLine);
-      if (isExactDuplicate) {
+  const tailStart = endLineNl < nextEnd ? endLineNl + 1 : nextEnd;
+  if (tailStart < nextEnd && !isBlankRange(content, tailStart, nextEnd)) {
+    const tail = content.slice(tailStart, nextEnd).split(/\r?\n/);
+    if (!tail.every(isHarmlessTrailingLine)) {
+      const secondIdx = tail.findIndex(line => hasEnvelopeCall(line));
+      const call = { id, tool };
+      if (secondIdx >= 0) {
+        const second = parseTrailingEnvelope(tail.slice(secondIdx));
+        const isExactDuplicate =
+          second !== null &&
+          canonicalHeaderKey(second.header) === canonicalHeaderKey(header) &&
+          second.body === rawBody &&
+          second.afterEnd.every(isHarmlessTrailingLine);
+        if (isExactDuplicate) {
+          return {
+            ...reject('Duplicate call detected in this block.', true),
+            trailing: { ...call, repeated: true, kind: 'duplicate' },
+          };
+        }
         return {
-          ...reject('Duplicate call detected in this block.', true),
-          trailing: { ...call, repeated: true, kind: 'duplicate' },
+          ...reject('Conflicting calls detected in this block.', true),
+          trailing: { ...call, repeated: false, kind: 'conflicting' },
         };
       }
       return {
-        ...reject('Conflicting calls detected in this block.', true),
-        trailing: { ...call, repeated: false, kind: 'conflicting' },
+        ...reject('Unexpected text after @@DW_END.', true),
+        trailing: { ...call, repeated: false, kind: 'unexpected' },
       };
     }
-    return {
-      ...reject('Unexpected text after @@DW_END.', true),
-      trailing: { ...call, repeated: false, kind: 'unexpected' },
-    };
   }
 
   const pushParam = (key: string, value: unknown) => {
-    args[key] = value;
+    Object.defineProperty(args, key, { value, enumerable: true, writable: true, configurable: true });
     items.push({ type: 'parameter', key, value });
   };
   const finish = (): ParsedLiteralResult => {
@@ -448,7 +728,7 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   };
 
   if (header.kind === 'read' || header.kind === 'search') {
-    if (bodyLines.some(l => l.trim().length > 0)) {
+    if (hasBodySlice && !isBlankRange(content, bodyStart, bodyEnd)) {
       return reject(`Unexpected body in ${header.kind} call.`, true);
     }
     for (const [key, value] of Object.entries(header.params)) {
@@ -458,67 +738,76 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   }
 
   if (header.kind === 'edit') {
-    const parts: Array<{ idx: number; name: string }> = [];
-    for (let i = 0; i < bodyLines.length; i++) {
-      const m = ENVELOPE_PART_RE.exec(bodyLines[i]!);
-      if (m && m[1] === header.token) {
-        parts.push({ idx: i, name: m[2]! });
+    const parts: Array<{ start: number; contentStart: number; name: string }> = [];
+    const bodyLen = rawBody.length;
+    let pPos = 0;
+    while (pPos < bodyLen) {
+      const hit = rawBody.indexOf('@@DW_PART', pPos);
+      if (hit === -1) break;
+      const ls = lineStartAt(rawBody, hit, 0);
+      if (isHorizontalWs(rawBody, ls, hit)) {
+        const nl = rawBody.indexOf('\n', hit);
+        const le = nl === -1 ? bodyLen : nl;
+        const m = ENVELOPE_PART_RE.exec(rawBody.slice(ls, le));
+        if (m && m[1] === header.token) {
+          parts.push({ start: ls, contentStart: nl === -1 ? bodyLen : nl + 1, name: m[2]! });
+        }
+        pPos = nl === -1 ? bodyLen : nl + 1;
+      } else {
+        pPos = hit + 9;
       }
     }
-    if (parts.length === 0 || bodyLines.slice(0, parts[0]!.idx).some(l => l.trim().length > 0)) {
+    if (parts.length === 0 || !isBlankRange(rawBody, 0, parts[0]!.start)) {
       return reject('Expected @@DW_PART section in edit call.', true);
     }
-
-    const sections = parts.map((p, i) => {
-      const nextIdx = i + 1 < parts.length ? parts[i + 1]!.idx : bodyLines.length;
-      return { name: p.name, content: bodyLines.slice(p.idx + 1, nextIdx).join('\n') };
-    });
 
     for (const [key, value] of Object.entries(header.params)) {
       pushParam(key, value);
     }
 
     const mode = header.params.mode as string | undefined;
-    if (mode === 'hashline' || mode === 'write' || mode === 'append') {
-      const key = mode === 'hashline' ? 'patch' : 'content';
-      const section = sections[0]!;
-      if (sections.length !== 1 || section.name !== key) {
-        return reject(`Expected a single ${key} section for ${mode} edit call.`, true);
-      }
-      const decoded = decodeEnvelopeBody(section.content, header.encoding);
-      if (!decoded.ok) return reject(decoded.error, true);
-      if (key === 'patch' && (!decoded.text.trim() || /^[ \t]*@@DW_(?:PART|CALL|END)\b/m.test(decoded.text))) {
-        return reject('Empty patch or mismatched Hashline delimiter.', true);
-      }
-      pushParam(key, decoded.text);
-    } else {
-      if (sections.length < 2 || sections.length % 2 !== 0) {
-        return reject('Expected paired old/new sections in edit call.', true);
-      }
-      const pairs: Array<{ old: string; new: string }> = [];
-      for (let i = 0; i < sections.length; i += 2) {
-        const oldSec = sections[i]!;
-        const newSec = sections[i + 1]!;
-        if (oldSec.name !== 'old' || newSec.name !== 'new') {
-          return reject('Expected alternating old and new sections in edit call.', true);
-        }
-        const decodedOld = decodeEnvelopeBody(oldSec.content, header.encoding);
-        if (!decodedOld.ok) return reject(decodedOld.error, true);
-        const decodedNew = decodeEnvelopeBody(newSec.content, header.encoding);
-        if (!decodedNew.ok) return reject(decodedNew.error, true);
-        if (decodedOld.text.length === 0) {
-          return reject('Empty old section in edit call.', true);
-        }
-        pairs.push({ old: decodedOld.text, new: decodedNew.text });
-      }
-      if (pairs.length === 1) {
-        pushParam('old', pairs[0]!.old);
-        pushParam('new', pairs[0]!.new);
-      } else {
-        pushParam('edits', pairs);
-      }
+    if (mode !== 'hashline' && mode !== 'write' && mode !== 'append') {
+      return reject('Missing or unsupported edit mode. Use "hashline", "write", or "append".', true);
     }
+    const key = mode === 'hashline' ? 'patch' : 'content';
+    const firstPart = parts[0]!;
+    if (parts.length !== 1 || firstPart.name !== key) {
+      return reject(`Expected a single ${key} section for ${mode} edit call.`, true);
+    }
+    const secContent = firstPart.contentStart < bodyLen ? rawBody.slice(firstPart.contentStart) : '';
+    const decoded = decodeEnvelopeBody(secContent, header.encoding);
+    if (!decoded.ok) return reject(decoded.error, true);
+    if (key === 'patch' && (!decoded.text.trim() || RESERVED_PART_RE.test(decoded.text))) {
+      return reject('Empty patch or mismatched Hashline delimiter.', true);
+    }
+    pushParam(key, decoded.text);
+    return finish();
+  }
 
+  if (header.kind === 'generic') {
+    const hasHeaderParams = Object.keys(header.params).length > 0;
+    const hasBody = hasBodySlice && !isBlankRange(content, bodyStart, bodyEnd);
+    if (hasHeaderParams && hasBody) {
+      return reject('Cannot specify tool arguments in both @@DW_CALL header and body.', true);
+    }
+    if (!hasBody) {
+      if (header.encoding === 'base64') {
+        return reject('Empty base64 payload in tool call.', true);
+      }
+      for (const [k, v] of Object.entries(header.params)) {
+        pushParam(k, v);
+      }
+      return finish();
+    }
+    const decoded = decodeEnvelopeBody(rawBody, header.encoding);
+    if (!decoded.ok) return reject(decoded.error, true);
+    const bodyObj = metadata(decoded.text.trim());
+    if (!bodyObj) {
+      return reject('Invalid JSON arguments body: expected a JSON object without duplicate keys.', true);
+    }
+    for (const [k, v] of Object.entries(bodyObj)) {
+      pushParam(k, v);
+    }
     return finish();
   }
 
@@ -534,99 +823,15 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
 
 export function parseLiteralDirect(content: string): ParsedLiteralResult {
   if (hasEnvelopeCall(content)) return parseEnvelopeDirect(content);
-  const items: ParsedLiteralRecord[] = [];
-  const args: Record<string, unknown> = {};
-  let tool: string | null = null;
-  let id: string | null = null;
-  const reject = (error: string, finalError = false): ParsedLiteralResult => ({
-    tool,
-    id,
+  return {
+    tool: null,
+    id: null,
     args: {},
     complete: false,
-    error,
-    finalError,
-    items: items.slice(0, 1),
-  });
-  if (content.length > 1_048_576) return reject('Command block exceeds 1 Mi characters.');
-  if (content.includes('\0')) return reject('Command contains a NUL character.');
-  const lines = content.trim().split(/\r?\n/);
-  const fence = OPENING_FENCE_RE.exec(lines[0] ?? '');
-  const closing = lines.length > (fence ? 1 : 0) ? CLOSING_FENCE_RE.exec(lines.at(-1) ?? '') : null;
-  if (fence && (!closing || closing[1]![0] !== fence[1]![0] || closing[1]!.length < fence[1]!.length)) {
-    return reject('Missing closing code fence.');
-  }
-  if (fence) lines.shift();
-  if (closing) lines.pop();
-  while (lines.length > 0 && !lines[0]!.trim()) lines.shift();
-  while (lines.length > 0 && !lines.at(-1)!.trim()) lines.pop();
-  const first = lines[0] ?? '';
-  const start = metadata(first);
-  if (
-    start?.type !== 'function_call_start' ||
-    typeof start.name !== 'string' ||
-    !start.name.trim() ||
-    !Number.isSafeInteger(start.call_id) ||
-    start.call_id < 1 ||
-    Object.keys(start).length !== 3
-  ) {
-    return reject('Expected function_call_start with a name and positive integer call_id.');
-  }
-  tool = start.name;
-  id = String(start.call_id);
-  items.push({ type: 'function_call_start', name: start.name, call_id: start.call_id });
-  const keys = new Set<string>();
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (!line.trim()) continue;
-    const row = metadata(line);
-    if (!row) return reject(`Invalid JSON metadata on line ${i + 1}.`);
-    if (row.type === 'function_call_end') {
-      if (!keys.has('command') || !keys.has('timeout_ms')) return reject('Missing command or timeout_ms.', true);
-      if (Object.keys(row).length !== 2 || row.call_id !== start.call_id) {
-        const expected = JSON.stringify({ type: 'function_call_end', call_id: start.call_id });
-        return reject(`Mismatched or invalid closing call_id. Expected ${expected}.`, true);
-      }
-      const call = { id: String(start.call_id), tool: start.name };
-      if (i !== lines.length - 1) {
-        const repeated =
-          lines.length === 2 * (i + 1) + 1 &&
-          /^`{3,}[ \t]+[^{}`]+$/.test(lines[i + 1]!) &&
-          lines.slice(0, i + 1).every((line, index) => line === lines[i + 2 + index]);
-        return {
-          ...reject('Expected only one call in this block.', true),
-          trailing: { ...call, repeated },
-        };
-      }
-      items.push({ type: 'function_call_end', call_id: start.call_id });
-      return { tool, id, args, complete: true, error: null, finalError: false, call, items };
-    }
-    if (keys.has(row.key)) return reject('Duplicate parameter.');
-    if (Object.keys(row).length !== 3) return reject('Unexpected parameter fields.');
-    if (row.type === 'parameter_start' && row.key === 'command') {
-      const delimiter = row.delimiter;
-      if (typeof delimiter !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(delimiter)) {
-        return reject('Expected a delimiter identifier of 1 to 64 characters.');
-      }
-      const end = isSessionSentinel(delimiter)
-        ? lines.findIndex((candidate, idx) => idx > i && candidate.trim() === delimiter)
-        : lines.indexOf(delimiter, i + 1);
-      if (end < 0) return { ...reject(`Missing exact delimiter line ${delimiter}.`), missingDelimiter: delimiter };
-      const value = lines.slice(i + 1, end).join('\n');
-      if (!value.trim()) return reject('Empty command.');
-      args.command = value;
-      items.push({ type: 'parameter', key: 'command', value });
-      i = end;
-    } else if (
-      row.type === 'parameter' &&
-      ((row.key === 'timeout_ms' && Number.isSafeInteger(row.value) && row.value > 0) ||
-        (row.key === 'shell' && typeof row.value === 'string' && row.value.trim()))
-    ) {
-      args[row.key] = row.value;
-      items.push({ type: 'parameter', key: row.key, value: row.value });
-    } else return reject(`Invalid command parameter on line ${i + 1}.`);
-    keys.add(row.key);
-  }
-  return reject('Missing function_call_end.');
+    error: 'Expected @@DW_CALL <token> <json> header.',
+    finalError: true,
+    items: [],
+  };
 }
 
 export function literalRows(content: string): LiteralRowsResult {
@@ -703,7 +908,7 @@ export function reassembleSplitEnvelopeBlock(
     const cleanText = stripInjectedNoise(isCodeSibling ? codeEl : sib);
     if (!cleanText.trim()) continue;
 
-    if (hasEnvelopeCall(cleanText) || cleanText.includes('function_call_start')) {
+    if (hasEnvelopeCall(cleanText)) {
       return null;
     }
 
@@ -752,17 +957,6 @@ function extractCommandDelimiter(content: string): string | undefined {
       if (header && Number.isSafeInteger(header.id) && header.id >= 1) {
         return `@@DW_END ${envMatch[1]} ${header.id}`;
       }
-      continue;
-    }
-    if (!trimmed.includes('parameter_start')) continue;
-    const row = metadata(trimmed);
-    if (
-      row?.type === 'parameter_start' &&
-      row.key === 'command' &&
-      typeof row.delimiter === 'string' &&
-      /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(row.delimiter)
-    ) {
-      return row.delimiter;
     }
   }
   return undefined;
@@ -795,26 +989,19 @@ export function detectSplitLiteralBlock(
 
     const enclosingCode = el.closest('pre, div[data-code-block="true"]');
     const enclosingText = enclosingCode !== null ? textWithoutButtons(enclosingCode) : '';
-    const inSeparateCall =
-      enclosingCode !== null && (enclosingText.includes('function_call_start') || hasEnvelopeCall(enclosingText));
+    const inSeparateCall = enclosingCode !== null && hasEnvelopeCall(enclosingText);
 
     if (!inSeparateCall) {
       if (delimiter && text.split(/\r?\n/).some(line => line.trim() === delimiter)) {
         return { reason: 'tail-match', delimiter };
       }
-      if (
-        (text.includes('function_call_end') && !text.includes('function_call_start')) ||
-        (text.includes('@@DW_END') && !hasEnvelopeCall(text))
-      ) {
+      if (text.includes('@@DW_END') && !hasEnvelopeCall(text)) {
         return delimiter ? { reason: 'tail-match', delimiter } : { reason: 'tail-match' };
       }
     }
 
     if (!hasSiblingContent) {
-      const isCodeBlock =
-        el.matches('pre, div[data-code-block="true"]') &&
-        !text.includes('function_call_start') &&
-        !hasEnvelopeCall(text);
+      const isCodeBlock = el.matches('pre, div[data-code-block="true"]') && !hasEnvelopeCall(text);
       const isProseBlock = el.matches('p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol');
       if (isCodeBlock || isProseBlock) hasSiblingContent = true;
     }

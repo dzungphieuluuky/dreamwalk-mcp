@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { attachmentPrompt, openTrace, call, test } from './fixture';
+import { attachmentPrompt, call, test } from './fixture';
 
 import { incident, literal } from '../google-literal';
 
@@ -11,7 +11,7 @@ async function openGoogle(page: Page, path = '/search?q=fixture') {
   await page.goto(google + path);
 }
 
-async function armGoogle(page: Page, settleSubmit = false) {
+async function armGoogle(page: Page, settleSubmit = false, keepTurn = false) {
   await response(page, call('echo', 999, 'arm-session'));
   const card = page.locator('main .function-block:visible').last();
   await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -22,7 +22,7 @@ async function armGoogle(page: Page, settleSubmit = false) {
     await progress.evaluate(node => node.remove());
     await expect.poll(() => page.evaluate(() => window.submissions.length)).toBeGreaterThanOrEqual(1);
   }
-  await page.evaluate(() => {
+  await page.evaluate(keepTurn => {
     window.uploads.length = 0;
     window.submissions.length = 0;
     document.querySelectorAll('.iLxK4c').forEach(node => node.remove());
@@ -31,28 +31,34 @@ async function armGoogle(page: Page, settleSubmit = false) {
     });
     const input = document.querySelector<HTMLTextAreaElement>('textarea[placeholder="Ask anything"]');
     if (input) input.value = '';
-    document.querySelector('main > div')?.remove();
-  });
+    if (!keepTurn) document.querySelector('main > div')?.remove();
+  }, keepTurn);
 }
 
 // Use highlighted spans, including line breaks between records, as in the captured JSONL.
-async function response(page: Page, text: string, complete = true) {
+async function response(page: Page, text: string | string[], complete = true) {
+  const blocks = Array.isArray(text) ? text : [text];
   await page.locator('main').evaluate(
-    (main, { text, complete }) => {
+    (main, { blocks, complete }) => {
       const turn = document.createElement('div');
       turn.dataset.containerId = 'main-col';
-      turn.innerHTML =
-        '<div class="aiModeUiCodeBlock__Container" data-subtree="aimfl"><div class="rq1a2"><div class="GlO4G">jsonl</div><div class="PGvq2d"><pre><code></code></pre></div></div></div>';
-      const block = turn.firstElementChild!;
-      block.setAttribute('data-complete', String(complete));
-      for (const part of text.split(/(\n)/)) {
-        const span = document.createElement('span');
-        span.textContent = part;
-        block.querySelector('code')!.append(span);
+      for (const text of blocks) {
+        const container = document.createElement('div');
+        container.className = 'aiModeUiCodeBlock__Container';
+        container.dataset.subtree = 'aimfl';
+        container.innerHTML =
+          '<div class="rq1a2"><div class="GlO4G">text</div><div class="PGvq2d"><pre><code></code></pre></div></div>';
+        container.setAttribute('data-complete', String(complete));
+        for (const part of text.split(/(\n)/)) {
+          const span = document.createElement('span');
+          span.textContent = part;
+          container.querySelector('code')!.append(span);
+        }
+        turn.append(container);
       }
       main.append(turn);
     },
-    { text, complete },
+    { blocks, complete },
   );
 }
 
@@ -480,7 +486,7 @@ test.describe('automatic AI Mode delivery', () => {
           change === 'second malformed'
             ? incident()
             : change === 'wrong ID'
-              ? literal.replaceAll(':5}', ':6}').replace('bash script.sh', 'pwd')
+              ? literal.replaceAll('"id":5', '"id":6').replace('GGLTST 5', 'GGLTST 6').replace('bash script.sh', 'pwd')
               : change === 'wrong tool'
                 ? call('echo', 5, 'wrong')
                 : literal.replace('bash script.sh', 'pwd'),
@@ -693,23 +699,20 @@ test.describe('automatic AI Mode delivery', () => {
     expect(lab.calls().map(c => c.args.message)).toEqual(['new result']);
   });
 
-  test('ignores malformed JSONL and runs a corrected XML follow-up without sending a user draft', async ({ lab }) => {
+  test('ignores malformed @@DW_CALL and runs a corrected @@DW_CALL follow-up without sending a user draft', async ({
+    lab,
+  }) => {
     const { page } = lab;
     await lab.connect();
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     await armGoogle(page, true);
     const input = page.getByPlaceholder('Ask anything');
-    const panel = await openTrace(lab);
     await input.pressSequentially('leave me here');
-    await response(page, call('echo', 33, 'bad').replace('"value":"bad"', '"value":'));
+    await response(page, call('echo', 33, 'bad').replace('"message":"bad"', '"message":'));
     await page.waitForTimeout(1600);
     expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
-    await expect(panel.locator('summary')).toContainText('Invalid JSONL');
-    await response(
-      page,
-      '<function_calls><invoke name="sample.echo" call_id="34"><parameter name="message">hi 🦀</parameter></invoke></function_calls>',
-    );
+    await response(page, call('echo', 34, 'hi 🦀'));
     await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await page.waitForTimeout(2400);
@@ -730,7 +733,7 @@ test.describe('automatic AI Mode delivery', () => {
     await openGoogle(page);
     await expect(settings(page)).toBeVisible();
     await armGoogle(page, true);
-    await response(page, [call('echo', 3, 'first'), call('fail', 4, 'second')].join('\n'));
+    await response(page, [call('echo', 3, 'first'), call('fail', 4, 'second')]);
     for (let i = 0; i < 2; i++) {
       const progress = page.getByRole('progressbar', { name: 'Uploading file' });
       await expect(progress).toBeVisible();
@@ -891,7 +894,7 @@ test.describe('automatic AI Mode delivery', () => {
     await openGoogle(page, '/search?udm=50&aep=11');
     await page.evaluate(() => (window as any).remount());
     await expect(settings(page)).toBeVisible();
-    await armGoogle(page, true);
+    await armGoogle(page, true, true);
 
     const clearComposer = () =>
       page.evaluate(() => {
