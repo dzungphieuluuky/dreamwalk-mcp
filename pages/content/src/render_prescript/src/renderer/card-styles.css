@@ -177,12 +177,13 @@
   .function-block .dw-action-strip--info { background: var(--ma-info-subtle); color: var(--ma-info-foreground); border-top-color: var(--ma-info-border); }
   .function-block .dw-action-message { flex: 1; min-width: 140px; word-break: break-word; }
   .function-block .dw-action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-  .function-block .dw-action-btn { display: inline-flex; align-items: center; justify-content: center; height: 26px; min-height: 0; padding: 0 9px; border-radius: var(--ma-radius-sm); font-family: var(--ma-font-sans); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color var(--ma-motion-fast), opacity var(--ma-motion-fast); }
+  .function-block .dw-action-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; height: 26px; padding: 0 9px; border-radius: var(--ma-radius-sm); font-family: var(--ma-font-sans); font-size: 11.5px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color var(--ma-motion-fast), opacity var(--ma-motion-fast); }
   .function-block .dw-action-btn--primary { border: 1px solid transparent; background: var(--ma-primary); color: var(--ma-primary-foreground); }
   .function-block .dw-action-btn--primary:hover { opacity: 0.85; }
   .function-block .dw-action-btn--secondary { border: 1px solid var(--ma-control-border); background: var(--ma-card); color: var(--ma-foreground); }
   .function-block .dw-action-btn--secondary:hover { background: var(--ma-surface-hover); }
   .function-block .dw-action-btn:focus-visible { outline: 2px solid var(--ma-ring); outline-offset: 2px; }
+  .function-block .dw-action-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
   /* Focus, mobile, freeze completed cards, reduced motion */
   .function-block :focus-visible { outline: 2px solid var(--ma-ring); outline-offset: 2px; }

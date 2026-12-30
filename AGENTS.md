@@ -1,6 +1,9 @@
-# Domain notes
+# Brave verification
 
-- Rendering contexts: sidebar uses Shadow DOM, popover portals into `document.body`, execution cards inject styles into the host page; theme changes follow host luminance, not OS `prefers-color-scheme`.
-- Verification: use isolated fixtures (`tests/brave/fixture.ts`) and a temporary Brave profile; never touch personal browser profiles, accounts, or files.
-- Before claiming MCP/UI changes work, inspect live behavior (draft preservation, duplicate calls/submissions, visual overlap/clipping, misleading status) and report simulated hosts, failures, and untested gaps honestly.
-- When capturing UI evidence, save before/after runs to unique `artifacts/ui-ux/<run>` dirs and keep baseline updates separate from assertions.
+After every implementation, test the affected workflow extensively in Brave before reporting completion. Run relevant automated tests too.
+
+- Rebuild the extension with `pnpm build:chrome` and load the fresh `dist/` in a temporary Brave profile. Use Playwright with `/usr/bin/brave-browser` when available.
+- Exercise the visible UI as a user would. Click, type, paste, and reload. Check the normal path, failures, recovery, and saved settings. Inspect screenshots for overlap, clipping, and misleading status indicators.
+- For MCP changes, test setup, connection, tool discovery, successful and failed calls, and result delivery with a real local proxy and harmless test tools. Verify the actual effects, including draft preservation and whether calls or submissions were duplicated.
+- Use isolated fixtures by default. Tell the user which sites or services were simulated. Keep personal profiles, accounts, and files untouched unless explicitly authorized.
+- Fix regressions introduced by the implementation and rerun the affected flows. Report what passed, what failed, and what could not be tested. If Brave is unavailable, explain the blocker and identify any fallback used.

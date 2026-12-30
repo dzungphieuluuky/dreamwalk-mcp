@@ -165,6 +165,20 @@ export function runUiSurfaceContractCheck() {
     }
   }
 
+  // 4. Execution card interactive controls must enforce focus-visible ring, >= 24px target floor, and disabled state
+  const cardCssPath = 'pages/content/src/render_prescript/src/renderer/card-styles.css';
+  const cardCss = fs.readFileSync(path.join(ROOT, cardCssPath), 'utf8');
+  const cardContracts = [
+    { pattern: /\.function-block\s+:focus-visible\s*\{[^}]*var\(--ma-ring\)/, desc: '.function-block :focus-visible outline using var(--ma-ring)' },
+    { pattern: /\.function-block\s+\.dw-action-btn\s*\{[^}]*min-width:\s*24px[^}]*min-height:\s*24px/, desc: '.dw-action-btn >= 24x24px target size' },
+    { pattern: /\.function-block\s+\.dw-action-btn:disabled\s*\{/, desc: '.dw-action-btn:disabled state' },
+  ];
+  for (const c of cardContracts) {
+    if (!c.pattern.test(cardCss)) {
+      errors.push(`${cardCssPath}: missing required UI contract (${c.desc})`);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -173,6 +187,7 @@ export function runUiSurfaceContractCheck() {
       `${checkedVarRefs} var(--ma-*) references verified`,
       `${checkedContentFiles} content-script files checked for @media (prefers-color-scheme)`,
       `${boundaries.length} rendering-context boundaries verified`,
+      `${cardContracts.length} execution-card a11y contracts verified`,
     ],
   };
 }
