@@ -106,13 +106,86 @@ export function runTokenSyncCheck() {
   return { ok: allErrors.length === 0, errors: allErrors, summary };
 }
 
+function walkSourceFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build') continue;
+      walkSourceFiles(full, out);
+    } else if (/\.(css|ts|tsx)$/.test(entry.name)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+export function runUiSurfaceContractCheck() {
+  const canonical = loadCanonicalTokens();
+  const defined = new Set([...canonical.light.keys(), ...canonical.dark.keys()]);
+  const errors = [];
+
+  // 1. Every var(--ma-*) referenced across UI packages must exist in packages/shared/lib/tokens.css
+  const scanDirs = ['pages/content/src', 'pages/options/src', 'packages/ui-cards/src'];
+  let checkedVarRefs = 0;
+  for (const relDir of scanDirs) {
+    for (const file of walkSourceFiles(path.join(ROOT, relDir))) {
+      const rel = path.relative(ROOT, file);
+      const src = fs.readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/var\(\s*(--ma-[a-z0-9-]+)/g)) {
+        checkedVarRefs++;
+        if (!defined.has(m[1])) {
+          errors.push(`${rel}: undefined token reference ${m[1]}`);
+        }
+      }
+    }
+  }
+
+  // 2. Zero @media (prefers-color-scheme ...) rules in content-script styles/sources
+  let checkedContentFiles = 0;
+  for (const file of walkSourceFiles(path.join(ROOT, 'pages/content/src'))) {
+    checkedContentFiles++;
+    const rel = path.relative(ROOT, file);
+    const src = fs.readFileSync(file, 'utf8');
+    if (/@media\s*\(\s*prefers-color-scheme\b/i.test(src)) {
+      errors.push(`${rel}: forbidden @media (prefers-color-scheme) rule — injected surfaces must follow host luminance`);
+    }
+  }
+
+  // 3. Rendering-context isolation boundaries must remain intact in source
+  const boundaries = [
+    { file: 'pages/content/src/components/sidebar/SidebarManager.tsx', pattern: /attachShadow\s*\(/, desc: 'Shadow DOM sidebar host' },
+    { file: 'pages/content/src/components/mcpPopover/PopoverPortal.tsx', pattern: /createPortal\s*\(/, desc: 'document.body popover portal' },
+    { file: 'pages/content/src/render_prescript/src/renderer/card-styles.css', pattern: /\.function-block\b/, desc: 'injected execution card styles' },
+  ];
+  for (const b of boundaries) {
+    const src = fs.readFileSync(path.join(ROOT, b.file), 'utf8');
+    if (!b.pattern.test(src)) {
+      errors.push(`${b.file}: missing expected rendering-context boundary (${b.desc})`);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    summary: [
+      `${defined.size} canonical tokens loaded`,
+      `${checkedVarRefs} var(--ma-*) references verified`,
+      `${checkedContentFiles} content-script files checked for @media (prefers-color-scheme)`,
+      `${boundaries.length} rendering-context boundaries verified`,
+    ],
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const res = runTokenSyncCheck();
-  for (const line of res.summary) console.log(`[check:tokens] ${line}`);
-  if (!res.ok) {
+  const surface = runUiSurfaceContractCheck();
+  for (const line of [...res.summary, ...surface.summary]) console.log(`[check:tokens] ${line}`);
+  const errors = [...res.errors, ...surface.errors];
+  if (errors.length > 0) {
     console.error('[check:tokens] FAILED:');
-    for (const err of res.errors) console.error('  - ' + err);
+    for (const err of errors) console.error('  - ' + err);
     process.exit(1);
   }
-  console.log('[check:tokens] OK — all inlined --ma-* tokens match packages/shared/lib/tokens.css');
+  console.log('[check:tokens] OK — all inlined --ma-* tokens and UI surface contracts match packages/shared/lib/tokens.css');
 }

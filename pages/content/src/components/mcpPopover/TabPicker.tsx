@@ -311,10 +311,11 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
               const isSender = tab.tabId === senderTabId;
               const isChecked = selected.has(tab.tabId);
               return (
-                <div
+                <label
                   key={tab.tabId}
+                  htmlFor={`mcp-tab-picker-${tab.tabId}`}
+                  aria-label={tab.title || domainOf(tab.url)}
                   className="mcp-tab-row"
-                  onClick={() => toggle(tab.tabId)}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -325,11 +326,11 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
                     opacity: isSender ? 0.55 : 1,
                   }}>
                   <input
+                    id={`mcp-tab-picker-${tab.tabId}`}
                     type="checkbox"
                     checked={isChecked}
                     disabled={isSender || attaching}
                     onChange={() => toggle(tab.tabId)}
-                    onClick={e => e.stopPropagation()}
                     style={{ flexShrink: 0 }}
                   />
                   <img
@@ -366,7 +367,7 @@ export const TabPicker: React.FC<TabPickerProps> = ({ theme, onDone, flyout }) =
                       {domainOf(tab.url)}
                     </div>
                   </div>
-                </div>
+                </label>
               );
             })}
           </div>

@@ -55,6 +55,7 @@
     "e2e": "pnpm zip && pnpm exec playwright test",
     "e2e:firefox": "pnpm zip:firefox && pnpm exec playwright test",
     "lint": "turbo lint --continue -- --fix --cache --cache-location node_modules/.cache/.eslintcache",
+    "lint:a11y": "eslint --config eslint.a11y.config.mjs pages",
     "lint:fix": "turbo lint:fix --continue -- --fix --cache --cache-location node_modules/.cache/.eslintcache",
     "prettier": "turbo prettier --continue -- --cache --cache-location node_modules/.cache/.prettiercache",
     "update-version": "bash bash-scripts/update_version.sh",

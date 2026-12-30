@@ -7,5 +7,3 @@ After every implementation, test the affected workflow extensively in Brave befo
 - For MCP changes, test setup, connection, tool discovery, successful and failed calls, and result delivery with a real local proxy and harmless test tools. Verify the actual effects, including draft preservation and whether calls or submissions were duplicated.
 - Use isolated fixtures by default. Tell the user which sites or services were simulated. Keep personal profiles, accounts, and files untouched unless explicitly authorized.
 - Fix regressions introduced by the implementation and rerun the affected flows. Report what passed, what failed, and what could not be tested. If Brave is unavailable, explain the blocker and identify any fallback used.
-
-@RTK.md

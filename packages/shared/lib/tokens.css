@@ -1,6 +1,6 @@
 /*
  * Dreamwalk MCP visual tokens — Vercel Geist palette, ink accent.
- * Single source of truth. Visual contract: LIQUID-GLASS-PLAN.md (§2.1).
+ * Single source of truth.
  * Keep the inlined copies in pages/content/src/render_prescript/src/renderer/styles.ts
  * and pages/content/src/components/mcpPopover/mcpPopoverStyles.ts in sync with the
  * --ma-* values below (those contexts cannot load this file).

@@ -112,6 +112,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   const contextButton = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const stopCleanupRef = useRef<HTMLButtonElement>(null);
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const hoverOverlayRef = useRef<HTMLDivElement>(null);
   const tabPanelTriggerRef = useRef<HTMLElement | null>(null);
@@ -156,6 +157,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   }, [isPopoverOpen, recheckAdapterHealth]);
   useEffect(() => {
     if (import.meta.env.MODE === 'studio-fixture' && work && !work.cancel.signal.aborted) setIsPopoverOpen(false);
+    if (import.meta.env.MODE === 'studio-fixture' && work) stopCleanupRef.current?.focus();
   }, [work?.cancel]);
   useEffect(() => {
     if (!isPopoverOpen || !studio) setContextOpen(false);
@@ -468,11 +470,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   const estimatedTokens = instructions ? Math.max(1, Math.round(instructions.length / 4)) : 0;
 
   return (
-    <div
-      className="mcp-popover-container"
-      id="mcp-popover-container"
-      ref={containerRef}
-      onKeyDown={handlePopoverKeyDown}>
+    <div className="mcp-popover-container" id="mcp-popover-container" ref={containerRef}>
       <div
         style={{ position: 'relative', display: 'inline-block' }}
         onMouseEnter={() => {
@@ -490,6 +488,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           type="button"
           aria-expanded={isPopoverOpen}
           ref={buttonRef}
+          onKeyDown={handlePopoverKeyDown}
           onClick={() => {
             clearTimer(hoverTimeoutRef);
             setIsHoverOverlayVisible(false);
@@ -559,8 +558,8 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
             style={{ position: 'fixed', right: 8, bottom: 8, zIndex: 2147483647, width: 'min(300px, 80vw)' }}>
             <div role="status">{work.status}</div>
             <button
+              ref={stopCleanupRef}
               type="button"
-              autoFocus
               onClick={() => (work.cancel.signal.aborted ? setWork(undefined) : work.cancel.abort())}>
               {work.cancel.signal.aborted ? 'Dismiss' : 'Stop cleanup'}
             </button>
@@ -570,8 +569,11 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
 
       <PopoverPortal isOpen={isPopoverOpen} triggerRef={buttonRef}>
         {isPopoverOpen && (
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- ARIA dialog traps Tab and closes on Escape
           <div
             className="mcp-popover position-above dw-glass-scope"
+            role="dialog"
+            aria-label="MCP Settings"
             data-ma-theme={isDarkMode ? 'dark' : 'light'}
             data-theme={isDarkMode ? 'dark' : 'light'}
             ref={popoverRef}
@@ -739,6 +741,7 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
                         className="mcp-instructions-container"
                         role="region"
                         aria-label="Instructions"
+                        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- WCAG 2.1.1: scrollable region must be keyboard-focusable
                         tabIndex={0}
                         style={{
                           minHeight: 140,

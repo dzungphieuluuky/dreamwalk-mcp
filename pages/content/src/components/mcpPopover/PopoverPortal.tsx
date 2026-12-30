@@ -230,7 +230,14 @@ const PopoverPortal: React.FC<PopoverPortalProps> = ({ children, isOpen, trigger
           transition: 'opacity 0.15s ease, backdrop-filter 0.15s ease, background-color 0.15s ease',
         }}>
         {children}
-        <div ref={dragHandleRef} className="mcp-drag-handle" onMouseDown={handleDragStart} title="Drag to move" />
+        <div
+          ref={dragHandleRef}
+          role="presentation"
+          aria-hidden="true"
+          className="mcp-drag-handle"
+          onMouseDown={handleDragStart}
+          title="Drag to move"
+        />
       </div>
     </div>,
     portalContainer,

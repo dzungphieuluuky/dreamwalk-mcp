@@ -23,7 +23,7 @@ const GEMINI_BUTTON_CSS = [
   '.mcp-gemini-button-base.mcp-button-active{background:#e8f0fe;color:#1967d2}',
   '.mcp-gemini-button-content{display:inline-flex;align-items:center;gap:6px}',
   '.mcp-gemini-button-text{font-size:14px;font-weight:500}',
-  '@media (prefers-color-scheme:dark){.mcp-gemini-button-base{color:var(--gem-sys-color--on-surface-variant,#e8eaed)}.mcp-gemini-button-base:hover{background:rgba(232,234,237,0.08)}.mcp-gemini-button-base.mcp-button-active{background:rgba(138,180,248,0.16);color:#8ab4f8}}',
+  ':root[data-ma-theme="dark"] .mcp-gemini-button-base{color:var(--gem-sys-color--on-surface-variant,#e8eaed)}:root[data-ma-theme="dark"] .mcp-gemini-button-base:hover{background:rgba(232,234,237,0.08)}:root[data-ma-theme="dark"] .mcp-gemini-button-base.mcp-button-active{background:rgba(138,180,248,0.16);color:#8ab4f8}',
   '@media (prefers-reduced-motion:reduce){.mcp-gemini-button-base{transition:none}}',
 ].join('');
 

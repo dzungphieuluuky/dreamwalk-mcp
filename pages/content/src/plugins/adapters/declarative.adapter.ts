@@ -197,7 +197,7 @@ function buildSharedButtonCss(cfg: PopoverButtonStyleConfig): string {
     `.${base}:focus-visible{outline:2px solid #2563eb;outline-offset:2px}`,
     `.${base}.${active}{background:rgba(37,99,235,.14);border-color:rgba(37,99,235,.4);color:#2563eb}`,
     `.${base}:disabled,.${base}[aria-disabled="true"]{opacity:.5;cursor:not-allowed}`,
-    `@media (prefers-color-scheme:dark){.${base}:hover{background:rgba(255,255,255,.1)}.${base}.${active}{background:rgba(96,165,250,.2);border-color:rgba(96,165,250,.45);color:#93c5fd}}`,
+    `:root[data-ma-theme="dark"] .${base}:hover{background:rgba(255,255,255,.1)}\n:root[data-ma-theme="dark"] .${base}.${active}{background:rgba(96,165,250,.2);border-color:rgba(96,165,250,.45);color:#93c5fd}`,
     `@media (prefers-reduced-motion:reduce){.${base}{transition:none}}`,
   ];
   if (content) rules.push(`.${content}{display:inline-flex;align-items:center;gap:6px}`);

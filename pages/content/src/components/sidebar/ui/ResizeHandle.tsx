@@ -101,14 +101,30 @@ const ResizeHandle: React.FC<ResizeHandleProps> = ({
     };
   }, [isDragging, minWidth, maxWidth, onResize]);
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const sidebarEl = handleRef.current?.parentElement;
+    const currentWidth = sidebarEl ? parseInt(getComputedStyle(sidebarEl).width, 10) : defaultWidth;
+    const delta = e.key === 'ArrowLeft' ? 16 : -16;
+    const newWidth = Math.max(minWidth, Math.min(maxWidth, currentWidth + delta));
+    currentWidthRef.current = newWidth;
+    if (sidebarEl) sidebarEl.style.width = `${newWidth}px`;
+    onResize(newWidth);
+  };
+
   return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- ARIA window splitter (role=separator) supports pointer and keyboard resize
     <div
       ref={handleRef}
       role="separator"
       aria-orientation="vertical"
       aria-label="Resize sidebar"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- ARIA window splitter (role=separator) supports keyboard resize
+      tabIndex={0}
       className={cn('absolute -left-1.5 top-0 bottom-0 w-3 cursor-ew-resize group bg-transparent', className)}
-      onMouseDown={handleMouseDown}>
+      onMouseDown={handleMouseDown}
+      onKeyDown={handleKeyDown}>
       <div
         className={cn(
           'pointer-events-none absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 transition-colors duration-150',

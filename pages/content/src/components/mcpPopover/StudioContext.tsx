@@ -35,6 +35,10 @@ export function StudioContext({
   const [preview, setPreview] = useState<Preview>();
   const [status, setStatus] = useState('');
   const task = useRef<AbortController | undefined>(undefined);
+  const backRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    backRef.current?.focus();
+  }, []);
   const error =
     count === undefined
       ? 'Cannot verify the conversation token count.'
@@ -128,7 +132,7 @@ export function StudioContext({
 
   return (
     <section className="dw-studio">
-      <button type="button" autoFocus onClick={back}>
+      <button ref={backRef} type="button" onClick={back}>
         ← Settings
       </button>
       <strong>Context management</strong>

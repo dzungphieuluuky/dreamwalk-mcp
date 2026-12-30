@@ -3,7 +3,7 @@
 [![Build Extension](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml)
 [![Brave Regression](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node >= 22.12](https://img.shields.io/badge/node-%3E%3D22.12-green.svg)](.nvmrc)
+[![Node >= 22.12](https://img.shields.io/badge/node-%3E%3D22.12-green.svg)](package.json)
 
 Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and more) to local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools. Every tool call becomes an inspectable card inside the chat—review the arguments, run it manually or with guardrails, and decide what goes back to the model.
 
@@ -165,18 +165,16 @@ Tests used simulated Google Search and AI Mode pages, including the composer and
 
 ## Automation trace
 
-Open **Options → Open Trace** to inspect recent activity. Select a turn by site, tab and time. Expand a call for parsing, permissions, dispatch, execution and processing. Batch delivery shows what happened to the results. The settings shown are the ones observed at the time.
+Open **Options → Open Dashboard** (or click **Trace** in the **MCP** popover status bar) to inspect live proxy activity and recent call outcomes. Per-card status reflects parsing, permissions, dispatch, execution, and processing:
 
 - **Blocked** means a check stopped the call. For a manual approval request, review the original card.
 - **Execution in progress** means the call is still awaiting a result. Wait for it to finish. If another card requires approval, review that card separately.
 - **Execution failed** means a tool returned an error. Check for partial effects before taking further action.
-- **Execution unknown** means Trace cannot confirm the outcome. Dispatch alone does not prove the proxy received the command. Check the proxy or actual effects before doing anything that could duplicate work.
+- **Execution unknown** means Dreamwalk cannot confirm the outcome. Dispatch alone does not prove the proxy received the command. Check the proxy or actual effects before doing anything that could duplicate work.
 - **Execution succeeded** means the tool returned successfully. Check the attachment and the conversation separately. An upload attempt or Send click cannot confirm delivery.
 - **Delivery** requires a cleared composer and a new user message or a fresh busy signal from the host. If Dreamwalk cannot verify both, check the conversation before sending anything again. Dreamwalk only replaces repeated output with a reference after it observes a confirmed submission in the same conversation.
 
-**Copy diagnostics** copies the selected turn to your clipboard with local call and batch numbers. It excludes chat text, commands, tool names, arguments, results, filenames, URLs and raw errors. Trace has no execution controls and sends no reports.
-
-History is limited to 200 events or 96,000 serialized bytes across tabs. It uses browser session storage where available. A worker restart can lose recent events, and a missing event proves nothing about whether a command ran. **Clear history** clears diagnostics across tabs and inspectors. It leaves execution records, approvals, drafts and chat history alone.
+The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results. (The legacy in-extension `trace.html` viewer was retired in favor of `/dashboard`.)
 
 ## Troubleshooting
 
@@ -196,20 +194,15 @@ History is limited to 200 events or 96,000 serialized bytes across tabs. It uses
 
 The model receives the formatting rules in the initial instructions. Normal result messages use a short reminder. If formatting drifts, Dreamwalk can add a targeted correction.
 
-Here is an example assistant reply for a Bash command. Use the exact tool name from your catalog.
+Here is an example assistant reply for a shell command. Use the exact tool name and session token from your instructions.
 
-````text
-```jsonl
-{"type":"function_call_start","name":"desktop-commander.start_process","call_id":1}
-{"type":"parameter","key":"timeout_ms","value":30000}
-{"type":"parameter_start","key":"command","delimiter":"END_COMMAND_1"}
+~~~text
+@@DW_CALL DEMO01 {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}
 printf '%s\n' 'Hello from Dreamwalk'
-END_COMMAND_1
-{"type":"function_call_end","call_id":1}
-```
-````
+@@DW_END DEMO01 1
+~~~
 
-Use one JSON record per line, matching positive integer call IDs and a positive integer timeout in milliseconds. Write the script literally after `parameter_start`. Put the delimiter alone on a line with no extra spaces. Choose a delimiter that never appears alone in the script. Close the fence and wait for the result before sending another call.
+Wrap the envelope inside a `~~~text` code fence (use 4+ tildes if the payload contains `~~~`, or `"encoding":"base64"` when needed). Put `@@DW_END <token> <id>` alone on its line with matching positive integer ID, then close the fence and wait for the result before sending another call.
 
 ## Development
 
@@ -238,7 +231,6 @@ Load `dist/` as described in [Quick start](#quick-start). After rebuilding, relo
 ```sh
 pnpm exec playwright install chromium
 pnpm test
-pnpm test:gemini-fixture
 pnpm test:brave
 ```
 

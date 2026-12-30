@@ -35,7 +35,7 @@ const Settings: React.FC = () => {
       <div className="space-y-2">
         <div className={sectionLabelClass}>Layout</div>
         <div className="flex items-center justify-between py-1">
-          <label className="text-sm text-slate-700 dark:text-slate-300">Push Content Mode</label>
+          <span className="text-sm text-slate-700 dark:text-slate-300">Push Content Mode</span>
           <ToggleWithoutLabel label="Push Content Mode" checked={isPushMode} onChange={handlePushModeToggle} />
         </div>
       </div>
