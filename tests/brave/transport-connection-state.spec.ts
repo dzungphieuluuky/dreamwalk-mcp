@@ -1,4 +1,6 @@
-import { expect } from '@playwright/test';
+import { chromium, expect, test as baseTest } from '@playwright/test';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { call, test, turn, turnAndRun } from './fixture';
 
 test('streamable-http explicit transport executes cleanly with draft preservation and reconnects cleanly', async ({
@@ -210,4 +212,163 @@ test.describe('RTK default instructions & command guardrail', () => {
 
     await page.screenshot({ path: info.outputPath('pass1-cd-cwd-guardrail.png') });
   });
+});
+
+baseTest('connects over real unrouted loopback CORS preflight without context.route', async ({}, info) => {
+  baseTest.setTimeout(60_000);
+  const { createProxyServer } = (await import(pathToFileURL(resolve('scripts/proxy/transports.mjs')).href)) as {
+    createProxyServer: (opts: {
+      manager: {
+        servers: Map<string, unknown>;
+        handleRequest: (msg: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>;
+      };
+      host: string;
+      port: number;
+      dashboard: boolean;
+    }) => {
+      server: import('node:http').Server;
+      start: () => Promise<{ endpoint: string; port: number }>;
+      close: () => Promise<void>;
+    };
+  };
+
+  const requests: Array<{
+    method?: string;
+    url?: string;
+    origin?: string;
+    acrh?: string;
+    rpcMethod?: string;
+  }> = [];
+  const manager = {
+    servers: new Map(),
+    handleRequest: async (msg: Record<string, unknown>) => {
+      const id = msg.id;
+      const rpcMethod = typeof msg.method === 'string' ? msg.method : undefined;
+      requests.push({ method: 'RPC', rpcMethod });
+      if (id === undefined) return undefined;
+      if (rpcMethod === 'initialize') {
+        const params = (msg.params ?? {}) as { protocolVersion?: string };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: params.protocolVersion ?? '2025-03-26',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'cors-fixture', version: '1.0.0' },
+          },
+        };
+      }
+      if (rpcMethod === 'tools/list') {
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools: [
+              {
+                name: 'sample.echo',
+                description: 'Echo message',
+                annotations: { readOnlyHint: true, destructiveHint: false },
+                inputSchema: { type: 'object', properties: { message: { type: 'string' } } },
+              },
+            ],
+          },
+        };
+      }
+      if (rpcMethod === 'tools/call') {
+        const params = (msg.params ?? {}) as { arguments?: { message?: string } };
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: String(params.arguments?.message ?? '') }] },
+        };
+      }
+      return { jsonrpc: '2.0', id, result: {} };
+    },
+  };
+
+  const proxy = createProxyServer({ manager, host: '127.0.0.1', port: 0, dashboard: false });
+  proxy.server.on('request', req => {
+    const rawAcrh = req.headers['access-control-request-headers'];
+    requests.push({
+      method: req.method,
+      url: req.url,
+      origin: req.headers.origin,
+      acrh: Array.isArray(rawAcrh) ? rawAcrh.join(',') : rawAcrh,
+    });
+  });
+
+  const { endpoint } = await proxy.start();
+  const dist = resolve('dist');
+  const context = await chromium.launchPersistentContext('', {
+    executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
+    headless: true,
+    viewport: { width: 1280, height: 800 },
+    args: ['--disable-extensions-except=' + dist, '--load-extension=' + dist, '--disable-brave-update'],
+  });
+
+  try {
+    const worker =
+      context.serviceWorkers().find(w => w.url().endsWith('/background.js')) ??
+      (await context.waitForEvent('serviceworker', {
+        predicate: w => w.url().endsWith('/background.js'),
+        timeout: 10_000,
+      }));
+    const extensionId = new URL(worker.url()).host;
+    const options = await context.newPage();
+    await options.goto(`chrome-extension://${extensionId}/options/index.html`, { waitUntil: 'domcontentloaded' });
+    await options.getByPlaceholder('http://localhost:3006/mcp').fill(endpoint);
+    await options.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(options.getByText('Connected', { exact: true })).toBeVisible({ timeout: 10_000 });
+
+    const toolsRes = await options.evaluate(async () =>
+      chrome.runtime.sendMessage({
+        type: 'mcp:get-tools',
+        payload: { forceRefresh: true },
+        origin: 'options',
+        timestamp: Date.now(),
+        id: 'cors-tools-1',
+      }),
+    );
+    expect(toolsRes?.success).toBe(true);
+    expect(JSON.stringify(toolsRes?.payload)).toContain('sample.echo');
+
+    const enableRes = await options.evaluate(async () =>
+      chrome.runtime.sendMessage({
+        type: 'mcp:tool-enablement',
+        change: { names: ['sample.echo'], enabled: true },
+      }),
+    );
+    expect(enableRes?.enabled).toContain('sample.echo');
+
+    const callRes = await options.evaluate(async () =>
+      chrome.runtime.sendMessage({
+        type: 'mcp:call-tool',
+        payload: { toolName: 'sample.echo', args: { message: 'unrouted-cors-ok' } },
+        origin: 'options',
+        timestamp: Date.now(),
+        id: 'cors-call-1',
+      }),
+    );
+    expect(callRes?.success, JSON.stringify(callRes)).toBe(true);
+    expect(JSON.stringify(callRes?.payload)).toContain('unrouted-cors-ok');
+
+    expect(
+      requests.some(
+        r =>
+          r.method === 'OPTIONS' &&
+          r.url === '/mcp' &&
+          r.origin === `chrome-extension://${extensionId}` &&
+          (r.acrh ?? '').toLowerCase().includes('mcp-protocol-version'),
+      ),
+    ).toBe(true);
+    expect(requests.some(r => r.method === 'POST' && r.url === '/mcp')).toBe(true);
+    expect(requests.some(r => r.rpcMethod === 'initialize')).toBe(true);
+    expect(requests.some(r => r.rpcMethod === 'tools/list')).toBe(true);
+    expect(requests.some(r => r.rpcMethod === 'tools/call')).toBe(true);
+
+    await options.screenshot({ path: info.outputPath('unrouted-cors-connected.png') });
+  } finally {
+    await context.close();
+    await proxy.close();
+  }
 });

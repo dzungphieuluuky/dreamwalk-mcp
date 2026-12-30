@@ -9,18 +9,22 @@ function sendReq(
   port: number,
   headers: Record<string, string>,
   body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
-): Promise<{ status: number; body: string }> {
+  method = 'POST',
+): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: { 'Content-Type': 'application/json', ...headers } },
+      { host: '127.0.0.1', port, path: '/mcp', method, headers: { 'Content-Type': 'application/json', ...headers } },
       res => {
         const chunks: Buffer[] = [];
         res.on('data', c => chunks.push(c));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }),
+        );
       },
     );
     req.on('error', reject);
-    req.end(body);
+    if (method === 'OPTIONS') req.end();
+    else req.end(body);
   });
 }
 
@@ -62,6 +66,39 @@ describe('authenticatedProxy security', () => {
       });
       expect(ok.status).toBe(200);
       expect(JSON.parse(ok.body).result.ok).toBe(true);
+
+      // OPTIONS preflight from allowed extension origin succeeds without Authorization
+      const preflight = await sendReq(
+        port,
+        {
+          Host: `127.0.0.1:${port}`,
+          Origin: 'chrome-extension://abc123',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type, mcp-protocol-version, authorization',
+          'Access-Control-Request-Private-Network': 'true',
+        },
+        '',
+        'OPTIONS',
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers['access-control-allow-origin']).toBe('chrome-extension://abc123');
+      expect(preflight.headers['access-control-allow-headers']).toMatch(/mcp-protocol-version/i);
+      expect(preflight.headers['access-control-allow-headers']).toMatch(/authorization/i);
+      expect(preflight.headers['access-control-expose-headers']).toMatch(/mcp-protocol-version/i);
+      expect(preflight.headers['access-control-allow-private-network']).toBe('true');
+
+      // OPTIONS preflight from evil origin -> 403
+      const badPreflight = await sendReq(
+        port,
+        {
+          Host: `127.0.0.1:${port}`,
+          Origin: 'https://evil.com',
+          'Access-Control-Request-Method': 'POST',
+        },
+        '',
+        'OPTIONS',
+      );
+      expect(badPreflight.status).toBe(403);
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

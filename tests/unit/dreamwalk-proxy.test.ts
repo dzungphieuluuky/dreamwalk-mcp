@@ -629,13 +629,39 @@ describe('transports.mjs (createProxyServer)', () => {
         port,
         method: 'OPTIONS',
         path: '/mcp',
-        headers: { Origin: allowedOrigin },
+        headers: {
+          Origin: allowedOrigin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type, mcp-protocol-version',
+          'Access-Control-Request-Private-Network': 'true',
+        },
       });
       expect(preflight.status).toBe(204);
       expect(preflight.headers['access-control-allow-origin']).toBe(allowedOrigin);
       expect(preflight.headers['access-control-allow-methods']).toContain('POST');
-      expect(preflight.headers['access-control-allow-headers']).toMatch(/mcp-session-id/i);
+      for (const header of [
+        /mcp-session-id/i,
+        /mcp-protocol-version/i,
+        /mcp-method/i,
+        /mcp-name/i,
+        /authorization/i,
+        /content-type/i,
+        /last-event-id/i,
+      ]) {
+        expect(preflight.headers['access-control-allow-headers']).toMatch(header);
+      }
       expect(preflight.headers['access-control-expose-headers']).toMatch(/mcp-session-id/i);
+      expect(preflight.headers['access-control-expose-headers']).toMatch(/mcp-protocol-version/i);
+      expect(preflight.headers['access-control-allow-private-network']).toBe('true');
+
+      const noPnaPreflight = await httpRequest({
+        port,
+        method: 'OPTIONS',
+        path: '/mcp',
+        headers: { Origin: allowedOrigin },
+      });
+      expect(noPnaPreflight.status).toBe(204);
+      expect(noPnaPreflight.headers['access-control-allow-private-network']).toBeUndefined();
     }
 
     const malformed = await httpRequest({

@@ -108,13 +108,19 @@ function isAuthorized(req, authTokenHash) {
   return false;
 }
 
-function setCorsHeaders(res, origin) {
+function setCorsHeaders(res, origin, req) {
   if (!origin) return;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id');
-  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID',
+  );
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version');
+  if (req?.headers?.['access-control-request-private-network'] === 'true') {
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  }
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -319,7 +325,7 @@ export function createProxyServer({
       return;
     }
     const { url, origin } = check;
-    setCorsHeaders(res, origin);
+    setCorsHeaders(res, origin, req);
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();

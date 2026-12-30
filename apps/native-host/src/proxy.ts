@@ -128,6 +128,24 @@ export function authenticatedProxy(
       res.writeHead(403, SEC_HEADERS).end();
       return;
     }
+    const origin = req.headers.origin;
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID',
+      );
+      res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version');
+      if (req.headers['access-control-request-private-network'] === 'true') {
+        res.setHeader('Access-Control-Allow-Private-Network', 'true');
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, SEC_HEADERS).end();
+      return;
+    }
     const credentialHash = sha256(req.headers.authorization || '');
     if (!timingSafeEqual(credentialHash, expectedHash)) {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer', ...SEC_HEADERS }).end();
