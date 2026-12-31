@@ -907,10 +907,11 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
         includeSemantic: true,
       });
       if (v !== 'allow') {
+        const latestSemantic = executionLedger.findRecentBySemanticKey(keys.semanticKey);
         deny(
           v === 'duplicate_unknown' ? 'duplicateUnknown' : 'duplicateRepeat',
           v === 'duplicate_unknown' ? 'duplicate_unknown' : 'duplicate_repeat',
-          `Repeated model command blocked — identical command already ran (${priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
+          `Repeated model command blocked — identical command already ran (${latestSemantic?.status ?? priorSemantic?.status ?? 'unknown'}). This call requires manual approval.`,
         );
       }
     }

@@ -116,10 +116,10 @@ export class StreamableHttpTransport implements Transport {
         return await readEventStream(response, message.id);
       return response.json();
     } catch (error) {
-      this.connected = false;
       if (error instanceof DOMException && error.name === 'AbortError') {
         throw new ProtocolError(`MCP request timed out after ${REQUEST_TIMEOUT_MS}ms`, -32001);
       }
+      this.connected = false;
       throw error;
     } finally {
       clearTimeout(timer);

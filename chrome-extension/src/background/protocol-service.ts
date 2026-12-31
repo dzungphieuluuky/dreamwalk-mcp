@@ -59,6 +59,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+export function resolveBridgeExecutionMode(
+  message: { executionMode?: ExecutionMode; automated?: boolean },
+  isOptionsSender: boolean,
+): { effectiveMode: ExecutionMode; derivedAutomated: boolean } {
+  const effectiveMode: ExecutionMode = isOptionsSender
+    ? 'manual'
+    : message.executionMode === 'manual' || message.automated === false
+      ? 'manual'
+      : 'automatic';
+  const derivedAutomated = !isOptionsSender && effectiveMode === 'automatic' && message.automated !== false;
+  return { effectiveMode, derivedAutomated };
+}
+
 export async function bridgeRequest(
   message: {
     op: string;
@@ -156,14 +169,15 @@ export async function bridgeRequest(
         typeof message.scopeUrl === 'string' && message.scopeUrl
           ? message.scopeUrl
           : (sender.url ?? sender.tab?.url ?? 'extension://internal');
+      const { effectiveMode, derivedAutomated } = resolveBridgeExecutionMode(message, isOptionsSender);
       return executeGatedToolCall({
         toolName: desc.name,
         args: message.args,
         scopeUrl,
         providerKey: `bridge:${mode}`,
         idempotencyKey: message.idempotencyKey,
-        effectiveMode: isOptionsSender ? 'manual' : 'automatic',
-        derivedAutomated: !isOptionsSender,
+        effectiveMode,
+        derivedAutomated,
         isOptionsSender,
         confirmUnknown: message.confirmUnknown,
         bridgeMode: mode,
