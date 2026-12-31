@@ -1,5 +1,13 @@
 # Dreamwalk MCP changelog
 
+## v0.10.5 (2026-12-31)
+
+- **Adaptive, batched & compressed result delivery (Phases 5–7).** Added `adaptive`/`inline` result delivery (now the default: text up to 4 KiB stays inline, larger results attach), event-driven submission that fires as soon as the turn is ready, batched inline insertion for result bursts, and semantic compression of successful Hashline edit diffs with exact on-demand retrieval via `get_tool_result_range`.
+- **Execution-ledger hardening & reliability fixes.** Persisted hashed tab/call identity across service-worker restarts with legacy-record replay blocking and session-bound scope promotion, so tab-ID reuse after a browser restart can no longer promote records; distinct merged-read call identities cannot collide with fallback reads. Refreshed semantic status on the gated-call TOCTOU, made command staleness canonical, suppressed envelope drift, stabilized the session delimiter, honored bridge `executionMode`, and preserved the HTTP connection on timeout (`-32001`) errors.
+- **Bounded hot paths & broader secret redaction.** Capped SSE buffers (8 MiB), result-delta and history storage, and stale-preview scans, and switched line indexing, ripgrep scanning, fragmented native-host assembly, and paginated file reads to single-pass or linear scans. Broadened log redaction to `Basic` auth, GitHub/Slack/Google token shapes, URL userinfo, and quoted secrets across previews, cwd, and file paths.
+- **Dashboard redesign.** Applied the Sumi Ink & Washi Swiss-grid redesign to the proxy `/dashboard` with a hanko favicon.
+- **Host selector extensibility.** Host adapters can now register host-specific stop selectors.
+
 ## v0.10.4 (2026-12-30)
 
 - **Unified TypeBox tool schemas & batch call coalescing.** Consolidated tool schemas onto TypeBox with sync/check scripts (`pnpm sync:schemas` / `pnpm check:schemas`) and coalesced multi-read `@@DW_CALL` batches.

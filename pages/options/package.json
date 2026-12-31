@@ -1,6 +1,6 @@
 {
   "name": "@extension/options",
-  "version": "0.10.4",
+  "version": "0.10.5",
   "description": "chrome extension - options page",
   "type": "module",
   "private": true,

@@ -1,7 +1,7 @@
 {
   "name": "@extension/native-host",
   "private": true,
-  "version": "0.10.4",
+  "version": "0.10.5",
   "type": "module",
   "bin": {
     "mcp-native-host": "./dist/index.mjs"
