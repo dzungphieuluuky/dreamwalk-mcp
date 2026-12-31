@@ -97,7 +97,8 @@ export function opaqueCallKey(rawId: string): string {
   return `call-${(hash >>> 0).toString(16)}`;
 }
 
-const stopSelector = [
+export const DEFAULT_STOP_SELECTORS: readonly string[] = [
+  // Google AI Mode obfuscated stop button (retained as fallback until adapter provides one)
   'button[data-xid="ljhwxf"]',
   '[data-testid="stop-button"]',
   '[data-test-id="stop-button"]',
@@ -110,10 +111,29 @@ const stopSelector = [
   '[aria-label^="Stop response" i]',
   '[aria-label^="Stop streaming" i]',
   '[data-is-streaming="true"]',
-].join(',');
+];
+
+const extraStopSelectorSets = new Set<readonly string[]>();
+
+export function registerStopSelectors(selectors: readonly string[]): () => void {
+  const clean = selectors.filter(s => typeof s === 'string' && s.trim().length > 0);
+  if (!clean.length) return () => {};
+  extraStopSelectorSets.add(clean);
+  return () => {
+    extraStopSelectorSets.delete(clean);
+  };
+}
+
+export function getStopSelector(): string {
+  const combined = new Set<string>(DEFAULT_STOP_SELECTORS);
+  for (const group of extraStopSelectorSets) {
+    for (const sel of group) combined.add(sel);
+  }
+  return Array.from(combined).join(',');
+}
 
 export function hostBusy() {
-  return Array.from(document.querySelectorAll(stopSelector)).some(el => {
+  return Array.from(document.querySelectorAll(getStopSelector())).some(el => {
     if (!el.getClientRects().length) return false;
     const cs = getComputedStyle(el);
     return cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
