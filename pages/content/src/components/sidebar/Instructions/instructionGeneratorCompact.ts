@@ -145,7 +145,7 @@ export function generateSessionDelimiter(randomBytes?: (buf: Uint8Array) => void
 let cachedSessionDelimiter: { key: string; value: string } | null = null;
 
 export function getSessionDelimiter(): string {
-  const key = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : '';
+  const key = typeof location !== 'undefined' ? location.pathname : '';
   if (cachedSessionDelimiter?.key === key) return cachedSessionDelimiter.value;
   const value = generateSessionDelimiter();
   cachedSessionDelimiter = { key, value };

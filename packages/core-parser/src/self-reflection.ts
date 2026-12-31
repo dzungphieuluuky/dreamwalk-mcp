@@ -40,7 +40,8 @@ const REFLECTION_LINE_RE = /^\s*(?:[-*•]\s*)?\[SELF-REFLECTION\]:\s*(.+)$/i;
 const REFLECTION_STRIP_RE = /^\s*(?:[-*•]\s*)?\[SELF-REFLECTION\]:.*$/gim;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
 const FORBIDDEN_TAG_RE = /<\/?(?:function_result|system)(?:\s[^>]*)?>/gi;
-const SESSION_TOKEN_RE = /@@DW_(CALL|END|PART)\s+[A-HJ-NP-Z2-9]{6}\b/g;
+const SESSION_TOKEN_RE = /@@DW_(CALL|END|PART)\s+[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?\b/g;
+const DW_END_TOKEN_RE = /\bDW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?\b/g;
 const INLINE_BACKTICK_RE = /`[^`\n]+`/g;
 const RAW_JSON_TOOL_RE =
   /^\s*\{[^}\n]*"tool"\s*:\s*"[a-zA-Z0-9_.-]+"[^}\n]*(?:"id"|"args"|"arguments"|"timeout_ms")\s*:/m;
@@ -58,6 +59,7 @@ function sanitizeReflectionBody(raw: string): string {
     .replace(FORBIDDEN_TAG_RE, '')
     .replace(CONTROL_CHARS_RE, ' ')
     .replace(SESSION_TOKEN_RE, '@@DW_$1 <TOKEN>')
+    .replace(DW_END_TOKEN_RE, 'DW_END_<TOKEN>')
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned.length > MAX_SELF_REFLECTION_CHARS ? cleaned.slice(0, MAX_SELF_REFLECTION_CHARS).trim() : cleaned;

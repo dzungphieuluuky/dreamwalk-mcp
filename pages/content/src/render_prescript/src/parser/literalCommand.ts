@@ -619,8 +619,16 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   const headerLine = content.slice(nextStart, hdr.end);
   const header = parseEnvelopeHeader(headerLine);
   if (!header.ok) {
-    const isStreamingPartial = header.error === 'Invalid @@DW_CALL header JSON.' && hdr.nl >= nextEnd;
-    return reject(header.error, isStreamingPartial ? false : header.finalError);
+    const isStreamingPartial =
+      (header.error === 'Invalid @@DW_CALL header JSON.' ||
+        header.error === 'Expected @@DW_CALL <token> <json> header.') &&
+      hdr.nl >= nextEnd;
+    const finalError = isStreamingPartial
+      ? false
+      : header.error === 'Expected @@DW_CALL <token> <json> header.'
+        ? true
+        : header.finalError;
+    return reject(header.error, finalError);
   }
 
   tool = header.tool;
