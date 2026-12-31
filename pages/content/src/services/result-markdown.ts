@@ -201,7 +201,7 @@ function titleCaseHeading(raw: string): string {
 
 const VACUOUS_WARNING = ' — WARNING: 0 tests ran';
 
-function testSummary(main: string): string | null {
+export function testSummary(main: string): string | null {
   const cargoResults = [...main.matchAll(/^test result:\s*(.+)$/gm)].map(m => m[1].trim());
   if (cargoResults.length > 0) {
     const count = (line: string, label: string) => {

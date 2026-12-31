@@ -58,6 +58,7 @@ import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { supportsHashline } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import { toolCapability, toolParts } from '../../../../../../packages/core-protocol/src/tool-identity';
+import { testSummary } from '../../../services/result-markdown';
 import { validateHashlineEditBoundary } from '../../../services/result-markdown';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -754,6 +755,57 @@ const attachResultAsFile = async (
   }
 };
 
+const baseName = (filePath: string): string => filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
+
+export function formatResultScent(
+  functionName: string,
+  parameters?: Record<string, unknown>,
+  rawText = '',
+  structuredContent?: unknown,
+): string | null {
+  const cap = toolCapability(functionName);
+  const target = extractTargetPath(parameters);
+
+  if (cap === 'edit') {
+    if (structuredContent && typeof structuredContent === 'object' && !Array.isArray(structuredContent)) {
+      const sc = structuredContent as Record<string, unknown>;
+      if (
+        sc.mode === 'hashline' &&
+        typeof sc.path === 'string' &&
+        sc.path &&
+        typeof sc.added === 'number' &&
+        typeof sc.removed === 'number'
+      ) {
+        return `Edited ${baseName(sc.path)} (+${sc.added}/-${sc.removed})`;
+      }
+    }
+    return target ? `Edited ${baseName(target)}` : null;
+  }
+
+  if (cap === 'read') {
+    if (!target) return null;
+    const headerRange = /^\[[^\r\n]+ · lines (\d+-\d+) of \d+\]/.exec(rawText)?.[1];
+    const argRange =
+      typeof parameters?.start === 'number' && typeof parameters?.end === 'number'
+        ? `${parameters.start}-${parameters.end}`
+        : undefined;
+    const range = headerRange ?? argRange;
+    return `Read ${baseName(target)}${range ? `:${range}` : ''}`;
+  }
+
+  if (cap === 'search') {
+    const rawQuery = typeof parameters?.query === 'string' ? parameters.query.trim() : '';
+    if (!rawQuery) return null;
+    const query = rawQuery.length > 24 ? `${rawQuery.slice(0, 23)}…` : rawQuery;
+    const count = /^\[search\b[^\n]*·\s*(\d+)(?:\s+of\s+\d+)?\s+match(?:es)?/m.exec(rawText)?.[1];
+    return count !== undefined
+      ? `Search "${query}" (${count} ${count === '1' ? 'match' : 'matches'})`
+      : `Search "${query}"`;
+  }
+
+  return testSummary(rawText);
+}
+
 export const displayResult = (
   resultsPanel: HTMLDivElement,
   loadingIndicator: HTMLDivElement,
@@ -781,12 +833,13 @@ export const displayResult = (
     copyText: string,
     charCount: number,
     errorInline?: string,
+    labelOverride?: string,
   ): HTMLDivElement => {
     const header = el('div', { className: 'result-header' });
     const left = el('span', { className: 'result-header-left' });
     left.append(
       el('span', { className: `result-status-dot ${ok ? 'ok' : 'err'}` }),
-      el('span', { className: 'result-label', textContent: ok ? 'Result' : 'Error' }),
+      el('span', { className: 'result-label', textContent: ok ? (labelOverride ?? 'Result') : 'Error' }),
     );
     if (callId) left.appendChild(el('span', { className: 'result-callid', textContent: `#${callId}` }));
     if (!ok && errorInline)
@@ -888,7 +941,10 @@ export const displayResult = (
     });
     resultContent.appendChild(showAll);
   }
-  resultsPanel.append(makeSummaryHeader(true, rawResultText, displayText.length), resultContent);
+  const scent = isError
+    ? undefined
+    : (formatResultScent(functionName, parameters, rawResultText, result?.structuredContent) ?? undefined);
+  resultsPanel.append(makeSummaryHeader(true, rawResultText, displayText.length, undefined, scent), resultContent);
 
   const buttonContainer = el('div', {
     className: 'function-buttons insert-button-container',
