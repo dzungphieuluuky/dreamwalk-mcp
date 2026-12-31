@@ -370,6 +370,9 @@ export const test = base.extend<
           executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
           headless: true,
           viewport: { width: 1440, height: 950 },
+          ...(process.env.DW_DEMO_DIR
+            ? { recordVideo: { dir: process.env.DW_DEMO_DIR, size: { width: 1440, height: 950 } } }
+            : {}),
           args: [
             '--disable-extensions-except=' + dist,
             '--load-extension=' + dist,

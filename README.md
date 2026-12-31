@@ -28,6 +28,12 @@
 
 ## Preview
 
+**First run, end to end** — type a request, review the tool card, click **Run**, insert the result:
+
+![Demo: type a request in the chat, the assistant returns a sample.echo tool card with a Read-only badge, click Run to execute it, then Insert the result into the composer and send](assets/demo-first-run.gif)
+
+*Recorded on a simulated chat page with the real extension and a real local proxy. The sample `echo` tool stands in for your MCP tools. Re-record with `DW_DEMO=1` — see [tests/brave/demo-record.spec.ts](tests/brave/demo-record.spec.ts).*
+
 | Self-sufficient MCP popover | Live tool card (dark mode) | Cancellable countdown |
 | --- | --- | --- |
 | ![MCP popover showing Connected status, tool count, Reconnect, Trace, and Insert/Attach](assets/screenshots/popover.png) | ![Dark mode tool card with Read-only risk badge and Completed status](assets/screenshots/card-dark.png) | ![Auto-run countdown progress bar with one-click Cancel button](assets/screenshots/countdown.png) |
