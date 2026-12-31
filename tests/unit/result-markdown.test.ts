@@ -626,3 +626,116 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
     expect(errorRes.continuation).toBeUndefined();
   });
 });
+
+describe('Phase 7 — validateHashlineEditBoundary and adaptive byte boundary', () => {
+  type Phase7MarkdownModule = typeof resultMarkdown & {
+    validateHashlineEditBoundary?: (
+      rawBody: string,
+      structuredContent: unknown,
+    ) => { headerEnd: number; diffStartLine: number; diffLineCount: number } | undefined;
+    unwrapResultEnvelope?: (raw: string) => { callId?: string; body: string; wrapped: boolean; openTag?: string };
+  };
+  const p7 = resultMarkdown as Phase7MarkdownModule;
+
+  it('validates multi-hunk hashline edit with Unicode path, chain note, CRLF and trailing newline', () => {
+    expect(typeof p7.validateHashlineEditBoundary).toBe('function');
+    expect(typeof p7.unwrapResultEnvelope).toBe('function');
+
+    const path = '/tmp/日本語/café-🚀.ts';
+    const snapshot = 'A7F29C81D402';
+    const chainNote =
+      'Snapshot #A7F29C81D402 active for shown context and unshifted lines above line 4; lines below shifted by +2 — reread before editing unseen lines below.';
+    const diff =
+      '@@ -2,3 +2,4 @@\r\n 2: const a = 1;\r\n-3: const b = 2;\r\n+3: const b = 20;\r\n+4: const c = 30;\r\n';
+    const header = `Edited ${path}#${snapshot} (2 hunks, +2/-1, 42 lines). ${chainNote}`;
+    const body = `${header}\n${diff}`;
+    const wrapped = `<function_result call_id="701">\n${body}\n</function_result>`;
+
+    const env = p7.unwrapResultEnvelope!(wrapped);
+    expect(env.wrapped).toBe(true);
+    expect(env.callId).toBe('701');
+    expect(env.body).toBe(body);
+
+    const boundary = p7.validateHashlineEditBoundary!(env.body, {
+      mode: 'hashline',
+      path,
+      snapshot,
+      hunks: 2,
+      added: 2,
+      removed: 1,
+      totalLines: 42,
+      chainNote,
+      diff,
+    });
+    expect(boundary).toEqual({
+      headerEnd: header.length,
+      diffStartLine: 2,
+      diffLineCount: diff.split('\n').length,
+    });
+    expect(env.body.slice(0, boundary!.headerEnd)).toBe(header);
+    expect(env.body.slice(boundary!.headerEnd + 1)).toBe(diff);
+  });
+
+  it('rejects write, append, errors, malformed metadata, external lookalikes, reads, and range responses', () => {
+    expect(typeof p7.validateHashlineEditBoundary).toBe('function');
+    const validMeta = {
+      mode: 'hashline',
+      path: '/tmp/a.ts',
+      snapshot: 'A7F29C81D402',
+      hunks: 1,
+      added: 1,
+      removed: 0,
+      totalLines: 10,
+      chainNote: 'Snapshot #A7F29C81D402 active for follow-up edits.',
+      diff: '@@ -1,1 +1,2 @@\n+line',
+    };
+    const validHeader = `Edited ${validMeta.path}#${validMeta.snapshot} (1 hunk, +1/-0, 10 lines). ${validMeta.chainNote}`;
+    const validBody = `${validHeader}\n${validMeta.diff}`;
+
+    expect(
+      p7.validateHashlineEditBoundary!('Wrote /tmp/a.ts (10 bytes, 1 lines).', {
+        mode: 'write',
+        path: '/tmp/a.ts',
+        bytes: 10,
+        lines: 1,
+      }),
+    ).toBeUndefined();
+    expect(
+      p7.validateHashlineEditBoundary!('Appended to /tmp/a.ts (10 bytes, 1 lines).', {
+        mode: 'append',
+        path: '/tmp/a.ts',
+        bytes: 10,
+        lines: 1,
+      }),
+    ).toBeUndefined();
+    expect(p7.validateHashlineEditBoundary!(validBody, undefined)).toBeUndefined();
+    expect(p7.validateHashlineEditBoundary!(validBody, null)).toBeUndefined();
+    expect(p7.validateHashlineEditBoundary!(validBody, { ...validMeta, snapshot: 'not-a-tag' })).toBeUndefined();
+    expect(p7.validateHashlineEditBoundary!(validBody, { ...validMeta, added: 99 })).toBeUndefined();
+    expect(
+      p7.validateHashlineEditBoundary!(validBody, { ...validMeta, diff: '@@ -1,1 +1,2 @@\n+other' }),
+    ).toBeUndefined();
+    expect(
+      p7.validateHashlineEditBoundary!('[/tmp/a.ts#A7F29C81D402 · lines 1-2 of 2]\n1: a\n2: b', validMeta),
+    ).toBeUndefined();
+    expect(
+      p7.validateHashlineEditBoundary!('Result mcp-1.txt (call_id 1), lines 1-2 of 10:\n\na\nb', validMeta),
+    ).toBeUndefined();
+    expect(
+      p7.validateHashlineEditBoundary!('EDIT_STALE_SNAPSHOT: File changed', { code: 'EDIT_STALE_SNAPSHOT' }),
+    ).toBeUndefined();
+  });
+
+  it('preserves the exact 4096 vs 4097 UTF-8 byte adaptive inline threshold', () => {
+    const ascii4096 = `<function_result call_id="801">\n${'a'.repeat(4096)}\n</function_result>`;
+    const ascii4097 = `<function_result call_id="802">\n${'a'.repeat(4097)}\n</function_result>`;
+    expect(resultMarkdown.fitsAdaptiveInlineLimit(ascii4096)).toBe(true);
+    expect(resultMarkdown.fitsAdaptiveInlineLimit(ascii4097)).toBe(false);
+
+    // Multi-byte UTF-8: 'é' is 2 UTF-8 bytes; 2048 * 2 = 4096 bytes vs 2048 * 2 + 1 = 4097 bytes
+    const utf8_4096 = `<function_result call_id="803">\n${'é'.repeat(2048)}\n</function_result>`;
+    const utf8_4097 = `<function_result call_id="804">\n${'é'.repeat(2048)}a\n</function_result>`;
+    expect(resultMarkdown.fitsAdaptiveInlineLimit(utf8_4096)).toBe(true);
+    expect(resultMarkdown.fitsAdaptiveInlineLimit(utf8_4097)).toBe(false);
+  });
+});

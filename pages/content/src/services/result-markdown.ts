@@ -18,7 +18,51 @@ const HASHLINE_HEADER_TAG_RE = /^(\[[^\r\n]+)(#[A-F0-9]{12})( · lines \d+-\d+ o
 const HASHLINE_MD_HEADER_TAG_RE =
   /^(# Tool result\b[\s\S]*?\n`{3,}text\r?\n\[[^\r\n]+)(#[A-F0-9]{12})( · lines \d+-\d+ of \d+\](?:\r?\n|$))/;
 
-function unwrapResultEnvelope(raw: string): { callId?: string; body: string; wrapped: boolean } {
+export interface HashlineEditSummaryBoundary {
+  /** UTF-16 offset in the unwrapped original body where `\n${diff}` starts. */
+  headerEnd: number;
+  /** 1-based line number in the unwrapped original body where the omitted diff starts. */
+  diffStartLine: number;
+  /** Number of lines in the omitted diff. */
+  diffLineCount: number;
+}
+
+const HASHLINE_SNAPSHOT_RE = /^[A-F0-9]{12}$/;
+
+export function validateHashlineEditBoundary(
+  rawBody: string,
+  structuredContent: unknown,
+): HashlineEditSummaryBoundary | undefined {
+  if (!rawBody || !structuredContent || typeof structuredContent !== 'object' || Array.isArray(structuredContent)) {
+    return undefined;
+  }
+  const sc = structuredContent as Record<string, unknown>;
+  if (sc.mode !== 'hashline') return undefined;
+  if (typeof sc.path !== 'string' || !sc.path) return undefined;
+  if (typeof sc.snapshot !== 'string' || !HASHLINE_SNAPSHOT_RE.test(sc.snapshot)) return undefined;
+  if (typeof sc.hunks !== 'number' || !Number.isSafeInteger(sc.hunks) || sc.hunks < 1) return undefined;
+  if (typeof sc.added !== 'number' || !Number.isSafeInteger(sc.added) || sc.added < 0) return undefined;
+  if (typeof sc.removed !== 'number' || !Number.isSafeInteger(sc.removed) || sc.removed < 0) return undefined;
+  if (typeof sc.totalLines !== 'number' || !Number.isSafeInteger(sc.totalLines) || sc.totalLines < 0) return undefined;
+  if (typeof sc.chainNote !== 'string' || !sc.chainNote) return undefined;
+  if (typeof sc.diff !== 'string' || !sc.diff) return undefined;
+
+  const expectedHeader = `Edited ${sc.path}#${sc.snapshot} (${sc.hunks} hunk${sc.hunks === 1 ? '' : 's'}, +${sc.added}/-${sc.removed}, ${sc.totalLines} lines). ${sc.chainNote}`;
+  if (rawBody !== `${expectedHeader}\n${sc.diff}`) return undefined;
+
+  return {
+    headerEnd: expectedHeader.length,
+    diffStartLine: expectedHeader.split('\n').length + 1,
+    diffLineCount: sc.diff.split('\n').length,
+  };
+}
+
+export function unwrapResultEnvelope(raw: string): {
+  callId?: string;
+  body: string;
+  wrapped: boolean;
+  openTag?: string;
+} {
   let text = raw;
   if (/^---\r?\n/.test(text)) text = text.replace(/^---\r?\n[ \t\r\n]*/, '');
   const openMatch = /^<function_result[^>]*>/.exec(text);
@@ -31,7 +75,7 @@ function unwrapResultEnvelope(raw: string): { callId?: string; body: string; wra
     else if (body.startsWith('\n')) body = body.slice(1);
     if (body.endsWith('\r\n')) body = body.slice(0, -2);
     else if (body.endsWith('\n')) body = body.slice(0, -1);
-    return { callId: callIdMatch?.[1], body, wrapped: true };
+    return { callId: callIdMatch?.[1], body, wrapped: true, openTag: openMatch[0] };
   }
   return { body: text, wrapped: false };
 }

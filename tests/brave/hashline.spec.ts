@@ -604,3 +604,122 @@ test.describe('edit harness chained snapshots', () => {
     await page.screenshot({ path: info.outputPath('hashline-chained-snapshots.png') });
   });
 });
+
+test.describe('Phase 7 — semantic hashline edit compression', () => {
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'inline' } });
+
+  test('compresses large inline hashline edit, recovers diff across 200-line pages, and chains next edit', async ({
+    lab,
+  }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    const tok = await instructions(page, true);
+
+    const filePath = info.outputPath('p7-compress.ts');
+    const initialLines = Array.from({ length: 240 }, (_, i) => `export const v${i + 1} = ${i + 1};`);
+    writeFileSync(filePath, `${initialLines.join('\n')}\n`);
+
+    // 1. Read the file to obtain a valid hashline snapshot
+    const readCmd = [
+      '~~~text',
+      `@@DW_CALL ${tok} {"id":700,"tool":"dreamwalk.read","path":${JSON.stringify(filePath)},"start":1,"end":240,"hashline":true}`,
+      `@@DW_END ${tok} 700`,
+      '~~~',
+    ].join('\n');
+    const readCards = await turnAndRun(page, readCmd);
+    await expect(readCards.last().getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
+    const readSub = await page.evaluate(() => window.submissions[0] as string);
+    const snap1 = readSub.match(/#([A-F0-9]{12}) · lines/)?.[1];
+    expect(snap1).toMatch(/^[A-F0-9]{12}$/);
+
+    // 2. Edit 110 lines to produce a >200-line, >4 KiB diff in automatic inline mode
+    const replacement = Array.from(
+      { length: 110 },
+      (_, i) => `+export const v${i + 11} = ${i + 1011}; // updated`,
+    ).join('\n');
+    const edit1Cmd = [
+      '~~~text',
+      `@@DW_CALL ${tok} {"id":701,"tool":"dreamwalk.edit","path":${JSON.stringify(filePath)},"mode":"hashline","snapshot":"${snap1}"}`,
+      `@@DW_PART ${tok} patch`,
+      'PUT 11.=120:',
+      replacement,
+      `@@DW_END ${tok} 701`,
+      '~~~',
+    ].join('\n');
+    const edit1Cards = await turnAndRun(page, edit1Cmd);
+    await expect(edit1Cards.last().getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(2);
+
+    const edit1Sub = await page.evaluate(() => window.submissions[1] as string);
+    const newTag = edit1Sub.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
+    expect(newTag).toMatch(/^[A-F0-9]{12}$/);
+    expect(edit1Sub).toContain(filePath);
+    expect(edit1Sub).toContain('[Diff omitted');
+    expect(edit1Sub).toContain('get_tool_result_range');
+    expect(edit1Sub).toContain('"call_id":"701"');
+    expect(edit1Sub).not.toContain('export const v50 = 50;');
+
+    // Full card inspection still shows the complete diff
+    await edit1Cards.last().getByRole('button', { name: 'Show details', exact: true }).click();
+    const fullCardText = await edit1Cards.last().locator('.result-pre').innerText();
+    expect(fullCardText).toContain('export const v50 = 50;');
+    expect(fullCardText).toContain('export const v80 = 80;');
+    expect(Buffer.byteLength(edit1Sub, 'utf8')).toBeLessThan(Buffer.byteLength(fullCardText, 'utf8') * 0.5);
+
+    // Verify file changed once on disk
+    const afterEdit1 = readFileSync(filePath, 'utf8');
+    expect(afterEdit1).toContain('export const v11 = 1011; // updated');
+    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(1);
+
+    // 3. Fetch omitted diff lines across page boundaries using get_tool_result_range
+    const page1Cmd = [
+      '~~~text',
+      `@@DW_CALL ${tok} {"id":702,"tool":"get_tool_result_range","call_id":"701","start_line":2,"end_line":41}`,
+      `@@DW_END ${tok} 702`,
+      '~~~',
+    ].join('\n');
+    const page1Cards = await turnAndRun(page, page1Cmd);
+    await expect(page1Cards.last().getByRole('status')).toContainText('get_tool_result_range');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(3);
+    const page1Sub = await page.evaluate(() => window.submissions[2] as string);
+    expect(page1Sub).toContain('lines 2-41 of');
+    expect(page1Sub).toContain('export const v20 = 20;');
+    expect(page1Sub).toContain('More below: call get_tool_result_range');
+
+    const page2Cmd = [
+      '~~~text',
+      `@@DW_CALL ${tok} {"id":703,"tool":"get_tool_result_range","call_id":"701","start_line":42,"end_line":241}`,
+      `@@DW_END ${tok} 703`,
+      '~~~',
+    ].join('\n');
+    const page2Cards = await turnAndRun(page, page2Cmd);
+    await expect(page2Cards.last().getByRole('status')).toContainText('get_tool_result_range');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(4);
+    const page2Sub = await page.evaluate(() => window.submissions[3] as string);
+    expect(page2Sub).toContain('export const v80 = 80;');
+    expect(page2Sub).not.toContain('More below:');
+
+    // Range calls caused zero writes
+    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(1);
+    // 4. Perform a second edit using the snapshot returned in the compressed summary
+    const edit2Cmd = [
+      '~~~text',
+      `@@DW_CALL ${tok} {"id":704,"tool":"dreamwalk.edit","path":${JSON.stringify(filePath)},"mode":"hashline","snapshot":"${newTag}"}`,
+      `@@DW_PART ${tok} patch`,
+      'PUT 2.=2:',
+      '+export const v2 = 9999;',
+      `@@DW_END ${tok} 704`,
+      '~~~',
+    ].join('\n');
+    const edit2Cards = await turnAndRun(page, edit2Cmd);
+    await expect(edit2Cards.last().getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(5);
+
+    const finalDisk = readFileSync(filePath, 'utf8');
+    expect(finalDisk).toContain('export const v2 = 9999;');
+    expect(finalDisk).toContain('export const v120 = 1120; // updated');
+    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(2);
+    await page.screenshot({ path: info.outputPath('p7-semantic-compression.png') });
+  });
+});

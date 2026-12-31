@@ -1,6 +1,7 @@
 import { toolCapability } from '../../../../packages/core-protocol/src/tool-identity';
 import type { RecoveryFailureKind } from '../../../../packages/core-parser/src/self-reflection';
 import type { Nudge } from './result-trailer';
+import type { HashlineEditSummaryBoundary } from './result-markdown';
 
 export type AttachmentOutcome = 'attached' | 'failed' | 'unknown';
 
@@ -22,6 +23,7 @@ export interface ToolExecutionCompleteDetail {
   isAutomated?: boolean;
   recoveryEligible?: boolean;
   recoveryKind?: RecoveryFailureKind;
+  editSummaryBoundary?: HashlineEditSummaryBoundary;
 }
 
 export interface AutomationState {

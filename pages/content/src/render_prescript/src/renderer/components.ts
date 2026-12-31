@@ -56,8 +56,37 @@ import {
 } from './cardTransparency';
 import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
+import { supportsHashline } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
+import { toolCapability, toolParts } from '../../../../../../packages/core-protocol/src/tool-identity';
+import { validateHashlineEditBoundary } from '../../../services/result-markdown';
 import { createLogger } from '@extension/shared/lib/logger';
 
+const resolveVerifiedHashlineEditBoundary = (functionName: string, result: any, rawResultText: string) => {
+  if (!result || typeof result !== 'object' || result.isError === true) return undefined;
+  const state = useAppState.getState();
+  const tools = state.availableTools;
+  if (!Array.isArray(tools) || tools.length === 0) return undefined;
+  let resolvedName: string;
+  try {
+    resolvedName = resolveToolName(functionName, tools);
+  } catch {
+    return undefined;
+  }
+  const tool = tools.find(t => t.name === resolvedName);
+  if (!tool) return undefined;
+  const provider = tool.providerId ?? toolParts(tool).provider;
+  if (provider !== 'dreamwalk' || toolCapability(tool.name, tool.providerId) !== 'edit' || !supportsHashline(tool)) {
+    return undefined;
+  }
+  const last = state.lastCompletedExecution;
+  const verifiedRecord =
+    (last && last.status === 'success' && last.toolName === resolvedName && last.result === result) ||
+    Object.values(state.toolExecutions ?? {}).some(
+      ex => ex && ex.status === 'success' && ex.toolName === resolvedName && ex.result === result,
+    );
+  if (!verifiedRecord) return undefined;
+  return validateHashlineEditBoundary(rawResultText, result.structuredContent);
+};
 export function stableCallIdFallback(functionName: string, rawContent: string): string {
   const input = `${functionName}\0${rawContent}`;
   let hash = 0x811c9dc5;
@@ -914,6 +943,9 @@ export const displayResult = (
   const turnElement = (panelRoot instanceof ShadowRoot ? panelRoot.host : resultsPanel).closest(
     'model-response, [data-role="assistant"], [data-message-author-role="assistant"]',
   );
+  const editSummaryBoundary = isError
+    ? undefined
+    : resolveVerifiedHashlineEditBoundary(functionName, result, rawResultText);
   completion(
     {
       callId,
@@ -926,6 +958,7 @@ export const displayResult = (
       ...(isError
         ? { recoveryEligible: isRecoveryEligibleErrorCode(errorCode), recoveryKind: 'tool_error' as const }
         : {}),
+      ...(editSummaryBoundary ? { editSummaryBoundary } : {}),
       nudge: kind,
       diagnosis: turnElement ? (diagnoseDrift(extractTurnTextWithoutCards(turnElement)) ?? undefined) : undefined,
     },

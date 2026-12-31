@@ -2,7 +2,12 @@ import {
   canPromoteConversation,
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
-import { isHashlineReadContent, stripHashlineSnapshot } from './result-markdown';
+import {
+  isHashlineReadContent,
+  stripHashlineSnapshot,
+  unwrapResultEnvelope,
+  type HashlineEditSummaryBoundary,
+} from './result-markdown';
 
 /**
  * Result artifact store — full (uncapped) post-processed tool-result texts,
@@ -193,6 +198,21 @@ export class ResultArtifactStore {
     return this.artifacts.has(normalizeCallId(String(callId)));
   }
 
+  hasExact(callId: string, expectedText: string): boolean {
+    this.checkConversation();
+    const artifact = this.artifacts.get(normalizeCallId(String(callId)));
+    if (!artifact || artifact.sourceTruncated || artifact.isHashlineRead) return false;
+    return artifact.lines.join('\n') === expectedText;
+  }
+
+  delete(callId: string): void {
+    this.checkConversation();
+    const key = normalizeCallId(String(callId));
+    const existing = this.artifacts.get(key);
+    if (!existing) return;
+    this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
+    this.artifacts.delete(key);
+  }
   get size(): number {
     this.checkConversation();
     return this.artifacts.size;
@@ -205,3 +225,97 @@ export class ResultArtifactStore {
 }
 
 export const resultArtifacts = new ResultArtifactStore();
+
+export function normalizeArtifactCallId(callId: string): string {
+  return normalizeCallId(String(callId));
+}
+
+export const MAX_ARTIFACT_TOTAL_BYTES = MAX_TOTAL_BYTES;
+
+export interface SemanticEditCompressionOptions {
+  callId: string;
+  fileName: string;
+  boundary: HashlineEditSummaryBoundary;
+  sessionToken?: string;
+  lookupAvailable?: boolean;
+  controlPayload: string;
+  maxDeliveredChars?: number;
+}
+
+export interface SemanticEditCompressionResult {
+  compressed: boolean;
+  payload: string;
+  originalBody: string;
+  originalBytes: number;
+  deliveredBytes: number;
+}
+
+const UTF8_ENCODER = new TextEncoder();
+const utf8ByteLength = (text: string): number => UTF8_ENCODER.encode(text).byteLength;
+
+export function compressHashlineEditInline(
+  raw: string,
+  options: SemanticEditCompressionOptions,
+): SemanticEditCompressionResult {
+  const env = unwrapResultEnvelope(raw);
+  const originalBody = env.body;
+  const controlBytes = utf8ByteLength(options.controlPayload);
+  const fallback = (): SemanticEditCompressionResult => ({
+    compressed: false,
+    payload: options.controlPayload,
+    originalBody,
+    originalBytes: controlBytes,
+    deliveredBytes: controlBytes,
+  });
+
+  if (options.lookupAvailable === false) return fallback();
+  const callId = options.callId.trim();
+  if (!callId) return fallback();
+  if (!originalBody || isHashlineReadContent(originalBody)) return fallback();
+  if (cappedArtifactText(originalBody) !== originalBody) return fallback();
+
+  const { headerEnd, diffStartLine, diffLineCount } = options.boundary;
+  if (
+    !Number.isSafeInteger(headerEnd) ||
+    headerEnd <= 0 ||
+    headerEnd >= originalBody.length ||
+    originalBody.charCodeAt(headerEnd) !== 10
+  ) {
+    return fallback();
+  }
+
+  const header = originalBody.slice(0, headerEnd);
+  const diff = originalBody.slice(headerEnd + 1);
+  if (!diff) return fallback();
+  if (header.split('\n').length + 1 !== diffStartLine) return fallback();
+  if (diff.split('\n').length !== diffLineCount) return fallback();
+
+  const totalLines = originalBody.split('\n').length;
+  const endLine = Math.min(totalLines, diffStartLine + MAX_RANGE_LINES - 1);
+  const omissionNotice = `[Diff omitted (${diffLineCount} line${diffLineCount === 1 ? '' : 's'}, lines ${diffStartLine}-${totalLines}); full edit result stored.]`;
+  const hint = fetchHintMarkdown(
+    callId,
+    options.fileName,
+    originalBody,
+    true,
+    originalBody.length,
+    { startLine: diffStartLine, endLine },
+    options.sessionToken,
+  ).trimEnd();
+  const inner = `${header}\n${omissionNotice}${hint}`;
+  const candidate = env.wrapped && env.openTag ? `${env.openTag}\n${inner}\n</function_result>` : inner;
+
+  if (options.maxDeliveredChars !== undefined && candidate.length > options.maxDeliveredChars) {
+    return fallback();
+  }
+  const candidateBytes = utf8ByteLength(candidate);
+  if (candidateBytes >= controlBytes) return fallback();
+
+  return {
+    compressed: true,
+    payload: candidate,
+    originalBody,
+    originalBytes: controlBytes,
+    deliveredBytes: candidateBytes,
+  };
+}

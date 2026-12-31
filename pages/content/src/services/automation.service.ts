@@ -14,7 +14,16 @@ import { useAppState } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
 import { fitsAdaptiveInlineLimit, ResultDedup, toResultMarkdown, toResultMarkdownWithMeta } from './result-markdown';
-import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
+import {
+  cappedArtifactText,
+  compressHashlineEditInline,
+  fetchHintMarkdown,
+  MAX_ARTIFACT_TOTAL_BYTES,
+  MAX_ARTIFACTS,
+  normalizeArtifactCallId,
+  resultArtifacts,
+} from './result-artifacts';
+import { GET_TOOL_RESULT_RANGE, getMetaToolSchema, META_TOOLS } from '../core/metaTools';
 import { getSessionToken } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { ResultDeltaTracker } from './result-delta';
 import { tokenLedger } from './token-ledger';
@@ -672,12 +681,16 @@ export class AutomationService {
       trace: Context | undefined;
       callId: string;
       full: string;
+      controlPayload: string;
       payload: string;
       fileName: string;
       capped: boolean;
+      semanticArtifact?: string;
       nudgeKind?: ToolExecutionCompleteDetail['nudge'];
     }> = [];
 
+    const lookupAvailable = META_TOOLS.has(GET_TOOL_RESULT_RANGE) && Boolean(getMetaToolSchema(GET_TOOL_RESULT_RANGE));
+    const sessionToken = getSessionToken();
     tokenLedger.trackConversation(globalThis.location?.href ?? '');
     for (const m of members) {
       const d = m.event.detail;
@@ -704,32 +717,75 @@ export class AutomationService {
         callId,
       });
       const capped = full !== markdown;
-      const payload = capped
+      const controlPayload = capped
         ? markdown +
-          fetchHintMarkdown(
-            callId,
-            fileName,
-            cappedArtifactText(full),
-            true,
-            full.length,
-            continuation,
-            getSessionToken(),
-          )
+          fetchHintMarkdown(callId, fileName, cappedArtifactText(full), true, full.length, continuation, sessionToken)
         : d.result!;
       preparedMembers.push({
         detail: d,
         trace: deliveries.get(d),
         callId,
         full,
-        payload,
+        controlPayload,
+        payload: controlPayload,
         fileName,
         capped,
         nudgeKind: memberEditLoop ? 'editLoop' : d.nudge,
       });
     }
 
+    // Phase 7: semantic compression for verified built-in hashline edits in automatic inline batches.
+    const claimedArtifactIds = new Set<string>();
+    let batchArtifactCount = 0;
+    let batchArtifactBytes = 0;
+    for (const pm of preparedMembers) {
+      if (pm.capped) {
+        claimedArtifactIds.add(normalizeArtifactCallId(pm.callId));
+        batchArtifactCount++;
+        batchArtifactBytes += cappedArtifactText(pm.full).length * 2;
+      }
+    }
+    const registeredSemanticKeys: string[] = [];
+    for (const pm of preparedMembers) {
+      const boundary = pm.detail.editSummaryBoundary;
+      const explicitCallId = pm.detail.callId?.trim();
+      if (!boundary || !explicitCallId || pm.detail.forceManualInsert || pm.detail.isError) continue;
+      const normId = normalizeArtifactCallId(explicitCallId);
+      if (claimedArtifactIds.has(normId) || resultArtifacts.has(explicitCallId)) continue;
+      const res = compressHashlineEditInline(pm.detail.result!, {
+        callId: explicitCallId,
+        fileName: pm.fileName,
+        boundary,
+        sessionToken,
+        lookupAvailable,
+        controlPayload: pm.controlPayload,
+      });
+      if (!res.compressed) continue;
+      const artifactBytes = res.originalBody.length * 2;
+      if (batchArtifactCount + 1 > MAX_ARTIFACTS || batchArtifactBytes + artifactBytes > MAX_ARTIFACT_TOTAL_BYTES) {
+        continue;
+      }
+      resultArtifacts.register(explicitCallId, pm.fileName, res.originalBody);
+      registeredSemanticKeys.push(explicitCallId);
+      claimedArtifactIds.add(normId);
+      batchArtifactCount++;
+      batchArtifactBytes += artifactBytes;
+      pm.semanticArtifact = res.originalBody;
+      pm.payload = res.payload;
+    }
+    // Verify every promised artifact is retained intact before exposing hints.
+    for (const pm of preparedMembers) {
+      if (pm.semanticArtifact && !resultArtifacts.hasExact(pm.callId, pm.semanticArtifact)) {
+        pm.semanticArtifact = undefined;
+        pm.payload = pm.controlPayload;
+      }
+    }
+
     await this.exposeAutomationStateToWindow();
-    if (stale()) return members.length - 1;
+    if (stale()) {
+      for (const key of registeredSemanticKeys) resultArtifacts.delete(key);
+      return members.length - 1;
+    }
 
     const blocks = preparedMembers.map(pm => pm.payload);
     const diagnoses = preparedMembers
@@ -750,7 +806,7 @@ export class AutomationService {
     if (inserted && !stale()) {
       if (nudge) markNudged(turn);
       for (const pm of preparedMembers) {
-        if (pm.capped) resultArtifacts.register(pm.callId, pm.fileName, pm.full);
+        if (!pm.semanticArtifact && pm.capped) resultArtifacts.register(pm.callId, pm.fileName, pm.full);
         tokenLedger.addChars(pm.payload.length);
         reportDeliveryMetrics({
           rawChars: pm.full.length,
@@ -771,22 +827,25 @@ export class AutomationService {
       } else {
         record(traces[traces.length - 1], 'noSubmit');
       }
-    } else if (!inserted) {
-      this.probeAdapterHealth();
-      for (const pm of preparedMembers) {
-        record(pm.trace, 'insertError', undefined, {
-          deliveryMode: 'inline',
-          control: 'input',
-          payloadChars: pm.payload.length,
-        });
-      }
-      if (!stale()) {
-        useAppState.getState().addNotification({
-          type: 'warning',
-          title: 'Inline delivery blocked',
-          message: 'Check the draft before inserting or attaching this result manually.',
-        });
-        this.machine.settleTurn('failed', 'inline_blocked');
+    } else {
+      for (const key of registeredSemanticKeys) resultArtifacts.delete(key);
+      if (!inserted) {
+        this.probeAdapterHealth();
+        for (const pm of preparedMembers) {
+          record(pm.trace, 'insertError', undefined, {
+            deliveryMode: 'inline',
+            control: 'input',
+            payloadChars: pm.payload.length,
+          });
+        }
+        if (!stale()) {
+          useAppState.getState().addNotification({
+            type: 'warning',
+            title: 'Inline delivery blocked',
+            message: 'Check the draft before inserting or attaching this result manually.',
+          });
+          this.machine.settleTurn('failed', 'inline_blocked');
+        }
       }
     }
     return members.length - 1;
@@ -1156,7 +1215,8 @@ export class AutomationService {
           }
         } else {
           const prep = getPrepared()!;
-          const payload = prep.capped
+          const sessionToken = getSessionToken();
+          const controlPayload = prep.capped
             ? prep.markdown +
               fetchHintMarkdown(
                 callId,
@@ -1165,11 +1225,42 @@ export class AutomationService {
                 true,
                 prep.full.length,
                 prep.continuation,
-                getSessionToken(),
+                sessionToken,
               )
             : detail.result;
+          let payload = controlPayload;
+          let registeredSemanticKey: string | undefined;
+          const explicitCallId = detail.callId?.trim();
+          if (
+            mode === 'inline' &&
+            !detail.forceManualInsert &&
+            !isError &&
+            detail.editSummaryBoundary &&
+            explicitCallId &&
+            !resultArtifacts.has(explicitCallId)
+          ) {
+            const lookupAvailable =
+              META_TOOLS.has(GET_TOOL_RESULT_RANGE) && Boolean(getMetaToolSchema(GET_TOOL_RESULT_RANGE));
+            const res = compressHashlineEditInline(detail.result, {
+              callId: explicitCallId,
+              fileName,
+              boundary: detail.editSummaryBoundary,
+              sessionToken,
+              lookupAvailable,
+              controlPayload,
+            });
+            if (res.compressed) {
+              resultArtifacts.register(explicitCallId, fileName, res.originalBody);
+              if (resultArtifacts.hasExact(explicitCallId, res.originalBody)) {
+                payload = res.payload;
+                registeredSemanticKey = explicitCallId;
+              } else {
+                resultArtifacts.delete(explicitCallId);
+              }
+            }
+          }
           if ((await insertInline(payload, mode)) && !stale()) {
-            if (prep.capped) resultArtifacts.register(callId, fileName, prep.full);
+            if (!registeredSemanticKey && prep.capped) resultArtifacts.register(callId, fileName, prep.full);
             tokenLedger.addChars(payload.length);
             reportDeliveryMetrics({
               rawChars: prep.full.length,
@@ -1180,6 +1271,7 @@ export class AutomationService {
             this.machine.advanceDelivery('verified');
             return true;
           }
+          if (registeredSemanticKey) resultArtifacts.delete(registeredSemanticKey);
         }
         if (!stale()) {
           useAppState.getState().addNotification({

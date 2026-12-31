@@ -204,3 +204,216 @@ describe('lineIndex and fetchHintMarkdown', () => {
     expect(parsed.args).toMatchObject({ call_id: '104', start_line: 120, end_line: 319 });
   });
 });
+
+describe('Phase 7 — semantic hashline edit compression and exact recovery', () => {
+  type Phase7ArtifactsModule = typeof resultArtifactsModule & {
+    compressHashlineEditInline?: (
+      raw: string,
+      options: {
+        callId: string;
+        fileName: string;
+        boundary: { headerEnd: number; diffStartLine: number; diffLineCount: number };
+        sessionToken?: string;
+        lookupAvailable?: boolean;
+        controlPayload: string;
+        maxDeliveredChars?: number;
+      },
+    ) => {
+      compressed: boolean;
+      payload: string;
+      originalBody: string;
+      originalBytes: number;
+      deliveredBytes: number;
+    };
+  };
+  const p7 = resultArtifactsModule as Phase7ArtifactsModule;
+  const utf8Bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+
+  function makeEditFixture(opts: {
+    callId: string;
+    path?: string;
+    snapshot?: string;
+    diffLines: string[];
+    crlf?: boolean;
+    trailingNewline?: boolean;
+    chainNote?: string;
+    hunks?: number;
+  }) {
+    const path = opts.path ?? '/tmp/project/café-日本語.ts';
+    const snapshot = opts.snapshot ?? 'A7F29C81D402';
+    const chainNote =
+      opts.chainNote ??
+      `Snapshot #${snapshot} active for shown context and unshifted lines above line 10; lines below shifted by +5 — reread before editing unseen lines below.`;
+    const hunks = opts.hunks ?? 2;
+    const eol = opts.crlf ? '\r\n' : '\n';
+    const diff = opts.diffLines.join(eol) + (opts.trailingNewline ? eol : '');
+    const header = `Edited ${path}#${snapshot} (${hunks} hunks, +20/-5, 300 lines). ${chainNote}`;
+    const body = `${header}\n${diff}`;
+    const wrapped = `<function_result call_id="${opts.callId}">\n${body}\n</function_result>`;
+    const boundary = {
+      headerEnd: header.length,
+      diffStartLine: header.split('\n').length + 1,
+      diffLineCount: diff.split('\n').length,
+    };
+    return { path, snapshot, chainNote, header, diff, body, wrapped, boundary };
+  }
+
+  it('compresses a 2-4 KiB multi-hunk Unicode edit by >=50% UTF-8 bytes with valid lookup', () => {
+    expect(typeof p7.compressHashlineEditInline).toBe('function');
+    const diffLines = Array.from(
+      { length: 50 },
+      (_, i) => `+${i + 10}| export const entry_${i} = "payload-${'x'.repeat(24)}";`,
+    );
+    const fx = makeEditFixture({ callId: '901', diffLines });
+    const origBytes = utf8Bytes(fx.wrapped);
+    expect(origBytes).toBeGreaterThanOrEqual(2048);
+    expect(origBytes).toBeLessThanOrEqual(4096);
+
+    const res = p7.compressHashlineEditInline!(fx.wrapped, {
+      callId: '901',
+      fileName: 'dw-result-901-dreamwalk-edit.txt',
+      boundary: fx.boundary,
+      sessionToken: 'AB23CD',
+      controlPayload: fx.wrapped,
+    });
+
+    expect(res.compressed).toBe(true);
+    expect(res.originalBody).toBe(fx.body);
+    expect(res.originalBytes).toBe(origBytes);
+    expect(res.deliveredBytes).toBe(utf8Bytes(res.payload));
+    expect(res.deliveredBytes).toBeLessThanOrEqual(Math.floor(origBytes * 0.5));
+
+    // Preserves exact header, Unicode path, snapshot, counts, chain note, and single wrapper
+    expect(res.payload).toContain(fx.header);
+    expect(res.payload.match(/<function_result\b/g)).toHaveLength(1);
+    expect(res.payload.match(/<\/function_result>/g)).toHaveLength(1);
+    expect(res.payload).not.toContain('export const entry_0');
+    expect(res.payload).toContain('Diff omitted');
+
+    // Emits a valid parseable get_tool_result_range call referencing the original call ID
+    const snippetMatch = /`((?:@@DW_CALL) [^`]+)`/.exec(res.payload);
+    expect(snippetMatch).not.toBeNull();
+    const parsed = parseLiteralDirect(`~~~text\n${snippetMatch![1]}\n@@DW_END AB23CD 1\n~~~`);
+    expect(parsed.complete).toBe(true);
+    expect(parsed.tool).toBe('get_tool_result_range');
+    expect(parsed.args).toMatchObject({ call_id: '901', start_line: 2, end_line: 51 });
+  });
+
+  it('leaves tiny diffs and equal-byte-cost edits byte-identical to the control payload', () => {
+    expect(typeof p7.compressHashlineEditInline).toBe('function');
+    const tiny = makeEditFixture({ callId: '902', diffLines: ['@@ lines 1-3 @@', '-2| old', '+2| new'] });
+    const tinyRes = p7.compressHashlineEditInline!(tiny.wrapped, {
+      callId: '902',
+      fileName: 'dw-result-902-dreamwalk-edit.txt',
+      boundary: tiny.boundary,
+      sessionToken: 'AB23CD',
+      controlPayload: tiny.wrapped,
+    });
+    expect(tinyRes.compressed).toBe(false);
+    expect(tinyRes.payload).toBe(tiny.wrapped);
+
+    // Construct an edit whose summarized candidate has the exact same UTF-8 byte count as controlPayload
+    const large = makeEditFixture({
+      callId: '903',
+      diffLines: Array.from({ length: 40 }, (_, i) => `+${i}| ${'y'.repeat(50)}`),
+    });
+    const sample = p7.compressHashlineEditInline!(large.wrapped, {
+      callId: '903',
+      fileName: 'dw-result-903-dreamwalk-edit.txt',
+      boundary: large.boundary,
+      sessionToken: 'AB23CD',
+      controlPayload: large.wrapped,
+    });
+    expect(sample.compressed).toBe(true);
+    const equalControl = 'z'.repeat(sample.deliveredBytes);
+    const eqRes = p7.compressHashlineEditInline!(large.wrapped, {
+      callId: '903',
+      fileName: 'dw-result-903-dreamwalk-edit.txt',
+      boundary: large.boundary,
+      sessionToken: 'AB23CD',
+      controlPayload: equalControl,
+    });
+    expect(eqRes.compressed).toBe(false);
+    expect(eqRes.payload).toBe(equalControl);
+  });
+
+  it('skips compression when lookup is unavailable or original body exceeds store cap', () => {
+    expect(typeof p7.compressHashlineEditInline).toBe('function');
+    const fx = makeEditFixture({
+      callId: '904',
+      diffLines: Array.from({ length: 50 }, (_, i) => `+${i}| ${'a'.repeat(50)}`),
+    });
+    const noLookup = p7.compressHashlineEditInline!(fx.wrapped, {
+      callId: '904',
+      fileName: 'dw-result-904-dreamwalk-edit.txt',
+      boundary: fx.boundary,
+      sessionToken: 'AB23CD',
+      lookupAvailable: false,
+      controlPayload: fx.wrapped,
+    });
+    expect(noLookup.compressed).toBe(false);
+    expect(noLookup.payload).toBe(fx.wrapped);
+
+    // Oversized (> 1 MiB) cannot be retained exactly
+    const hugeDiff = Array.from({ length: 1200 }, (_, i) => `+${i}| ${'q'.repeat(1000)}`);
+    const huge = makeEditFixture({ callId: '905', diffLines: hugeDiff });
+    const hugeRes = p7.compressHashlineEditInline!(huge.wrapped, {
+      callId: '905',
+      fileName: 'dw-result-905-dreamwalk-edit.txt',
+      boundary: huge.boundary,
+      sessionToken: 'AB23CD',
+      controlPayload: huge.wrapped,
+    });
+    expect(hugeRes.compressed).toBe(false);
+    expect(hugeRes.payload).toBe(huge.wrapped);
+  });
+
+  it('reconstructs >200-line CRLF + trailing-newline edit bodies byte-for-byte and isolates conversations', () => {
+    const location = { href: '[https://chatgpt.com/c/p7-one](https://chatgpt.com/c/p7-one)' };
+    vi.stubGlobal('location', location);
+    try {
+      const store = new ResultArtifactStore() as ResultArtifactStore & {
+        hasExact?: (callId: string, expectedText: string) => boolean;
+      };
+      expect(typeof store.hasExact).toBe('function');
+
+      const fx = makeEditFixture({
+        callId: '910',
+        diffLines: Array.from({ length: 260 }, (_, i) => `+${i + 1}| const line_${i + 1} = "val-${i + 1}";`),
+        crlf: true,
+        trailingNewline: true,
+      });
+      store.register('910', 'dw-result-910-dreamwalk-edit.txt', fx.body);
+      expect(store.hasExact!('910', fx.body)).toBe(true);
+      expect(store.hasExact!('910', `${fx.body}extra`)).toBe(false);
+
+      // Reconstruct across 200-line page boundaries
+      const page1 = store.getRange('910', 1, 200);
+      expect(page1).not.toBeNull();
+      expect(page1!.hasMoreAfter).toBe(true);
+      const page2 = store.getRange('910', 201, 400);
+      expect(page2).not.toBeNull();
+      expect(page2!.hasMoreAfter).toBe(false);
+      expect(`${page1!.text}\n${page2!.text}`).toBe(fx.body);
+
+      // Second edit in same batch retrieved independently
+      const fx2 = makeEditFixture({
+        callId: '911',
+        path: '/tmp/other.ts',
+        snapshot: 'B8E30D92E513',
+        diffLines: Array.from({ length: 40 }, (_, i) => `-${i}| old_${i}`),
+      });
+      store.register('911', 'dw-result-911-dreamwalk-edit.txt', fx2.body);
+      expect(store.hasExact!('910', fx.body)).toBe(true);
+      expect(store.hasExact!('911', fx2.body)).toBe(true);
+      expect(store.getRange('911', 1, 200)?.text).toBe(fx2.body);
+
+      // Navigation clears and fails expired lookups explicitly
+      location.href = '[https://chatgpt.com/c/p7-two](https://chatgpt.com/c/p7-two)';
+      expect(store.getRange('910', 1, 200)).toBeNull();
+      expect(store.hasExact!('910', fx.body)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
