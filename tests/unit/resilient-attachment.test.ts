@@ -344,6 +344,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
 
   async function setupService(options?: {
     autoSubmit?: boolean;
+    resultDelivery?: 'adaptive' | 'inline' | 'attachment';
     attachFile?: (file: File) => Promise<boolean>;
     insertText?: (text: string) => Promise<boolean>;
     submitForm?: (opts?: { automatic?: boolean }) => Promise<boolean>;
@@ -363,6 +364,7 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
         autoExecute: true,
         autoInsert: true,
         autoSubmit: options?.autoSubmit ?? true,
+        resultDelivery: options?.resultDelivery,
         autoExecuteDelay: 0,
         autoInsertDelay: 0,
         autoSubmitDelay: 0,
@@ -393,6 +395,24 @@ describe('AutomationService resilient fallback and recovery action strip', () =>
 
     return { service, deliver, attachFile, insertText, submitForm, addNotification };
   }
+
+  it('stops without uploading or submitting when preferred inline insertion fails', async () => {
+    mountCard('blocked');
+    const { service, deliver, attachFile, insertText, submitForm, addNotification } = await setupService({
+      resultDelivery: 'adaptive',
+      insertText: async () => false,
+    });
+    try {
+      deliver({ callId: 'blocked', result: 'short result' });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(insertText).toHaveBeenCalledTimes(1);
+      expect(attachFile).not.toHaveBeenCalled();
+      expect(submitForm).not.toHaveBeenCalled();
+      expect(addNotification).toHaveBeenCalledWith(expect.objectContaining({ title: 'Inline delivery blocked' }));
+    } finally {
+      service.cleanup();
+    }
+  });
 
   it('falls back to insertText and auto-submits on Gemini when outcome is failed without poisoning ResultDedup', async () => {
     const origLocation = window.location;

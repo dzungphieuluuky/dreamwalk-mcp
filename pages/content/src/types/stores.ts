@@ -59,7 +59,8 @@ export interface SidebarState {
 export interface UserPreferences {
   studioLimits?: { trigger: number; target: number; recent: number };
   autoSubmit: boolean;
-  autoInsert: boolean; // New automation field
+  autoInsert: boolean;
+  resultDelivery: 'attachment' | 'adaptive' | 'inline';
   autoExecute: boolean; // New automation field
   autoInsertDelay: number; // Delay in seconds for auto insert
   autoSubmitDelay: number; // Delay in seconds for auto submit

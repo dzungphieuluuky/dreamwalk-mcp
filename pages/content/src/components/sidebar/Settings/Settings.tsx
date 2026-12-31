@@ -40,6 +40,27 @@ const Settings: React.FC = () => {
         </div>
       </div>
 
+      <div className="space-y-2">
+        <label htmlFor="result-delivery" className="block text-sm font-medium text-[var(--ma-foreground)]">
+          Result delivery
+        </label>
+        <select
+          id="result-delivery"
+          aria-describedby="result-delivery-help"
+          style={{ outlineOffset: -2 }}
+          className="h-8 w-full rounded-md border border-[var(--ma-control-border)] bg-[var(--ma-bg)] px-2 text-sm text-[var(--ma-foreground)]"
+          value={preferences.resultDelivery}
+          onChange={e => updatePreferences({ resultDelivery: e.target.value as typeof preferences.resultDelivery })}>
+          <option value="attachment">Attachment</option>
+          <option value="adaptive">Adaptive</option>
+          <option value="inline">Inline</option>
+        </select>
+        <p id="result-delivery-help" className="text-xs text-[var(--ma-muted-foreground)]">
+          With Auto Attach on, Adaptive inserts up to 4 KiB of text inline and attaches larger results. Inline prefers
+          text for all sizes.
+        </p>
+      </div>
+
       {/* Automation delays */}
       <div className="space-y-2">
         <div className={sectionLabelClass}>Automation delays</div>
@@ -49,7 +70,7 @@ const Settings: React.FC = () => {
             <label htmlFor="auto-insert-delay" className="block text-sm text-slate-700 dark:text-slate-300">
               Auto attach
             </label>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Delay before attaching each tool result</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Delay before adding each tool result</p>
           </div>
           <input
             id="auto-insert-delay"

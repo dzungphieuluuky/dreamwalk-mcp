@@ -168,6 +168,7 @@ export const initialUserPreferences: UserPreferences = {
   studioLimits: { trigger: 0, target: 0, recent: 5 },
   autoSubmit: false,
   autoInsert: false,
+  resultDelivery: 'attachment',
   autoExecute: false,
   notifications: true,
   theme: 'host',
@@ -645,7 +646,11 @@ export const useAppState = create<AppState>()(
           }),
           merge: (persisted, current) => {
             const p = (persisted ?? {}) as Partial<UiSlice>;
-            return { ...current, ...p, preferences: { ...current.preferences, ...(p.preferences ?? {}) } };
+            const preferences = { ...current.preferences, ...p.preferences };
+            if (preferences.resultDelivery !== 'adaptive' && preferences.resultDelivery !== 'inline') {
+              preferences.resultDelivery = 'attachment';
+            }
+            return { ...current, ...p, preferences };
           },
           onRehydrateStorage: () => state => {
             if (state) lastPersistedUiJson = serializeUiSlice(state);

@@ -36,6 +36,12 @@ function unwrapResultEnvelope(raw: string): { callId?: string; body: string; wra
   return { body: text, wrapped: false };
 }
 
+export function fitsAdaptiveInlineLimit(raw: string): boolean {
+  const { body } = unwrapResultEnvelope(raw);
+  const limit = 4096;
+  return body.length <= limit && new TextEncoder().encode(body).byteLength <= limit;
+}
+
 export function isHashlineReadContent(text: string): boolean {
   if (!text) return false;
   const env = unwrapResultEnvelope(text);

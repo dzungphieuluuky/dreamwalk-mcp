@@ -13,7 +13,7 @@ import { createLogger } from '@extension/shared/lib/logger';
 import { useAppState } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
-import { ResultDedup, toResultMarkdown, toResultMarkdownWithMeta } from './result-markdown';
+import { fitsAdaptiveInlineLimit, ResultDedup, toResultMarkdown, toResultMarkdownWithMeta } from './result-markdown';
 import { cappedArtifactText, fetchHintMarkdown, resultArtifacts } from './result-artifacts';
 import { getSessionToken } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { ResultDeltaTracker } from './result-delta';
@@ -594,12 +594,8 @@ export class AutomationService {
       const { health, ok: healthy } = this.checkHealthGate(trace, 'allowAutoInsert', 'input');
       if (!healthy) return false;
 
-      const attachmentSupported =
-        resolveAdapterCapability(
-          plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>,
-          'file-attachment',
-          'attachFile',
-        ) === 'supported';
+      const adapter = plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>;
+      const attachmentSupported = resolveAdapterCapability(adapter, 'file-attachment') === 'supported';
       const effectiveAttachFile =
         attachmentSupported && attachFile && (!health || health.effectiveAutomation.allowAutoAttach)
           ? attachFile
@@ -805,8 +801,13 @@ export class AutomationService {
         return prepared;
       };
 
+      const delivery = useAppState.getState().preferences.resultDelivery;
+      const preferInline =
+        (delivery === 'inline' ||
+          (delivery === 'adaptive' && detail.result && fitsAdaptiveInlineLimit(detail.result))) &&
+        resolveAdapterCapability(adapter, 'text-insertion') === 'supported';
       let attemptedFileAttachment = false;
-      if (detail.result && effectiveAttachFile && !isParseError) {
+      if (detail.result && effectiveAttachFile && !isParseError && !preferInline) {
         attemptedFileAttachment = true;
         const prep = getPrepared()!;
         const stub =
@@ -896,10 +897,12 @@ export class AutomationService {
         if (!stale()) {
           useAppState.getState().addNotification({
             type: 'warning',
-            title: 'Inline fallback blocked',
-            message: 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.',
+            title: attemptedFileAttachment ? 'Inline fallback blocked' : 'Inline delivery blocked',
+            message: attemptedFileAttachment
+              ? 'Upload stayed unconfirmed; result was not re-sent to avoid duplicates.'
+              : 'Check the draft before inserting or attaching this result manually.',
           });
-          this.machine.settleTurn('failed', 'attachment_unconfirmed');
+          this.machine.settleTurn('failed', attemptedFileAttachment ? 'attachment_unconfirmed' : 'inline_blocked');
         }
         return false;
       }
