@@ -218,13 +218,37 @@ The optional [native and authenticated loopback bridge](apps/native-host/README.
 
 ## Supported chat sites
 
-Dreamwalk has adapters for the following sites. Tool cards, file uploads and automatic submission depend on each site's composer.
+Dreamwalk has adapters for the following sites. Capabilities depend on each site's composer, so the matrix distinguishes what Brave tests verified on simulated pages from adapter profiles that ship but are not yet Brave-verified for that site. Kagi Assistant is not supported: its adapter was dropped during the declarative-adapter unification, and the leftover host matches were removed.
 
-- [ChatGPT](https://chatgpt.com/), [Claude](https://claude.ai/), [Gemini](https://gemini.google.com/) and [Google AI Studio](https://aistudio.google.com/)
-- [Google Search AI Mode](https://www.google.com/search?udm=50) on `www.google.com` when the AI Mode composer is visible
-- [Perplexity](https://www.perplexity.ai/), [Grok](https://grok.com/) and [Grok on X](https://x.com/i/grok)
-- [GitHub Copilot](https://github.com/copilot), [OpenRouter Chat](https://openrouter.ai/chat) and [T3 Chat](https://t3.chat/)
-- [DeepSeek](https://chat.deepseek.com/), [Mistral](https://chat.mistral.ai/), [Kimi](https://www.kimi.com/), [Qwen Chat](https://chat.qwen.ai/) and [Z.ai](https://chat.z.ai/)
+Legend: ✓ verified on a simulated page in Brave with a real local proxy · ◐ adapter profile shipped, not yet Brave-verified for this site · ✗ not available
+
+| Site | Cards | Insert | Attach | Auto-submit | Page capture destination |
+| --- | --- | --- | --- | --- | --- |
+| [ChatGPT](https://chatgpt.com/) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| [Claude](https://claude.ai/) | ✓ | ✓ | ◐ | ✓ | ◐ |
+| [DeepSeek](https://chat.deepseek.com/) | ✓ | ✓ | ◐ | ✓ | ◐ |
+| [Google AI Studio](https://aistudio.google.com/) | ✓ | ◐ | ✓ | ✓ | ◐ |
+| [Gemini](https://gemini.google.com/) | ✓ | ◐ | ◐ | ✓ | ◐ |
+| [Google Search AI Mode](https://www.google.com/search?udm=50) | ✓ | ✓ | ✓ | ✓ | ✗ |
+| [GitHub Copilot](https://github.com/copilot) (`/copilot` only) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Perplexity](https://www.perplexity.ai/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Grok](https://grok.com/) and [Grok on X](https://x.com/i/grok) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [OpenRouter Chat](https://openrouter.ai/chat) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [T3 Chat](https://t3.chat/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Mistral](https://chat.mistral.ai/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Kimi](https://www.kimi.com/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Qwen Chat](https://chat.qwen.ai/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+| [Z.ai](https://chat.z.ai/) | ◐ | ◐ | ◐ | ◐ | ◐ |
+
+### Supported browsers
+
+| Browser | Install | Status |
+| --- | --- | --- |
+| Brave | Release ZIP, Load unpacked | ✓ Verified — the Brave test suite runs in Brave |
+| Chrome | Release ZIP, Load unpacked | ✓ Same Chromium build; not yet verified in Chrome itself |
+| Edge | Release ZIP, Load unpacked | ◐ Same Chromium build; not yet verified |
+| Firefox | XPI attached to releases (temporary load until signed) | ◐ Build and manifest verified for v0.10.5; runtime not yet verified |
+| Safari | — | ✗ No build |
 
 In Google Search AI Mode, look for **MCP** next to **+**. Ordinary Search stays inactive. After a reload, restored calls are available to run manually. Submit a new prompt to resume automatic calls. For hands-free delivery, enable **Auto Execute**, **Auto Attach** and **Auto Submit**. If Dreamwalk cannot confirm an upload, check the file preview before sending or retrying.
 

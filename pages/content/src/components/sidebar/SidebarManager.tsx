@@ -15,7 +15,6 @@ export type SiteType =
   | 'aistudio'
   | 'openrouter'
   | 'deepseek'
-  | 'kagi'
   | 't3chat';
 interface SidebarChunk {
   mountSidebar: (container: HTMLElement, deps: Record<string, unknown>, existingRoot?: any) => any;

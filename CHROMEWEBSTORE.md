@@ -70,7 +70,7 @@ English
 | `sidePanel` | permissions | Displays the read-only Automation Trace inspector side panel when the user clicks the extension toolbar icon, Trace button, or Options -> Open Trace. |
 | `nativeMessaging` | optional_permissions | Requested only if the user explicitly opts into the optional local native messaging bridge instead of the standard localhost proxy. |
 | `<all_urls>` | optional_host_permissions | Requested only if the user explicitly grants access to additional sites for the optional Tabs picker or page capture feature. |
-| Supported AI chat domains (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`, `aistudio.google.com`, `perplexity.ai`, `grok.com`, `x.com`, `twitter.com`, `openrouter.ai`, `chat.deepseek.com`, `t3.chat`, `chat.mistral.ai`, `github.com`, `copilot.github.com`, `kimi.com`, `kimi.ai`, `chat.z.ai`, `chat.qwen.ai`, `kagi.com`, and `www.google.com/search`) | host_permissions | Needed solely to display the MCP button, turn assistant tool calls into inspectable cards, and insert or attach user-approved tool results on those AI chat websites. |
+| Supported AI chat domains (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`, `aistudio.google.com`, `perplexity.ai`, `grok.com`, `x.com`, `twitter.com`, `openrouter.ai`, `chat.deepseek.com`, `t3.chat`, `chat.mistral.ai`, `github.com`, `copilot.github.com`, `kimi.com`, `kimi.ai`, `chat.z.ai`, `chat.qwen.ai`, and `www.google.com/search`) | host_permissions | Needed solely to display the MCP button, turn assistant tool calls into inspectable cards, and insert or attach user-approved tool results on those AI chat websites. |
 
 ## Privacy & Data Use
 

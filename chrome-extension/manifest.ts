@@ -54,7 +54,6 @@ const manifest = {
     '*://*.chat.z.ai/*',
     '*://*.chat.qwen.ai/*',
     '*://*.claude.ai/*',
-    '*://*.kagi.com/*',
   ],
 
   permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms'],
@@ -150,12 +149,6 @@ const manifest = {
       js: ['content/index.iife.js'],
       run_at: 'document_idle',
     },
-    // Specific content script for Kagi tool call parsing
-    {
-      matches: ['*://*.kagi.com/*'],
-      js: ['content/index.iife.js'],
-      run_at: 'document_idle',
-    },
     // Specific content script for T3 Chat tool call parsing
     {
       matches: ['*://*.t3.chat/*'],
@@ -224,7 +217,6 @@ const manifest = {
         '*://*.aistudio.google.com/*',
         '*://*.openrouter.ai/*',
         '*://*.chat.deepseek.com/*',
-        '*://*.kagi.com/*',
         '*://*.t3.chat/*',
         '*://*.chat.mistral.ai/*',
         '*://*.github.com/*',

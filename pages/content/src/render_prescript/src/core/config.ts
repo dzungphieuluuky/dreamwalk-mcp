@@ -158,14 +158,6 @@ export const WEBSITE_CONFIGS: Array<{
     },
   },
   {
-    urlPattern: 'kagi.com',
-    config: {
-      targetSelectors: ['.content pre', '.codehilite', 'pre'],
-      streamingContainerSelectors: ['pre', '.content'],
-      function_result_selector: ['div[data-author="user"]'],
-    },
-  },
-  {
     urlPattern: 'chat.deepseek.com',
     config: {
       targetSelectors: ['pre', 'code'],

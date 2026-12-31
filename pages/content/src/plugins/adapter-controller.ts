@@ -4,13 +4,29 @@ import { useAppState } from '../stores/appState';
 import { SidebarManager, type SiteType } from '../components/sidebar/SidebarManager';
 import { createLogger } from '@extension/shared/lib/logger';
 import type {
-  AdapterCapability, AdapterCapabilityStatus, AdapterConfig, AdapterPlugin,
-  ChipAnchors, DetectedTool, PluginContext, PluginRegistration, PluginType, PluginUtils,
+  AdapterCapability,
+  AdapterCapabilityStatus,
+  AdapterConfig,
+  AdapterPlugin,
+  ChipAnchors,
+  DetectedTool,
+  PluginContext,
+  PluginRegistration,
+  PluginType,
+  PluginUtils,
 } from '../types/plugins';
 
 export type {
-  AdapterCapability, AdapterCapabilityStatus, AdapterConfig, AdapterPlugin,
-  ChipAnchors, DetectedTool, PluginContext, PluginRegistration, PluginType, PluginUtils,
+  AdapterCapability,
+  AdapterCapabilityStatus,
+  AdapterConfig,
+  AdapterPlugin,
+  ChipAnchors,
+  DetectedTool,
+  PluginContext,
+  PluginRegistration,
+  PluginType,
+  PluginUtils,
 };
 
 const logger = createLogger('AdapterController');
@@ -139,7 +155,6 @@ const SITE_TYPE_RULES: Array<[string, SiteType]> = [
   ['aistudio.google.com', 'aistudio'],
   ['openrouter.ai', 'openrouter'],
   ['chat.deepseek.com', 'deepseek'],
-  ['kagi.com', 'kagi'],
   ['t3.chat', 't3chat'],
 ];
 
@@ -169,11 +184,21 @@ class AdapterController {
     if (this.initialized) return;
     const adapters = await import('./adapters');
     const adapterClasses = [
-      adapters.GeminiAdapter, adapters.GoogleAIModeAdapter, adapters.ChatGPTAdapter,
-      adapters.GrokAdapter, adapters.PerplexityAdapter, adapters.AIStudioAdapter,
-      adapters.OpenRouterAdapter, adapters.DeepSeekAdapter, adapters.T3ChatAdapter,
-      adapters.MistralAdapter, adapters.GitHubCopilotAdapter, adapters.KimiAdapter,
-      adapters.QwenAdapter, adapters.ZAdapter, adapters.ClaudeAdapter,
+      adapters.GeminiAdapter,
+      adapters.GoogleAIModeAdapter,
+      adapters.ChatGPTAdapter,
+      adapters.GrokAdapter,
+      adapters.PerplexityAdapter,
+      adapters.AIStudioAdapter,
+      adapters.OpenRouterAdapter,
+      adapters.DeepSeekAdapter,
+      adapters.T3ChatAdapter,
+      adapters.MistralAdapter,
+      adapters.GitHubCopilotAdapter,
+      adapters.KimiAdapter,
+      adapters.QwenAdapter,
+      adapters.ZAdapter,
+      adapters.ClaudeAdapter,
     ];
     for (const Cls of adapterClasses) await this.registerPlugin(new Cls());
     this.initialized = true;
