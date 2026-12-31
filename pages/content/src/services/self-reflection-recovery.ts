@@ -1,4 +1,8 @@
-import { ASSISTANT_TURN_SELECTOR } from '../render_prescript/src/parser/literalCommand';
+import {
+  ASSISTANT_TURN_SELECTOR,
+  hasEnvelopeCall,
+  parseLiteralDirect,
+} from '../render_prescript/src/parser/literalCommand';
 import { subscribeDomHub, type DomHubEvent, type DomHubOptions } from '../core/dom-hub';
 import { useAppState } from '../stores/appState';
 import {
@@ -17,6 +21,14 @@ let baselineTurnCount = 0;
 let announcedPlainTextTurns = new WeakSet<Element>();
 let extractedTurnText = new WeakMap<Element, string>();
 const resetHooks = new Set<() => void>();
+let deliveryPendingCheck: () => boolean = () => false;
+
+export function registerDeliveryPendingCheck(check: () => boolean): () => void {
+  deliveryPendingCheck = check;
+  return () => {
+    if (deliveryPendingCheck === check) deliveryPendingCheck = () => false;
+  };
+}
 
 const BLOCK_TAGS = new Set([
   'P',
@@ -132,7 +144,13 @@ function shouldSkipElement(el: Element, skipPre: boolean): boolean {
   return false;
 }
 
-function collectText(root: Element, skipPre: boolean): string {
+function isValidCompleteEnvelope(text: string): boolean {
+  if (!hasEnvelopeCall(text)) return false;
+  const parsed = parseLiteralDirect(text);
+  return Boolean(parsed.complete && !parsed.error && parsed.tool);
+}
+
+function collectText(root: Element, skipPre: boolean, skipEnvelopePre = false): string {
   const parts: string[] = [];
   const walk = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -142,6 +160,7 @@ function collectText(root: Element, skipPre: boolean): string {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as Element;
     if (shouldSkipElement(el, skipPre)) return;
+    if (skipEnvelopePre && el.tagName === 'PRE' && isValidCompleteEnvelope(el.textContent ?? '')) return;
     const tag = el.tagName;
     if (tag === 'BR') {
       parts.push('\n');
@@ -165,7 +184,7 @@ export function extractTurnProseLines(turnElement: Element): string {
 }
 
 export function extractTurnVisibleTextForDrift(turnElement: Element): string {
-  return collectText(turnElement, false);
+  return collectText(turnElement, false, true);
 }
 
 export function flushPendingSelfReflectionsFromLatestTurn(): string[] {
@@ -190,12 +209,14 @@ export function flushPendingSelfReflectionsFromLatestTurn(): string[] {
 export interface SelfReflectionObserverOptions {
   settleDebounceMs?: number;
   isHostBusy?: () => boolean;
+  isDeliveryPending?: () => boolean;
   subscribeDom?: (listener: (event?: DomHubEvent) => void, options?: DomHubOptions) => () => void;
 }
 
 export class SelfReflectionObserver {
   private readonly settleDebounceMs: number;
   private readonly isHostBusy: () => boolean;
+  private readonly isDeliveryPending: () => boolean;
   private readonly subscribeDom: (listener: (event?: DomHubEvent) => void, options?: DomHubOptions) => () => void;
   private unsubDom: (() => void) | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -203,6 +224,7 @@ export class SelfReflectionObserver {
   constructor(options: SelfReflectionObserverOptions = {}) {
     this.settleDebounceMs = options.settleDebounceMs ?? 500;
     this.isHostBusy = options.isHostBusy ?? hostBusy;
+    this.isDeliveryPending = options.isDeliveryPending ?? (() => deliveryPendingCheck());
     this.subscribeDom = options.subscribeDom ?? subscribeDomHub;
   }
 
@@ -254,6 +276,7 @@ export class SelfReflectionObserver {
       isAutomationArmed() &&
       prefs.autoExecute &&
       prefs.autoInsert &&
+      !this.isDeliveryPending() &&
       !hasCardInTurn(latestTurn) &&
       !announcedPlainTextTurns.has(latestTurn)
     ) {

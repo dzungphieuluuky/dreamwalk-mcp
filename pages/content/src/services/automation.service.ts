@@ -49,6 +49,7 @@ import {
   flushPendingSelfReflectionsFromLatestTurn,
   isRecoveryCapped,
   markAwaitingReflection,
+  registerDeliveryPendingCheck,
   resetRecoveryState,
   resetRecoveryStreak,
 } from './self-reflection-recovery';
@@ -136,6 +137,7 @@ export class AutomationService {
   private resultDelta = new ResultDeltaTracker();
   private unsubscribePreferences: (() => void) | null = null;
   private unsubscribeSnapshot: (() => void) | null = null;
+  private unregisterDeliveryPending: (() => void) | null = null;
 
   private get attachInFlight() {
     return this.machine.isAttachmentActive && !this.machine.isAttachmentSlotHeld;
@@ -352,6 +354,8 @@ export class AutomationService {
     if (this.isInitialized) return;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = this.machine.subscribe(snap => this.publishSnapshot(snap));
+    this.unregisterDeliveryPending?.();
+    this.unregisterDeliveryPending = registerDeliveryPendingCheck(() => this.deliveryPending);
     this.publishSnapshot(this.machine.getSnapshot());
     this.setupListeners();
     metricsObserver.setAdapterResolver(() => this.getActiveAdapter().plugin?.name);
@@ -373,6 +377,8 @@ export class AutomationService {
     this.unsubscribePreferences = null;
     this.unsubscribeSnapshot?.();
     this.unsubscribeSnapshot = null;
+    this.unregisterDeliveryPending?.();
+    this.unregisterDeliveryPending = null;
     this.stopNavPoll();
     this.clearPendingSubmit();
     if (this.navApiTimer !== null) {

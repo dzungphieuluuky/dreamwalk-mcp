@@ -1069,4 +1069,62 @@ describe('self-reflection-recovery DOM extraction, observer, and end-to-end loop
       service.cleanup();
     }
   });
+
+  it('Flaw 2: SelfReflectionObserver ignores valid @@DW_CALL envelopes inside <pre> whose outer fence was stripped', async () => {
+    const domHolder: { cb: (() => void) | null } = { cb: null };
+    const observer = new SelfReflectionObserver({
+      settleDebounceMs: 50,
+      isHostBusy: () => false,
+      subscribeDom: cb => {
+        domHolder.cb = () => cb({} as never);
+        return () => {
+          domHolder.cb = null;
+        };
+      },
+    });
+    const received: CustomEvent[] = [];
+    const onComplete = (ev: Event) => received.push(ev as CustomEvent);
+    document.addEventListener('mcp:tool-execution-complete', onComplete);
+    observer.start();
+    try {
+      const turn = createAssistantTurn(
+        '<pre><code>@@DW_CALL AB23CD {"id":21,"tool":"sample.echo","message":"hi"}\n@@DW_END AB23CD 21</code></pre>',
+      );
+      expect(extractTurnVisibleTextForDrift(turn)).not.toContain('@@DW_CALL');
+      domHolder.cb?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(received).toHaveLength(0);
+    } finally {
+      document.removeEventListener('mcp:tool-execution-complete', onComplete);
+      observer.stop();
+    }
+  });
+
+  it('Flaw 2: SelfReflectionObserver suppresses plain_text_unparsed while deliveryPending is true', async () => {
+    const domHolder: { cb: (() => void) | null } = { cb: null };
+    const observer = new SelfReflectionObserver({
+      settleDebounceMs: 50,
+      isHostBusy: () => false,
+      isDeliveryPending: () => true,
+      subscribeDom: cb => {
+        domHolder.cb = () => cb({} as never);
+        return () => {
+          domHolder.cb = null;
+        };
+      },
+    } as any);
+    const received: CustomEvent[] = [];
+    const onComplete = (ev: Event) => received.push(ev as CustomEvent);
+    document.addEventListener('mcp:tool-execution-complete', onComplete);
+    observer.start();
+    try {
+      createAssistantTurn('<p>@@DW_CALL AB23CD {"id":22,"tool":"sample.echo"}<br>@@DW_END AB23CD 22</p>');
+      domHolder.cb?.();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(received).toHaveLength(0);
+    } finally {
+      document.removeEventListener('mcp:tool-execution-complete', onComplete);
+      observer.stop();
+    }
+  });
 });

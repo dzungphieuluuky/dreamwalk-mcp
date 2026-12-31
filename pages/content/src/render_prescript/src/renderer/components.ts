@@ -35,6 +35,7 @@ import {
   updateHistoryPanel,
 } from './functionHistory';
 import { hasLiteralCommand, reassembleSplitEnvelopeBlock } from '../parser/literalCommand';
+import { canonicalCommandSignature, isLiteralCommandStale } from './commandStaleness';
 import {
   jsonBlockText,
   normalizeJSONLines,
@@ -449,20 +450,32 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           trace,
           isStale: () => {
             if (hasLiteralCommand(rawContent)) {
-              const source = fnBlock?._mcpSource;
+              let source = fnBlock?._mcpSource;
               const blockId = fnBlock?.dataset.blockId;
-              const base = source?.isConnected ? jsonBlockText(source) : '';
+              if (source && !source.isConnected && fnBlock) {
+                const rawSig = canonicalCommandSignature(rawContent);
+                const turnRoot = fnBlock.closest(
+                  '[data-testid="assistant-message"], [data-message-author-role="assistant"], [data-turn-role="Model"], ms-chat-turn, model-response, [data-role="assistant"], .assistant-message, .ai-message',
+                );
+                if (rawSig && turnRoot) {
+                  for (const pre of turnRoot.querySelectorAll('pre')) {
+                    if (canonicalCommandSignature(jsonBlockText(pre)) === rawSig) {
+                      source = pre;
+                      fnBlock._mcpSource = pre;
+                      break;
+                    }
+                  }
+                }
+              }
+              const sourceConnected = Boolean(source?.isConnected);
+              const base = sourceConnected && source ? jsonBlockText(source) : '';
               const siblingsAlive =
                 !fnBlock?._mcpMergedSiblings || fnBlock._mcpMergedSiblings.every(n => n.isConnected);
               const current =
-                source?.isConnected && fnBlock?.dataset.splitReassembled === 'true' && blockId && siblingsAlive
+                sourceConnected && source && fnBlock?.dataset.splitReassembled === 'true' && blockId && siblingsAlive
                   ? (reassembleSplitEnvelopeBlock(source, base, blockId)?.stitched ?? '')
                   : base;
-              if (
-                !hasLiteralCommand(current) ||
-                literalError(current) ||
-                normalizeJSONLines(current) !== normalizeJSONLines(rawContent)
-              ) {
+              if (isLiteralCommandStale(current, rawContent, sourceConnected)) {
                 const msg = 'Command changed. Request a fresh call.';
                 stopAndReset();
                 setStatus('error');
