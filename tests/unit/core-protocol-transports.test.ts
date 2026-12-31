@@ -535,6 +535,34 @@ describe('StreamableHttpTransport', () => {
     expect(transport.isConnected()).toBe(true);
   });
 
+  it('bounds unterminated SSE response buffers and ignores rejecting reader.cancel()', async () => {
+    const chunk = new TextEncoder().encode('data: ' + 'x'.repeat(1024 * 1024));
+    let emitted = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (emitted < 10) {
+          emitted++;
+          controller.enqueue(chunk);
+        } else {
+          controller.close();
+        }
+      },
+      cancel() {
+        return Promise.reject(new Error('cancel boom'));
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })),
+    );
+
+    const transport = new StreamableHttpTransport('http://localhost:3006/mcp');
+    await expect(transport.exchange({ jsonrpc: '2.0', id: 1, method: 'ping', params: {} }, LEGACY)).rejects.toThrow(
+      /SSE response buffer exceeded/i,
+    );
+    expect(transport.isConnected()).toBe(false);
+  });
+
   it('recovers via fresh connect() against streamableHttp proxy after an expired session 404', async () => {
     const fixture = await startProxyFixture('streamableHttp');
     const realFetch = globalThis.fetch;

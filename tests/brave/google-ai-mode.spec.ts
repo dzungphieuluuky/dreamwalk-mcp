@@ -3,6 +3,8 @@ import { attachmentPrompt, call, test } from './fixture';
 
 import { incident, literal } from '../google-literal';
 
+test.use({ automation: { resultDelivery: 'attachment' } });
+
 const google = 'https://www.google.com';
 const settings = (page: Page) => page.getByRole('button', { name: /MCP Settings -/ });
 
@@ -307,7 +309,7 @@ test('unfenced @@DW_CALL rendered in <p> elements mounts a runnable card and exe
 });
 
 test.describe('automatic AI Mode delivery', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   test('external Send waits for one visible match and submits once per turn', async ({ lab }, info) => {
     const { page } = lab;

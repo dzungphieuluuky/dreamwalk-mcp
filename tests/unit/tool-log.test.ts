@@ -36,6 +36,34 @@ describe('tool-log', () => {
     expect(redactValue({ command: 'ls', token: 'topsecret' })).toEqual({ command: 'ls', token: '[REDACTED]' });
   });
 
+  it('redacts broader secret formats, quoted secrets, URL userinfo, file basename, cwd, and preview', () => {
+    expect(redactString('Authorization: Basic dXNlcjpwYXNz')).toBe('Authorization: Basic [REDACTED]');
+    expect(redactString('ghp_1234567890abcdefghijklmnop')).toBe('[REDACTED]');
+    expect(redactString('xoxb-1234567890-abcdef')).toBe('[REDACTED]');
+    expect(redactString('AIzaSyD1234567890abcdefghijk')).toBe('[REDACTED]');
+    expect(redactString('https://alice:hunter2@example.com/repo')).toBe('https://alice:[REDACTED]@example.com/repo');
+    expect(redactString('node app.js --token "my secret value"')).toBe('node app.js --token [REDACTED]');
+    expect(redactString("PASSWORD='s e c r e t' ./run")).toBe('PASSWORD=[REDACTED] ./run');
+    expect(summarizeToolCall('dreamwalk.read', { path: '/tmp/ghp_1234567890abcdefghijklmnop.txt' })).not.toContain(
+      'ghp_1234567890',
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'dw-call-log-redact-'));
+    tempDirs.push(dir);
+    const callLog = createCallLogger(dir, { os: 'linux', cwd: '/repo' });
+    callLog.write({
+      name: 'dreamwalk.sh',
+      args: { command: 'echo ok', cwd: '/tmp/dir\n--token secret123' },
+      meta: {},
+      response: { result: { content: [{ text: 'ok' }] } },
+      durationMs: 1,
+      preview: 'curl\thttps://bob:pass123@example.com',
+    });
+    const logged = JSON.parse(readFileSync(callLog.filePath, 'utf8').trim());
+    expect(logged.env.cwd).toBe('/tmp/dir --token [REDACTED]');
+    expect(logged.preview).toBe('curl https://bob:[REDACTED]@example.com');
+  });
+
   it('parses exit codes, truncates observations, and marks errors', () => {
     const ok = parseObservation({ result: { content: [{ text: '[exit 0 · 12ms]\nhello world' }] } }, 20);
     expect(ok.ok).toBe(true);

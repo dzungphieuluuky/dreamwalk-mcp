@@ -48,7 +48,7 @@ const enable = (page: Page) =>
     button.disabled = false;
   });
 
-test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
 test('Gemini keeps Auto Attach independent of Auto Submit across reload', async ({ lab }, info) => {
   const { page } = lab;
@@ -307,7 +307,7 @@ test('Gemini Run again failure auto-inserts and auto-submits', async ({ lab }, i
 });
 
 test.describe('Gemini manual submit with staged chips', () => {
-  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false } });
+  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false, resultDelivery: 'attachment' } });
 
   test('Gemini manual Enter submit flushes staged tool result chip', async ({ lab }, info) => {
     test.setTimeout(45000);

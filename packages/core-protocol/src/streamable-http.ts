@@ -4,6 +4,7 @@ import { isRecord } from './schema-sanitizer';
 export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 
 const REQUEST_TIMEOUT_MS = 300_000;
+const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024;
 
 export function assertTransportUrl(url: URL) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url))) {
@@ -38,9 +39,12 @@ async function readEventStream(response: Response, id: number) {
         }
         if (isRecord(message) && message.id === id) return message;
       }
+      if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+        throw new ProtocolError('SSE response buffer exceeded limit');
+      }
     }
   } finally {
-    await reader.cancel();
+    await reader.cancel().catch(() => {});
   }
 }
 

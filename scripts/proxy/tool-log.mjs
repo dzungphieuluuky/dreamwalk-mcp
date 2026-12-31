@@ -12,10 +12,11 @@ const SEARCH_TOOL_RE = /(?:^|\.)(?:search|grep|rg|find|start_search)$/i;
 const EXIT_CODE_RE = /^\[exit\s+(-?\d+)\b/;
 
 const SECRET_PATTERNS = [
-  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]'],
-  [/(\bsk-[A-Za-z0-9_-]{12,})/g, '[REDACTED]'],
-  [/(--token(?:=|\s+))[^\s'"]+/gi, '$1[REDACTED]'],
-  [/(\b(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*)[^\s'"]+/gi, '$1[REDACTED]'],
+  [/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]'],
+  [/(\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}))/g, '[REDACTED]'],
+  [/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi, '$1[REDACTED]$2'],
+  [/(--token(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s'"]+)/gi, '$1[REDACTED]'],
+  [/(\b(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s'"]+)/gi, '$1[REDACTED]'],
 ];
 
 const clean = value => stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim();
@@ -65,7 +66,7 @@ export function summarizeToolCall(name, args) {
   }
   if (FILE_TOOL_RE.test(name)) {
     const raw = args.path ?? args.file_path ?? args.target;
-    if (typeof raw === 'string' && raw.trim()) return cap(clean(basename(raw.trim())), 40);
+    if (typeof raw === 'string' && raw.trim()) return cap(clean(redactString(basename(raw.trim()))), 40);
   }
   if (SEARCH_TOOL_RE.test(name) && typeof args.query === 'string' && args.query.trim()) {
     return cap(`"${clean(redactString(args.query))}"`, 40);
@@ -150,10 +151,10 @@ export function createCallLogger(
         site: extractSite(meta) ?? null,
         adapter: extractAdapter(meta) ?? null,
         os,
-        cwd: typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : cwd,
+        cwd: clean(redactString(typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd : cwd)),
       },
       tool: name,
-      preview: preview ?? summarizeToolCall(name, args),
+      preview: preview !== undefined ? clean(redactString(preview)) : summarizeToolCall(name, args),
       action: {
         name,
         arguments: redactValue(args ?? {}),

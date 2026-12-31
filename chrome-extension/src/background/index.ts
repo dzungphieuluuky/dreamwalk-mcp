@@ -942,7 +942,7 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         args: item.args || {},
         providerKey,
       });
-      const priorExact = executionLedger.findLatestByCallKey(keys.callKey);
+      const priorExact = executionLedger.findExact(keys);
       const priorSemantic =
         callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly'
           ? executionLedger.findRecentBySemanticKey(keys.semanticKey)

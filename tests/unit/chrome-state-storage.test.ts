@@ -327,6 +327,19 @@ describe('chromeStateStorage', () => {
     unsub();
   });
 
+  it('defaults to adaptive delivery and preserves valid saved modes', async () => {
+    const { initialUserPreferences, useAppState } = await import('../../pages/content/src/stores/appState');
+    expect(initialUserPreferences.resultDelivery).toBe('adaptive');
+    const merge = useAppState.persist.getOptions().merge!;
+    const current = useAppState.getState();
+    for (const mode of ['attachment', 'inline', 'adaptive']) {
+      expect(merge({ preferences: { resultDelivery: mode } }, current).preferences.resultDelivery).toBe(mode);
+    }
+    for (const preferences of [{}, { resultDelivery: 'invalid' }, { resultDelivery: null }]) {
+      expect(merge({ preferences }, current).preferences.resultDelivery).toBe('adaptive');
+    }
+  });
+
   describe('initializeAllStores', () => {
     afterEach(() => {
       vi.useRealTimers();

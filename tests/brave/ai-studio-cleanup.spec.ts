@@ -308,7 +308,7 @@ test('long synthetic chat measures interaction and delayed counter settlement', 
 });
 
 test.describe('tool delivery', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
   test('failed and successful MCP calls deliver once after cleanup', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;

@@ -96,7 +96,7 @@ test('live LLM TTFT and streaming throughput flow from chat page to /dashboard w
 });
 
 test.describe('delivery savings metrics with autoInsert', () => {
-  test.use({ automation: { autoInsert: true } });
+  test.use({ automation: { autoInsert: true, resultDelivery: 'attachment' } });
 
   test('reports real delivery savings when large sample.echo output is capped and attached', async ({ lab }) => {
     const { page } = lab;

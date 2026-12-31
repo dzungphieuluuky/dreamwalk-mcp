@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ExecutionLedger,
   canonicalJson,
+  checkExecutionDuplicate,
   computeExecutionKeys,
   normalizeExecutionScope,
   sha256Hex,
@@ -35,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -246,6 +248,97 @@ describe('ExecutionLedger WAL, restart sweep, scope promotion, privacy, and evic
     }
   });
 
+  it('still blocks exact replay of a completed v1 record after load', async () => {
+    const callId = 'legacy-call-id';
+    const keys = await computeExecutionKeys({
+      scopeUrl: 'https://chatgpt.com/c/legacy',
+      callId,
+      toolName: 'sample.write',
+      args: {},
+    });
+    const { scopeHash, fingerprint, semanticKey } = keys;
+    const legacy: ExecutionLedgerRecord = {
+      version: 1,
+      recordId: crypto.randomUUID(),
+      scopeHash,
+      fingerprint,
+      semanticKey,
+      callKey: await sha256Hex(`${scopeHash}\0${callId}\0${fingerprint}`),
+      status: 'succeeded',
+      mutating: true,
+      mode: 'automatic',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const storage = createMemoryStorage({ mcp_execution_ledger_v1: { version: 1, records: [legacy] } });
+    const ledger = new ExecutionLedger(storage);
+    await ledger.ready;
+    expect(checkExecutionDuplicate(ledger, keys, { mutating: true, mode: 'automatic', includeSemantic: false })).toBe(
+      'duplicate_completed',
+    );
+  });
+
+  async function settledNewChat() {
+    const storage = createMemoryStorage();
+    const ledger = new ExecutionLedger(storage);
+    await ledger.ready;
+    const oldUrl = 'https://chatgpt.com/new';
+    const newUrl = 'https://chatgpt.com/c/promoted';
+    const call = { callId: 'private-call-id', toolName: 'sample.write', args: {} };
+    const keys = await computeExecutionKeys({ ...call, scopeUrl: oldUrl });
+    const record = ledger.claim({ ...keys, mutating: true, mode: 'automatic', tabId: 42, callId: call.callId });
+    await ledger.markDispatched(record.recordId);
+    await ledger.markSettled(record.recordId, 'succeeded');
+    const target = await computeExecutionKeys({ ...call, scopeUrl: newUrl });
+    return { storage, ledger, oldUrl, newUrl, call, target };
+  }
+
+  it('never restores cleared records when promotion is in flight', async () => {
+    const { storage, ledger, oldUrl, newUrl, target } = await settledNewChat();
+    const promotion = ledger.promoteScope(oldUrl, newUrl, 42);
+    // Let promotion finish scope lookup so clear runs while the destination keys are pending.
+    await Promise.all([ledger.ready]);
+    await ledger.clear();
+    await promotion;
+    expect(ledger.findLatestByCallKey(target.callKey)).toBeUndefined();
+    expect(ledger.findRecentBySemanticKey(target.semanticKey)).toBeUndefined();
+    const restarted = new ExecutionLedger(storage);
+    await restarted.ready;
+    expect(restarted.findLatestByCallKey(target.callKey)).toBeUndefined();
+  });
+
+  it.each(['worker restart', 'metadata eviction'])('preserves tab-scoped promotion after %s', async scenario => {
+    const session = createMemoryStorage();
+    vi.stubGlobal('chrome', { storage: { session } });
+    const { storage, ledger, oldUrl, newUrl, call, target } = await settledNewChat();
+    const active = scenario === 'worker restart' ? new ExecutionLedger(storage) : ledger;
+    await active.ready;
+    if (scenario === 'metadata eviction') {
+      for (let i = 0; i < 200; i++) {
+        const callId = `other-${i}`;
+        const keys = await computeExecutionKeys({ ...call, callId, scopeUrl: 'https://chatgpt.com/c/other' });
+        active.claim({ ...keys, mutating: false, mode: 'automatic', tabId: 99, callId });
+      }
+    }
+    expect(JSON.stringify(storage.data)).not.toContain(call.callId);
+    expect(await active.promoteScope(oldUrl, newUrl, 99)).toBe(0);
+    expect(await active.promoteScope(oldUrl, newUrl, 42)).toBe(1);
+    expect(active.findLatestByCallKey(target.callKey)?.status).toBe('succeeded');
+    expect(active.findRecentBySemanticKey(target.semanticKey)?.status).toBe('succeeded');
+    expect(JSON.stringify(storage.data)).not.toContain(call.callId);
+  });
+
+  it('rejects reuse of a tab number in a new browser session', async () => {
+    const session = createMemoryStorage();
+    vi.stubGlobal('chrome', { storage: { session } });
+    const { storage, oldUrl, newUrl, target } = await settledNewChat();
+    await session.remove(Object.keys(session.data));
+    const restarted = new ExecutionLedger(storage);
+    await restarted.ready;
+    expect(await restarted.promoteScope(oldUrl, newUrl, 42)).toBe(0);
+    expect(restarted.findLatestByCallKey(target.callKey)).toBeUndefined();
+  });
+
   it('tracks semantic repeat protection inside 15m window and links manual reruns via rerunOf', async () => {
     const storage = createMemoryStorage();
     const ledger = new ExecutionLedger(storage);
@@ -290,6 +383,35 @@ describe('ExecutionLedger WAL, restart sweep, scope promotion, privacy, and evic
     // Beyond 15 min window, semantic repeat expires
     vi.advanceTimersByTime(16 * 60 * 1000);
     expect(ledger.findRecentBySemanticKey(k2.semanticKey)).toBeUndefined();
+  });
+
+  it('persists a status change without serializing unchanged records or mutating earlier snapshots', async () => {
+    const storage = createMemoryStorage();
+    const ledger = new ExecutionLedger(storage);
+    await ledger.ready;
+    const records = [];
+    for (let i = 0; i < 64; i++) {
+      const keys = await computeExecutionKeys({
+        scopeUrl: 'https://chatgpt.com/c/warm',
+        callId: String(i),
+        toolName: 'sample.echo',
+        args: { i },
+      });
+      records.push(ledger.claim({ ...keys, mutating: false, mode: 'automatic' }));
+    }
+    const target = records.pop()!;
+    await ledger.markDispatched(target.recordId);
+    const snapshot = () => (storage.data.mcp_execution_ledger_v1 as { records: ExecutionLedgerRecord[] }).records;
+    const dispatched = snapshot();
+    const stringify = vi.spyOn(JSON, 'stringify');
+    await ledger.markSettled(target.recordId, 'succeeded');
+    const serialized = stringify.mock.results.map(result => result.value).join('');
+    stringify.mockRestore();
+
+    expect(dispatched.find(r => r.recordId === target.recordId)?.status).toBe('dispatched');
+    expect(snapshot().find(r => r.recordId === target.recordId)?.status).toBe('succeeded');
+    expect(snapshot()).toHaveLength(64);
+    expect(records.filter(r => serialized.includes(r.recordId))).toHaveLength(0);
   });
 
   it('enforces TTL, max 500 records, and 256 KB cap while prioritizing dispatched and recent unknown records', async () => {

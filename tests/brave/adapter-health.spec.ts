@@ -73,7 +73,7 @@ async function openPopoverAndRecheck(page: Page) {
 }
 
 test.describe('Phase 4 adapter health and recovery', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   test('1. healthy baseline shows no warning and fallback selectors recover with Trace event', async ({ lab }) => {
     await lab.connect();
@@ -203,7 +203,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
   });
 
   test.describe('broken composer with manual Run', () => {
-    test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: true } });
+    test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
     test('4. broken composer disables Auto Insert + Auto Submit while manual Run continues', async ({ lab }) => {
       await lab.connect();

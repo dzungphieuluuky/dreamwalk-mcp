@@ -109,7 +109,7 @@ test('release preview rejects missing boundaries, duplicate IDs and ambiguous co
 });
 
 test.describe('release tool delivery', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
   test('a preview never submits or interferes with recovery after a failed tool', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;

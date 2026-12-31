@@ -168,7 +168,7 @@ export const initialUserPreferences: UserPreferences = {
   studioLimits: { trigger: 0, target: 0, recent: 5 },
   autoSubmit: false,
   autoInsert: false,
-  resultDelivery: 'attachment',
+  resultDelivery: 'adaptive',
   autoExecute: false,
   notifications: true,
   theme: 'host',
@@ -647,8 +647,8 @@ export const useAppState = create<AppState>()(
           merge: (persisted, current) => {
             const p = (persisted ?? {}) as Partial<UiSlice>;
             const preferences = { ...current.preferences, ...p.preferences };
-            if (preferences.resultDelivery !== 'adaptive' && preferences.resultDelivery !== 'inline') {
-              preferences.resultDelivery = 'attachment';
+            if (!['adaptive', 'attachment', 'inline'].includes(preferences.resultDelivery)) {
+              preferences.resultDelivery = initialUserPreferences.resultDelivery;
             }
             return { ...current, ...p, preferences };
           },

@@ -28,6 +28,7 @@ type Automation = {
   ambiguous?: boolean;
   autoExecute?: boolean;
   autoInsert?: boolean;
+  resultDelivery?: 'attachment' | 'adaptive' | 'inline';
   autoSubmit?: boolean;
   sidebarVisible?: boolean;
   freshDefaults?: boolean;
@@ -223,10 +224,16 @@ async function wakeExtensionWorker(
   return live;
 }
 
-async function clearExtensionState(worker: ExtensionWorker) {
-  await worker.evaluate(async () => {
+async function clearExtensionState(worker: ExtensionWorker, preserveLedgerSession = false) {
+  await worker.evaluate(async preserveSession => {
     await chrome.storage.local.clear();
-    await chrome.storage.session.clear();
+    if (preserveSession) {
+      // The running worker already bound this browser session to its ledger nonce.
+      const keys = await chrome.storage.session.getKeys();
+      await chrome.storage.session.remove(keys.filter(key => key !== 'ledgerSession'));
+    } else {
+      await chrome.storage.session.clear();
+    }
     const manifest = chrome.runtime.getManifest();
     const requiredPermissions = new Set(manifest.permissions ?? []);
     const requiredOrigins = new Set(manifest.host_permissions ?? []);
@@ -245,7 +252,7 @@ async function clearExtensionState(worker: ExtensionWorker) {
         // Ignore non-removable origins
       }
     }
-  });
+  }, preserveLedgerSession);
 }
 
 export const test = base.extend<
@@ -477,7 +484,7 @@ export const test = base.extend<
       workerLab.hasRunTest = true;
 
       // Double-check clean storage & permissions right before seeding.
-      await clearExtensionState(worker);
+      await clearExtensionState(worker, true);
 
       // Configure proxy workspace for this test.
       if (isDefaultConfig) {
@@ -521,6 +528,7 @@ export const test = base.extend<
             automation: {
               autoExecute: !!automation.autoExecute,
               autoInsert: !!automation.autoInsert,
+              resultDelivery: automation.resultDelivery,
               autoSubmit: !!automation.autoSubmit,
             },
           },

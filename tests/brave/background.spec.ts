@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { call, test, turn, turnAndRun } from './fixture';
 
-test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
 test('AI Studio delivers a streamed call once without animation frames', async ({ lab }, info) => {
   await lab.connect();

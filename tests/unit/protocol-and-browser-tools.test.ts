@@ -145,6 +145,106 @@ describe('protocol-service mode-switch TOCTOU race and cross-tab trace isolation
     expect(nativeClose).toHaveBeenCalled();
     expect(listToolsSpy).not.toHaveBeenCalled();
   });
+
+  it('preserves cached loopback connection on ProtocolError timeout (-32001) and clears it on transport errors', async () => {
+    const actualClient = await vi.importActual<typeof import('../../packages/core-protocol/src/client')>(
+      '../../packages/core-protocol/src/client',
+    );
+    const connectSpy = vi.fn(async () => {});
+    const listToolsSpy = vi.fn(async () => ({
+      catalog: {
+        manifest: () => [],
+        describe_tool: ({ name }: { name: string }) => ({ name, annotations: { readOnlyHint: true } }),
+      },
+      warnings: [],
+    }));
+    const callToolSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new actualClient.ProtocolError('MCP request timed out after 300000ms', -32001))
+      .mockRejectedValueOnce(new actualClient.ProtocolError('HTTP 502'));
+
+    vi.stubGlobal('chrome', {
+      runtime: {
+        id: 'ext-id',
+        getURL: (p: string) => `chrome-extension://ext-id/${p}`,
+      },
+      storage: {
+        local: {
+          get: vi.fn(async (keys: string | string[]) => {
+            if (keys === 'mcpBridgeMode') return { mcpBridgeMode: 'loopback' };
+            return {
+              mcp_tool_enablement: ['sample.ping'],
+              mcpAllowedTools: ['sample.ping'],
+              mcpBridgePolicies: {},
+              mcpTrustedBridges: [],
+            };
+          }),
+          set: vi.fn(async () => {}),
+        },
+        onChanged: {
+          addListener: (fn: (changes: Record<string, unknown>, area: string) => void) => {
+            storageListeners.push(fn);
+          },
+        },
+      },
+    });
+
+    vi.doMock('../../chrome-extension/src/background/native-transport', () => ({
+      NativeMessagingTransport: class {
+        close = vi.fn();
+        exchange = vi.fn();
+      },
+      installationToken: async () => 'k9p2m7x4q1v6b5n0c8d2e9r7t3y1w4z6a8f3',
+    }));
+
+    vi.doMock('../../packages/core-protocol/src/streamable-http', () => ({
+      StreamableHttpTransport: class {
+        close = vi.fn();
+        exchange = vi.fn();
+      },
+    }));
+
+    vi.doMock('../../packages/core-protocol/src/client', () => ({
+      ProtocolError: actualClient.ProtocolError,
+      McpClient: class {
+        connect = connectSpy;
+        listTools = listToolsSpy;
+        callTool = callToolSpy;
+      },
+    }));
+
+    const { bridgeRequest } = await import('../../chrome-extension/src/background/protocol-service');
+    const sender = {
+      id: 'ext-id',
+      url: 'https://chatgpt.com/c/timeout-test',
+      tab: { id: 1 },
+    } as chrome.runtime.MessageSender;
+
+    await expect(
+      bridgeRequest(
+        { op: 'call', name: 'sample.ping', args: {}, idempotencyKey: 'c1', executionMode: 'manual' },
+        sender,
+      ),
+    ).rejects.toMatchObject({ code: -32001 });
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+    // Timeout must NOT tear down the cached loopback connection.
+    await bridgeRequest({ op: 'list' }, sender);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(listToolsSpy).toHaveBeenCalledTimes(1);
+
+    // Non-timeout transport/HTTP errors MUST still clear the connection and trigger reconnect.
+    await expect(
+      bridgeRequest(
+        { op: 'call', name: 'sample.ping', args: {}, idempotencyKey: 'c2', executionMode: 'manual' },
+        sender,
+      ),
+    ).rejects.toThrow(/HTTP 502/);
+    await bridgeRequest({ op: 'list' }, sender);
+    expect(connectSpy).toHaveBeenCalledTimes(2);
+    expect(listToolsSpy).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('browser-tools denylist enforcement and per-tab snapshot cache', () => {

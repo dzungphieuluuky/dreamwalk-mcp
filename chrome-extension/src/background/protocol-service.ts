@@ -1,5 +1,5 @@
 import { McpCallError } from '../../../packages/core-protocol/src/call-error';
-import { McpClient } from '../../../packages/core-protocol/src/client';
+import { McpClient, ProtocolError } from '../../../packages/core-protocol/src/client';
 import { StreamableHttpTransport } from '../../../packages/core-protocol/src/streamable-http';
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 import { evaluateCallGate } from './callGate';
@@ -187,7 +187,8 @@ export async function bridgeRequest(
         staleMessage: 'Bridge mode changed before tool call; please retry',
         dispatch: () => client.callTool(desc.name, message.args || {}),
         isToolError: out => Boolean(out?.isToolError),
-        onError: () => {
+        onError: error => {
+          if (error instanceof ProtocolError && error.code === -32001) return;
           if (mode === 'loopback' && modeGeneration === generation) {
             connection = undefined;
           }

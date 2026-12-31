@@ -6,8 +6,9 @@ import {
 } from '../../chrome-extension/src/background/executionLedger';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
+import { fetchHintMarkdown } from '../../pages/content/src/services/result-artifacts';
 import { parseLiteralDirect } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
-import { applyHashline } from '../../scripts/proxy/hashline.mjs';
+import { buildStaleSnapshotPreview, applyHashline } from '../../scripts/proxy/hashline.mjs';
 import { createMetricsCollector } from '../../scripts/proxy/metrics.mjs';
 
 if (typeof (globalThis as { window?: unknown }).window === 'undefined') {
@@ -69,6 +70,9 @@ const targetCallKey = hex(1450);
 const file500 = makeFile(500);
 const file5000 = makeFile(5000);
 
+const stalePatch = Array.from({ length: 500 }, (_, i) => `CUT ${i * 10 + 5}.=${i * 10 + 5}`).join('\n');
+const targetRecordId = ledger.findLatestByCallKey(targetCallKey)!.recordId;
+
 describe('Dreamwalk Phase 0 baseline hot-path benchmarks', () => {
   bench('parseLiteralDirect 1KB (one-shot)', () => {
     parseLiteralDirect(env1k);
@@ -90,7 +94,7 @@ describe('Dreamwalk Phase 0 baseline hot-path benchmarks', () => {
     canonicalJson(sampleObj);
   });
 
-  bench('computeExecutionKeys (SHA-256 x4)', async () => {
+  bench('computeExecutionKeys', async () => {
     await computeExecutionKeys({
       scopeUrl: 'https://chatgpt.com/c/bench',
       callId: '42',
@@ -164,6 +168,18 @@ describe('Phase 4 additional hot-path benchmarks', () => {
 
   bench('ExecutionLedger findRecentBySemanticKey (500 records)', () => {
     ledger.findRecentBySemanticKey(targetSemanticKey);
+  });
+
+  bench('fetchHintMarkdown (5000 lines)', () => {
+    fetchHintMarkdown('1', 'large.txt', file5000);
+  });
+
+  bench('buildStaleSnapshotPreview (500 disjoint ranges)', () => {
+    buildStaleSnapshotPreview(file5000, stalePatch);
+  });
+
+  bench('ExecutionLedger warm status persist (500 records)', async () => {
+    await ledger.markDispatched(targetRecordId);
   });
 
   bench('ExecutionLedger claim + prune (520 records)', async () => {

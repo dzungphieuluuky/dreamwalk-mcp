@@ -81,7 +81,7 @@ describe('P2 Flaw 5: executeGatedToolCall refreshes semantic status on TOCTOU de
       providerKey,
       toolName,
       args,
-      idempotencyKey: 'call-1',
+      callId: 'call-1',
     });
 
     const outcome = await executeGatedToolCall({
@@ -102,7 +102,7 @@ describe('P2 Flaw 5: executeGatedToolCall refreshes semantic status on TOCTOU de
           mode: 'automatic',
         });
         await executionLedger.markSettled(claim.recordId, 'succeeded');
-        return { hints: { readOnlyHint: false }, gateArgs: args };
+        return { hints: { readOnly: false }, gateArgs: args };
       },
       dispatch: async () => ({ content: [] }),
       isToolError: () => false,

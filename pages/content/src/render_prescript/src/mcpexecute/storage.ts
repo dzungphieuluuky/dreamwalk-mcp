@@ -115,8 +115,15 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (area !== 'local' || !changes[STORAGE_KEY]) return;
     const parsed = parseStorageChangeValue(changes[STORAGE_KEY].newValue);
     if (parsed !== null) {
-      memo = parsed;
-      hydratedOnce = true;
+      if (pendingPreHydrationFlush) {
+        memo = mergeURLHistory(parsed, memo);
+        hydratedOnce = true;
+        pendingPreHydrationFlush = false;
+        persistStorageWithRetry(memo);
+      } else {
+        memo = parsed;
+        hydratedOnce = true;
+      }
     } else {
       hydratePromise = null;
       void hydrateExecutionHistory().catch(() => {});
@@ -160,7 +167,13 @@ export const storeExecutedFunction = (
   url = window.location.href,
 ): ExecutedFunction => {
   let record: ExecutedFunction = { functionName, callId, contentSignature, executedAt: Date.now(), params };
-  if (JSON.stringify(record).length > CLEANUP.MAX_ENTRY_BYTES) {
+  let omitParams = false;
+  try {
+    omitParams = JSON.stringify(record).length > CLEANUP.MAX_ENTRY_BYTES;
+  } catch {
+    omitParams = true;
+  }
+  if (omitParams) {
     record = { ...record, params: {}, paramsOmitted: true };
   }
   const key = generateExecutionKey(functionName, callId, contentSignature);
@@ -222,13 +235,26 @@ export const pruneFunctionHistory = (): void => {
     )
     .sort((a, b) => a.executedAt - b.executedAt);
 
-  const evict = ({ url, key }: { url: string; key: string }) => {
+  const evict = ({ url, key }: { url: string; key: string }): number => {
+    let delta = JSON.stringify(key).length + JSON.stringify(storage[url][key]).length + 1;
     delete storage[url][key];
-    if (Object.keys(storage[url]).length === 0) delete storage[url];
+    if (Object.keys(storage[url]).length === 0) {
+      delta += JSON.stringify(url).length + 3;
+      delete storage[url];
+    } else {
+      delta += 1;
+    }
     changed = true;
+    return delta;
   };
-  while (flat.length > CLEANUP.MAX_ENTRIES_TOTAL) evict(flat.shift()!);
-  while (flat.length > 0 && JSON.stringify(storage).length > CLEANUP.MAX_TOTAL_BYTES) evict(flat.shift()!);
+  let idx = 0;
+  while (flat.length - idx > CLEANUP.MAX_ENTRIES_TOTAL) evict(flat[idx++]!);
+  if (idx < flat.length) {
+    let totalBytes = JSON.stringify(storage).length;
+    while (idx < flat.length && totalBytes > CLEANUP.MAX_TOTAL_BYTES) {
+      totalBytes -= evict(flat[idx++]!);
+    }
+  }
 
   if (changed) {
     try {

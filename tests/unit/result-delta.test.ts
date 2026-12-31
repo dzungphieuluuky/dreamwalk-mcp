@@ -123,4 +123,27 @@ describe('ResultDeltaTracker', () => {
     expect(ordinaryDelta).not.toBeNull();
     expect(ordinaryDelta!.priorCallId).toBe('5');
   });
+
+  it('enforces a total character cap across cached bodies and skips oversized entries', () => {
+    const tracker = new ResultDeltaTracker();
+    const makeLarge = (tag: string) =>
+      Array.from({ length: 12_000 }, (_, i) => `${tag} line ${String(i).padStart(5, '0')} ${'x'.repeat(30)}`).join(
+        '\n',
+      );
+    const first = makeLarge('AAA'); // ~600k chars
+    const second = makeLarge('BBB'); // ~600k chars
+    const firstMutated = first.replace('AAA line 00010', 'AAA CHANGED 10');
+    const secondMutated = second.replace('BBB line 00010', 'BBB CHANGED 10');
+
+    tracker.record('1', 'a.md', first);
+    tracker.record('2', 'b.md', second);
+    // Combined ~1.2M chars exceeds 1 MiB-char cap, so `a.md` must be evicted while `b.md` stays.
+    expect(tracker.deltaFor('3', 'a2.md', firstMutated)).toBeNull();
+    expect(tracker.deltaFor('4', 'b2.md', secondMutated)?.priorCallId).toBe('2');
+
+    // A single body above the total cap is skipped without evicting `b.md`.
+    const huge = 'Z'.repeat(1_100_000);
+    tracker.record('5', 'huge.md', huge);
+    expect(tracker.deltaFor('6', 'b3.md', secondMutated)?.priorCallId).toBe('2');
+  });
 });

@@ -216,7 +216,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
 });
 
 test.describe('Phase 5 reliability and stress', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   test('2. network interruption mid-call blocks replay on reconnect and completes fresh turn', async ({
     lab,

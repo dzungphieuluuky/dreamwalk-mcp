@@ -8,7 +8,7 @@ import {
   computeExecutionKeys,
 } from '../../chrome-extension/src/background/executionLedger';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
-import { applyHashline } from '../../scripts/proxy/hashline.mjs';
+import { buildStaleSnapshotPreview, applyHashline } from '../../scripts/proxy/hashline.mjs';
 
 function createMulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -129,6 +129,13 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true });
   vi.restoreAllMocks();
+});
+
+it('merges overlapping stale preview windows in file order, skips gaps and caps the visible lines', () => {
+  const source = Array.from({ length: 30 }, (_, i) => `row ${i + 1}`).join('\n');
+  const preview = buildStaleSnapshotPreview(source, 'PUT >15:\nCUT 7.=7\nPUT <1:\nCUT 7.=7');
+  const expected = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16].map(i => `${i}: row ${i}`);
+  expect(preview.split('\n').slice(1)).toEqual([...expected, '... (preview truncated)']);
 });
 
 describe('Hashline property invariants (real FS)', () => {

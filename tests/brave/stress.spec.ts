@@ -89,7 +89,7 @@ if (process.env.DW_STRESS) {
 
 if (process.env.DW_SOAK) {
   test.describe('continuous delivery', () => {
-    test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+    test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
     test('30 minutes of automatic calls deliver one attachment and submission per turn', async ({ lab }, info) => {
       test.setTimeout(32 * 60_000);
       await lab.connect();

@@ -395,9 +395,9 @@ export async function executeCoalescedWaves(
   const childCallId = (index: number): string | undefined =>
     opts.parentCallId ? `${opts.parentCallId}:sub:${index}` : undefined;
 
-  const runExecutor = async (item: CoalesceCallItem): Promise<CoalescedCallOutcome> => {
+  const runExecutor = async (item: CoalesceCallItem, callIdOverride?: string): Promise<CoalescedCallOutcome> => {
     try {
-      const result = await opts.executor(item, childCallId(item.index));
+      const result = await opts.executor(item, callIdOverride ?? childCallId(item.index));
       return {
         index: item.index,
         toolName: item.toolName,
@@ -507,7 +507,8 @@ export async function executeCoalescedWaves(
       };
 
       const task = schedule(first.toolName, null, async () => {
-        const mergedOutcome = await runExecutor(mergedItem);
+        const mergedCallId = opts.parentCallId ? `${opts.parentCallId}:sub:${first.index}:merged` : undefined;
+        const mergedOutcome = await runExecutor(mergedItem, mergedCallId);
         const sliced: Array<{ item: CoalesceCallItem; result: SlicedReadResult }> = [];
         let canUseMerged = !mergedOutcome.isError && mergedOutcome.result !== undefined;
 

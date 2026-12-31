@@ -68,7 +68,7 @@ Open **MCP** beside the message box. All automation switches (**Auto Execute**, 
 | **Auto Submit** | Sends the results when the chat is ready. Requires **Auto Attach**. An unsent draft or an edit during the delay prevents automatic submission. |
 | **Command Guardrail** | Checks automated `start_process` and `sh` commands. A risky or unrecognized step sends the entire command block to manual review. |
 
-Choose **Settings → Result delivery** in the sidebar. **Attachment** (default) uploads files where supported, with a text fallback. **Adaptive** skips uploads for text results up to 4 KiB (4,096 UTF-8 bytes) and attaches larger results. **Inline** prefers text even for larger results, subject to existing output limits. Manual **Insert** and **Attach File** actions stay independent.
+Choose **Settings → Result delivery** in the sidebar. **Adaptive** (default) skips uploads for text results up to 4 KiB (4,096 UTF-8 bytes) and attaches larger results. **Attachment** uploads files where supported, with a text fallback. **Inline** prefers text even for larger results, subject to existing output limits. Manual **Insert** and **Attach File** actions stay independent.
 
 For a first session, leave automation off. To review the output before it goes to the AI provider, keep **Auto Submit** off. If the output may contain private data, keep **Auto Attach** off too. Uploads can happen before you press Send.
 

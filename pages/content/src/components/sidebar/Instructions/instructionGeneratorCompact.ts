@@ -162,17 +162,6 @@ export function resetSessionTokenForTests(): void {
 
 export const resetSessionDelimiterForTests = resetSessionTokenForTests;
 
-export function isGoogleGeminiHost(hostname?: string): boolean {
-  const h = (hostname ?? (typeof location !== 'undefined' ? location.hostname : '')).toLowerCase();
-  return (
-    h === 'gemini.google.com' ||
-    h.endsWith('.gemini.google.com') ||
-    h === 'aistudio.google.com' ||
-    h.endsWith('.aistudio.google.com') ||
-    h === 'www.google.com'
-  );
-}
-
 export const commandFormat = (
   tool: string,
   delimiter: string = getSessionDelimiter(),

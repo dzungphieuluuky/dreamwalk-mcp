@@ -25,7 +25,7 @@ test('missing local results display a failure without dispatching to the proxy',
 });
 
 test.describe('attachment without host receipt', () => {
-  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false } });
+  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false, resultDelivery: 'attachment' } });
   test('discarded uploads cannot become duplicate references', async ({ lab }) => {
     await lab.connect();
     const { page } = lab;
@@ -48,7 +48,7 @@ for (const autoExecute of [false, true]) {
   for (const autoInsert of [false, true]) {
     for (const autoSubmit of [false, true]) {
       test.describe(`execute=${autoExecute} attach=${autoInsert} submit=${autoSubmit}`, () => {
-        test.use({ automation: { autoExecute, autoInsert, autoSubmit } });
+        test.use({ automation: { autoExecute, autoInsert, autoSubmit, resultDelivery: 'attachment' } });
         test('delivers only the requested actions', async ({ lab }) => {
           await lab.connect();
           const { page, calls } = lab;
@@ -80,7 +80,7 @@ for (const autoExecute of [false, true]) {
 }
 
 test.describe('automatic conversation', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
   test('two turns deliver three files, one submission per turn', async ({ lab }) => {
     await lab.connect();
     const { page, calls } = lab;
@@ -146,7 +146,7 @@ test.describe('automatic conversation', () => {
 });
 
 test.describe('coding conversation', () => {
-  test.use({ automation: { autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
   test('write, test, diagnose and repair a calculator across seven replies', async ({ lab }) => {
     test.setTimeout(90000);
     await lab.connect();

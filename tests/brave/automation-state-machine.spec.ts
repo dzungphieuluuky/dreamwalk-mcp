@@ -46,7 +46,7 @@ const uploads = (page: Page) => page.evaluate(() => Promise.all(window.uploads.m
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
 
 test.describe('Phase 3 automation state machine', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   for (const mode of ['cleared', 'removed', 'delayed'] as const) {
     test(`submission evidence when composer is ${mode}`, async ({ lab }, info) => {

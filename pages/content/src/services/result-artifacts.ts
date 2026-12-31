@@ -37,19 +37,33 @@ export interface LineIndexEntry {
   endLine: number;
 }
 
+function indexLines(text: string, headerEnd?: number) {
+  const entries: LineIndexEntry[] = [];
+  let totalLines = 1;
+  let headerLines = 0;
+  for (let start = 0; ;) {
+    const end = text.indexOf('\n', start);
+    if (text.startsWith('## ', start)) {
+      const heading = /^## (.+)$/.exec(text.slice(start, end < 0 ? undefined : end));
+      if (heading) {
+        const prev = entries.at(-1);
+        if (prev) prev.endLine = totalLines - 1;
+        entries.push({ heading: heading[1], startLine: totalLines, endLine: totalLines });
+      }
+    }
+    if (end < 0) break;
+    if (end === headerEnd) headerLines = totalLines;
+    totalLines++;
+    start = end + 1;
+  }
+  const last = entries.at(-1);
+  if (last) last.endLine = totalLines;
+  return { entries, totalLines, headerLines };
+}
+
 /** `## Heading` section spans (1-based, inclusive) over the full text. */
 export function lineIndex(text: string): LineIndexEntry[] {
-  const lines = text.split('\n');
-  const entries: LineIndexEntry[] = [];
-  lines.forEach((line, i) => {
-    const heading = /^## (.+)$/.exec(line);
-    if (heading) {
-      const prev = entries[entries.length - 1];
-      if (prev) prev.endLine = i; // previous section ends on the line before (1-based i)
-      entries.push({ heading: heading[1], startLine: i + 1, endLine: lines.length });
-    }
-  });
-  return entries;
+  return indexLines(text).entries;
 }
 
 /** Footer appended to a truncated delivered copy telling the model how to fetch the rest. */
@@ -61,13 +75,13 @@ export function fetchHintMarkdown(
   sourceChars?: number,
   continuation?: { startLine: number; endLine: number },
   sessionToken?: string,
+  { totalLines, entries } = indexLines(storedText),
 ): string {
-  const totalLines = storedText.split('\n').length;
   const start = Math.max(1, Math.min(Math.floor(continuation?.startLine ?? 1) || 1, totalLines));
   const rawEnd = Math.floor(continuation?.endLine ?? start + MAX_RANGE_LINES - 1) || start + MAX_RANGE_LINES - 1;
   const end = Math.max(start, Math.min(rawEnd, start + MAX_RANGE_LINES - 1, totalLines));
   const tok = sessionToken || '<token>';
-  const sections = lineIndex(storedText)
+  const sections = entries
     .slice(0, 8)
     .map(e => `${e.heading} (lines ${e.startLine}-${e.endLine})`)
     .join('; ');
@@ -278,19 +292,17 @@ export function compressHashlineEditInline(
   if (
     !Number.isSafeInteger(headerEnd) ||
     headerEnd <= 0 ||
-    headerEnd >= originalBody.length ||
+    headerEnd >= originalBody.length - 1 ||
     originalBody.charCodeAt(headerEnd) !== 10
   ) {
     return fallback();
   }
 
-  const header = originalBody.slice(0, headerEnd);
-  const diff = originalBody.slice(headerEnd + 1);
-  if (!diff) return fallback();
-  if (header.split('\n').length + 1 !== diffStartLine) return fallback();
-  if (diff.split('\n').length !== diffLineCount) return fallback();
+  const index = indexLines(originalBody, headerEnd);
+  const { totalLines, headerLines } = index;
+  if (headerLines + 1 !== diffStartLine || totalLines - headerLines !== diffLineCount) return fallback();
 
-  const totalLines = originalBody.split('\n').length;
+  const header = originalBody.slice(0, headerEnd);
   const endLine = Math.min(totalLines, diffStartLine + MAX_RANGE_LINES - 1);
   const omissionNotice = `[Diff omitted (${diffLineCount} line${diffLineCount === 1 ? '' : 's'}, lines ${diffStartLine}-${totalLines}); full edit result stored.]`;
   const hint = fetchHintMarkdown(
@@ -301,6 +313,7 @@ export function compressHashlineEditInline(
     originalBody.length,
     { startLine: diffStartLine, endLine },
     options.sessionToken,
+    index,
   ).trimEnd();
   const inner = `${header}\n${omissionNotice}${hint}`;
   const candidate = env.wrapped && env.openTag ? `${env.openTag}\n${inner}\n</function_result>` : inner;

@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { attachmentPrompt, call, test, turnAndRun } from './fixture';
 
-test.use({ automation: { autoInsert: true, autoSubmit: false } });
+test.use({ automation: { autoInsert: true, autoSubmit: false, resultDelivery: 'attachment' } });
 
 test('packaged extension stages a result under strict CSP without submitting the draft', async ({ lab }) => {
   const { page } = lab;

@@ -141,7 +141,7 @@ test('applies original coordinates once and recovers after a stale snapshot', as
 });
 
 test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   const STALE_NUDGE = 'Read the affected region again and rebuild the patch.';
   const INVALID_RANGE_NUDGE = 'Use line numbers from the latest read.';
@@ -413,7 +413,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
 });
 
 test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay protection', () => {
-  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false } });
+  test.use({ automation: { autoExecute: false, autoInsert: true, autoSubmit: false, resultDelivery: 'attachment' } });
 
   const uploads = (page: Page) => page.evaluate(() => Promise.all(window.uploads.map(file => file.text())));
 

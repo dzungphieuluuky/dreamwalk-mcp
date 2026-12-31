@@ -578,6 +578,35 @@ describe('executeCoalescedWaves', () => {
     }
   });
 
+  it('uses a distinct subCallId for merged read attempts so fallback reads never collide', async () => {
+    const { executeCoalescedWaves } = await loadCoalescer();
+    const seenCallIds: Array<string | undefined> = [];
+
+    const outcomes = await executeCoalescedWaves(
+      [
+        { index: 0, toolName: 'dreamwalk.read', args: { path: 'a.ts', start: 1, end: 40 } },
+        { index: 1, toolName: 'dreamwalk.read', args: { path: 'a.ts', start: 35, end: 80 } },
+      ],
+      {
+        parentCallId: 'p9',
+        executor: async (item, subCallId) => {
+          seenCallIds.push(subCallId);
+          const s = Number(item.args.start);
+          const e = Number(item.args.end);
+          if (s === 1 && e === 80) {
+            return makeReadResult('a.ts', 1, 50, 120, { truncated: true, truncationReason: 'bytes', maxBytes: 512 });
+          }
+          return makeReadResult('a.ts', s, e, 120);
+        },
+      },
+    );
+
+    expect(outcomes.map(o => o.isError)).toEqual([false, false]);
+    expect(seenCallIds).toHaveLength(3);
+    expect(new Set(seenCallIds).size).toBe(3);
+    expect(seenCallIds.slice(1)).toEqual(['p9:sub:0', 'p9:sub:1']);
+  });
+
   it('bounds concurrency via maxConcurrency semaphore', async () => {
     const { executeCoalescedWaves } = await loadCoalescer();
 

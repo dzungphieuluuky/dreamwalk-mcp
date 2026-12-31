@@ -102,16 +102,14 @@ export function buildStaleSnapshotPreview(original, patch) {
   }
   if (!ranges.length) ranges.push([1, Math.min(lines.length, 10)]);
   ranges.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-  const merged = ranges.reduce(
-    (acc, r) =>
-      acc.length && r[0] <= acc.at(-1)[1] + 1 ? ((acc.at(-1)[1] = Math.max(acc.at(-1)[1], r[1])), acc) : [...acc, r],
-    [],
-  );
-  const preview = merged.flatMap(([a, b]) =>
-    Array.from({ length: b - a + 1 }, (_, i) => `${a + i}: ${lines[a + i - 1]}`),
-  );
-  if (preview.length > MAX_STALE_PREVIEW_LINES)
-    preview.splice(MAX_STALE_PREVIEW_LINES, Infinity, '... (preview truncated)');
+  const preview = [];
+  let next = 1;
+  for (const [start, end] of ranges) {
+    for (next = Math.max(next, start); next <= end; next++) {
+      if (preview.length === MAX_STALE_PREVIEW_LINES) return `${header}\n${preview.join('\n')}\n... (preview truncated)`;
+      preview.push(`${next}: ${lines[next - 1]}`);
+    }
+  }
   return `${header}\n${preview.join('\n')}`;
 }
 

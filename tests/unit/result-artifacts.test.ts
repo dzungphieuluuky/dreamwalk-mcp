@@ -299,6 +299,33 @@ describe('Phase 7 — semantic hashline edit compression and exact recovery', ()
     expect(parsed.args).toMatchObject({ call_id: '901', start_line: 2, end_line: 51 });
   });
 
+  it('counts CRLF and trailing blank lines without repeatedly splitting large edits', () => {
+    const fx = makeEditFixture({
+      callId: '912',
+      chainNote: 'First line\nSecond line',
+      diffLines: Array.from({ length: 100 }, (_, i) => `+${i}| a long replacement line`),
+      crlf: true,
+      trailingNewline: true,
+    });
+    const split = vi.spyOn(String.prototype, 'split');
+    try {
+      const result = p7.compressHashlineEditInline!(fx.wrapped, {
+        callId: '912',
+        fileName: 'edit.txt',
+        boundary: fx.boundary,
+        controlPayload: fx.wrapped,
+        sessionToken: 'AB23CD',
+      });
+      const largeSplits = split.mock.contexts.filter(text => text === fx.body || text === fx.diff);
+      expect(result.payload).toContain('Diff omitted (101 lines, lines 3-103)');
+      expect(result.payload).toContain('"start_line":3,"end_line":103');
+      // One split is sufficient to index Markdown headings for the fetch hint.
+      expect(largeSplits.length).toBeLessThanOrEqual(1);
+    } finally {
+      split.mockRestore();
+    }
+  });
+
   it('leaves tiny diffs and equal-byte-cost edits byte-identical to the control payload', () => {
     expect(typeof p7.compressHashlineEditInline).toBe('function');
     const tiny = makeEditFixture({ callId: '902', diffLines: ['@@ lines 1-3 @@', '-2| old', '+2| new'] });

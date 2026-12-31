@@ -10,6 +10,7 @@ import { isHashlineReadContent } from './result-markdown';
 const SIMILARITY_GATE = 0.8;
 const MAX_DIFF_RATIO = 0.5;
 const MAX_RECENT = 16;
+const MAX_TOTAL_CHARS = 1024 * 1024;
 const MIN_BODY_CHARS = 1000;
 const LCS_CELL_LIMIT = 250_000;
 
@@ -25,6 +26,7 @@ interface RecentBody {
   fileName: string;
   lines: string[];
   counts: Map<string, number>;
+  chars: number;
 }
 
 function lineCounts(lines: string[]): Map<string, number> {
@@ -152,13 +154,18 @@ export function renderDeltaMarkdown(
 
 export class ResultDeltaTracker {
   private recent: RecentBody[] = [];
+  private totalChars = 0;
 
   record(callId: string, fileName: string, body: string, isError = false): void {
-    if (isError || isHashlineReadContent(body)) return;
-    this.recent = this.recent.filter(entry => entry.fileName !== fileName);
+    if (isError || body.length > MAX_TOTAL_CHARS || isHashlineReadContent(body)) return;
+    const prevIdx = this.recent.findIndex(entry => entry.fileName === fileName);
+    if (prevIdx !== -1) this.totalChars -= this.recent.splice(prevIdx, 1)[0].chars;
     const lines = body.split('\n');
-    this.recent.push({ callId, fileName, lines, counts: lineCounts(lines) });
-    while (this.recent.length > MAX_RECENT) this.recent.shift();
+    this.recent.push({ callId, fileName, lines, counts: lineCounts(lines), chars: body.length });
+    this.totalChars += body.length;
+    while (this.recent.length > MAX_RECENT || this.totalChars > MAX_TOTAL_CHARS) {
+      this.totalChars -= this.recent.shift()!.chars;
+    }
   }
 
   deltaFor(callId: string, fileName: string, body: string, isError = false): DeltaDelivery | null {

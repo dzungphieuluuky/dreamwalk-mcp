@@ -18,7 +18,6 @@ const REPEAT_WINDOW_MS = 15 * 60 * 1000;
 const PROMOTE_WINDOW_MS = 30 * 60 * 1000;
 const MAX_RECORDS = 500;
 const MAX_BYTES = 256 * 1024;
-const MAX_EPHEMERAL_META = 200;
 
 export type LedgerStatus = 'claimed' | 'dispatched' | 'succeeded' | 'tool_error' | 'failed_before_dispatch' | 'unknown';
 export type UnknownReason = 'worker_restarted' | 'timeout' | 'transport_lost' | 'other';
@@ -34,6 +33,8 @@ export interface ExecutionLedgerRecord {
   callKey: string;
   fingerprint: string;
   semanticKey: string;
+  tabHash?: string;
+  callHash?: string;
   status: LedgerStatus;
   unknownReason?: UnknownReason;
   mutating: boolean;
@@ -47,6 +48,8 @@ export interface ExecutionKeys {
   fingerprint: string;
   callKey: string;
   semanticKey: string;
+  legacyCallKey?: string;
+  promotionHash?: string;
 }
 export interface ExecutionStatusEntry {
   callId: string;
@@ -59,13 +62,6 @@ export interface ExecutionLedgerStorage {
   get?(key: string): Promise<Record<string, unknown>>;
   set?(items: Record<string, unknown>): Promise<void>;
   remove?(key: string): Promise<void>;
-}
-interface EphemeralMeta {
-  tabId?: number;
-  callId: string;
-  fingerprint: string;
-  scopeHash: string;
-  createdAt: number;
 }
 
 const VALID_STATUSES = new Set<LedgerStatus>([
@@ -305,6 +301,8 @@ export async function sha256Hex(input: string): Promise<string> {
   return out;
 }
 
+const scopedHash = (scope: string, hash: string) => sha256HexSync(`${scope}\0${hash}`);
+
 export async function computeExecutionKeys(input: {
   scopeUrl: string;
   callId: string;
@@ -319,11 +317,17 @@ export async function computeExecutionKeys(input: {
     sha256Hex(normalizeExecutionScope(input.scopeUrl)),
     sha256Hex(fpInput),
   ]);
-  const [callKey, semanticKey] = await Promise.all([
-    sha256Hex(`${scopeHash}\0${input.callId}\0${fingerprint}`),
-    sha256Hex(`${scopeHash}\0${fingerprint}`),
-  ]);
-  return { scopeHash, fingerprint, callKey, semanticKey };
+  // A call can move to a concrete scope without storing the original call ID.
+  const identity = `${input.callId}\0${fingerprint}`;
+  const [callHash, legacyCallKey] = await Promise.all([sha256Hex(identity), sha256Hex(`${scopeHash}\0${identity}`)]);
+  return {
+    scopeHash,
+    fingerprint,
+    callKey: scopedHash(scopeHash, callHash),
+    semanticKey: scopedHash(scopeHash, fingerprint),
+    legacyCallKey,
+    promotionHash: isEphemeralScope(input.scopeUrl) ? callHash : undefined,
+  };
 }
 
 export function checkExecutionDuplicate(
@@ -340,7 +344,7 @@ export function checkExecutionDuplicate(
 ): DuplicateCheckVerdict {
   const checkExact = opts.hasExact ?? (opts.idempotencyKey === undefined ? true : Boolean(opts.idempotencyKey));
   const checkSemantic = (opts.includeSemantic ?? true) && opts.mutating;
-  const priorExact = checkExact ? ledger.findLatestByCallKey(keys.callKey) : undefined;
+  const priorExact = checkExact ? ledger.findExact(keys) : undefined;
   const priorSemantic = checkSemantic ? ledger.findRecentBySemanticKey(keys.semanticKey) : undefined;
   if (opts.mode === 'automatic') {
     if (priorExact?.status === 'succeeded' || priorExact?.status === 'tool_error') return 'duplicate_completed';
@@ -380,6 +384,7 @@ function validateRecord(raw: unknown): ExecutionLedgerRecord | undefined {
     callKey: r.callKey,
     fingerprint: r.fingerprint,
     semanticKey: r.semanticKey,
+    ...(isHex(r.tabHash) && isHex(r.callHash) ? { tabHash: r.tabHash, callHash: r.callHash } : {}),
     status: r.status as LedgerStatus,
     mutating: r.mutating,
     mode: r.mode as ExecutionMode,
@@ -397,12 +402,13 @@ const isRecordNewer = (a: ExecutionLedgerRecord, b: ExecutionLedgerRecord): bool
 
 export class ExecutionLedger {
   private records: ExecutionLedgerRecord[] = [];
+  private snapshots = new WeakMap<ExecutionLedgerRecord, { copy: ExecutionLedgerRecord; bytes: number }>();
   private byId = new Map<string, ExecutionLedgerRecord>();
   private byCallKey = new Map<string, ExecutionLedgerRecord[]>();
   private latestEffectiveByCallKey = new Map<string, ExecutionLedgerRecord>();
   private bySemanticKey = new Map<string, ExecutionLedgerRecord[]>();
   private activeRecordIds = new Set<string>();
-  private ephemeralMeta = new Map<string, EphemeralMeta>();
+  private sessionNonce: string = crypto.randomUUID();
   private writeChain: Promise<void> = Promise.resolve();
   private storageOverride?: ExecutionLedgerStorage;
   notice = '';
@@ -458,6 +464,17 @@ export class ExecutionLedger {
   }
 
   private async load(): Promise<void> {
+    // Tab numbers can repeat after a browser restart. A failed session read leaves promotion worker-local.
+    const session = globalThis.chrome?.storage?.session;
+    if (session) {
+      try {
+        const { ledgerSession } = await session.get('ledgerSession');
+        if (typeof ledgerSession === 'string' && UUID_RE.test(ledgerSession)) this.sessionNonce = ledgerSession;
+        else await session.set({ ledgerSession: this.sessionNonce });
+      } catch {
+        // Keep the worker nonce.
+      }
+    }
     const storage = this.getStorage();
     let dirty = false;
     const now = Date.now();
@@ -503,57 +520,37 @@ export class ExecutionLedger {
   }
 
   private prune(now = Date.now()): boolean {
-    const beforeLen = this.records.length;
     const cutoff = now - TTL_MS;
     const kept: ExecutionLedgerRecord[] = [];
-    for (let i = 0; i < beforeLen; i++) {
-      const r = this.records[i]!;
-      if (this.activeRecordIds.has(r.recordId) || r.updatedAt >= cutoff) kept.push(r);
-      else this.ephemeralMeta.delete(r.recordId);
+    let bytes = 26; // {"version":1,"records":[]}
+    for (const record of this.records) {
+      if (record.updatedAt < cutoff && !this.activeRecordIds.has(record.recordId)) continue;
+      let snapshot = this.snapshots.get(record);
+      if (!snapshot) {
+        snapshot = { copy: { ...record }, bytes: JSON.stringify(record).length };
+        this.snapshots.set(record, snapshot);
+      }
+      bytes += snapshot.bytes + (kept.length ? 1 : 0);
+      kept.push(record);
     }
-    this.records = kept;
-    let changed = kept.length !== beforeLen;
-    // '{"version":1,"records":[]}'.length === 26
-    const n = kept.length;
-    let byteSum = 0;
-    const recLens = new Array<number>(n);
-    for (let i = 0; i < n; i++) {
-      const len = JSON.stringify(kept[i]).length;
-      recLens[i] = len;
-      byteSum += len;
-    }
-    let remaining = n;
-    let totalBytes = 26 + byteSum + (remaining > 1 ? remaining - 1 : 0);
-    if (remaining > MAX_RECORDS || totalBytes > MAX_BYTES) {
+    if (kept.length > MAX_RECORDS || bytes > MAX_BYTES) {
       const sorted = kept
-        .map((record, idx) => ({ record, idx, len: recLens[idx]!, rank: this.evictionRank(record, now) }))
-        .sort((a, b) => a.rank - b.rank || a.record.updatedAt - b.record.updatedAt || a.idx - b.idx);
-      const drop = new Set<string>();
-      for (let i = 0; i < sorted.length && remaining > MAX_RECORDS; i++) {
-        const { record, len } = sorted[i]!;
-        drop.add(record.recordId);
-        this.ephemeralMeta.delete(record.recordId);
-        byteSum -= len;
-        remaining--;
-        totalBytes = 26 + byteSum + (remaining > 1 ? remaining - 1 : 0);
-        changed = true;
+        .map(record => ({ record, rank: this.evictionRank(record, now) }))
+        .sort((a, b) => a.rank - b.rank || a.record.updatedAt - b.record.updatedAt);
+      const drop = new Set<ExecutionLedgerRecord>();
+      for (const { record } of sorted) {
+        const remaining = kept.length - drop.size;
+        if (remaining <= MAX_RECORDS && bytes <= MAX_BYTES) break;
+        bytes -= this.snapshots.get(record)!.bytes + (remaining > 1 ? 1 : 0);
+        drop.add(record);
       }
-      if (totalBytes > MAX_BYTES) {
-        for (let i = 0; i < sorted.length && totalBytes > MAX_BYTES; i++) {
-          const { record, len } = sorted[i]!;
-          if (drop.has(record.recordId)) continue;
-          drop.add(record.recordId);
-          this.ephemeralMeta.delete(record.recordId);
-          byteSum -= len;
-          remaining--;
-          totalBytes = 26 + byteSum + (remaining > 1 ? remaining - 1 : 0);
-          changed = true;
-        }
-      }
-      if (drop.size > 0) this.records = kept.filter(r => !drop.has(r.recordId));
+      this.records = kept.filter(r => !drop.has(r));
+    } else {
+      if (kept.length === this.records.length) return false;
+      this.records = kept;
     }
-    if (changed) this.rebuildIndices();
-    return changed;
+    this.rebuildIndices();
+    return true;
   }
 
   private persist(): Promise<boolean> {
@@ -567,7 +564,10 @@ export class ExecutionLedger {
       this.prune();
       try {
         await storage.set({
-          [EXECUTION_LEDGER_KEY]: { version: LEDGER_VERSION, records: this.records.map(r => ({ ...r })) },
+          [EXECUTION_LEDGER_KEY]: {
+            version: LEDGER_VERSION,
+            records: this.records.map(r => this.snapshots.get(r)!.copy),
+          },
         });
         this.notice = '';
         ok = true;
@@ -586,6 +586,11 @@ export class ExecutionLedger {
   findLatestByCallKey(callKey: string): ExecutionLedgerRecord | undefined {
     const best = this.latestEffectiveByCallKey.get(callKey);
     return best ? { ...best } : undefined;
+  }
+  findExact({ callKey, legacyCallKey }: ExecutionKeys): ExecutionLedgerRecord | undefined {
+    const current = this.findLatestByCallKey(callKey);
+    const legacy = legacyCallKey && this.findLatestByCallKey(legacyCallKey);
+    return legacy && (!current || isRecordNewer(legacy, current)) ? legacy : current;
   }
   findRecentBySemanticKey(semanticKey: string, windowMs = REPEAT_WINDOW_MS): ExecutionLedgerRecord | undefined {
     const bucket = this.bySemanticKey.get(semanticKey);
@@ -629,23 +634,13 @@ export class ExecutionLedger {
       createdAt: now,
       updatedAt: now,
     };
+    if (input.promotionHash && input.tabId !== undefined && Number.isInteger(input.tabId) && input.tabId >= 0) {
+      record.tabHash = scopedHash(this.sessionNonce, String(input.tabId));
+      record.callHash = input.promotionHash;
+    }
     this.records.push(record);
     this.indexRecord(record);
     this.activeRecordIds.add(record.recordId);
-    if (input.callId) {
-      this.ephemeralMeta.set(record.recordId, {
-        tabId: input.tabId,
-        callId: input.callId,
-        fingerprint: input.fingerprint,
-        scopeHash: input.scopeHash,
-        createdAt: now,
-      });
-      while (this.ephemeralMeta.size > MAX_EPHEMERAL_META) {
-        const oldest = this.ephemeralMeta.keys().next().value;
-        if (oldest === undefined) break;
-        this.ephemeralMeta.delete(oldest);
-      }
-    }
     return { ...record };
   }
 
@@ -656,6 +651,7 @@ export class ExecutionLedger {
   ): Promise<boolean> {
     const record = this.byId.get(recordId);
     if (!record || (opts?.guardSettled && SETTLED_STATUSES.has(record.status))) return false;
+    this.snapshots.delete(record);
     const prevStatus = record.status;
     record.status = status;
     if (opts?.reason) record.unknownReason = opts.reason;
@@ -693,7 +689,7 @@ export class ExecutionLedger {
     await this.updateStatus(recordId, 'failed_before_dispatch', { deactivate: true });
   }
 
-  async promoteScope(oldUrl: string, newUrl: string, tabId?: number): Promise<number> {
+  async promoteScope(oldUrl: string, newUrl: string, tabId: number): Promise<number> {
     await this.ready;
     if (!canPromoteConversation(oldUrl, newUrl)) return 0;
     const [oldScopeHash, newScopeHash] = await Promise.all([
@@ -703,18 +699,13 @@ export class ExecutionLedger {
     if (oldScopeHash === newScopeHash) return 0;
     const now = Date.now();
     const cutoff = now - PROMOTE_WINDOW_MS;
-    const sources = this.records.filter(r => {
-      if (r.scopeHash !== oldScopeHash || r.createdAt < cutoff || r.status === 'failed_before_dispatch') return false;
-      const meta = this.ephemeralMeta.get(r.recordId);
-      return tabId === undefined || (meta !== undefined && meta.tabId === tabId);
-    });
+    const tabHash = scopedHash(this.sessionNonce, String(tabId));
     let promoted = 0;
-    for (const src of sources) {
-      const meta = this.ephemeralMeta.get(src.recordId);
-      const [newSemanticKey, newCallKey] = await Promise.all([
-        sha256Hex(`${newScopeHash}\0${src.fingerprint}`),
-        sha256Hex(meta ? `${newScopeHash}\0${meta.callId}\0${src.fingerprint}` : `${newScopeHash}\0${src.callKey}`),
-      ]);
+    for (const src of this.records) {
+      if (src.scopeHash !== oldScopeHash || src.createdAt < cutoff || src.status === 'failed_before_dispatch') continue;
+      if (src.tabHash !== tabHash || !src.callHash) continue;
+      const newSemanticKey = scopedHash(newScopeHash, src.fingerprint);
+      const newCallKey = scopedHash(newScopeHash, src.callHash);
       const existingBucket = this.byCallKey.get(newCallKey);
       if (
         existingBucket?.some(
@@ -730,9 +721,10 @@ export class ExecutionLedger {
         semanticKey: newSemanticKey,
         updatedAt: now,
       };
+      delete copy.tabHash;
+      delete copy.callHash;
       this.records.push(copy);
       this.indexRecord(copy);
-      if (meta) this.ephemeralMeta.set(copy.recordId, { ...meta, scopeHash: newScopeHash });
       promoted++;
     }
     if (promoted > 0) await this.persist();
@@ -747,7 +739,6 @@ export class ExecutionLedger {
     this.latestEffectiveByCallKey.clear();
     this.bySemanticKey.clear();
     this.activeRecordIds.clear();
-    this.ephemeralMeta.clear();
     const task = this.writeChain.then(async () => {
       const storage = this.getStorage();
       try {
@@ -821,7 +812,7 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
   await executionLedger.ready;
   const { hints, gateArgs } = await opts.resolveHints();
   const mutating = callEffect(toolName, args, hints) !== 'readonly';
-  const priorExact = idempotencyKey ? executionLedger.findLatestByCallKey(keys.callKey) : undefined;
+  const priorExact = idempotencyKey ? executionLedger.findExact(keys) : undefined;
   const priorSemantic = mutating ? executionLedger.findRecentBySemanticKey(keys.semanticKey) : undefined;
   const baseCheck = {
     mutating,
@@ -932,7 +923,6 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
     mode: effectiveMode,
     rerunOf: !derivedAutomated ? (priorExact?.recordId ?? (mutating ? priorSemantic?.recordId : undefined)) : undefined,
     tabId: opts.tabId,
-    callId: idempotencyKey || undefined,
   });
   const { persisted } = await executionLedger.markDispatched(ledgerRecord.recordId);
   if (opts.isStale?.()) {

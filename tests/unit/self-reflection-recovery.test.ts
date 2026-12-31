@@ -1112,7 +1112,7 @@ describe('self-reflection-recovery DOM extraction, observer, and end-to-end loop
           domHolder.cb = null;
         };
       },
-    } as any);
+    });
     const received: CustomEvent[] = [];
     const onComplete = (ev: Event) => received.push(ev as CustomEvent);
     document.addEventListener('mcp:tool-execution-complete', onComplete);

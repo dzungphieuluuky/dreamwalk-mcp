@@ -1,4 +1,4 @@
-import { test, turn, turnAndRun, call } from './fixture';
+import { test, turn, restartWorker, turnAndRun, call } from './fixture';
 import { expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 test.describe('Phase 4 conversation, call, and attempt identity', () => {
-  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   test('ephemeral /new -> /c/promoted-4 preserves active delivery and isolates /c/other-4', async ({ lab }) => {
     const { page } = lab;
@@ -53,6 +53,40 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
     ].join('\n');
     const isolatedCards = await turnAndRun(page, isolatedCall);
     await expect(isolatedCards.first()).toContainText('No stored result');
+  });
+
+  test('promotes exact execution status after worker restart without replaying the call', async ({ lab }) => {
+    const { page, worker } = lab;
+    await page.route('https://chatgpt.com/new', route => route.fulfill({ path: resolve('tests/brave/chat.html') }));
+    await page.goto('https://chatgpt.com/new');
+    await lab.connect();
+    const draft = page.getByPlaceholder('Message');
+    await draft.fill('Keep my draft');
+    const command = call('echo', 404, 'restart-promotion');
+    const card = await turnAndRun(page, command);
+    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+
+    const options = await page.context().newPage();
+    await options.goto(new URL('/options/index.html', worker.url()).href);
+    await restartWorker(options, worker);
+    const status = () =>
+      options.evaluate(async scopeUrl => {
+        const calls = [{ callId: '404', toolName: 'sample.echo', args: { message: 'restart-promotion' } }];
+        const response = await chrome.runtime.sendMessage({
+          type: 'mcp:get-execution-status',
+          payload: { scopeUrl, calls },
+        });
+        return response.payload.statuses[0].status;
+      }, page.url());
+    await expect.poll(status).toBe('succeeded');
+    await page.evaluate(() => history.pushState({}, '', '/c/restart-promoted'));
+    await expect.poll(status).toBe('succeeded');
+    await options.close();
+
+    await expect(await turn(page, command)).toContainText(/Already executed/i);
+    await expect(draft).toHaveValue('Keep my draft');
+    expect(lab.calls().filter(c => c.name === 'echo')).toHaveLength(1);
+    expect(await page.evaluate(() => window.submissions)).toHaveLength(0);
   });
 
   test('retry attempts on the same card run cleanly without duplication', async ({ lab }) => {

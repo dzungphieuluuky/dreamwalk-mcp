@@ -5,6 +5,7 @@
  */
 
 import { createLogger } from '@extension/shared/lib/logger';
+import { stopPeriodicHistoryCleanup } from '../render_prescript/src/mcpexecute/storage';
 const logger = createLogger('Services Index');
 
 export {
@@ -57,6 +58,7 @@ export async function cleanupAllServices(): Promise<void> {
   logger.debug('[Services] Cleaning up all application services...');
 
   try {
+    stopPeriodicHistoryCleanup();
     // Cleanup automation service
     const { cleanupAutomationService } = await import('./automation.service');
     cleanupAutomationService();
