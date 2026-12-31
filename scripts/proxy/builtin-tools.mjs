@@ -238,6 +238,9 @@ async function runRead(args = {}) {
 }
 
 const pendingEdits = new Map();
+const UNDO_TTL_MS = 10_000;
+/** @type {{ target: string, resolved: string, original: string, originalDigest: string, newDigest: string, expiresAt: number } | null} */
+let lastEditUndo = null;
 
 async function runEdit(args = {}) {
   const { error, resolved } = validatePathArg(args.path);
@@ -291,6 +294,14 @@ async function editHashline(resolved, target, args) {
     const newDigest = snapshotDigest(target, content);
     const tag = newDigest.slice(0, 12);
     await atomicWriteFile(resolved, content, { original, target, version });
+    lastEditUndo = {
+      target,
+      resolved,
+      original,
+      originalDigest: digest,
+      newDigest,
+      expiresAt: Date.now() + UNDO_TTL_MS,
+    };
     const nextIntervals = computeChainedIntervals(entry.intervals, ops, totalLines, shownIntervals);
     if (nextIntervals.length) for (const [a, b] of nextIntervals) snapshots.issue(target, newDigest, a, b);
     else if (!totalLines || !snapshots.get(tag)) snapshots.issue(target, newDigest, 1, 0);
@@ -536,4 +547,60 @@ export async function executeBuiltinTool(name, args = {}, options = {}) {
   if (name === 'sh') return runSh(args, options);
   if (name === 'search') return runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
   return textResult(`Unknown built-in tool: ${name}`, true);
+}
+
+export async function undoLastEdit(args = {}, { now = Date.now() } = {}) {
+  const { error, resolved } = validatePathArg(args.path);
+  if (error) return textResult(error, true);
+  const target = await realpath(resolved).catch(() => null);
+  if (!target) return editFailure(fileChanged('The file is no longer available.'));
+  const run = async () => {
+    const slot = lastEditUndo;
+    if (!slot || slot.target !== target || slot.newDigest.slice(0, 12) !== args.snapshot) {
+      return editFailure(new HashlineError('EDIT_UNDO_UNAVAILABLE', 'No matching edit is available to undo.'));
+    }
+    if (now > slot.expiresAt) {
+      lastEditUndo = null;
+      return editFailure(new HashlineError('EDIT_UNDO_EXPIRED', 'Undo window expired.'));
+    }
+    const version = await lstat(target, { bigint: true }).catch(() => null);
+    if (!version?.isFile()) {
+      lastEditUndo = null;
+      return editFailure(fileChanged('The target is no longer a regular file.'));
+    }
+    const current = await loadTextFile(target, 'edit');
+    if (typeof current !== 'string') {
+      lastEditUndo = null;
+      return editFailure(fileChanged(current.content[0].text));
+    }
+    const currentDigest = snapshotDigest(target, current);
+    if (currentDigest !== slot.newDigest) {
+      lastEditUndo = null;
+      return editFailure(
+        new HashlineError(
+          'EDIT_STALE_SNAPSHOT',
+          `Cannot undo: file changed from ${args.snapshot} to ${currentDigest.slice(0, 12)}.`,
+          { expectedSnapshot: args.snapshot, currentSnapshot: currentDigest.slice(0, 12) },
+        ),
+      );
+    }
+    await atomicWriteFile(slot.resolved, slot.original, { original: current, target, version });
+    lastEditUndo = null;
+    const origTag = slot.originalDigest.slice(0, 12);
+    const totalLines = splitLinesPreserveCount(slot.original).length;
+    snapshots.issue(target, slot.originalDigest, 1, totalLines);
+    return textResult(`Undid edit to ${slot.resolved}; restored snapshot #${origTag} (${totalLines} lines).`, false, {
+      mode: 'undo',
+      path: slot.resolved,
+      snapshot: origTag,
+      totalLines,
+    });
+  };
+  const task = (pendingEdits.get(target) ?? Promise.resolve()).catch(() => {}).then(run);
+  pendingEdits.set(target, task);
+  try {
+    return await task;
+  } finally {
+    if (pendingEdits.get(target) === task) pendingEdits.delete(target);
+  }
 }
