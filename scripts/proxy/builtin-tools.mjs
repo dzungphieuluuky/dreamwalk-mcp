@@ -416,6 +416,32 @@ const SENSITIVE_ENV_KEY_RE =
 const SENSITIVE_ENV_VALUE_RE =
   /(?:^[a-z][a-z0-9+.-]*:\/\/[^/\s@]*:[^/\s@]+@|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|^(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk-(?:proj-|ant-|[A-Za-z0-9]{20,})))/i;
 
+export const NONINTERACTIVE_SHELL_ENV = Object.freeze({
+  CI: 'true',
+  PAGER: 'cat',
+  GIT_PAGER: 'cat',
+  GIT_EDITOR: 'true',
+  GIT_TERMINAL_PROMPT: '0',
+  DEBIAN_FRONTEND: 'noninteractive',
+  NO_COLOR: '1',
+});
+
+const DIAGNOSTIC_EXIT1_RE = /^(?:(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:(?:grep|rg|egrep|fgrep|find|diff|test)\b|\[(?:\s|$))|git\s+(?:grep|diff)\b)/;
+
+export function classifyShellExit(command, exitCode, signal = null, timedOut = false) {
+  if (timedOut) return { isError: true, errorClass: 'timeout' };
+  if (signal !== null && signal !== undefined) return { isError: true, errorClass: 'signal' };
+  if (exitCode === 0) return { isError: false, errorClass: 'ok' };
+  if (exitCode === 127) return { isError: true, errorClass: 'not_found' };
+  if (exitCode === 126) return { isError: true, errorClass: 'permission_denied' };
+  if (exitCode === 1 && typeof command === 'string') {
+    const segments = command.split(/(?:&&|\|\||;|\|)/);
+    const tail = (segments[segments.length - 1] ?? '').trim();
+    if (DIAGNOSTIC_EXIT1_RE.test(tail)) return { isError: false, errorClass: 'diagnostic_exit' };
+  }
+  return { isError: true, errorClass: 'nonzero_exit' };
+}
+
 export function sanitizeShellEnv(baseEnv = process.env) {
   const pass = new Set(
     (typeof baseEnv?.DREAMWALK_SH_PASSTHROUGH_ENV === 'string' ? baseEnv.DREAMWALK_SH_PASSTHROUGH_ENV : '')
@@ -423,7 +449,7 @@ export function sanitizeShellEnv(baseEnv = process.env) {
       .map(n => n.trim())
       .filter(Boolean),
   );
-  return Object.fromEntries(
+  const filtered = Object.fromEntries(
     Object.entries(baseEnv ?? {}).filter(
       ([k, v]) =>
         v !== undefined &&
@@ -431,6 +457,7 @@ export function sanitizeShellEnv(baseEnv = process.env) {
         (pass.has(k) || (!SENSITIVE_ENV_KEY_RE.test(k) && !(typeof v === 'string' && SENSITIVE_ENV_VALUE_RE.test(v)))),
     ),
   );
+  return { ...NONINTERACTIVE_SHELL_ENV, ...filtered };
 }
 
 const formatShellBody = (header, stdoutCap, stderrCap) => {
@@ -501,6 +528,7 @@ async function runSh(args = {}, options = {}) {
           exitCode: null,
           signal: null,
           timedOut: true,
+          errorClass: 'timeout',
           timeoutMs,
           durationMs,
           stdout,
@@ -515,6 +543,7 @@ async function runSh(args = {}, options = {}) {
         exitCode: null,
         signal: null,
         timedOut: false,
+        errorClass: 'spawn_error',
         durationMs,
         stdout: '',
         stderr: '',
@@ -525,13 +554,15 @@ async function runSh(args = {}, options = {}) {
       const durationMs = Math.max(0, Date.now() - startMs);
       const stdout = stdoutCap.text();
       const stderr = stderrCap.text();
+      const { isError, errorClass } = classifyShellExit(args.command, code, signal, false);
       return textResult(
         formatShellBody(`[exit ${code !== null ? code : signal || 'signal'} · ${durationMs}ms]`, stdoutCap, stderrCap),
-        code !== 0 || signal !== null,
+        isError,
         {
           exitCode: code,
           signal: signal ?? null,
           timedOut: false,
+          errorClass,
           durationMs,
           stdout,
           stderr,
