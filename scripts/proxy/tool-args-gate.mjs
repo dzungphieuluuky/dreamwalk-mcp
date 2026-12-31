@@ -202,7 +202,7 @@ function formatToolSignature(tool, options) {
 }
 
 // packages/core-protocol/src/tool-args.ts
-var INT_RE = /^[+-]?\d+$/;
+var INT_RE = /^[+-]?\d+(?:\.0+)?$/;
 var NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 var MAX_SCHEMA_DEPTH = 16;
 var MAX_PATTERN_CACHE = 128;
@@ -280,7 +280,7 @@ function coerceScalar(val, targetType) {
       const s = val.trim();
       if (INT_RE.test(s)) {
         const n = Number(s);
-        return Number.isSafeInteger(n) ? n : val;
+        return Number.isSafeInteger(n) ? n === 0 ? 0 : n : val;
       }
     }
     return val;

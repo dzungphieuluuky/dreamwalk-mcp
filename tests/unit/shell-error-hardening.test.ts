@@ -222,3 +222,99 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
     }
   });
 });
+
+describe('Step 4.1 & 4.2 hardening invariants (fast-check)', () => {
+  it('property: canonicalJson is invariant to object key insertion order', () => {
+    const canonicalJson = (builtinTools as unknown as { canonicalJson?: (v: unknown) => string }).canonicalJson;
+    expect(typeof canonicalJson).toBe('function');
+    fc.assert(
+      fc.property(
+        fc.dictionary(fc.string({ maxLength: 8 }), fc.oneof(fc.integer(), fc.string({ maxLength: 8 }), fc.boolean())),
+        obj => {
+          const reversed = Object.fromEntries(Object.entries(obj).reverse());
+          expect(canonicalJson!(obj)).toBe(canonicalJson!(reversed));
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it('loop breaker trips strictly after 2 consecutive identical failures, resets on success, and ignores diagnostic_exit', async () => {
+    const resetLoopBreaker = (builtinTools as unknown as { resetLoopBreaker?: () => void }).resetLoopBreaker;
+    expect(typeof resetLoopBreaker).toBe('function');
+    resetLoopBreaker!();
+    try {
+      const failArgs = { command: '__dreamwalk_missing_bin_loop_test__' };
+      const f1 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      };
+      expect(f1.isError).toBe(true);
+      expect(f1.structuredContent?.errorClass).toBe('not_found');
+
+      const f2 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      };
+      expect(f2.isError).toBe(true);
+      expect(f2.structuredContent?.errorClass).toBe('not_found');
+
+      // 3rd identical call is short-circuited
+      const f3 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      };
+      expect(f3.isError).toBe(true);
+      expect(f3.structuredContent?.errorClass).toBe('loop_broken');
+      expect(f3.structuredContent?.consecutiveFailures).toBe(2);
+
+      // A succeeding call resets the breaker
+      const ok = (await builtinTools.executeBuiltinTool('sh', { command: 'true' })) as { isError?: boolean };
+      expect(ok.isError).toBeFalsy();
+
+      const afterReset = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
+        isError?: boolean;
+        structuredContent?: Record<string, unknown>;
+      };
+      expect(afterReset.structuredContent?.errorClass).toBe('not_found');
+
+      // diagnostic_exit never trips the breaker even after 3 identical calls
+      const diagArgs = { command: 'grep -q __no_match_zzz__ package.json' };
+      for (let i = 0; i < 3; i++) {
+        const d = (await builtinTools.executeBuiltinTool('sh', diagArgs)) as {
+          isError?: boolean;
+          structuredContent?: Record<string, unknown>;
+        };
+        expect(d.isError).toBeFalsy();
+        expect(d.structuredContent?.errorClass).toBe('diagnostic_exit');
+      }
+    } finally {
+      resetLoopBreaker!();
+    }
+  });
+
+  it('property: coerceToolArgs coerces whole-float integer strings and refuses fractional or imprecise floats', async () => {
+    const { coerceToolArgs } = await import('../../packages/core-protocol/src/tool-args');
+    const tool = {
+      name: 't.int',
+      input_schema: {
+        type: 'object',
+        properties: { count: { type: 'integer' } },
+      },
+    };
+
+    fc.assert(
+      fc.property(fc.integer({ min: -1_000_000, max: 1_000_000 }), fc.integer({ min: 1, max: 4 }), (n, zeros) => {
+        const wholeStr = ` ${n}.${'0'.repeat(zeros)} `;
+        expect(coerceToolArgs(tool, { count: wholeStr }).count).toBe(n);
+      }),
+      { numRuns: 100 },
+    );
+
+    expect(coerceToolArgs(tool, { count: '-0.0' }).count).toBe(0);
+    expect(Object.is(coerceToolArgs(tool, { count: '-0.0' }).count, 0)).toBe(true);
+    expect(coerceToolArgs(tool, { count: '42.5' }).count).toBe('42.5');
+    expect(coerceToolArgs(tool, { count: '30000.000000000000000001' }).count).toBe('30000.000000000000000001');
+    expect(coerceToolArgs(tool, { count: '9007199254740993.0' }).count).toBe('9007199254740993.0');
+  });
+});

@@ -572,12 +572,44 @@ async function runSh(args = {}, options = {}) {
   });
 }
 
+const MAX_IDENTICAL_FAILURES = 2;
+let lastToolFailure = { key: null, count: 0 };
+
+export function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+}
+
+export function resetLoopBreaker() {
+  lastToolFailure = { key: null, count: 0 };
+}
+
 export async function executeBuiltinTool(name, args = {}, options = {}) {
-  if (name === 'read') return runRead(args);
-  if (name === 'edit') return runEdit(args);
-  if (name === 'sh') return runSh(args, options);
-  if (name === 'search') return runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
-  return textResult(`Unknown built-in tool: ${name}`, true);
+  if (name !== 'read' && name !== 'edit' && name !== 'sh' && name !== 'search') {
+    return textResult(`Unknown built-in tool: ${name}`, true);
+  }
+  const callKey = `${name}:${canonicalJson(args)}`;
+  if (lastToolFailure.key === callKey && lastToolFailure.count >= MAX_IDENTICAL_FAILURES) {
+    return textResult(
+      `Loop broken: ${name} failed ${lastToolFailure.count} times in a row with identical arguments. Change your approach or inspect the error before retrying.`,
+      true,
+      { errorClass: 'loop_broken', tool: name, consecutiveFailures: lastToolFailure.count },
+    );
+  }
+  let result;
+  if (name === 'read') result = await runRead(args);
+  else if (name === 'edit') result = await runEdit(args);
+  else if (name === 'sh') result = await runSh(args, options);
+  else result = await runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
+  if (result?.isError === true) {
+    lastToolFailure =
+      lastToolFailure.key === callKey ? { key: callKey, count: lastToolFailure.count + 1 } : { key: callKey, count: 1 };
+  } else {
+    lastToolFailure = { key: null, count: 0 };
+  }
+  return result;
 }
 
 export async function undoLastEdit(args = {}, { now = Date.now() } = {}) {
