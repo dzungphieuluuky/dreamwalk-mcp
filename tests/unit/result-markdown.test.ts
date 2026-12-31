@@ -739,3 +739,91 @@ describe('Phase 7 — validateHashlineEditBoundary and adaptive byte boundary', 
     expect(resultMarkdown.fitsAdaptiveInlineLimit(utf8_4097)).toBe(false);
   });
 });
+
+describe('vacuous test-run guard', () => {
+  it('warns in Summary when cargo test reports 0 passed and 0 failed', () => {
+    const md = toResultMarkdown(
+      [
+        'running 0 tests',
+        '',
+        'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s',
+      ].join('\n'),
+    );
+    expect(md).toContain('## Summary');
+    expect(md).toContain('WARNING: 0 tests ran');
+    expect(md).toContain('0 passed, 0 failed, 0 ignored');
+  });
+
+  it('does not warn on multi-suite cargo output when at least one suite ran tests', () => {
+    const md = toResultMarkdown(
+      [
+        'running 0 tests',
+        'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s',
+        'running 2 tests',
+        'test a ... ok',
+        'test b ... ok',
+        'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s',
+      ].join('\n'),
+    );
+    expect(md).not.toContain('WARNING: 0 tests ran');
+  });
+
+  it('warns on pytest collected 0 items / no tests ran, but not on collection errors', () => {
+    const vacuous = toResultMarkdown(
+      ['collected 0 items', '', '============================ no tests ran in 0.01s ============================'].join(
+        '\n',
+      ),
+    );
+    expect(vacuous).toContain('## Summary');
+    expect(vacuous).toContain('WARNING: 0 tests ran');
+    expect(vacuous).toContain('no tests ran in 0.01s');
+
+    const collectedOnly = toResultMarkdown('collected 0 items / 4 deselected');
+    expect(collectedOnly).toContain('## Summary');
+    expect(collectedOnly).toContain('WARNING: 0 tests ran');
+
+    const collectionError = toResultMarkdown(
+      [
+        'collected 0 items / 1 error',
+        '============================ 1 error in 0.05s ============================',
+      ].join('\n'),
+    );
+    expect(collectionError).toContain('- Tests: 1 error in 0.05s');
+    expect(collectionError).not.toContain('WARNING: 0 tests ran');
+  });
+
+  it('warns on vitest/jest zero-test runs and No test files found', () => {
+    const vitestEmpty = toResultMarkdown('No test files found, exiting with code 0');
+    expect(vitestEmpty).toContain('## Summary');
+    expect(vitestEmpty).toContain('WARNING: 0 tests ran');
+
+    const jestZero = toResultMarkdown('Tests:       0 passed, 0 total');
+    expect(jestZero).toContain('## Summary');
+    expect(jestZero).toContain('WARNING: 0 tests ran');
+
+    const jestOk = toResultMarkdown('Tests:       2 passed, 2 total');
+    expect(jestOk).toContain('- Tests: 2 passed, 2 total');
+    expect(jestOk).not.toContain('WARNING: 0 tests ran');
+  });
+
+  it('warns on go test [no tests to run] / [no test files], unless another package ran tests', () => {
+    const goEmpty = toResultMarkdown(
+      ['testing: warning: no tests to run', 'PASS', 'ok\tpkg/foo\t0.002s [no tests to run]'].join('\n'),
+    );
+    expect(goEmpty).toContain('## Summary');
+    expect(goEmpty).toContain('WARNING: 0 tests ran');
+
+    const goNoFiles = toResultMarkdown('?\tpkg/foo\t[no test files]');
+    expect(goNoFiles).toContain('## Summary');
+    expect(goNoFiles).toContain('WARNING: 0 tests ran');
+
+    const goMixed = toResultMarkdown(['?\tpkg/foo\t[no test files]', 'ok\tpkg/bar\t0.012s'].join('\n'));
+    expect(goMixed).not.toContain('WARNING: 0 tests ran');
+  });
+
+  it('does not trigger false positives on ordinary non-test output', () => {
+    const prose = toResultMarkdown('Build succeeded.\nNote: 0 passed checks in cache, no tests skipped.');
+    expect(prose).not.toContain('## Summary');
+    expect(prose).not.toContain('WARNING: 0 tests ran');
+  });
+});

@@ -199,36 +199,67 @@ function titleCaseHeading(raw: string): string {
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
 
+const VACUOUS_WARNING = ' — WARNING: 0 tests ran';
+
 function testSummary(main: string): string | null {
-  const result = /^test result:\s*(.+)$/m.exec(main)?.[1]?.trim();
-  if (!result) {
-    const pytestMatch = PYTEST_SUMMARY.exec(main)?.[0];
-    if (pytestMatch) {
-      const pytest = pytestMatch
-        .replace(/^=+\s*/, '')
-        .replace(/\s*=+\s*$/, '')
-        .trim();
-      if (pytest) return `Tests: ${pytest}`;
-    }
-    const jest = /^Tests:\s*(.+)$/m.exec(main)?.[1]?.trim();
-    return jest ? `Tests: ${jest}` : null;
+  const cargoResults = [...main.matchAll(/^test result:\s*(.+)$/gm)].map(m => m[1].trim());
+  if (cargoResults.length > 0) {
+    const count = (line: string, label: string) => {
+      const nums = line.split(label)[0]?.match(/\d+/g);
+      return nums?.[nums.length - 1];
+    };
+    const first = cargoResults[0];
+    const passed = count(first, 'passed');
+    const failed = count(first, 'failed');
+    const ignored = count(first, 'ignored');
+    const duration = /\((?:finished in\s*)?([\d.]+s)\)|finished in\s*([\d.]+s)/.exec(first);
+    const parts = [
+      passed ? `${passed} passed` : null,
+      failed ? `${failed} failed` : null,
+      ignored ? `${ignored} ignored` : null,
+    ].filter(Boolean);
+    const summary = parts.length >= 2 ? parts.join(', ') : first;
+    const took = duration?.[1] ?? duration?.[2];
+    const allZero = cargoResults.every(r => count(r, 'passed') === '0' && count(r, 'failed') === '0');
+    return `Tests: ${summary}${took ? ` (finished in ${took})` : ''}${allZero ? VACUOUS_WARNING : ''}`;
   }
-  const count = (label: string) => {
-    const nums = result.split(label)[0]?.match(/\d+/g);
-    return nums?.[nums.length - 1];
-  };
-  const passed = count('passed');
-  const failed = count('failed');
-  const ignored = count('ignored');
-  const duration = /\((?:finished in\s*)?([\d.]+s)\)|finished in\s*([\d.]+s)/.exec(result);
-  const parts = [
-    passed ? `${passed} passed` : null,
-    failed ? `${failed} failed` : null,
-    ignored ? `${ignored} ignored` : null,
-  ].filter(Boolean);
-  const summary = parts.length >= 2 ? parts.join(', ') : result;
-  const took = duration?.[1] ?? duration?.[2];
-  return `Tests: ${summary}${took ? ` (finished in ${took})` : ''}`;
+
+  const pytestMatch = PYTEST_SUMMARY.exec(main)?.[0];
+  if (pytestMatch) {
+    const pytest = pytestMatch
+      .replace(/^=+\s*/, '')
+      .replace(/\s*=+\s*$/, '')
+      .trim();
+    if (pytest) {
+      const vacuous = /\b0 passed\b/.test(pytest) && !/\b[1-9]\d* (?:passed|failed|error)/.test(pytest);
+      return `Tests: ${pytest}${vacuous ? VACUOUS_WARNING : ''}`;
+    }
+  }
+  const pytestNoTests = /^=+\s*(no tests ran[^=\n]*?)\s*=+\s*$/m.exec(main)?.[1]?.trim();
+  if (pytestNoTests) return `Tests: ${pytestNoTests}${VACUOUS_WARNING}`;
+  if (/^collected 0 items\b/m.test(main)) return `Tests: collected 0 items${VACUOUS_WARNING}`;
+
+  const jest = /^Tests:\s*(.+)$/m.exec(main)?.[1]?.trim();
+  if (jest) {
+    const vacuous = /\b0 (?:passed|total)\b/.test(jest) && !/\b[1-9]\d* (?:passed|failed|total)\b/.test(jest);
+    return `Tests: ${jest}${vacuous ? VACUOUS_WARNING : ''}`;
+  }
+  const noTestFiles = /^(No test(?: file)?s found\b[^\n]*)$/m.exec(main)?.[1]?.trim();
+  if (noTestFiles) return `Tests: ${noTestFiles}${VACUOUS_WARNING}`;
+
+  const goNoTests = /^(?:ok\t[^\n]*\[no tests to run\]|testing: warning: no tests to run)$/m.test(main)
+    ? 'no tests to run'
+    : /^\?\t[^\n]*\[no test files\]$/m.test(main)
+      ? 'no test files'
+      : null;
+  if (goNoTests) {
+    const goRanTests =
+      /^--- (?:PASS|FAIL):/m.test(main) ||
+      main.split('\n').some(line => /^(?:ok|FAIL)\t/.test(line) && !/\[no tests to run\]/.test(line));
+    if (!goRanTests) return `Tests: ${goNoTests}${VACUOUS_WARNING}`;
+  }
+
+  return null;
 }
 
 // Tiered per-result caps: success bodies middle-elide at a 24k-char budget
