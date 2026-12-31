@@ -139,6 +139,20 @@ describe('doc, rule, and command integrity', () => {
     expect(parsed.tool).toBeTruthy();
   });
 
+  it('documents every permission declared in manifest.ts in the README permission table', () => {
+    const manifest = readFileSync(join(ROOT, 'chrome-extension/manifest.ts'), 'utf8');
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+    const permissions = new Set<string>();
+    for (const key of ['permissions', 'optional_permissions', 'optional_host_permissions']) {
+      const match = new RegExp(`(^|\\n)\\s*${key}: \\[([^\\]]+)\\]`).exec(manifest);
+      expect(match, `manifest.ts must declare ${key}`).not.toBeNull();
+      for (const m of match![2].matchAll(/'([^']+)'/g)) permissions.add(m[1]);
+    }
+    expect(permissions.size).toBeGreaterThan(0);
+    const missing = [...permissions].filter(p => !readme.includes(`\`${p}\``));
+    expect(missing, `README permission table missing: ${missing.join(', ')}`).toEqual([]);
+  });
+
   it('forbids manual rtk prefixing instructions in tracked docs', () => {
     const errors: string[] = [];
     for (const rel of docs) {

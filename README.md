@@ -1,11 +1,15 @@
 # Dreamwalk MCP
 
-[![Build Extension](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml)
-[![Brave Regression](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/pr-brave.yml)
+[![Latest Release](https://img.shields.io/github/v/release/dzungphieuluuky/dreamwalk-mcp)](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/dzungphieuluuky/dreamwalk-mcp/total)](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases)
+[![Stars](https://img.shields.io/github/stars/dzungphieuluuky/dreamwalk-mcp?style=flat)](https://github.com/dzungphieuluuky/dreamwalk-mcp/stargazers)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Node >= 22.12](https://img.shields.io/badge/node-%3E%3D22.12-green.svg)](package.json)
+[![Build Extension](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml)
 
-Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and more) to local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools. Every tool call becomes an inspectable card inside the chat—review the arguments, run it manually or with guardrails, and decide what goes back to the model.
+**Dreamwalk MCP — a Chrome & Brave extension that runs local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools inside ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and 15+ AI chat websites, with your approval on every call.** Every tool call becomes an inspectable card inside the chat: review the arguments, run it manually or with guardrails, and decide what goes back to the model.
+
+> [!WARNING]
+> The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box. They run with your user permissions and can read and change files and run commands. Pass `--no-builtin` to disable them. See [Security model](#privacy-security-and-permissions).
 
 - **Zero-dependency built-in proxy:** Run `npx -y dzungphieuluuky/dreamwalk-mcp` for SSE, Streamable HTTP, and WebSocket with no external proxy package.
 - **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector. Automation always starts paused when opening or reloading a chat so old tool calls never auto-run — click **Run** on any tool card to start the auto chain for that conversation.
@@ -13,13 +17,36 @@ Dreamwalk connects AI chat websites (ChatGPT, Claude, Gemini, Google AI Studio, 
 
 [Homepage](https://dzungphieuluuky.github.io/dreamwalk-mcp/) · [Preview](#preview) · [Quick start](#quick-start) · [Automation](#automation-and-approvals) · [Configuration](#configure-the-proxy) · [Privacy Policy](https://dzungphieuluuky.github.io/dreamwalk-mcp/privacy.html) · [Development](#development)
 
+<details>
+<summary>Contents</summary>
+
+- **User guide:** [Preview](#preview) · [Quick start](#quick-start) · [Automation and approvals](#automation-and-approvals) · [Privacy, security, and permissions](#privacy-security-and-permissions) · [Configure the proxy](#configure-the-proxy) · [Supported chat sites](#supported-chat-sites) · [FAQ & troubleshooting](#faq--troubleshooting)
+- **Reference:** [Browser access and privacy](#browser-access-and-privacy) · [Automation trace](#automation-trace) · [Tool call format](#tool-call-format)
+- **Develop:** [Development](#development) · [Tests](#tests) · [License and credits](#license-and-credits)
+
+</details>
+
 ## Preview
 
 | Self-sufficient MCP popover | Live tool card (dark mode) | Cancellable countdown |
 | --- | --- | --- |
 | ![MCP popover showing Connected status, tool count, Reconnect, Trace, and Insert/Attach](assets/screenshots/popover.png) | ![Dark mode tool card with Read-only risk badge and Completed status](assets/screenshots/card-dark.png) | ![Auto-run countdown progress bar with one-click Cancel button](assets/screenshots/countdown.png) |
 
+Dreamwalk is a bridge between three parts. The chat site never runs commands itself.
+
+```mermaid
+flowchart LR
+  chat[AI chat website] --> ext[Extension: tool cards + guardrail]
+  ext -->|localhost :3006| proxy[Built-in zero-dependency proxy]
+  proxy --> servers[Your local MCP servers]
+  servers --> proxy
+  proxy --> ext
+  ext -->|Insert / Attach, after your approval| chat
+```
+
 ## Quick start
+
+Works in about 2 minutes. You need Chrome, Brave, or Edge, Node.js 22.12 or newer, and Git. The three steps below are the whole setup. Optional token, port, and transport detail lives in [Configure the proxy](#configure-the-proxy).
 
 ### 1. Load the extension
 
@@ -41,10 +68,6 @@ The launcher runs Dreamwalk's built-in, zero-dependency Node.js proxy (supportin
 
 For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Options → MCP server, enter the matching URL and transport, fill in **Proxy token**, and save. The token is tied to that exact loopback URL for the browser session. Clear the field and save to remove it. SSE and Streamable HTTP use a Bearer header. WebSocket uses the proxy’s token query parameter during connection, which can appear in network diagnostics. Remote servers require `https://` or `wss://`.
 
-> **Before your first run**
->
-> The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box (no Desktop Commander download required). It can read and change files and run commands with your user permissions. Pass `--no-builtin` to disable them, or [supply a configuration file](#configure-the-proxy) to add your own MCP servers.
-
 ### 3. Connect and run a first command
 
 1. Click **MCP** beside the message box to see the live connection status (`Connected · N tools`) and **Reconnect** without opening the sidebar. Opening the sidebar (**Show Sidebar**) is optional—use it anytime to browse/toggle tools or change **Server settings** (e.g., SSE at `http://localhost:3006/sse`).
@@ -56,6 +79,50 @@ For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Op
 4. Review the result. Choose **Insert** to add the output to your draft or **Attach File** to upload it on sites that support attachments. Send the message when you're ready.
 
 The generated instructions focus on `start_process`. The **Tools** list can contain more tools than the model sees in that prompt. Insert the instructions again when you start a new conversation or change the available tools.
+
+## Privacy, security, and permissions
+
+### Privacy — local by default
+
+Dreamwalk has no servers of its own. Tool arguments and results go only to the local proxy and MCP servers you configure, and to the AI chat site in the tab you are using.
+
+| Data | Leaves your device? | When |
+| --- | --- | --- |
+| Messages and results you send in the chat | Yes — to that AI chat site | Only when you insert, attach, and send them |
+| Tool arguments and results | No — local proxy and your MCP servers only | When a tool runs |
+| Preferences and execution records | No — stored locally in the browser | Never |
+| Proxy token | To your proxy only, bound to its exact loopback URL | When the proxy is started with a token |
+| Usage statistics | Only in builds configured for PostHog or Google Analytics | Feature counts and error categories; opt out in Options |
+
+See [Browser access and privacy](#browser-access-and-privacy) and the [Privacy Policy](https://dzungphieuluuky.github.io/dreamwalk-mcp/privacy.html) for the full policy.
+
+### Security model
+
+| Boundary | Default rule | Your control |
+| --- | --- | --- |
+| Proxy listener | Localhost only (`http://localhost:3006`) | Remote servers require `https://` or `wss://`; add `--token` for bearer auth |
+| Extension code | No remote code; Content Security Policy allows only bundled scripts (`script-src 'self'`) | Load unpacked builds run the same bundled code |
+| Automation | All switches off; restored calls stay paused until you click **Run** | Enable per site in the MCP popover |
+| Shell commands | Always need manual approval; opt-in Command Guardrail reviews risky steps | Turn the guardrail on per tab |
+| Unknown outcomes | Never retried automatically after a disconnect or timeout | Two-step **Confirm rerun** after you check for partial effects |
+| Built-in tools | `read`, `edit`, and `sh` run with your user permissions | Pass `--no-builtin` to disable them |
+| Duplicate execution | A persistent ledger blocks replay across reloads and restarts | Inspect outcomes in [Automation trace](#automation-trace) |
+
+Report a vulnerability privately — see [SECURITY.md](SECURITY.md). Do not open a public issue with exploit details.
+
+### Permissions — why your browser asks
+
+| Permission | Required? | Why |
+| --- | --- | --- |
+| `storage` | Required | Preferences, tool enablement, proxy endpoint, and persistent execution records |
+| `clipboardWrite` | Required | Copy instructions, results, and redacted Trace diagnostics when you click **Copy** |
+| `tabs` | Required | Tabs picker, page capture shortcut, and bridge destination selection you enable |
+| `scripting` | Required | Read page content for the Tabs picker and page capture you initiate |
+| `activeTab` | Required | Temporary access when you invoke page capture (`Alt+Shift+A`) |
+| `alarms` | Required | Periodic maintenance such as connection checks |
+| `nativeMessaging` | Optional | Only if you opt into the local native messaging bridge |
+| `<all_urls>` | Optional host permission | Only if you grant access to additional sites for Tabs or page capture |
+| Supported chat sites (host permissions) | Required | Show the MCP button, render tool cards, and insert approved results on those sites only |
 
 ## Automation and approvals
 
@@ -178,7 +245,21 @@ Open **Options → Open Dashboard** (or click **Trace** in the **MCP** popover s
 
 The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results. (The legacy in-extension `trace.html` viewer was retired in favor of `/dashboard`.)
 
-## Troubleshooting
+## Known limitations
+
+| Site or page | Limitation | Workaround |
+| --- | --- | --- |
+| Any chat site | If the site changes its page controls, affected automation pauses | Click **Re-check page controls** in the MCP popover; manual **Run** still works |
+| Google AI Studio | Context cleanup is preview-only; Dreamwalk cannot undo a manual deletion | Inspect the remaining parts before continuing |
+| Google Search AI Mode | Needs the visible AI Mode composer; restored calls wait for a new prompt | Submit a new prompt to resume automatic calls |
+| File upload pickers | Upload labels recognized in English and Vietnamese only | Attach the downloaded result file manually |
+| Google Search AI Mode | A live signed-in Google response was not verified; tests used simulated pages with a real local proxy | Report differences via [Issues](https://github.com/dzungphieuluuky/dreamwalk-mcp/issues) |
+
+## FAQ & troubleshooting
+
+Common questions: Can the chat run my local tools? Only after you click **Run** (or enable Auto Execute). Will results auto-send? Only with Auto Attach and Auto Submit on. Can a call run twice? The execution ledger blocks replays; unknown outcomes need **Confirm rerun**. Why unpacked load instead of a store? No store listing is published yet — see [Quick start](#quick-start).
+
+
 
 | Symptom | What to check |
 | --- | --- |
@@ -208,7 +289,7 @@ Wrap the envelope inside a `~~~text` code fence (use 4+ tildes if the payload co
 
 ## Development
 
-Use Node.js 24 (see [`.nvmrc`](.nvmrc)), Git and pnpm 9.15.1. On Windows, building from source requires Git Bash or WSL because the build scripts invoke `bash`. From a terminal, run the following commands.
+Use Node.js 24 (see [`.nvmrc`](.nvmrc)), Git and pnpm 9.15.1. On Windows, building from source requires Git Bash or WSL because the build scripts invoke `bash`. See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, test workflow, and reporting rules. From a terminal, run the following commands.
 
 ```sh
 git clone https://github.com/dzungphieuluuky/dreamwalk-mcp.git
@@ -247,5 +328,7 @@ pnpm exec playwright test --config tests/brave/playwright.config.ts --grep calcu
 For additional coverage, set `DW_MATRIX=1` for all zoom and theme combinations, `DW_STRESS=1` for concurrency and recovery tests, or `DW_SOAK=1` for the 30-minute delivery test. Set `DW_AUDIT` to the path of a local `axe.min.js` to run accessibility and simulated adapter checks.
 
 ## License and credits
+
+**Community:** [Issues](https://github.com/dzungphieuluuky/dreamwalk-mcp/issues) for bugs and broken site adapters · [Releases](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases) for changelogs and [Watch](https://github.com/dzungphieuluuky/dreamwalk-mcp/releases) for release notifications · [CONTRIBUTING.md](CONTRIBUTING.md) to build and test · [SECURITY.md](SECURITY.md) to report vulnerabilities privately · [Privacy Policy](https://dzungphieuluuky.github.io/dreamwalk-mcp/privacy.html)
 
 Dreamwalk MCP builds on MCP SuperAssistant by [Saurabh Patel](https://github.com/srbhptl39) and the [Chrome Extension Boilerplate](https://github.com/Jonghakseo/chrome-extension-boilerplate-react-vite). See the [MIT license](LICENSE) for copyright and terms.
