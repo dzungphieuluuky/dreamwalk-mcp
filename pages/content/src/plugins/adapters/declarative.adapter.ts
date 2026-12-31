@@ -77,6 +77,7 @@ export interface HostAdapterProfile {
       source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
       label?: string;
       raw?: boolean;
+      blocks?: string[];
     },
   ) => Promise<boolean>;
   attachFile?: (
@@ -398,6 +399,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
       source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
       label?: string;
       raw?: boolean;
+      blocks?: string[];
     },
   ): Promise<boolean> {
     if (this.profile.insertText) {

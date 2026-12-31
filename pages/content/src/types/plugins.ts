@@ -78,6 +78,7 @@ export interface AdapterPlugin {
       source?: 'instructions' | 'tool-result' | 'capture' | 'tab-content' | 'unknown';
       label?: string;
       raw?: boolean;
+      blocks?: string[];
     },
   ): Promise<boolean>;
   getChipAnchors?(): ChipAnchors | null;

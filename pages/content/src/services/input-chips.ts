@@ -130,6 +130,7 @@ interface CaptureOptions {
   source?: ChipSource;
   label?: string;
   raw?: boolean;
+  blocks?: string[];
 }
 
 const isValidChip = (c: unknown): c is Chip =>
@@ -371,19 +372,25 @@ class InputChipManager {
       return false;
     this.discardStaleResults();
     const key = normalizeConversationKey(location.href);
-    this.chips.push({
-      conversationKey: key,
-      id: crypto.randomUUID(),
-      label: options?.label ?? labelFor(options?.source, text),
-      text,
-      source: options?.source ?? 'unknown',
-    });
+    const items = options?.blocks?.length ? options.blocks : [text];
+    for (const itemText of items) {
+      this.chips.push({
+        conversationKey: key,
+        id: crypto.randomUUID(),
+        label:
+          items.length === 1
+            ? (options?.label ?? labelFor(options?.source, itemText))
+            : labelFor(options?.source, itemText),
+        text: itemText,
+        source: options?.source ?? 'unknown',
+      });
+    }
     this.syncKeyBucket(key);
     this.adapter = adapter;
     this.ensureUI(anchors);
     this.ensureListeners();
     this.ensureWatchdog();
-    telemetry('chip');
+    for (let i = 0; i < items.length; i++) telemetry('chip');
     return true;
   }
 

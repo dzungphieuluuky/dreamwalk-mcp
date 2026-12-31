@@ -112,12 +112,19 @@ export class AutomationService {
   private navPollTimer: number | null = null;
   private pendingSubmitTimer: number | null = null;
   private pendingSubmitAbort: AbortController | null = null;
+  private submitWake: (() => void) | null = null;
   private activeSubmitCountdownCard: HTMLElement | null = null;
   private submission?: Context;
   private submitDeferStart = 0;
   private submitInFlight = false;
   private pendingCompletions = 0;
-  private completionQueue: Promise<void> = Promise.resolve();
+  private queuedCompletions: Array<{
+    event: CustomEvent<ToolExecutionCompleteDetail>;
+    batch: ReturnType<typeof activeAutomationBatch>;
+    conversationKey: string;
+    enqueuedAt: number;
+  }> = [];
+  private drainingQueue = false;
   private promptedTurn?: string;
   private recoveryPromptedTurn?: string;
   private recoveryCappedTurn?: string;
@@ -337,6 +344,7 @@ export class AutomationService {
     }
     this.pendingSubmitAbort?.abort();
     this.pendingSubmitAbort = null;
+    this.submitWake = null;
     this.clearSubmitCountdown();
   }
 
@@ -373,6 +381,8 @@ export class AutomationService {
     }
     this.submitInFlight = false;
     this.pendingCompletions = 0;
+    this.queuedCompletions = [];
+    this.drainingQueue = false;
     this.submission = undefined;
     this.recoveryPromptedTurn = undefined;
     this.recoveryCappedTurn = undefined;
@@ -411,16 +421,13 @@ export class AutomationService {
       const batch = activeAutomationBatch();
       if (location.hostname === 'www.google.com' && !batch?.validTurn) return;
       this.pendingCompletions++;
-      this.completionQueue = this.completionQueue
-        .then(() =>
-          this.checkConversation() || (batch?.validTurn && !batch.current)
-            ? undefined
-            : this.handleToolExecutionComplete(customEvent),
-        )
-        .catch(err => logger.error('Completion queue error:', err))
-        .finally(() => {
-          this.pendingCompletions = Math.max(0, this.pendingCompletions - 1);
-        });
+      this.queuedCompletions.push({
+        event: customEvent,
+        batch,
+        conversationKey: normalizeConversationKey(location.href),
+        enqueuedAt: Date.now(),
+      });
+      void this.drainCompletionQueue();
     };
     document.addEventListener('mcp:tool-execution-complete', this.eventListener);
 
@@ -503,6 +510,280 @@ export class AutomationService {
   private async exposeAutomationStateToWindow(): Promise<void> {
     const state = this.getAutomationState();
     if (state) (window as any).__mcpAutomationState = state;
+  }
+  private async drainCompletionQueue(): Promise<void> {
+    if (this.drainingQueue) return;
+    this.drainingQueue = true;
+    await Promise.resolve();
+    try {
+      while (this.queuedCompletions.length > 0) {
+        const head = this.queuedCompletions.shift()!;
+        let consumed = 1;
+        try {
+          if (this.checkConversation() || (head.batch?.validTurn && !head.batch.current)) continue;
+          if (head.conversationKey !== this.conversationKey) continue;
+          const batchConsumed = await this.tryHandleInlineBatch(head);
+          if (batchConsumed !== null) {
+            consumed += batchConsumed;
+          } else {
+            await this.handleToolExecutionComplete(head.event);
+          }
+        } catch (err) {
+          logger.error('Completion queue error:', err);
+        } finally {
+          this.pendingCompletions = Math.max(0, this.pendingCompletions - consumed);
+          if (this.pendingCompletions === 0) this.submitWake?.();
+        }
+      }
+    } finally {
+      this.drainingQueue = false;
+    }
+  }
+
+  private isInlineBatchEligible(detail: ToolExecutionCompleteDetail | undefined): boolean {
+    if (!detail?.result) return false;
+    if (detail.isError || detail.isFileAttachment || detail.forceManualInsert || detail.skipAutoInsertCheck)
+      return false;
+    if (detail.functionName === PARSE_ERROR_FUNCTION_NAME) return false;
+    const state = this.getAutomationState();
+    if (!state?.autoInsert || !isAutomationArmed()) return false;
+    const { plugin, insertText, attachFile, isReady } = this.getActiveAdapter();
+    if (!isReady || !plugin || !insertText) return false;
+    const adapter = plugin as unknown as { capabilities?: typeof plugin.capabilities } & Record<string, unknown>;
+    if (resolveAdapterCapability(adapter, 'text-insertion') !== 'supported') return false;
+    const delivery = useAppState.getState().preferences.resultDelivery;
+    const hasAttach = resolveAdapterCapability(adapter, 'file-attachment') === 'supported' && Boolean(attachFile);
+    return delivery === 'inline' || (delivery === 'adaptive' && fitsAdaptiveInlineLimit(detail.result)) || !hasAttach;
+  }
+
+  private async tryHandleInlineBatch(head: {
+    event: CustomEvent<ToolExecutionCompleteDetail>;
+    batch: ReturnType<typeof activeAutomationBatch>;
+    conversationKey: string;
+    enqueuedAt: number;
+  }): Promise<number | null> {
+    const headDetail = head.event.detail;
+    if (!this.isInlineBatchEligible(headDetail)) return null;
+    if (this.queuedCompletions.length === 0) return null;
+    const state = this.getAutomationState();
+    if (!state) return null;
+    const initialBatch = head.batch;
+    const initialDelivery = useAppState.getState().preferences.resultDelivery;
+    const initialAdapter = this.getActiveAdapter().plugin;
+    const hasAdjacent =
+      this.queuedCompletions[0]!.conversationKey === head.conversationKey &&
+      this.queuedCompletions[0]!.batch === initialBatch &&
+      this.isInlineBatchEligible(this.queuedCompletions[0]!.event.detail);
+    if (!hasAdjacent) return null;
+
+    flushPendingSelfReflectionsFromLatestTurn();
+    retireUnconfirmedSubmission();
+    if (!this.machine.activeTurn || this.machine.activeTurn.outcome)
+      this.machine.beginTurn(normalizeConversationKey(location.href));
+    const turn = this.machine.activeTurn!;
+    const stale = () =>
+      turn !== this.machine.activeTurn ||
+      turn.signal.aborted ||
+      this.checkConversation() ||
+      turn.conversationKey !== this.conversationKey ||
+      Boolean(turn.outcome && turn.reason !== 'attachment_timeout');
+
+    const delay = useAppState.getState().preferences?.autoInsertDelay || 0;
+    const delayMs = delay * 1000;
+    if (delayMs > 0) await sleep(delayMs);
+
+    if (stale() || (initialBatch?.validTurn && (!initialBatch.current || initialBatch.interrupted))) {
+      let discarded = 0;
+      while (
+        this.queuedCompletions.length > 0 &&
+        this.queuedCompletions[0]!.conversationKey === head.conversationKey &&
+        this.queuedCompletions[0]!.batch === initialBatch
+      ) {
+        const dropped = this.queuedCompletions.shift()!;
+        record(
+          deliveries.get(dropped.event.detail),
+          (initialBatch && !initialBatch.current) || this.machine.activeTurn?.reason === 'navigation'
+            ? 'navigation'
+            : 'cancelled',
+        );
+        discarded++;
+      }
+      record(
+        deliveries.get(headDetail),
+        (initialBatch && !initialBatch.current) || this.machine.activeTurn?.reason === 'navigation'
+          ? 'navigation'
+          : 'cancelled',
+      );
+      return discarded;
+    }
+
+    const now = Date.now();
+    const postState = this.getAutomationState();
+    const postDelivery = useAppState.getState().preferences.resultDelivery;
+    const postAdapter = this.getActiveAdapter();
+    if (
+      !postState?.autoInsert ||
+      !postAdapter.isReady ||
+      !postAdapter.plugin ||
+      !postAdapter.insertText ||
+      (postAdapter.plugin?.name ?? postAdapter.plugin) !== (initialAdapter?.name ?? initialAdapter) ||
+      postDelivery !== initialDelivery
+    ) {
+      await this.handleToolExecutionComplete(head.event);
+      return 0;
+    }
+
+    const members: Array<typeof head> = [head];
+    while (this.queuedCompletions.length > 0) {
+      const next = this.queuedCompletions[0]!;
+      if (
+        next.conversationKey !== head.conversationKey ||
+        next.batch !== initialBatch ||
+        now - next.enqueuedAt < delayMs ||
+        !this.isInlineBatchEligible(next.event.detail)
+      )
+        break;
+      members.push(this.queuedCompletions.shift()!);
+    }
+    if (members.length === 1) {
+      await this.handleToolExecutionComplete(head.event);
+      return 0;
+    }
+
+    const traces = members.map(m => deliveries.get(m.event.detail));
+    const { health, ok: healthy } = this.checkHealthGate(traces[0], 'allowAutoInsert', 'input');
+    if (!healthy) {
+      void health;
+      return members.length - 1;
+    }
+
+    resetParseErrorStreak();
+    this.recoveryPromptedTurn = undefined;
+    this.recoveryCappedTurn = undefined;
+    let editLoopTripped = false;
+    const preparedMembers: Array<{
+      detail: ToolExecutionCompleteDetail;
+      trace: Context | undefined;
+      callId: string;
+      full: string;
+      payload: string;
+      fileName: string;
+      capped: boolean;
+      nudgeKind?: ToolExecutionCompleteDetail['nudge'];
+    }> = [];
+
+    tokenLedger.trackConversation(globalThis.location?.href ?? '');
+    for (const m of members) {
+      const d = m.event.detail;
+      const callId = d.callId ?? 'result';
+      const callKey = opaqueCallKey(d.callId ?? d.fileName ?? crypto.randomUUID());
+      this.machine.registerCall(callKey, 'processed');
+      this.machine.advanceCallTo(callKey, 'processed');
+      let memberEditLoop = false;
+      if (d.filePath) {
+        if (isReadToolName(d.functionName)) this.machine.breaker.recordFileRead(d.filePath);
+        else if (isEditToolName(d.functionName)) {
+          memberEditLoop = this.machine.breaker.recordEditOutcome(d.filePath, false);
+          editLoopTripped ||= memberEditLoop;
+        }
+      }
+      const fileName =
+        d.fileName && /^[a-zA-Z0-9_-]{1,60}\.txt$/.test(d.fileName)
+          ? d.fileName
+          : resultFilename(d.functionName ?? 'mcp', callId);
+      const full = toResultMarkdown(d.result!, { applyCaps: false, isError: false });
+      const { markdown, continuation } = toResultMarkdownWithMeta(d.result!, {
+        capScale: tokenLedger.capScale(),
+        isError: false,
+        callId,
+      });
+      const capped = full !== markdown;
+      const payload = capped
+        ? markdown +
+          fetchHintMarkdown(
+            callId,
+            fileName,
+            cappedArtifactText(full),
+            true,
+            full.length,
+            continuation,
+            getSessionToken(),
+          )
+        : d.result!;
+      preparedMembers.push({
+        detail: d,
+        trace: deliveries.get(d),
+        callId,
+        full,
+        payload,
+        fileName,
+        capped,
+        nudgeKind: memberEditLoop ? 'editLoop' : d.nudge,
+      });
+    }
+
+    await this.exposeAutomationStateToWindow();
+    if (stale()) return members.length - 1;
+
+    const blocks = preparedMembers.map(pm => pm.payload);
+    const diagnoses = preparedMembers
+      .map(pm => this.trailerDiagnosis(pm.detail))
+      .filter((d): d is string => Boolean(d));
+    const hasMore = this.pendingCompletions - members.length > 0 || this.machine.hasPendingCalls();
+    let nudge: string | undefined;
+    for (const pm of preparedMembers) {
+      const nextNudge = turnNudge(turn, pm.nudgeKind, hasMore);
+      if (nextNudge) nudge = nextNudge;
+    }
+    const joined = blocks.join('\n\n');
+    const combinedPayload = withResultTrailer(joined, diagnoses.join('\n') || undefined, nudge);
+    const inserted = await postAdapter
+      .insertText(combinedPayload, { source: 'tool-result', blocks })
+      .catch(err => (logger.error('Error inserting batched text:', err), false));
+
+    if (inserted && !stale()) {
+      if (nudge) markNudged(turn);
+      for (const pm of preparedMembers) {
+        if (pm.capped) resultArtifacts.register(pm.callId, pm.fileName, pm.full);
+        tokenLedger.addChars(pm.payload.length);
+        reportDeliveryMetrics({
+          rawChars: pm.full.length,
+          deliveredChars: pm.payload.length,
+          sessionEstTokens: tokenLedger.estimatedTokens,
+          deliveryMode: 'inline',
+        });
+        record(pm.trace, 'inserted', undefined, { deliveryMode: 'inline', payloadChars: pm.payload.length });
+      }
+      this.machine.advanceDelivery('verified');
+      if (this.recoveryCappedTurn === turn.turnId) {
+        record(traces[traces.length - 1], 'noSubmit', undefined, { subReason: 'recovery_capped' });
+      } else if (postState.autoSubmit) {
+        const lastTrace = traces[traces.length - 1];
+        this.submission = lastTrace && { ...lastTrace, attemptId: undefined };
+        record(this.submission, 'pending', undefined, editLoopTripped ? { subReason: 'edit_loop_nudge' } : undefined);
+        this.scheduleCoalescedSubmit(postState.autoSubmitDelay);
+      } else {
+        record(traces[traces.length - 1], 'noSubmit');
+      }
+    } else if (!inserted) {
+      this.probeAdapterHealth();
+      for (const pm of preparedMembers) {
+        record(pm.trace, 'insertError', undefined, {
+          deliveryMode: 'inline',
+          control: 'input',
+          payloadChars: pm.payload.length,
+        });
+      }
+      if (!stale()) {
+        useAppState.getState().addNotification({
+          type: 'warning',
+          title: 'Inline delivery blocked',
+          message: 'Check the draft before inserting or attaching this result manually.',
+        });
+        this.machine.settleTurn('failed', 'inline_blocked');
+      }
+    }
+    return members.length - 1;
   }
 
   private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
@@ -919,12 +1200,18 @@ export class AutomationService {
   private scheduleCoalescedSubmit(autoSubmitDelay: number): void {
     const hadPending = this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null;
     this.clearPendingSubmit();
-    if (!hadPending) this.submitDeferStart = Date.now();
+    const startedAt = Date.now();
+    if (!hadPending) this.submitDeferStart = startedAt;
     const batch = activeAutomationBatch(),
       turn = this.machine.activeTurn,
       trace = this.submission;
     const deadline = this.submitDeferStart + 60_000,
       localAbort = new AbortController();
+    const configuredDelayMs = Math.max(0, autoSubmitDelay * 1000);
+    const graceMs = 800;
+    const delayUntil = startedAt + configuredDelayMs;
+    let readySince: number | null = null;
+    let lastCountdownEndsAt: number | null = null;
     this.pendingSubmitAbort = localAbort;
     const onTurnAbort = () => localAbort.abort();
     turn?.signal.addEventListener('abort', onTurnAbort, { once: true });
@@ -976,27 +1263,56 @@ export class AutomationService {
       return waiting || busy || this.submitInFlight;
     };
 
-    const runWait = async (graceMs: number) => {
+    const updateCountdown = (endsAt: number) => {
+      const countdownCard = this.activeSubmitCountdownCard ?? this.findLatestCompletedCard();
+      if (!countdownCard) return;
+      if (lastCountdownEndsAt === endsAt && this.activeSubmitCountdownCard === countdownCard) return;
+      lastCountdownEndsAt = endsAt;
+      this.activeSubmitCountdownCard = countdownCard;
+      showCardCountdown(countdownCard, {
+        phase: 'submit',
+        endsAt,
+        totalMs: Math.max(1, endsAt - startedAt),
+        onCancel: () => this.cancelTurn('user_abort'),
+      });
+    };
+
+    const runWait = async () => {
       try {
         while (!localAbort.signal.aborted) {
           if (this.checkConversation() || (batch?.validTurn && !batch.current) || turn?.signal.aborted) {
             if (turn?.reason === 'navigation' || (batch?.validTurn && !batch.current)) record(trace, 'navigation');
             return;
           }
-          const remaining = deadline - Date.now();
+          const now = Date.now();
+          const remaining = deadline - now;
           if (isWaitingOrBusy()) {
-            const res =
-              remaining <= 0
-                ? 'timed_out'
-                : await waitForCondition({
-                    check: () => this.checkConversation() || !isWaitingOrBusy(),
-                    timeoutMs: remaining,
-                    pollMs: 250,
-                    pauseWhileHidden: true,
-                    signal: localAbort.signal,
-                    observeTarget: document.body,
-                  });
-            if (res === 'aborted') return;
+            readySince = null;
+            if (remaining <= 0) {
+              this.pendingResults = [];
+              record(trace, 'noSubmit');
+              return;
+            }
+            const waitAbort = new AbortController();
+            const onLocalAbort = () => waitAbort.abort();
+            localAbort.signal.addEventListener('abort', onLocalAbort, { once: true });
+            const wake = () => waitAbort.abort();
+            this.submitWake = wake;
+            let res: 'met' | 'timed_out' | 'aborted';
+            try {
+              res = await waitForCondition({
+                check: () => this.checkConversation() || !isWaitingOrBusy(),
+                timeoutMs: remaining,
+                pollMs: 250,
+                pauseWhileHidden: true,
+                signal: waitAbort.signal,
+                observeTarget: document.body,
+              });
+            } finally {
+              localAbort.signal.removeEventListener('abort', onLocalAbort);
+              if (this.submitWake === wake) this.submitWake = null;
+            }
+            if (localAbort.signal.aborted) return;
             if (res === 'timed_out') {
               this.pendingResults = [];
               record(trace, 'noSubmit');
@@ -1004,29 +1320,39 @@ export class AutomationService {
             }
             continue;
           }
-          if (graceMs > 0) {
-            const waitMs = remaining > 0 ? Math.min(graceMs, remaining) : graceMs;
-            const res = await new Promise<'timeout' | 'aborted'>(resolve => {
-              if (localAbort.signal.aborted) return resolve('aborted');
-              const onAbort = () => {
-                if (this.pendingSubmitTimer !== null) {
-                  clearTimeout(this.pendingSubmitTimer);
-                  this.pendingSubmitTimer = null;
-                }
-                resolve('aborted');
-              };
-              localAbort.signal.addEventListener('abort', onAbort, { once: true });
-              this.pendingSubmitTimer = window.setTimeout(() => {
-                localAbort.signal.removeEventListener('abort', onAbort);
-                this.pendingSubmitTimer = null;
-                resolve('timeout');
-              }, waitMs);
+          if (readySince === null) readySince = now;
+          const eligibleAt = Math.max(delayUntil, readySince + graceMs);
+          const waitMs = Math.max(0, eligibleAt - now);
+          if (waitMs > 0) {
+            updateCountdown(eligibleAt);
+            const res = await waitForCondition({
+              check: () =>
+                this.checkConversation() ||
+                Boolean(batch?.validTurn && !batch.current) ||
+                Boolean(turn?.signal.aborted) ||
+                isWaitingOrBusy(),
+              timeoutMs: waitMs,
+              pollMs: 250,
+              pauseWhileHidden: true,
+              signal: localAbort.signal,
+              observeTarget: document.body,
             });
             if (res === 'aborted') return;
-            graceMs -= waitMs;
+            if (res === 'met') {
+              readySince = null;
+              continue;
+            }
+          }
+          if (this.checkConversation() || (batch?.validTurn && !batch.current) || turn?.signal.aborted) {
+            if (turn?.reason === 'navigation' || (batch?.validTurn && !batch.current)) record(trace, 'navigation');
+            return;
+          }
+          if (isWaitingOrBusy()) {
+            readySince = null;
             continue;
           }
-          if (this.pendingSubmitAbort === localAbort) this.pendingSubmitAbort = null;
+          if (this.pendingSubmitAbort !== localAbort) return;
+          this.pendingSubmitAbort = null;
           if (this.getAutomationState()?.autoSubmit) void this.handleAutoSubmit(trace);
           else {
             this.pendingResults = [];
@@ -1040,22 +1366,8 @@ export class AutomationService {
       }
     };
 
-    const delay = 1000 + autoSubmitDelay * 1000;
-    const countdownCard = this.findLatestCompletedCard();
-    if (countdownCard) {
-      this.activeSubmitCountdownCard = countdownCard;
-      showCardCountdown(countdownCard, {
-        phase: 'submit',
-        endsAt: Date.now() + delay,
-        totalMs: delay,
-        onCancel: () => this.cancelTurn('user_abort'),
-      });
-    }
-    const firstCheck = Math.min(delay, Math.max(0, deadline - Date.now()));
-    this.pendingSubmitTimer = window.setTimeout(() => {
-      this.pendingSubmitTimer = null;
-      if (!localAbort.signal.aborted) void runWait(delay - firstCheck + 800);
-    }, firstCheck);
+    updateCountdown(Math.max(delayUntil, startedAt + graceMs));
+    void runWait();
   }
 
   private trailerDiagnosis(detail: ToolExecutionCompleteDetail): string | undefined {

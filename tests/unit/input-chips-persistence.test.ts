@@ -253,4 +253,46 @@ describe('InputChipManager staged-chip persistence', () => {
     expect(stored?.buckets['https://chatgpt.com/c/chat-fresh']?.chips).toHaveLength(1);
     expect(stored?.buckets['https://chatgpt.com/c/chat-c']?.chips).toHaveLength(1);
   });
+
+  it('captures batched options.blocks as independent chips with one render and one persist write', async () => {
+    const adapter = makeFakeAdapter();
+    const blocks = Array.from(
+      { length: 8 },
+      (_, i) => `<function_result call_id="${i + 1}">batch-${i + 1}</function_result>`,
+    );
+    const renderSpy = vi.spyOn(inputChips as any, 'renderBar');
+    const writeSpy = vi.spyOn(inputChips as any, 'writeBucket');
+
+    const ok = inputChips.tryCapture(adapter, blocks.join('\n\n'), {
+      source: 'tool-result',
+      blocks,
+    } as any);
+    expect(ok).toBe(true);
+    await mgr.persistQueue;
+
+    expect(mgr.chips).toHaveLength(8);
+    expect(renderSpy).toHaveBeenCalledTimes(1);
+    expect(writeSpy).toHaveBeenCalledTimes(1);
+
+    // Remove middle chip (#4, index 3) and verify reload preserves the other 7
+    const middleId = mgr.chips[3]!.id;
+    mgr.removeChip(middleId);
+    await mgr.persistQueue;
+
+    inputChips.teardown();
+    const restored = await inputChips.restoreForAdapter(adapter);
+    expect(restored).toBe(7);
+    expect(mgr.chips.map(c => c.text)).toEqual(blocks.filter((_, i) => i !== 3));
+
+    let flushedText = '';
+    const flushAdapter = makeFakeAdapter(async (text: string) => {
+      flushedText = text;
+      return true;
+    });
+    inputChips.teardown();
+    await inputChips.restoreForAdapter(flushAdapter);
+    expect(await inputChips.flushBeforeSubmit(flushAdapter)).toBe(true);
+    expect(flushedText).toContain(blocks.filter((_, i) => i !== 3).join('\n\n'));
+    expect(flushedText).not.toContain('batch-4');
+  });
 });

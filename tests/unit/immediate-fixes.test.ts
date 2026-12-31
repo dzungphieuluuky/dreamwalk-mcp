@@ -261,9 +261,9 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     const { service, deliver, submitForm } = await delivery(true, 65);
     try {
       deliver('403', 'delayed');
-      await vi.advanceTimersByTimeAsync(66000);
+      await vi.advanceTimersByTimeAsync(65000);
       expect(submitForm).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(200);
       expect(submitForm).toHaveBeenCalledTimes(1);
     } finally {
       service.cleanup();
@@ -442,7 +442,7 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
     try {
       expect(capturedBeforeInput).toBeDefined();
       await service.triggerTestAutomation({ callId: 'edit-1', result: 'ok' });
-      await vi.advanceTimersByTimeAsync(1300);
+      await vi.advanceTimersByTimeAsync(300);
       capturedBeforeInput!({ isTrusted: true, target: input } as unknown as Event);
 
       await vi.advanceTimersByTimeAsync(2500);
