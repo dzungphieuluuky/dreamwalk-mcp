@@ -108,6 +108,7 @@ function createEmptyTotals() {
     llmOutputTokensEst: 0,
     tokensSavedEst: 0,
     policyBlocks: 0,
+    errorClasses: {},
   };
 }
 
@@ -278,6 +279,8 @@ export function createMetricsCollector({
     const isRpcError = Boolean(!response || response.error);
     const isToolError = !isRpcError && Boolean(response?.result?.isError);
     const status = isRpcError ? 'rpc_error' : isToolError ? 'tool_error' : 'ok';
+    const rawErrorClass = response?.result?.structuredContent?.errorClass;
+    const errorClass = typeof rawErrorClass === 'string' && rawErrorClass ? rawErrorClass : null;
 
     const inputChars = isTool ? measureChars(args) : 0;
     const outputChars = measureResponseChars(response);
@@ -292,6 +295,9 @@ export function createMetricsCollector({
     } else if (isRpcError) {
       totals.rpcErrors += 1;
       totals.errors += 1;
+    }
+    if (isTool && errorClass && errorClass !== 'ok') {
+      totals.errorClasses[errorClass] = (totals.errorClasses[errorClass] ?? 0) + 1;
     }
     totals.inputChars += inputChars;
     totals.outputChars += outputChars;
@@ -368,6 +374,7 @@ export function createMetricsCollector({
       status,
       errorCode: obs.error_code ?? null,
       exitCode: obs.exit_code ?? null,
+      ...(errorClass ? { errorClass } : {}),
       durationMs: round2(safeDuration),
       ...(safeTtfb !== null ? { ttfbMs: round2(safeTtfb) } : {}),
       inputChars,
@@ -719,8 +726,10 @@ export function createMetricsCollector({
       now: safeNow(),
       totals: {
         ...totals,
+        errorClasses: { ...totals.errorClasses },
         totalTokensEst: totals.inputTokensEst + totals.outputTokensEst + totals.llmOutputTokensEst,
         errorRate: totals.requests > 0 ? Math.min(1, totals.errors / totals.requests) : 0,
+        toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.rpcErrors) / totals.toolCalls) : 0,
       },
       latency: {
         ...latencyPct,

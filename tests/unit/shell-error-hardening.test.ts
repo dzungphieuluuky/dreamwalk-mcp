@@ -171,4 +171,54 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
       { numRuns: 100 },
     );
   });
+
+  it('aggregates errorClass counts and toolErrorRate in metrics.mjs without counting diagnostic_exit as toolError', async () => {
+    const { createMetricsCollector } = await import('../../scripts/proxy/metrics.mjs');
+    const collector = createMetricsCollector({ now: () => 1_000_000 });
+    try {
+      const okEv = collector.onRpcEnd({
+        method: 'tools/call',
+        name: 'dreamwalk.sh',
+        durationMs: 12,
+        response: { result: { structuredContent: { errorClass: 'ok' } } },
+      });
+      expect(okEv.errorClass).toBe('ok');
+
+      const diagEv = collector.onRpcEnd({
+        method: 'tools/call',
+        name: 'dreamwalk.sh',
+        durationMs: 18,
+        response: { result: { isError: false, structuredContent: { errorClass: 'diagnostic_exit', exitCode: 1 } } },
+      });
+      expect(diagEv.status).toBe('ok');
+      expect(diagEv.errorClass).toBe('diagnostic_exit');
+
+      collector.onRpcEnd({
+        method: 'tools/call',
+        name: 'dreamwalk.sh',
+        durationMs: 99,
+        response: { result: { isError: true, structuredContent: { errorClass: 'not_found', exitCode: 127 } } },
+      });
+
+      collector.onRpcEnd({
+        method: 'ping',
+        name: 'ping',
+        durationMs: 1,
+        response: { result: {} },
+      });
+
+      const snap = collector.snapshot();
+      expect(snap.totals.toolCalls).toBe(3);
+      expect(snap.totals.toolErrors).toBe(1);
+      expect(snap.totals.errorClasses).toEqual({ diagnostic_exit: 1, not_found: 1 });
+      expect(snap.totals.toolErrorRate).toBeCloseTo(1 / 3, 5);
+      expect(snap.totals.errorRate).toBeCloseTo(1 / 4, 5);
+
+      collector.reset();
+      expect(collector.snapshot().totals.errorClasses).toEqual({});
+      expect(collector.snapshot().totals.toolErrorRate).toBe(0);
+    } finally {
+      collector.close();
+    }
+  });
 });
