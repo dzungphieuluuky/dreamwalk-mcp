@@ -498,13 +498,13 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
 
     const shCoerced = [
       '~~~text',
-      hdr({ id: 3, tool: 'dreamwalk.sh', timeout_ms: '1500', shell: null, cwd: null }),
+      hdr({ id: 3, tool: 'dreamwalk.sh', timeout_ms: '1500', stall_timeout_ms: '0', shell: null, cwd: null }),
       'echo ok',
       endLine(3),
       '~~~',
     ].join('\n');
     expect(complete(shCoerced)).toBe(true);
-    expect(extractJSONParameters(shCoerced)).toEqual({ timeout_ms: 1500, command: 'echo ok' });
+    expect(extractJSONParameters(shCoerced)).toEqual({ timeout_ms: 1500, stall_timeout_ms: 0, command: 'echo ok' });
 
     for (const bad of [
       [hdr({ id: 4, tool: 'dreamwalk.read', path: 'a.ts', start: 'abc' }), endLine(4)].join('\n'),

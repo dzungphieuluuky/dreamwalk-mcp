@@ -94,8 +94,9 @@ async function allocatePort(): Promise<number> {
   return port;
 }
 
-function writeProxyConfig(root: string, provider: string, ambiguous: boolean) {
+function writeProxyConfig(root: string, provider: string, ambiguous: boolean, eagerTools?: string[]) {
   const config = {
+    eagerTools,
     mcpServers: Object.fromEntries(
       (ambiguous ? [provider, 'second'] : [provider]).map(name => [
         name,
@@ -256,12 +257,13 @@ async function clearExtensionState(worker: ExtensionWorker, preserveLedgerSessio
 }
 
 export const test = base.extend<
-  { lab: Lab; automation: Automation; provider: string },
+  { lab: Lab; automation: Automation; provider: string; eagerTools: string[] | undefined },
   { extensionDir: string; workerLab: WorkerLab }
 >({
   extensionDir: [resolve('dist'), { scope: 'worker' }],
   automation: [{}, { option: true }],
   provider: ['sample', { option: true }],
+  eagerTools: [undefined, { option: true }],
   workerLab: [
     async ({ extensionDir: dist }, use) => {
       const root = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-worker-'));
@@ -424,10 +426,10 @@ export const test = base.extend<
     },
     { scope: 'worker' },
   ],
-  lab: async ({ automation, provider, workerLab }, use, info) => {
+  lab: async ({ automation, provider, workerLab, eagerTools }, use, info) => {
     const { context, parked, extensionId, workerUrl, activeRouting, visitedOrigins, origRoute, origUnroute } =
       workerLab;
-    const isDefaultConfig = provider === 'sample' && !automation.ambiguous;
+    const isDefaultConfig = provider === 'sample' && !automation.ambiguous && !eagerTools;
     const log = info.outputPath('proxy.log');
     const traceEnabled = process.env.CI === 'true' || process.env.CI === '1' || process.env.PW_TRACE === '1';
 
@@ -500,7 +502,7 @@ export const test = base.extend<
         activePort = await allocatePort();
         testOrigin = 'http://127.0.0.1:' + activePort;
         activeRouting.allowedPorts.add(activePort);
-        writeProxyConfig(activeRoot, provider, Boolean(automation.ambiguous));
+        writeProxyConfig(activeRoot, provider, Boolean(automation.ambiguous), eagerTools);
       }
 
       const record = join(activeRoot, 'calls.jsonl');

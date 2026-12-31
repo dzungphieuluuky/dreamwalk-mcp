@@ -313,14 +313,14 @@ function decodeEnvelopeBody(
 
 const COERCE_POS_INT_RE = /^[+]?\d+$/;
 
-function coercePositiveInt(val: unknown): number | undefined | 'invalid' {
+function coerceInt(val: unknown, minimum = 1): number | undefined | 'invalid' {
   if (val === undefined || val === null) return undefined;
-  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= 1 ? val : 'invalid';
+  if (typeof val === 'number') return Number.isSafeInteger(val) && val >= minimum ? val : 'invalid';
   if (typeof val === 'string') {
     const s = val.trim();
     if (!COERCE_POS_INT_RE.test(s)) return 'invalid';
     const n = Number(s);
-    return Number.isSafeInteger(n) && n >= 1 ? n : 'invalid';
+    return Number.isSafeInteger(n) && n >= minimum ? n : 'invalid';
   }
   return 'invalid';
 }
@@ -374,18 +374,18 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     if (typeof header.path !== 'string' || header.path.length === 0) {
       return headerError('"path" must be a non-empty string.');
     }
-    const start = coercePositiveInt(header.start);
+    const start = coerceInt(header.start);
     if (start === 'invalid') {
       return headerError('"start" must be a positive integer.');
     }
-    const end = coercePositiveInt(header.end);
+    const end = coerceInt(header.end);
     if (end === 'invalid') {
       return headerError('"end" must be a positive integer.');
     }
     if (start !== undefined && end !== undefined && end < start) {
       return headerError('"end" must be >= "start".');
     }
-    const maxBytes = coercePositiveInt(header.max_bytes);
+    const maxBytes = coerceInt(header.max_bytes);
     if (maxBytes === 'invalid') {
       return headerError('"max_bytes" must be a positive integer.');
     }
@@ -455,7 +455,7 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     if (fixedStrings === 'invalid') {
       return headerError('"fixed_strings" must be a boolean.');
     }
-    const maxResults = coercePositiveInt(header.max_results);
+    const maxResults = coerceInt(header.max_results);
     if (maxResults === 'invalid') {
       return headerError('"max_results" must be a positive integer.');
     }
@@ -494,7 +494,7 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
   }
   const keyErr = checkAllowedKeys(keys, SHELL_ALLOWED_KEYS);
   if (keyErr) return keyErr;
-  const timeoutMs = coercePositiveInt(header.timeout_ms);
+  const timeoutMs = coerceInt(header.timeout_ms);
   if (typeof timeoutMs !== 'number') {
     return headerError('"timeout_ms" must be a positive integer.');
   }
@@ -510,6 +510,9 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     return headerError('"encoding" must be "utf8" or "base64".');
   }
   const params: Record<string, unknown> = { timeout_ms: timeoutMs };
+  const stallTimeoutMs = coerceInt(header.stall_timeout_ms, 0);
+  if (stallTimeoutMs === 'invalid') return headerError('"stall_timeout_ms" must be a non-negative integer.');
+  if (stallTimeoutMs !== undefined) params.stall_timeout_ms = stallTimeoutMs;
   if (shell !== undefined) params.shell = shell;
   if (cwd !== undefined) params.cwd = cwd;
   return {

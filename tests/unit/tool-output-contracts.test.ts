@@ -559,6 +559,11 @@ describe('2. Live proxy built-in outputs -> Draft 2020-12 + validateToolOutput +
     const failDur = (failRes.structuredContent as { durationMs?: number }).durationMs;
     expect(failRes.content[0].text).toContain(`${failDur}ms`);
 
+    const stallArgs = { command: 'sleep 2', stall_timeout_ms: 150 };
+    const stallRes = (await executeBuiltinTool('sh', stallArgs)) as ToolResultLike;
+    expect(validator.validate(stallRes.structuredContent as never).valid).toBe(true);
+    assertRendererParity(builtinMod.renderShOutput, stallArgs, stallRes, 'sh stall');
+
     const timeoutArgs = { command: 'sleep 2', timeout_ms: 150 };
     const timeoutRes = (await executeBuiltinTool('sh', timeoutArgs)) as ToolResultLike;
     expect(timeoutRes.isError).toBe(true);

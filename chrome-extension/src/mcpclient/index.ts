@@ -83,6 +83,7 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
   const adapted = rawTools.map(tool => ({
     name: tool.name,
     providerId: tool.providerId,
+    promptEager: tool.promptEager,
     _meta: tool._meta,
     description: tool.description || '',
     inputSchema: pickSchema(tool.inputSchema, tool.input_schema) ?? { type: 'object', properties: {} },
@@ -98,6 +99,7 @@ export function normalizeToolsFromPrimitives(primitives: any[]): any[] {
     return {
       name: clean.name,
       ...(clean.providerId && { providerId: clean.providerId }),
+      ...(clean.promptEager !== undefined && { promptEager: clean.promptEager }),
       description: clean.description,
       input_schema: clean.inputSchema,
       schema: JSON.stringify(clean.inputSchema),

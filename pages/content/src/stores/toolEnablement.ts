@@ -63,6 +63,10 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['395629d00c413ea6', 'f8312c14e8c1c8bb'],
     ['67ca99b495227122', 'f8312c14e8c1c8bb'],
     ['9a866183855e2536', 'f8312c14e8c1c8bb'],
+    ['395629d00c413ea6', 'cad99aca24182e1f'],
+    ['67ca99b495227122', 'cad99aca24182e1f'],
+    ['9a866183855e2536', 'cad99aca24182e1f'],
+    ['f8312c14e8c1c8bb', 'cad99aca24182e1f'],
   ],
   'dreamwalk.search': [
     ['bd611ac48779403d', '49f05be2a82c0256'],

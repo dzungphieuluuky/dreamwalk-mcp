@@ -50,6 +50,7 @@ function sanitizeJsonStrings(value: unknown): unknown {
 }
 
 export interface ToolDefinition extends ToolIdentity {
+  promptEager?: boolean;
   description: string;
   inputSchema: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
@@ -69,6 +70,7 @@ export interface CanonicalTool {
   input_schema: Record<string, unknown>;
   schema: string;
   providerId?: string;
+  promptEager?: boolean;
   annotations?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   uri?: string;
@@ -130,6 +132,7 @@ export function normalizeToolRecord(raw: unknown): CanonicalTool | null {
   if (typeof raw.providerId === 'string' && raw.providerId.length > 0) {
     out.providerId = raw.providerId;
   }
+  if (typeof raw.promptEager === 'boolean') out.promptEager = raw.promptEager;
   if (isRecord(raw.annotations)) {
     out.annotations = raw.annotations;
   }
@@ -199,6 +202,8 @@ export function sanitizeTools(values: unknown[]) {
         description: typeof raw.description === 'string' ? stripInvisibleUnicode(raw.description) : '',
         inputSchema: objectSchema(raw.inputSchema, 'inputSchema'),
       };
+      const eager = isRecord(raw._meta) ? raw._meta['dreamwalk/eager'] : raw.promptEager;
+      if (typeof eager === 'boolean') tool.promptEager = eager;
       const provider = isRecord(raw._meta) ? raw._meta['dreamwalk/provider'] : raw.providerId;
       if (
         typeof provider === 'string' &&

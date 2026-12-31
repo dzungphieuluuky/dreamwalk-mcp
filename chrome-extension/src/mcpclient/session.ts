@@ -316,6 +316,7 @@ export class McpSession {
         return {
           name: def.name,
           ...(def.providerId && { providerId: def.providerId }),
+          ...(def.promptEager !== undefined && { promptEager: def.promptEager }),
           description: def.description,
           ...(def.annotations && { annotations: def.annotations }),
           ...(def.outputSchema && { outputSchema: def.outputSchema }),

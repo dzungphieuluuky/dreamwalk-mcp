@@ -199,7 +199,7 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
       editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
       editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
       search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'cwd', 'shell', 'encoding'],
+      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'encoding'],
     });
 
     // Compile-time type checks (verified by tsc; erased at runtime).
@@ -562,7 +562,7 @@ describe('3. Single-source sync & parity invariants', () => {
       editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
       editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
       search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'cwd', 'shell', 'encoding'],
+      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'encoding'],
     };
 
     expect(envelopeKeys).toEqual(expected);

@@ -30,6 +30,7 @@ export interface Primitive {
 export interface NormalizedTool {
   name: string;
   providerId?: string;
+  promptEager?: boolean;
   description: string;
   annotations?: ToolAnnotations;
   input_schema: any;

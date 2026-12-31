@@ -22,6 +22,9 @@ test.describe('discovery-first prompt, enabled-only lookup, and compact signatur
     await lab.connect();
 
     const text = await readInstructionsText(page);
+    expect(text).toContain('· 4 tools');
+    expect(text).not.toContain('Brave test');
+    expect(text).not.toContain('start_process');
     const tokens = [...text.matchAll(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /g)].map(m => m[1]!);
     expect(tokens.length).toBeGreaterThanOrEqual(3);
     const token = tokens[0]!;
@@ -49,6 +52,28 @@ test.describe('discovery-first prompt, enabled-only lookup, and compact signatur
     await lookupCard1.getByRole('button', { name: 'Show details', exact: true }).click();
     await expect(lookupCard1.locator('.result-pre')).toContainText('sample.echo');
 
+    const schema = await turnAndRun(page, schemaBlock!.replace('provider.tool', 'sample.echo'));
+    await expect(schema.getByRole('status')).toHaveText('get_tool_schema finished');
+    await schema.getByRole('button', { name: 'Show details', exact: true }).click();
+    await expect(schema.locator('.result-pre')).toContainText('Brave test echo');
+    const draft = page.getByPlaceholder('Message');
+    await draft.fill('Preserve this draft');
+    const echo = await turnAndRun(
+      page,
+      [
+        '~~~text',
+        `@@DW_CALL ${token} {"id":7,"tool":"sample.echo","message":"on demand"}`,
+        `@@DW_END ${token} 7`,
+        '~~~',
+      ].join('\n'),
+    );
+    await expect(echo.getByRole('status')).toHaveText('sample.echo finished');
+    await echo.getByRole('button', { name: 'Show details', exact: true }).click();
+    await expect(echo.locator('.result-pre')).toContainText('on demand');
+    await expect(draft).toHaveValue('Preserve this draft');
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+    await page.screenshot({ path: info.outputPath('deferred-call.png') });
+
     // Disable sample.echo in the sidebar Tools tab and confirm tool_lookup excludes it.
     await page
       .getByRole('radio', { name: /^Tools/ })
@@ -69,7 +94,18 @@ test.describe('discovery-first prompt, enabled-only lookup, and compact signatur
     await lookupCard2.getByRole('button', { name: 'Show details', exact: true }).click();
     await expect(lookupCard2.locator('.result-pre')).not.toContainText('sample.echo');
 
-    expect(lab.calls()).toEqual([]);
+    expect(lab.calls().map(call => call.name)).toEqual(['echo']);
+  });
+
+  test.describe('explicit pins', () => {
+    test.use({ eagerTools: ['sample.echo'] });
+    test('lists only the selected upstream tool alongside built-ins', async ({ lab }) => {
+      await lab.connect();
+      const prompt = await readInstructionsText(lab.page);
+      expect(prompt).toContain('· 5 tools');
+      expect(prompt).toContain('sample.echo');
+      expect(prompt).not.toContain('start_process');
+    });
   });
 
   test('shows compact Expected signature (not pretty JSON) on non-EDIT_* dreamwalk.edit validation error', async ({

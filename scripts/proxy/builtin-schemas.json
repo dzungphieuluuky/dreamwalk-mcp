@@ -337,7 +337,7 @@
   },
   {
     "name": "sh",
-    "description": "Execute a shell command with bounded stdout/stderr and timeout. Use for builds, tests, git, or system tools; prefer `read`, `edit`, and `search` for file inspection, edits, and text search. Defaults: timeout_ms=30000 (min 100, max 300000), stream cap=131072 bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. Returns \"[exit code · duration]\" (or timeout header) plus captured stdout and optional \"[stderr]\" section. Example: {\"command\":\"git status -s && npm test\",\"timeout_ms\":30000,\"cwd\":\".\"}.",
+    "description": "Execute a shell command with bounded stdout/stderr and timeout. Use for builds, tests, git, or system tools; prefer `read`, `edit`, and `search` for file inspection, edits, and text search. Defaults: timeout_ms=30000 (min 100, max 300000), stall_timeout_ms=30000 (0 disables idle detection), stream cap=131072 bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. Returns \"[exit code · duration]\" (or timeout header) plus captured stdout and optional \"[stderr]\" section. Example: {\"command\":\"git status -s && npm test\",\"timeout_ms\":30000,\"cwd\":\".\"}.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -355,6 +355,12 @@
           "maximum": 300000,
           "default": 30000,
           "description": "Timeout in milliseconds (default 30000)."
+        },
+        "stall_timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30000,
+          "description": "Stop after this many milliseconds without stdout or stderr. Set 0 for quiet commands."
         },
         "cwd": {
           "type": "string",
@@ -404,6 +410,16 @@
         "timeoutMs": {
           "type": "integer",
           "minimum": 0
+        },
+        "errorClass": {
+          "type": "string"
+        },
+        "stallTimeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "command": {
+          "type": "string"
         },
         "durationMs": {
           "type": "integer",

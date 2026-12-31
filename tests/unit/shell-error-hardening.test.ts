@@ -214,12 +214,73 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
       expect(snap.totals.toolErrorRate).toBeCloseTo(1 / 3, 5);
       expect(snap.totals.errorRate).toBeCloseTo(1 / 4, 5);
 
+      collector.onRpcEnd({
+        method: 'tools/call',
+        name: 'dreamwalk.sh',
+        durationMs: 150,
+        response: { result: { isError: true, structuredContent: { errorClass: 'stall_timeout' } } },
+      });
+      expect(collector.snapshot().totals.errorClasses.stall_timeout).toBe(1);
+      expect(collector.snapshot().totals.toolErrors).toBe(2);
+
       collector.reset();
       expect(collector.snapshot().totals.errorClasses).toEqual({});
       expect(collector.snapshot().totals.toolErrorRate).toBe(0);
     } finally {
       collector.close();
     }
+  });
+});
+
+describe('dreamwalk.sh idle timeout', () => {
+  it('stops silent commands promptly and explains how to run quiet builds', async () => {
+    const command = 'sleep 2';
+    const start = performance.now();
+    const result = await builtinTools.executeBuiltinTool('sh', { command, stall_timeout_ms: 150 });
+    expect(performance.now() - start).toBeLessThan(1500);
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { errorClass: 'stall_timeout', stallTimeoutMs: 150, command, timedOut: true },
+      content: [{ text: expect.stringContaining('stall_timeout_ms') }],
+    });
+  });
+
+  it('escalates if SIGTERM is ignored and retains partial output', async () => {
+    const result = await builtinTools.executeBuiltinTool('sh', {
+      command: "trap '' TERM; printf ready; exec sleep 2",
+      stall_timeout_ms: 150,
+      timeout_ms: 1500,
+    });
+    expect(result).toMatchObject({
+      structuredContent: { errorClass: 'stall_timeout', stdout: 'ready', durationMs: expect.any(Number) },
+    });
+    expect(result.structuredContent.durationMs).toBeLessThan(1200);
+  });
+
+  it.each([1, 2])('refreshes on every chunk from fd %i without newlines', async fd => {
+    const result = await builtinTools.executeBuiltinTool('sh', {
+      command: `for i in 1 2 3 4 5; do printf x >&${fd}; sleep 0.1; done`,
+      stall_timeout_ms: 250,
+    });
+    expect(result).toMatchObject({
+      structuredContent: { errorClass: 'ok', [fd === 1 ? 'stdout' : 'stderr']: 'xxxxx' },
+    });
+  });
+
+  it('keeps the hard deadline when idle detection is disabled or cannot fire earlier', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: 100, max: 180 }), async timeout_ms => {
+        for (const stall_timeout_ms of [0, timeout_ms, timeout_ms + 1]) {
+          const result = await builtinTools.executeBuiltinTool('sh', {
+            command: 'sleep 1',
+            timeout_ms,
+            stall_timeout_ms,
+          });
+          expect(result).toMatchObject({ isError: true, structuredContent: { errorClass: 'timeout' } });
+        }
+      }),
+      { numRuns: 3 },
+    );
   });
 });
 

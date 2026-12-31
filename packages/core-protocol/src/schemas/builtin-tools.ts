@@ -91,6 +91,13 @@ export const ShParamsSchema = Type.Object(
         description: shTimeoutDesc,
       }),
     ),
+    stall_timeout_ms: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        default: 30_000,
+        description: 'Stop after this many milliseconds without stdout or stderr. Set 0 for quiet commands.',
+      }),
+    ),
     cwd: Type.Optional(Type.String({ description: 'Working directory for the command.' })),
     shell: Type.Optional(Type.String({ description: 'Optional shell executable override.' })),
   },
@@ -197,6 +204,9 @@ export const ShOutputSchema = Type.Object(
     signal: Type.Union([Type.String(), Type.Null()]),
     timedOut: Type.Boolean(),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    errorClass: Type.Optional(Type.String()),
+    stallTimeoutMs: Type.Optional(Type.Integer({ minimum: 1 })),
+    command: Type.Optional(Type.String()),
     durationMs: Type.Integer({ minimum: 0 }),
     stdout: Type.String(),
     stderr: Type.String(),
@@ -282,9 +292,12 @@ export function renderShOutput(_args: ShArgs, value: ShOutput): ToolTextContent[
   if (value.error !== undefined) {
     return [{ type: 'text', text: `[exit error · ${value.durationMs}ms]\n${value.error}` }];
   }
-  const header = value.timedOut
-    ? `[timed out after ${value.timeoutMs}ms · ${value.durationMs}ms]`
-    : `[exit ${value.exitCode !== null ? value.exitCode : value.signal || 'signal'} · ${value.durationMs}ms]`;
+  const header =
+    value.errorClass === 'stall_timeout'
+      ? `[no output for ${value.stallTimeoutMs}ms · ${value.durationMs}ms] Increase stall_timeout_ms, set it to 0, or enable verbose output.`
+      : value.timedOut
+        ? `[timed out after ${value.timeoutMs}ms · ${value.durationMs}ms]`
+        : `[exit ${value.exitCode !== null ? value.exitCode : value.signal || 'signal'} · ${value.durationMs}ms]`;
   return [
     {
       type: 'text',
@@ -361,7 +374,7 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     description:
       `Execute a shell command with bounded stdout/stderr and timeout. ` +
       `Use for builds, tests, git, or system tools; prefer \`read\`, \`edit\`, and \`search\` for file inspection, edits, and text search. ` +
-      `Defaults: timeout_ms=${DEFAULT_SH_TIMEOUT_MS} (min ${MIN_SH_TIMEOUT_MS}, max ${MAX_SH_TIMEOUT_MS}), stream cap=${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
+      `Defaults: timeout_ms=${DEFAULT_SH_TIMEOUT_MS} (min ${MIN_SH_TIMEOUT_MS}, max ${MAX_SH_TIMEOUT_MS}), stall_timeout_ms=30000 (0 disables idle detection), stream cap=${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
       `Returns "[exit code · duration]" (or timeout header) plus captured stdout and optional "[stderr]" section. ` +
       `Example: {"command":"git status -s && npm test","timeout_ms":${DEFAULT_SH_TIMEOUT_MS},"cwd":"."}.`,
     parameters: ShParamsSchema,

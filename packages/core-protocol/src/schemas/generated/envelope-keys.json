@@ -37,6 +37,7 @@
     "id",
     "tool",
     "timeout_ms",
+    "stall_timeout_ms",
     "cwd",
     "shell",
     "encoding"

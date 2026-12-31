@@ -29,6 +29,7 @@ const isClaudeHost = (hostname?: string): boolean => {
 };
 
 type PromptTool = ToolIdentity & {
+  promptEager?: boolean;
   description?: string;
   schema?: unknown;
   inputSchema?: unknown;
@@ -67,6 +68,11 @@ export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; e
 }
 
 export function filterPromptTools<T extends PromptTool>(tools: T[]): T[] {
+  if (tools.some(t => t.promptEager !== undefined)) return tools.filter(t => t.promptEager === true);
+  return primaryTools(tools);
+}
+
+function primaryTools<T extends PromptTool>(tools: T[]): T[] {
   const suite = resolveCoreSuite(tools);
   if (suite)
     return suite.search ? [suite.read, suite.edit, suite.sh, suite.search] : [suite.read, suite.edit, suite.sh];
@@ -181,7 +187,7 @@ export const commandFormat = (
       ? "Set-Location C:\\repo; Select-String -Path src\\* -Pattern 'foo'; npm test"
       : "cd /repo && grep -rn 'foo' src/ && npm test";
   return `Always use the exact function name "${tool}".${tool.endsWith('.start_process') ? ' Never shorten it to "start_process".' : ''}
-Token ${token}, int "id", "timeout_ms" (opt "shell"). Raw ${shellLabel} (no JSON escape), ~~~text (4+ if ~~~), @@DW_END ${token} <id> alone, stop. Backticks/~~~/[N]: "encoding":"base64" + base64 body. Do not append commentary or repeat the call.
+Token ${token}, int "id", "timeout_ms" (opt "shell", "stall_timeout_ms" defaults to 30000 without output, 0 disables). Raw ${shellLabel} (no JSON escape), ~~~text (4+ if ~~~), @@DW_END ${token} <id> alone, stop. Backticks/~~~/[N]: "encoding":"base64" + base64 body. Do not append commentary or repeat the call.
 
 ~~~text
 @@DW_CALL ${token} {"id":1,"tool":${JSON.stringify(tool)},"timeout_ms":30000}
@@ -237,21 +243,8 @@ function splitProviderTool(tool: PromptTool): { provider: string; shortName: str
   return { provider: 'general', shortName: tool.name };
 }
 
-function formatOtherToolsGrouped(
-  tools: PromptTool[],
-  token: string,
-  options: { includeDescriptions: boolean; maxPerProvider: number | null },
-): string {
-  if (!tools.length) return '';
-  const groups = new Map<string, Array<{ shortName: string; description?: string }>>();
-  for (const tool of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
-    const { provider, shortName } = splitProviderTool(tool);
-    const list = groups.get(provider);
-    const entry = { shortName, description: tool.description };
-    if (list) list.push(entry);
-    else groups.set(provider, [entry]);
-  }
-  const lines = [
+function discoveryExamples(token: string) {
+  return [
     '\nOther tools — find via tool_lookup, inspect via get_tool_schema (call any tool with inline keys or JSON body):',
     '~~~text',
     `@@DW_CALL ${token} {"id":5,"tool":"tool_lookup","query":"keyword"}`,
@@ -262,6 +255,22 @@ function formatOtherToolsGrouped(
     `@@DW_END ${token} 6`,
     '~~~',
   ];
+}
+
+function formatOtherToolsGrouped(
+  tools: PromptTool[],
+  token: string,
+  options: { includeDescriptions: boolean; maxPerProvider: number | null },
+): string {
+  const groups = new Map<string, Array<{ shortName: string; description?: string }>>();
+  for (const tool of [...tools].sort((a, b) => a.name.localeCompare(b.name))) {
+    const { provider, shortName } = splitProviderTool(tool);
+    const list = groups.get(provider);
+    const entry = { shortName, description: tool.description };
+    if (list) list.push(entry);
+    else groups.set(provider, [entry]);
+  }
+  const lines = discoveryExamples(token);
   for (const [provider, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     if (options.includeDescriptions && options.maxPerProvider === null) {
       lines.push(`${provider}:`);
@@ -294,12 +303,18 @@ function fnv1aHex(input: string): string {
 }
 
 /** Include Hashline and RTK support so capability changes refresh inserted instructions. */
-export function catalogHash(tools: Array<{ name: string; description: string }>, rtkAvailable = false): string {
+export function catalogHash(
+  tools: Array<{ name: string; description: string }>,
+  rtkAvailable = false,
+  deferred = false,
+): string {
   const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
   return fnv1aHex(
     sorted
       .map(tool => `${tool.name}|${oneLiner(tool.description)}${supportsHashline(tool) ? '|hashline' : ''}`)
-      .join('\n') + (rtkAvailable ? '|rtk' : ''),
+      .join('\n') +
+      (rtkAvailable ? '|rtk' : '') +
+      (deferred ? '|discovery' : ''),
   );
 }
 
@@ -352,8 +367,18 @@ function formatToolSchemas(
   return out;
 }
 
+type InstructionTool = PromptTool & { schema: string; description: string };
+
+function promptCatalog(tools: InstructionTool[], rtkAvailable: boolean) {
+  const kept = filterPromptTools(tools);
+  const deferred = tools.some(t => t.promptEager === false);
+  const managed = deferred || kept.some(t => t.promptEager);
+  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable, deferred)} · ${kept.length} tools`;
+  return { kept, managed, catalogFooter };
+}
+
 export const generateInstructionsCompact = (
-  tools: Array<{ name: string; schema: string; description: string }>,
+  tools: InstructionTool[],
   customInstructions?: string,
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
@@ -365,11 +390,11 @@ export const generateInstructionsCompact = (
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
-  const kept = filterPromptTools(tools);
-  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable)} · ${kept.length} tools`;
-  if (!kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
+  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable);
+  if (!managed && !kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
-  const primaryName = kept[0]!.name;
+  const primary = managed ? primaryTools(kept) : kept;
+  const primaryName = primary[0]?.name;
   const isWin = hostOs === 'windows';
   const custom = formatCustomInstructions(customInstructions, customInstructionsEnabled);
   const suite = resolveCoreSuite(kept);
@@ -380,8 +405,10 @@ export const generateInstructionsCompact = (
   const delimiter = getSessionDelimiter();
   const token = delimiter.replace(/^DW_END_/, '');
 
-  const mechanics = suite
-    ? `# How to call the tools
+  const mechanics = !primaryName
+    ? '# How to call the tools'
+    : suite
+      ? `# How to call the tools
 
 - No native tools/python/canvas. One @@DW_CALL (batch_call: multi-read); wait for <function_result>; never invent.
 - Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
@@ -399,18 +426,18 @@ ${coreSuiteFormat(
   delimiter,
   hostOs,
 )}`
-    : `# How to call the tools
+      : `# How to call the tools
 
 No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
-- ${primaryName} — ${oneLiner(kept[0]!.description)}
+- ${primaryName} — ${oneLiner(primary[0]!.description)}
 - Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}). File writes: <=1 file/call (<120 lines), ~~~~text for Markdown/HTML/JS.${rtkLine}
 
 ${commandFormat(primaryName, delimiter, hostOs, hostname, rtkAvailable)}
 
 ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "shell":"bash"; append ; git diff -- <file>.' : 'Edits: prefer sd -F, ast-grep -U, or heredocs over sed/awk/python3 -c; append && git diff -- <file>.'}`;
 
-  const keptNames = new Set(kept.map(t => t.name));
-  const otherTools = tools.filter(t => !keptNames.has(t.name));
+  const primaryNames = new Set((!managed || suite ? primary : primary.slice(0, 1)).map(t => t.name));
+  const otherTools = tools.filter(t => !primaryNames.has(t.name));
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
   const assemble = (otherBlock: string, activeReflections: readonly string[] = reflections) =>
@@ -426,6 +453,14 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
     return assemble(otherBlock, []);
   };
 
+  if (managed) {
+    const pins = otherTools.filter(t => t.promptEager);
+    const discovery = otherTools.length ? discoveryExamples(token).join('\n') + '\n' : '';
+    const list = pins.map(t => `- ${t.name} — ${oneLiner(t.description)}\n`).join('');
+    const candidate = assemble(discovery + list);
+    if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
+    return fitWithReflectionTrim(discovery + pins.map(t => t.name).join(', '));
+  }
   if (!showOtherTools) return fitWithReflectionTrim('');
   const ladder: Array<{ includeDescriptions: boolean; maxPerProvider: number | null }> = [
     { includeDescriptions: true, maxPerProvider: null },
@@ -445,7 +480,7 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
 };
 
 export const generateInstructionsJson = (
-  tools: Array<{ name: string; schema: string; description: string }>,
+  tools: InstructionTool[],
   customInstructions?: string,
   customInstructionsEnabled?: boolean,
   hostOs: HostOs = detectHostOs(),
@@ -457,9 +492,8 @@ export const generateInstructionsJson = (
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
-  const kept = filterPromptTools(tools);
-  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable)} · ${kept.length} tools`;
-  if (!kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
+  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable);
+  if (!managed && !kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
   const suite = resolveCoreSuite(kept);
   const base = generateInstructionsCompact(
@@ -473,6 +507,6 @@ export const generateInstructionsJson = (
   )
     .replace(/^\[Dreamwalk MCP Instructions\]/, '[Dreamwalk Operational Instructions]')
     .replace(`\n  ${catalogFooter}\n`, '');
-  const schemas = formatToolSchemas(kept, Boolean(suite));
+  const schemas = kept.length ? formatToolSchemas(kept, Boolean(suite)) : '';
   return `${base}${schemas}\n${catalogFooter}\n`;
 };

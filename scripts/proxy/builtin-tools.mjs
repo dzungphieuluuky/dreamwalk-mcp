@@ -426,7 +426,8 @@ export const NONINTERACTIVE_SHELL_ENV = Object.freeze({
   NO_COLOR: '1',
 });
 
-const DIAGNOSTIC_EXIT1_RE = /^(?:(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:(?:grep|rg|egrep|fgrep|find|diff|test)\b|\[(?:\s|$))|git\s+(?:grep|diff)\b)/;
+const DIAGNOSTIC_EXIT1_RE =
+  /^(?:(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:(?:grep|rg|egrep|fgrep|find|diff|test)\b|\[(?:\s|$))|git\s+(?:grep|diff)\b)/;
 
 export function classifyShellExit(command, exitCode, signal = null, timedOut = false) {
   if (timedOut) return { isError: true, errorClass: 'timeout' };
@@ -475,6 +476,10 @@ async function runSh(args = {}, options = {}) {
     if (!Number.isFinite(args.timeout_ms)) return textResult('timeout_ms must be a finite number.', true);
     timeoutMs = Math.max(MIN_SH_TIMEOUT_MS, Math.min(MAX_SH_TIMEOUT_MS, Math.round(args.timeout_ms)));
   }
+  const { stall_timeout_ms: stallTimeoutMs = 30_000 } = args;
+  if (!Number.isSafeInteger(stallTimeoutMs) || stallTimeoutMs < 0) {
+    return textResult('stall_timeout_ms must be a non-negative integer.', true);
+  }
   const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd : undefined;
   const [shellCmd, shellArgs] = chooseShell(args.command, args.shell);
   const env = sanitizeShellEnv(process.env);
@@ -517,24 +522,25 @@ async function runSh(args = {}, options = {}) {
       notifyFirstOutput();
       stderrCap.push(chunk);
     },
-    onTimeout: () => {
+    stallTimeoutMs,
+    onTimeout: stalled => {
       const durationMs = Math.max(0, Date.now() - startMs);
       const stdout = stdoutCap.text();
       const stderr = stderrCap.text();
-      return textResult(
-        formatShellBody(`[timed out after ${timeoutMs}ms · ${durationMs}ms]`, stdoutCap, stderrCap),
-        true,
-        {
-          exitCode: null,
-          signal: null,
-          timedOut: true,
-          errorClass: 'timeout',
-          timeoutMs,
-          durationMs,
-          stdout,
-          stderr,
-        },
-      );
+      const header = stalled
+        ? `[no output for ${stallTimeoutMs}ms · ${durationMs}ms] Increase stall_timeout_ms, set it to 0, or enable verbose output.`
+        : `[timed out after ${timeoutMs}ms · ${durationMs}ms]`;
+      return textResult(formatShellBody(header, stdoutCap, stderrCap), true, {
+        exitCode: null,
+        signal: null,
+        timedOut: true,
+        errorClass: stalled ? 'stall_timeout' : 'timeout',
+        ...(stalled && { stallTimeoutMs, command: args.command }),
+        timeoutMs,
+        durationMs,
+        stdout,
+        stderr,
+      });
     },
     onError: err => {
       const durationMs = Math.max(0, Date.now() - startMs);

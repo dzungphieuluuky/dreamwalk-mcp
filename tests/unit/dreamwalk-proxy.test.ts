@@ -382,7 +382,10 @@ describe('server-manager.mjs (DreamwalkServerManager)', () => {
         if (method === 'initialize') {
           console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion || '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'no-res-prompts', version: '1' } } }));
         } else if (method === 'tools/list') {
-          console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [{ name: 'ok', inputSchema: { type: 'object' } }] } }));
+          const result = params.cursor === 'more'
+            ? { tools: [{ name: 'later', inputSchema: { type: 'object' } }] }
+            : { tools: [{ name: 'ok', inputSchema: { type: 'object' } }], nextCursor: 'more' };
+          console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
         } else {
           console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }));
         }
@@ -396,6 +399,8 @@ describe('server-manager.mjs (DreamwalkServerManager)', () => {
     });
 
     expect(manager.servers.get('minimal')?.connected).toBe(true);
+    const list = await manager.handleRequest({ jsonrpc: '2.0', id: 9, method: 'tools/list' });
+    expect(list?.result?.tools).toMatchObject([{ name: 'minimal.ok' }, { name: 'minimal.later' }]);
     const resources = await manager.handleRequest({ jsonrpc: '2.0', id: 10, method: 'resources/list' });
     const prompts = await manager.handleRequest({ jsonrpc: '2.0', id: 11, method: 'prompts/list' });
     expect(resources?.error).toBeUndefined();

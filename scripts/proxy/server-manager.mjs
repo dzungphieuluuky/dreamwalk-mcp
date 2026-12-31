@@ -15,6 +15,7 @@ import {
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
 const MAX_RTK_PROBE_BYTES = 256;
+const MAX_TOOL_PAGES = 100;
 
 export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platform = process.platform } = {}) {
   let child;
@@ -106,6 +107,12 @@ export class DreamwalkServerManager {
     }
     if (!isPlainObject(parsed) || !isPlainObject(parsed.mcpServers)) {
       throw new Error('Invalid proxy configuration: missing or non-object mcpServers');
+    }
+    if (
+      parsed.eagerTools !== undefined &&
+      (!Array.isArray(parsed.eagerTools) || parsed.eagerTools.some(name => typeof name !== 'string' || !name.trim()))
+    ) {
+      throw new Error('Invalid proxy configuration: eagerTools must be an array of non-empty tool names');
     }
     this.config = parsed;
     this.logger?.info?.(`Loaded config ${configPath}`);
@@ -225,8 +232,21 @@ export class DreamwalkServerManager {
         clientInfo: { name: 'dreamwalk-proxy', version: this.version },
       });
       await this._notify(entry, 'notifications/initialized', {});
-      const toolsRes = await this._send(entry, 'tools/list', {});
-      entry.tools = Array.isArray(toolsRes?.tools) ? toolsRes.tools : [];
+      const tools = [];
+      const cursors = new Set();
+      let cursor;
+      while (true) {
+        const page = await this._send(entry, 'tools/list', cursor ? { cursor } : {});
+        if (!Array.isArray(page?.tools)) throw new Error('Invalid upstream tool list');
+        tools.push(...page.tools);
+        cursor = page.nextCursor;
+        if (cursor === undefined || cursor === '') break;
+        if (typeof cursor !== 'string' || cursors.has(cursor) || cursors.size + 1 >= MAX_TOOL_PAGES) {
+          throw new Error('Invalid or excessive upstream tools/list pagination');
+        }
+        cursors.add(cursor);
+      }
+      entry.tools = tools;
       const caps = initRes?.capabilities && typeof initRes.capabilities === 'object' ? initRes.capabilities : {};
       entry.capabilities = caps;
       const listCap = (cap, method, key) =>
@@ -426,14 +446,34 @@ export class DreamwalkServerManager {
     const [kind] = method.split('/');
     if (method === 'tools/list' || method === 'prompts/list' || method === 'resources/list') {
       const items = [];
+      const split =
+        kind === 'tools' && (this.servers.get('dreamwalk')?.builtin || this.config?.eagerTools !== undefined);
+      const pins = split ? new Set(this.config?.eagerTools) : null;
+      const deferred = params?.cursor === 'deferred';
+      if (split && params?.cursor !== undefined && !deferred) return jsonRpcError(id, -32602, 'Invalid tools cursor');
+      let hasDeferred = false;
       for (const [key, route] of this._routes(kind)) {
         if (!route) continue;
         const { item, provider } = route;
         if (kind === 'resources') items.push(item);
         else if (kind === 'prompts') items.push({ ...item, name: key });
-        else items.push({ ...item, name: key, _meta: { ...item._meta, 'dreamwalk/provider': provider } });
+        else {
+          const meta = { ...item._meta, 'dreamwalk/provider': provider };
+          delete meta['dreamwalk/eager'];
+          if (pins) {
+            const eager = Boolean(route.entry.builtin) || pins.has(key);
+            if (!eager) hasDeferred = true;
+            if (eager === deferred) continue;
+            meta['dreamwalk/eager'] = eager;
+          }
+          items.push({ ...item, name: key, _meta: meta });
+        }
       }
-      return { jsonrpc: '2.0', id, result: { [kind]: items } };
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: { [kind]: items, ...(hasDeferred && !deferred && { nextCursor: 'deferred' }) },
+      };
     }
     if (method !== 'tools/call' && method !== 'prompts/get' && method !== 'resources/read') {
       return jsonRpcError(id, -32601, `Method not found: ${method}`);

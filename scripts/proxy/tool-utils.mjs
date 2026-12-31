@@ -46,27 +46,47 @@ export function spawnManaged(command, args, { env, cwd, platform, detached, stdi
   };
 }
 
-export function runChildWithTimeout(child, timeoutMs, { platform, onTimeout, onError, onClose, onStdout, onStderr }) {
+export function runChildWithTimeout(child, timeoutMs, handlers) {
+  const { platform, stallTimeoutMs, onTimeout, onError, onClose, onStdout, onStderr } = handlers;
   return new Promise(resolve => {
     let settled = false;
-    let timedOut = false;
+    let stalled = false;
+    let idleTimer;
+    let killTimer;
     const finish = result => {
-      if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(idleTimer);
+      clearTimeout(killTimer);
       resolve(result);
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const forceStop = () => {
       safeTerminate(child, { platform, force: true });
-      finish(onTimeout());
-    }, timeoutMs);
+      finish(onTimeout(stalled));
+    };
+    const timer = setTimeout(forceStop, timeoutMs);
     timer.unref?.();
+    if (stallTimeoutMs > 0 && stallTimeoutMs < timeoutMs) {
+      idleTimer = setTimeout(() => {
+        stalled = true;
+        safeTerminate(child, { platform });
+        // The hard deadline remains armed during the SIGTERM grace period.
+        killTimer = setTimeout(forceStop, 250);
+      }, stallTimeoutMs);
+      idleTimer.unref?.();
+      const refresh = () => {
+        if (!settled && !stalled) idleTimer.refresh();
+      };
+      child.stdout?.on('data', refresh);
+      child.stderr?.on('data', refresh);
+    }
     if (onStdout) child.stdout?.on('data', onStdout);
     if (onStderr) child.stderr?.on('data', onStderr);
-    child.once('error', err => finish(onError(err)));
+    child.once('error', err => {
+      if (!settled && !stalled) finish(onError(err));
+    });
     child.once('close', (code, signal) => {
-      if (!timedOut) finish(onClose(code, signal));
+      if (!settled) finish(stalled ? onTimeout(true) : onClose(code, signal));
     });
   });
 }

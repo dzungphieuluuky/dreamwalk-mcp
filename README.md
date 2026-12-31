@@ -164,10 +164,11 @@ Dreamwalk lists up to three exchanges, oldest first, with the number of parts in
 
 ## Configure the proxy
 
-The [launcher](scripts/dreamwalk.mjs) reuses the home configuration on subsequent runs. Edit it and restart the proxy to change servers. The starter file looks like this.
+The [launcher](scripts/dreamwalk.mjs) reuses the home configuration on subsequent runs. Edit it and restart the proxy to change servers. The starter file enables the four built-in tools. This example adds Desktop Commander and pins one tool in the prompt.
 
 ```json
 {
+  "eagerTools": ["desktop-commander.start_process"],
   "mcpServers": {
     "desktop-commander": {
       "command": "npx",
@@ -176,6 +177,8 @@ The [launcher](scripts/dreamwalk.mjs) reuses the home configuration on subsequen
   }
 }
 ```
+
+With built-ins active, the first `tools/list` page contains the four Dreamwalk tools plus exact, fully qualified names from `eagerTools`. Omit the array or use `[]` to defer all upstream tools. Clients follow `nextCursor` for the remaining definitions. The extension keeps enabled tools available through `tool_lookup` and `get_tool_schema`. Pinning does not grant permission to run a tool. With built-ins disabled, omit `eagerTools` to keep the existing upstream-only catalog.
 
 To use an existing file without creating the starter file, pass `--config`. The default home configuration restricts HTTP CORS to extension origins. With an explicit config, pass that restriction yourself.
 

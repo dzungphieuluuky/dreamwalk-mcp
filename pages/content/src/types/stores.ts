@@ -23,6 +23,7 @@ export type ConnectionStatus = 'connected' | 'disconnected' | 'connecting' | 'er
 export interface Tool {
   name: string;
   providerId?: string;
+  promptEager?: boolean;
   annotations?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   description: string;

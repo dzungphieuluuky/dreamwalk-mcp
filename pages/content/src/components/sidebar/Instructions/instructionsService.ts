@@ -75,6 +75,7 @@ function getNormalizedEnabledTools(): Array<{ name: string; description: string;
     .map(tool => ({
       name: tool.name,
       providerId: tool.providerId,
+      promptEager: tool.promptEager,
       description: tool.description || '',
       schema: JSON.stringify(resolveToolInputSchema(tool) ?? {}),
     }));
@@ -88,7 +89,7 @@ export function computeInstructionsInputSignature(): string {
   const allSig = safeTools
     .map(
       tool =>
-        `${tool.providerId || ''}:${tool.name}:${tool.description || ''}:${supportsHashline(tool)}:${JSON.stringify(resolveToolInputSchema(tool) ?? {})}`,
+        `${tool.providerId || ''}:${tool.name}:${tool.promptEager}:${tool.description || ''}:${supportsHashline(tool)}:${JSON.stringify(resolveToolInputSchema(tool) ?? {})}`,
     )
     .sort()
     .join('|');

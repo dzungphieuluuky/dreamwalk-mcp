@@ -106,6 +106,24 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await expect(editCard.getByRole('status')).toHaveText('dreamwalk.edit finished');
       expect(readFileSync(targetFile, 'utf8')).toContain('AFTER_EDIT');
 
+      const stalled = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} {"id":40,"tool":"dreamwalk.sh","timeout_ms":5000,"stall_timeout_ms":150}`,
+          'printf started; sleep 2',
+          `@@DW_END ${token} 40`,
+          '~~~',
+        ].join('\n'),
+      );
+      await stalled.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(stalled.getByRole('status')).toHaveText('dreamwalk.sh failed');
+      await stalled.getByRole('button', { name: 'Show details', exact: true }).click();
+      await expect(stalled.getByRole('note')).toContainText('no output for 150ms');
+      await expect(stalled.getByRole('note')).toContainText('started');
+      await expect(draft).toHaveValue('Keep this draft');
+      await page.screenshot({ path: info.outputPath('shell-stall.png') });
+
       // 4. Verify via dreamwalk.sh.
       const shCard = await turn(
         page,
