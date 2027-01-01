@@ -33,14 +33,17 @@ export function redactString(text) {
   return out;
 }
 
+const sensitiveKey = /(?:token|secret|password|api_?key|authorization)/i;
+
 export function redactValue(value, depth = 0) {
-  if (depth > 6 || value == null) return value;
+  if (depth > 6) return '[REDACTED]';
+  if (value == null) return value;
   if (typeof value === 'string') return redactString(value);
   if (Array.isArray(value)) return value.map(item => redactValue(item, depth + 1));
   if (typeof value === 'object') {
     const out = {};
     for (const [key, item] of Object.entries(value)) {
-      if (/(?:token|secret|password|api_?key|authorization)/i.test(key) && typeof item === 'string') {
+      if (sensitiveKey.test(key)) {
         out[key] = '[REDACTED]';
       } else {
         out[key] = redactValue(item, depth + 1);
@@ -71,7 +74,8 @@ export function summarizeToolCall(name, args) {
   if (SEARCH_TOOL_RE.test(name) && typeof args.query === 'string' && args.query.trim()) {
     return cap(`"${clean(redactString(args.query))}"`, 40);
   }
-  for (const [, val] of Object.entries(args)) {
+  for (const [key, val] of Object.entries(args)) {
+    if (sensitiveKey.test(key)) continue;
     if (typeof val === 'string' && val.trim()) return cap(clean(redactString(val)), 40);
     if (typeof val === 'number' || typeof val === 'boolean') return String(val);
   }

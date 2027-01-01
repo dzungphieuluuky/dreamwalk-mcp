@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
@@ -427,7 +427,7 @@ export const NONINTERACTIVE_SHELL_ENV = Object.freeze({
 });
 
 const DIAGNOSTIC_EXIT1_RE =
-  /^(?:(?:env\s+)?(?:\/(?:usr\/)?bin\/)?(?:(?:grep|rg|egrep|fgrep|find|diff|test)\b|\[(?:\s|$))|git\s+(?:grep|diff)\b)/;
+  /^(?:(?:env[ \t]+)?(?:\/(?:usr\/)?bin\/)?(?:grep|rg|egrep|fgrep|diff|test|\[)|git[ \t]+(?:grep|diff))(?:[ \t]|$)/;
 
 export function classifyShellExit(command, exitCode, signal = null, timedOut = false) {
   if (timedOut) return { isError: true, errorClass: 'timeout' };
@@ -436,9 +436,9 @@ export function classifyShellExit(command, exitCode, signal = null, timedOut = f
   if (exitCode === 127) return { isError: true, errorClass: 'not_found' };
   if (exitCode === 126) return { isError: true, errorClass: 'permission_denied' };
   if (exitCode === 1 && typeof command === 'string') {
-    const segments = command.split(/(?:&&|\|\||;|\|)/);
-    const tail = (segments[segments.length - 1] ?? '').trim();
-    if (DIAGNOSTIC_EXIT1_RE.test(tail)) return { isError: false, errorClass: 'diagnostic_exit' };
+    if (!/[;&|<>\r\n`$()]/.test(command) && DIAGNOSTIC_EXIT1_RE.test(command.trim())) {
+      return { isError: false, errorClass: 'diagnostic_exit' };
+    }
   }
   return { isError: true, errorClass: 'nonzero_exit' };
 }
@@ -579,7 +579,9 @@ async function runSh(args = {}, options = {}) {
 }
 
 const MAX_IDENTICAL_FAILURES = 2;
-let lastToolFailure = { key: null, count: 0 };
+const failures = new Map();
+const FAILURE_WINDOW_MS = 60_000;
+const MAX_FAILURE_SCOPES = 128;
 
 export function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -589,19 +591,27 @@ export function canonicalJson(value) {
 }
 
 export function resetLoopBreaker() {
-  lastToolFailure = { key: null, count: 0 };
+  failures.clear();
 }
 
 export async function executeBuiltinTool(name, args = {}, options = {}) {
   if (name !== 'read' && name !== 'edit' && name !== 'sh' && name !== 'search') {
     return textResult(`Unknown built-in tool: ${name}`, true);
   }
-  const callKey = `${name}:${canonicalJson(args)}`;
-  if (lastToolFailure.key === callKey && lastToolFailure.count >= MAX_IDENTICAL_FAILURES) {
+  const scope = options.loopScope;
+  const scoped = typeof scope === 'string' && scope.length > 0 && scope.length <= 128;
+  const callKey = () => createHash('sha256').update(name + ':' + canonicalJson(args)).digest('hex');
+  const previous = scoped ? failures.get(scope) : undefined;
+  if (
+    !options.manual &&
+    previous?.count >= MAX_IDENTICAL_FAILURES &&
+    previous.expiresAt > Date.now() &&
+    previous.key === callKey()
+  ) {
     return textResult(
-      `Loop broken: ${name} failed ${lastToolFailure.count} times in a row with identical arguments. Change your approach or inspect the error before retrying.`,
+      `Loop broken: ${name} failed ${previous.count} times in a row with identical arguments. Change your approach or inspect the error before retrying.`,
       true,
-      { errorClass: 'loop_broken', tool: name, consecutiveFailures: lastToolFailure.count },
+      { errorClass: 'loop_broken', tool: name, consecutiveFailures: previous.count },
     );
   }
   let result;
@@ -609,11 +619,16 @@ export async function executeBuiltinTool(name, args = {}, options = {}) {
   else if (name === 'edit') result = await runEdit(args);
   else if (name === 'sh') result = await runSh(args, options);
   else result = await runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
-  if (result?.isError === true) {
-    lastToolFailure =
-      lastToolFailure.key === callKey ? { key: callKey, count: lastToolFailure.count + 1 } : { key: callKey, count: 1 };
-  } else {
-    lastToolFailure = { key: null, count: 0 };
+  if (scoped) {
+    const last = failures.get(scope);
+    failures.delete(scope);
+    if (!options.manual && result?.isError === true) {
+      const now = Date.now();
+      const key = callKey();
+      const count = last?.key === key && last.expiresAt > now ? last.count + 1 : 1;
+      if (failures.size >= MAX_FAILURE_SCOPES) failures.delete(failures.keys().next().value);
+      failures.set(scope, { key, count, expiresAt: now + FAILURE_WINDOW_MS });
+    }
   }
   return result;
 }

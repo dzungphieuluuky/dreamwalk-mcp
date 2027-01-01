@@ -84,6 +84,7 @@ it('requires positive non-conflicting discovery hints on trusted bridges', () =>
     toolName,
     bridgeMode: 'native',
     automated: true,
+    commandGuardrail: true,
     args: { command: 'pwd' },
     trustedBridges: ['native'],
     bridgePolicies: { native: { trusted: true, allowedTools: [] } },

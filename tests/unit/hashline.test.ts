@@ -2,13 +2,18 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 import { applyHashline, snapshotDigest, SnapshotStore } from '../../scripts/proxy/hashline.mjs';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof fsPromises>();
   return { ...fs, rename: vi.fn(fs.rename), writeFile: vi.fn(fs.writeFile) };
+});
+
+afterEach(() => {
+  vi.mocked(fsPromises.rename).mockReset();
+  vi.mocked(fsPromises.writeFile).mockReset();
 });
 
 it('refuses a direct-write fallback and preserves concurrent external changes during commit', async () => {

@@ -857,7 +857,7 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
     toolName,
     args: gateArgs,
     automated: derivedAutomated,
-    commandGuardrail: opts.commandGuardrail ? await opts.commandGuardrail() : true,
+    commandGuardrail: opts.commandGuardrail ? await opts.commandGuardrail() : false,
     bridgeMode: opts.bridgeMode,
     ...hints,
     storedEnablement: resolveScopedEnablement(gateStorage, providerKey),

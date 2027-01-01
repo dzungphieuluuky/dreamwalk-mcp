@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { expect } from '@playwright/test';
 import { call, test, turn, turnAndRun } from './fixture';
 
@@ -34,6 +35,33 @@ test('only a real approval writes the file, and the next write needs its own app
   );
   await expect(read.locator('.result-pre')).toHaveText('second draft');
   expect(nonArmCalls().map(c => c.name)).toEqual(['write', 'write', 'read']);
+});
+
+test('a manual read recovers after two automated failures and a blocked retry', async ({ lab }, info) => {
+  const { page } = lab;
+  await lab.connect();
+  const arm = await turnAndRun(page, call('echo', 990, 'arm-session'));
+  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  const path = info.outputPath('recovery.txt');
+  const read = (id: number) =>
+    turn(
+      page,
+      [`@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'dreamwalk.read', path })}`, `@@DW_END BRVTST ${id}`].join('\n'),
+    );
+  for (const id of [1, 2, 3]) {
+    const card = await read(id);
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.read failed');
+    await expect(card).toContainText(id === 3 ? 'Loop broken' : 'Cannot read');
+  }
+  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByText('Auto Execute', { exact: true }).click();
+  await page.locator('.mcp-close-button').click();
+  await writeFile(path, 'repaired');
+  const manual = await read(4);
+  await manual.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(manual.getByRole('status')).toHaveText('dreamwalk.read finished');
+  await expect(manual.locator('.result-pre')).toContainText('repaired');
+  expect(await page.evaluate(() => window.submissions)).toEqual([]);
 });
 
 test('serial calls survive a slow tool and replay of the same assistant block', async ({ lab }) => {
@@ -290,7 +318,7 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   };
   const toggle = await open();
   await expect(toggle).not.toBeChecked();
-  await expect(page.getByText(/Destructive commands may run/)).toBeVisible();
+  await expect(page.getByText(/Shell commands require manual approval/)).toBeVisible();
   await expect(page.locator('.mcp-hover-overlay')).toHaveCount(0);
   await page.locator('.mcp-popover').screenshot({ path: info.outputPath('guardrail-off.png'), animations: 'disabled' });
   const label = page.getByText('Command Guardrail', { exact: true });
@@ -343,7 +371,11 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await page.getByRole('button', { name: 'Disable guardrail', exact: true }).click();
   await expect(toggle).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
-  await expect((await turn(page, command(3))).getByRole('status')).toHaveText('sample.start_process finished');
+  const manual = await turn(page, command(3));
+  await expect(manual).toContainText('requires manual approval');
+  expect(calls().filter(c => c.args.command)).toEqual([]);
+  await manual.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(manual.getByRole('status')).toHaveText('sample.start_process finished');
   expect(
     calls()
       .filter(c => c.args.message !== 'arm-session')

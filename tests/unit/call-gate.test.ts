@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { evaluateCallGate, migrateLegacyBridgePolicies } from '../../chrome-extension/src/background/callGate';
 
@@ -78,10 +79,36 @@ describe('background callGate', () => {
 
 describe('start_process command approval', () => {
   const toolName = 'desktop-commander.start_process';
-  const input = { toolName, storedEnablement: [toolName], automated: true, destructive: true, bridgeMode: 'sse' };
-  it('only relaxes command classification, preserving validation and tool permissions', () => {
+  const input = {
+    toolName,
+    storedEnablement: [toolName],
+    automated: true,
+    commandGuardrail: true,
+    destructive: true,
+    bridgeMode: 'sse',
+  };
+  it('requires approval for every command without an explicit guardrail opt-in', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom('sh', 'dreamwalk.sh', toolName), fc.string(), (name, command) => {
+        for (const commandGuardrail of [undefined, false]) {
+          const call = {
+            ...input,
+            toolName: name,
+            storedEnablement: [name],
+            allowedTools: [name],
+            commandGuardrail,
+            args: { command },
+          };
+          expect(evaluateCallGate(call).code).toBe('approval_required');
+          expect(evaluateCallGate({ ...call, automated: false }).ok).toBe(true);
+        }
+      }),
+    );
+  });
+
+  it('preserves validation and tool permissions', () => {
     const call = { ...input, commandGuardrail: false, args: { command: 'rm example' } };
-    expect(evaluateCallGate(call).ok).toBe(true);
+    expect(evaluateCallGate(call).ok).toBe(false);
     expect(evaluateCallGate({ ...call, commandGuardrail: true }).ok).toBe(false);
     expect(evaluateCallGate({ ...call, args: undefined }).ok).toBe(false);
     expect(evaluateCallGate({ ...call, allowedTools: [] }).ok).toBe(false);
@@ -173,7 +200,7 @@ describe('start_process command approval', () => {
     expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"' } }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, commandGuardrail: false, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(
-      true,
+      false,
     );
     for (const name of ['start_process', 'mcp__desktop__start_process', 'server-start_process']) {
       expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name] }).ok).toBe(true);
@@ -395,6 +422,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
         toolName,
         storedEnablement: [toolName],
         automated: true,
+        commandGuardrail: true,
         destructive: true,
         bridgeMode: 'sse',
       };
@@ -402,7 +430,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
       expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x' }, allowedTools: [toolName] }).ok).toBe(
         false,
       );
-      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(false);
     }
   });
 

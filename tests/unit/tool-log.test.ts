@@ -1,3 +1,4 @@
+import * as fc from 'fast-check';
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +35,41 @@ describe('tool-log', () => {
     expect(redactString('node app.js --token supersecret')).toBe('node app.js --token [REDACTED]');
     expect(redactString('API_KEY=xyz987 ls')).toBe('API_KEY=[REDACTED] ls');
     expect(redactValue({ command: 'ls', token: 'topsecret' })).toEqual({ command: 'ls', token: '[REDACTED]' });
+  });
+
+  it('keeps sensitive arguments out of previews and nested records', async () => {
+    await fc.assert(
+      fc.property(
+        fc.constantFrom('token', 'password', 'apiKey', 'Authorization'),
+        fc.integer({ min: 0, max: 12 }),
+        (key, depth) => {
+          const secret = 'private-fixture-value';
+          expect(summarizeToolCall('lab.login', { [key]: secret })).not.toContain(secret);
+          let args: unknown = { [key]: [secret] };
+          for (let i = 0; i < depth; i++) args = { wrapper: args };
+          expect(JSON.stringify(redactValue(args))).not.toContain(secret);
+        },
+      ),
+    );
+  });
+
+  it('does not copy sensitive arguments into the terminal or JSONL previews', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dw-preview-'));
+    tempDirs.push(dir);
+    const log = createCallLogger(dir);
+    const terminal = createTerminal({ callLog: log } as any);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      const call = { method: 'tools/call', name: 'lab.login', meta: {}, args: { password: 'private-fixture-value' } };
+      terminal.rpcStart(call);
+      terminal.rpcEnd({ ...call, id: 1, response: { result: { content: [] } }, durationMs: 2 });
+      expect(JSON.stringify(stderr.mock.calls)).not.toContain('private-fixture-value');
+      const record = readFileSync(log.filePath, 'utf8');
+      expect(record).not.toContain('private-fixture-value');
+      expect(JSON.parse(record).action.arguments.password).toBe('[REDACTED]');
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it('redacts broader secret formats, quoted secrets, URL userinfo, file basename, cwd, and preview', () => {

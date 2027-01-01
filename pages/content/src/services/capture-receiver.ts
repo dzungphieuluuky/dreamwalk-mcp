@@ -3,6 +3,8 @@
  * them into the active AI adapter's chat input. If no adapter is active yet the
  * payload is buffered and flushed when one activates.
  */
+import { getComposerInput, isComposerClear } from './automation-delivery';
+import { inputChips } from './input-chips';
 import { useAppState } from '../stores/appState';
 import { createLogger } from '@extension/shared/lib/logger';
 
@@ -78,17 +80,35 @@ const INSERT_RETRIES = 15;
 const INSERT_RETRY_DELAY = 1000;
 
 async function insertCapture(payload: CapturePayload): Promise<'inserted' | 'failed'> {
+  const url = location.href;
   // On a freshly-opened AI tab the adapter activates before the site's SPA has
   // rendered its chat input, so insertText can fail at first — retry briefly.
   for (let attempt = 0; attempt < INSERT_RETRIES; attempt++) {
     const plugin = useAppState.getState().getActiveAdapter()?.plugin;
+    if (location.href !== url) return 'failed';
     try {
+      const input = payload.autoSubmit && plugin?.submitForm && getComposerInput(plugin);
+      const clear = input && isComposerClear(plugin) && !inputChips.hasPendingChips();
       if (plugin?.insertText && (await plugin.insertText(payload.text, { source: 'capture' })) !== false) {
         logger.debug('[CaptureReceiver] Capture inserted');
-        if (payload.autoSubmit && plugin.submitForm) {
-          setTimeout(() => {
-            plugin.submitForm?.().catch(err => logger.error('[CaptureReceiver] Auto-submit failed:', err));
+        if (clear && input && plugin.submitForm) {
+          const current = () =>
+            location.href === url &&
+            useAppState.getState().getActiveAdapter()?.plugin === plugin &&
+            getComposerInput(plugin) === input;
+          const submit = async () => {
+            if (!current() || !payload.text.trim()) return;
+            if (inputChips.hasPendingChips()) {
+              if (!(await inputChips.flushBeforeSubmit(plugin, payload.text)) || !current()) return;
+            } else if (!isComposerClear(plugin, payload.text)) return;
+            await plugin.submitForm?.({ automatic: true });
+          };
+          const cancel = () => clearTimeout(timer);
+          const timer = setTimeout(() => {
+            input.removeEventListener('input', cancel);
+            void submit().catch(err => logger.error('[CaptureReceiver] Auto-submit failed:', err));
           }, AUTO_SUBMIT_DELAY);
+          input.addEventListener('input', cancel, { once: true });
         }
         return 'inserted';
       }

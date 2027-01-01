@@ -41,7 +41,7 @@ const upstream = [
 const names = upstream.map(name => 'desktop-commander.' + name);
 
 async function catalog(eagerTools?: string[]) {
-  const manager = new DreamwalkServerManager({ builtinTools: true, metrics: false });
+  const manager = new DreamwalkServerManager({ builtinTools: true });
   manager.config = { eagerTools };
   manager.servers.set('desktop-commander', {
     connected: true,

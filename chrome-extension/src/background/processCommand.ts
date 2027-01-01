@@ -4,7 +4,6 @@ import { hasCommandInput, isProcessTool, needsCommandGuard } from '../../../pack
 // sends the entire original command to manual review. Never rewrite the command.
 const POSIX_SHELL_RE = /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh$/;
 const POWERSHELL_RE = /^(?:[a-z]:\\windows\\system32\\(?:windowspowershell\\v1\.0\\)?)?(?:powershell|pwsh)(?:\.exe)?$/i;
-const CMD_SHELL_RE = /^(?:[a-z]:\\windows\\system32\\)?cmd(?:\.exe)?$/i;
 const GIT_SHORT_FLAG_RE = /^-[0-9nspbu]+$/;
 const GIT_MAX_COUNT_RE = /^--max-count=\d+$/;
 const SED_PRINT_RE = /^\d+(,\d+)?p$/;
@@ -14,7 +13,6 @@ const RTK_LINES_EQ_RE = /^--(?:max|head|tail)-lines=[1-9]\d*$/;
 
 const isPosixShell = (shell: string): boolean => POSIX_SHELL_RE.test(shell);
 const isPowerShell = (shell: string): boolean => POWERSHELL_RE.test(shell);
-const isCmdShell = (shell: string): boolean => CMD_SHELL_RE.test(shell);
 
 const RTK_PASSTHROUGH_COMMANDS = new Set(['git', 'rg', 'grep', 'find', 'ls', 'wc']);
 const RTK_LEVELS = new Set(['none', 'minimal', 'aggressive']);
@@ -241,13 +239,11 @@ function inspectProcess(args: ProcessArgs, guardrail = true): boolean {
   if (args?.cwd !== undefined && (typeof args.cwd !== 'string' || args.cwd.includes('\0'))) return false;
   if (
     args?.shell !== undefined &&
-    (typeof args.shell !== 'string' ||
-      (!isPosixShell(args.shell) && !isPowerShell(args.shell) && !isCmdShell(args.shell)))
+    (typeof args.shell !== 'string' || (!isPosixShell(args.shell) && !isPowerShell(args.shell)))
   )
     return false;
 
-  if (!guardrail) return true;
-  if (typeof args?.shell === 'string' && isCmdShell(args.shell)) return false;
+  if (!guardrail) return false;
 
   // Char-code tokenizer stopping at unsupported syntax (substitution, redirection,
   // unbalanced quotes, etc.) instead of silently skipping it.

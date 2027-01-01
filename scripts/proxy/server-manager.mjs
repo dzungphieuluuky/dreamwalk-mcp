@@ -516,6 +516,8 @@ export class DreamwalkServerManager {
             return jsonRpcError(id, -32602, formatValidationError(builtinTool, issues));
           }
           result = await entry.handler(item.name, coercedArgs, {
+            loopScope: params._meta?.['dreamwalk/loopScope'],
+            manual: params._meta?.['dreamwalk/manual'] === true,
             onFirstOutput: () => {
               if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
             },

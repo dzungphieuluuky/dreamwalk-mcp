@@ -222,7 +222,7 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
           ? 'legacy_policy'
           : 'no_policy';
     const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
-    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail)) {
+    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail === true)) {
       return {
         ok: false,
         code: 'approval_required',

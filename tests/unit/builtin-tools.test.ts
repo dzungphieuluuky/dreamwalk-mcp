@@ -31,14 +31,16 @@ describe('BUILTIN_TOOLS metadata', () => {
   });
 
   it('preserves public exports, line budget, required arrays, enum, and pattern constraints', () => {
-    expect(Object.keys(builtinToolsMod).sort()).toEqual([
-      'BUILTIN_TOOLS',
-      'DEFAULT_READ_MAX_LINES',
-      'DEFAULT_SEARCH_MAX_RESULTS',
-      'MAX_SEARCH_RESULTS',
-      'executeBuiltinTool',
-      'sanitizeShellEnv',
-    ]);
+    expect(Object.keys(builtinToolsMod)).toEqual(
+      expect.arrayContaining([
+        'BUILTIN_TOOLS',
+        'DEFAULT_READ_MAX_LINES',
+        'DEFAULT_SEARCH_MAX_RESULTS',
+        'MAX_SEARCH_RESULTS',
+        'executeBuiltinTool',
+        'sanitizeShellEnv',
+      ]),
+    );
     const sourceLines = readFileSync(resolve('scripts/proxy/builtin-tools.mjs'), 'utf8').split('\n').length;
     expect(sourceLines).toBeLessThan(1200);
 

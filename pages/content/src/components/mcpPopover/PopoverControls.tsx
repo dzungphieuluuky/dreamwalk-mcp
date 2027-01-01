@@ -194,7 +194,7 @@ export const CommandGuardrail: React.FC<{ disabled: boolean; nested?: boolean }>
       />
       {confirmingDisable && enabled ? (
         <div className="dw-guardrail-confirm" role="alertdialog" aria-label="Disable Command Guardrail confirmation">
-          <p className="dw-guardrail-confirm-copy">Destructive commands may run without approval in this tab.</p>
+          <p className="dw-guardrail-confirm-copy">Shell commands require manual approval.</p>
           <div className="dw-guardrail-confirm-actions">
             <button
               type="button"
@@ -221,9 +221,9 @@ export const CommandGuardrail: React.FC<{ disabled: boolean; nested?: boolean }>
           role="status"
           className={nested ? 'mcp-guardrail-status mcp-guardrail-status--nested' : 'mcp-guardrail-status'}>
           {enabled ? (
-            'Ask before running risky commands.'
+            'Auto Execute can run checked commands. Others need approval.'
           ) : (
-            <strong style={{ display: 'block' }}>⚠ Destructive commands may run without approval in this tab.</strong>
+            <strong style={{ display: 'block' }}>⚠ Shell commands require manual approval.</strong>
           )}
         </div>
       )}

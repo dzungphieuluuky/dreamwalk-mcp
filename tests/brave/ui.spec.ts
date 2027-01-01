@@ -34,7 +34,7 @@ test('keyboard guardrail confirmation and theme changes preserve the warning', a
   await trigger.press('Enter');
   const toggle = page.getByRole('checkbox', { name: 'Command Guardrail' });
   await expect(toggle).not.toBeChecked();
-  const warning = page.getByText(/Destructive commands may run/);
+  const warning = page.getByText(/Shell commands require manual approval/);
   await expect(warning).toBeVisible();
   await expect(page.locator('.mcp-close-button')).toBeFocused();
   for (const id of ['mcp-toggle', 'auto-execute-toggle', 'command-guardrail-toggle']) {
@@ -123,7 +123,7 @@ test.describe('fresh install defaults', () => {
     await expect(page.getByRole('checkbox', { name: 'Auto Submit' })).not.toBeChecked();
     await expect(page.getByRole('checkbox', { name: 'Auto Execute' })).not.toBeChecked();
     await expect(page.getByRole('checkbox', { name: 'Command Guardrail' })).not.toBeChecked();
-    await expect(page.getByText(/Destructive commands may run/)).toBeVisible();
+    await expect(page.getByText(/Shell commands require manual approval/)).toBeVisible();
     await page.screenshot({ path: info.outputPath('fresh-defaults-popover.png'), animations: 'disabled' });
 
     const cdp = await page.context().newCDPSession(page);

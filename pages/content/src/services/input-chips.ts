@@ -3,6 +3,7 @@ import {
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
 import { hostBusy } from './automation-batch';
+import { isComposerClear } from './automation-delivery';
 import type { AdapterPlugin, ChipAnchors } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
 import { useAppState } from '../stores/appState';
@@ -437,9 +438,17 @@ class InputChipManager {
     else if (shelvedByKey.size) this.teardown();
   }
 
-  async flushBeforeSubmit(adapter: AdapterPlugin): Promise<boolean> {
+  async flushBeforeSubmit(adapter: AdapterPlugin, captureText?: string): Promise<boolean> {
     if (this.flushing) return false;
     this.discardStaleResults();
+    if (
+      captureText !== undefined &&
+      (this.chips.length !== 1 ||
+        this.chips[0].source !== 'capture' ||
+        this.chips[0].text !== captureText ||
+        !isComposerClear(adapter))
+    )
+      return false;
     if (!this.chips.length) return true;
     if (adapter !== this.adapter || hostBusy()) return false;
     const flushKey = normalizeConversationKey(location.href);
@@ -470,7 +479,7 @@ class InputChipManager {
       this.stopWatchdog();
       this.removeUI();
     }
-    return true;
+    return captureText === undefined || (!this.chips.length && isComposerClear(adapter, payload));
   }
 
   private composePayload(flushed: Chip[]): string {

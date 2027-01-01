@@ -74,12 +74,15 @@ export function getComposerInput(plugin?: {
   );
 }
 
-export function isComposerClear(plugin?: { getChipAnchors?: () => { input?: HTMLElement | null } | null }): boolean {
+export function isComposerClear(
+  plugin?: { getChipAnchors?: () => { input?: HTMLElement | null } | null },
+  expectedText = '',
+): boolean {
   const input = getComposerInput(plugin);
   if (!input?.isConnected) return false;
   const text =
     input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement ? input.value : input.textContent;
-  if (text?.trim()) return false;
+  if (expectedText ? text !== expectedText : text?.trim()) return false;
   const form = input.closest('form');
   if (form) {
     const fileInput = form.querySelector<HTMLInputElement>('input[type="file"]');

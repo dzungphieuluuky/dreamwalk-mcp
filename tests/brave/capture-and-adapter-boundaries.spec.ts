@@ -59,6 +59,47 @@ test('multiple browser-bridge:insert-capture messages acknowledge and preserve F
   await page.screenshot({ path: info.outputPath('capture-ordered.png') });
 });
 
+for (const scenario of ['clean', 'draft', 'edit', 'during flush', 'navigation', 'second capture']) {
+  test(`capture auto-submit protects the composer — ${scenario}`, async ({ lab }, info) => {
+    const { page, worker } = lab;
+    const input = page.locator('#prompt-textarea');
+    const capture = (text: string) =>
+      worker.evaluate(async text => {
+        const [tab] = await chrome.tabs.query({ url: 'https://chatgpt.com/c/dreamwalk-local' });
+        return chrome.tabs.sendMessage(tab.id!, {
+          type: 'browser-bridge:insert-capture',
+          payload: { text, autoSubmit: true },
+        });
+      }, text);
+    if (scenario === 'draft') await input.pressSequentially('Private draft');
+    expect(await capture('Capture fixture')).toEqual({ success: true });
+    if (scenario === 'edit') await input.pressSequentially('Private draft');
+    if (scenario === 'during flush') {
+      await input.evaluate(el =>
+        el.addEventListener(
+          'input',
+          () => {
+            setTimeout(() => {
+              (el as HTMLTextAreaElement).value += 'Private draft';
+            }, 50);
+          },
+          { once: true },
+        ),
+      );
+    }
+    if (scenario === 'navigation') await page.evaluate(() => history.pushState({}, '', '/c/other'));
+    if (scenario === 'second capture') await capture('Another capture');
+    if (scenario === 'clean') await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
+    await page.waitForTimeout(2300);
+    const sent = await page.evaluate(() => window.submissions);
+    expect(sent).toHaveLength(scenario === 'clean' ? 1 : 0);
+    if (scenario === 'clean') expect(JSON.stringify(sent)).toContain('Capture fixture');
+    if (scenario === 'during flush') await expect(input).toHaveValue(/Private draft$/);
+    if (scenario === 'draft' || scenario === 'edit') await expect(input).toHaveValue('Private draft');
+    await page.screenshot({ path: info.outputPath('capture.png') });
+  });
+}
+
 test('normal tool-call delivery smoke test after dead-stack removal', async ({ lab }, info) => {
   const { page, calls } = lab;
   await lab.connect('streamable-http');

@@ -109,7 +109,7 @@ See [Browser access and privacy](#browser-access-and-privacy) and the [Privacy P
 | Proxy listener | Localhost only (`http://localhost:3006`) | Remote servers require `https://` or `wss://`; add `--token` for bearer auth |
 | Extension code | No remote code; Content Security Policy allows only bundled scripts (`script-src 'self'`) | Load unpacked builds run the same bundled code |
 | Automation | All switches off; restored calls stay paused until you click **Run** | Enable per site in the MCP popover |
-| Shell commands | Always need manual approval; opt-in Command Guardrail reviews risky steps | Turn the guardrail on per tab |
+| Shell commands | Require manual approval by default. With Command Guardrail and Auto Execute on, eligible commands can run automatically. | Turn the guardrail on per tab |
 | Unknown outcomes | Never retried automatically after a disconnect or timeout | Two-step **Confirm rerun** after you check for partial effects |
 | Built-in tools | `read`, `edit`, and `sh` run with your user permissions | Pass `--no-builtin` to disable them |
 | Duplicate execution | A persistent ledger blocks replay across reloads and restarts | Inspect outcomes in [Automation trace](#automation-trace) |
@@ -139,7 +139,7 @@ Open **MCP** beside the message box. All automation switches (**Auto Execute**, 
 | **Auto Execute** | Runs eligible tool calls as the assistant finishes writing them. Calls that need approval wait for **Run**. |
 | **Auto Attach** | Adds tool results and errors to the composer using the selected result delivery mode. |
 | **Auto Submit** | Sends the results when the chat is ready. Requires **Auto Attach**. An unsent draft or an edit during the delay prevents automatic submission. |
-| **Command Guardrail** | Checks automated `start_process` and `sh` commands. A risky or unrecognized step sends the entire command block to manual review. |
+| **Command Guardrail** | Allows Auto Execute to run checked `start_process` and `sh` commands. With this switch off, both require manual approval. A risky or unrecognized step sends the entire command block to manual review. |
 
 Choose **Settings → Result delivery** in the sidebar. **Adaptive** (default) skips uploads for text results up to 4 KiB (4,096 UTF-8 bytes) and attaches larger results. **Attachment** uploads files where supported, with a text fallback. **Inline** prefers text even for larger results, subject to existing output limits. Manual **Insert** and **Attach File** actions stay independent.
 

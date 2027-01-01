@@ -1,4 +1,4 @@
-import { assertTransportUrl } from '../../../packages/core-protocol/src/streamable-http';
+import { assertTransportUrl, isLoopback } from '../../../packages/core-protocol/src/streamable-http';
 import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
@@ -30,6 +30,7 @@ import {
   executeGatedToolCall,
   executionLedger,
   normalizeExecutionScope,
+  sha256Hex,
   type ExecutionMode,
   type ExecutionStatusEntry,
 } from './executionLedger';
@@ -709,6 +710,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+const loopSession = crypto.randomUUID();
 const MCP_ROUTES: Record<string, McpRouteHandler> = {
   'mcp:call-tool': async (payload, sender) => {
     const { toolName, args, adapterName, idempotencyKey, manualApprovalToken, scopeUrl } = payload as {
@@ -825,12 +827,18 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         } catch {
           site = undefined;
         }
+        const serverUrl = getServerUrl();
         const callMeta: Record<string, unknown> = {
           ...(site ? { 'dreamwalk/site': site } : {}),
           ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}),
         };
+        if (isLoopback(new URL(serverUrl))) {
+          callMeta['dreamwalk/loopScope'] = await sha256Hex(
+            loopSession + ':' + senderKey + ':' + normalizeExecutionScope(effectiveScopeUrl),
+          );
+          callMeta['dreamwalk/manual'] = !derivedAutomated;
+        }
         const session = getMcpSession();
-        const serverUrl = getServerUrl();
         await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, getConnectionType()) });
         return session.callTool(
           toolName,

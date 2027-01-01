@@ -1,5 +1,5 @@
 import * as fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import * as builtinTools from '../../scripts/proxy/builtin-tools.mjs';
 import * as dashboardModel from '../../scripts/proxy/dashboard/dashboard-model.mjs';
@@ -15,8 +15,8 @@ const classifyShellExit = (builtinTools as unknown as { classifyShellExit?: Clas
 const NONINTERACTIVE_SHELL_ENV = (builtinTools as unknown as { NONINTERACTIVE_SHELL_ENV?: Record<string, string> })
   .NONINTERACTIVE_SHELL_ENV;
 
-const DIAGNOSTIC_CMDS = ['grep', 'rg', 'egrep', 'fgrep', 'git grep', 'find', 'diff', 'git diff', 'test', '['];
-const REAL_CMDS = ['node', 'npm', 'python3', 'cargo', 'vitest', 'sh', 'bash', 'cat'];
+const DIAGNOSTIC_CMDS = ['grep', 'rg', 'egrep', 'fgrep', 'git grep', 'diff', 'git diff', 'test', '['];
+const REAL_CMDS = ['find', 'grep-helper', 'node', 'npm', 'python3', 'cargo', 'vitest', 'sh', 'bash', 'cat'];
 
 describe('Step 1 & 2 hardening invariants (fast-check)', () => {
   it('exposes NONINTERACTIVE_SHELL_ENV defaults via spawn env without secrets', () => {
@@ -34,12 +34,12 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
       PATH: '/usr/bin',
       OPENAI_API_KEY: 'sk-secret-value-12345678901234567890',
     });
-    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env).not.toHaveProperty('OPENAI_API_KEY');
     expect(env.CI).toBe('true');
     expect(env.GIT_PAGER).toBe('cat');
   });
 
-  it('property: classifyShellExit is total and never masks timeout, signal, or exit >= 2', () => {
+  it('property: classifyShellExit is total and never masks timeout, signal, or exit >= 2', async () => {
     expect(typeof classifyShellExit).toBe('function');
     const allClasses = new Set([
       'ok',
@@ -51,7 +51,7 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
       'nonzero_exit',
     ]);
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string(),
         fc.option(fc.integer({ min: -1, max: 255 }), { nil: null }),
@@ -85,16 +85,24 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
     );
   });
 
-  it('property: diagnostic exit-1 commands return isError=false while real commands return isError=true', () => {
+  it('does not infer the failing stage from a compound command', async () => {
+    await fc.assert(
+      fc.property(fc.constantFrom('&&', '||', '|', ';', '\n', '&'), fc.constantFrom(...DIAGNOSTIC_CMDS), (op, cmd) => {
+        expect(classifyShellExit!(`false ${op} ${cmd} example`, 1).isError).toBe(true);
+      }),
+    );
+  });
+
+  it('property: diagnostic exit-1 commands return isError=false while real commands return isError=true', async () => {
     expect(typeof classifyShellExit).toBe('function');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...DIAGNOSTIC_CMDS), fc.stringMatching(/^[a-zA-Z0-9_./-]{0,16}$/), (cmd, arg) => {
         const res = classifyShellExit!(`${cmd} ${arg}`, 1, null, false);
         expect(res).toEqual({ isError: false, errorClass: 'diagnostic_exit' });
       }),
       { numRuns: 50 },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom(...REAL_CMDS), fc.stringMatching(/^[a-zA-Z0-9_./-]{0,16}$/), (cmd, arg) => {
         const res = classifyShellExit!(`${cmd} ${arg}`, 1, null, false);
         expect(res).toEqual({ isError: true, errorClass: 'nonzero_exit' });
@@ -126,8 +134,8 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
     expect(notFound.structuredContent?.errorClass).toBe('not_found');
   });
 
-  it('property: dashboard session error rate is invariant to added non-tool requests (pings)', () => {
-    fc.assert(
+  it('property: dashboard session error rate is invariant to added non-tool requests (pings)', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1, max: 500 }),
         fc.integer({ min: 0, max: 100 }),
@@ -285,10 +293,10 @@ describe('dreamwalk.sh idle timeout', () => {
 });
 
 describe('Step 4.1 & 4.2 hardening invariants (fast-check)', () => {
-  it('property: canonicalJson is invariant to object key insertion order', () => {
+  it('property: canonicalJson is invariant to object key insertion order', async () => {
     const canonicalJson = (builtinTools as unknown as { canonicalJson?: (v: unknown) => string }).canonicalJson;
     expect(typeof canonicalJson).toBe('function');
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.dictionary(fc.string({ maxLength: 8 }), fc.oneof(fc.integer(), fc.string({ maxLength: 8 }), fc.boolean())),
         obj => {
@@ -300,57 +308,28 @@ describe('Step 4.1 & 4.2 hardening invariants (fast-check)', () => {
     );
   });
 
-  it('loop breaker trips strictly after 2 consecutive identical failures, resets on success, and ignores diagnostic_exit', async () => {
-    const resetLoopBreaker = (builtinTools as unknown as { resetLoopBreaker?: () => void }).resetLoopBreaker;
-    expect(typeof resetLoopBreaker).toBe('function');
-    resetLoopBreaker!();
+  it('isolates automatic failures by scope and allows recovery after expiry, manual retry or success', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const read = (loopScope?: string, manual = false, path = 'missing-fixture.txt') =>
+      builtinTools.executeBuiltinTool('read', { path }, { loopScope, manual });
+    const trip = async () => {
+      for (let i = 0; i < 2; i++) expect((await read('a')).content[0].text).toContain('Cannot read');
+      expect((await read('a')).structuredContent).toMatchObject({ errorClass: 'loop_broken', consecutiveFailures: 2 });
+    };
     try {
-      const failArgs = { command: '__dreamwalk_missing_bin_loop_test__' };
-      const f1 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-      };
-      expect(f1.isError).toBe(true);
-      expect(f1.structuredContent?.errorClass).toBe('not_found');
-
-      const f2 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-      };
-      expect(f2.isError).toBe(true);
-      expect(f2.structuredContent?.errorClass).toBe('not_found');
-
-      // 3rd identical call is short-circuited
-      const f3 = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-      };
-      expect(f3.isError).toBe(true);
-      expect(f3.structuredContent?.errorClass).toBe('loop_broken');
-      expect(f3.structuredContent?.consecutiveFailures).toBe(2);
-
-      // A succeeding call resets the breaker
-      const ok = (await builtinTools.executeBuiltinTool('sh', { command: 'true' })) as { isError?: boolean };
-      expect(ok.isError).toBeFalsy();
-
-      const afterReset = (await builtinTools.executeBuiltinTool('sh', failArgs)) as {
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-      };
-      expect(afterReset.structuredContent?.errorClass).toBe('not_found');
-
-      // diagnostic_exit never trips the breaker even after 3 identical calls
-      const diagArgs = { command: 'grep -q __no_match_zzz__ package.json' };
-      for (let i = 0; i < 3; i++) {
-        const d = (await builtinTools.executeBuiltinTool('sh', diagArgs)) as {
-          isError?: boolean;
-          structuredContent?: Record<string, unknown>;
-        };
-        expect(d.isError).toBeFalsy();
-        expect(d.structuredContent?.errorClass).toBe('diagnostic_exit');
-      }
+      await trip();
+      expect((await read('b')).content[0].text).toContain('Cannot read');
+      expect((await read()).content[0].text).toContain('Cannot read');
+      expect((await read('a')).structuredContent?.errorClass).toBe('loop_broken');
+      clock.mockReturnValue(61_000);
+      await trip();
+      expect((await read('a', true)).content[0].text).toContain('Cannot read');
+      await trip();
+      expect((await read('a', false, 'package.json')).isError).toBeFalsy();
+      await trip();
     } finally {
-      resetLoopBreaker!();
+      clock.mockRestore();
+      builtinTools.resetLoopBreaker();
     }
   });
 
@@ -364,7 +343,7 @@ describe('Step 4.1 & 4.2 hardening invariants (fast-check)', () => {
       },
     };
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.integer({ min: -1_000_000, max: 1_000_000 }), fc.integer({ min: 1, max: 4 }), (n, zeros) => {
         const wholeStr = ` ${n}.${'0'.repeat(zeros)} `;
         expect(coerceToolArgs(tool, { count: wholeStr }).count).toBe(n);
