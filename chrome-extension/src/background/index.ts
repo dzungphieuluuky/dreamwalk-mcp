@@ -114,17 +114,6 @@ const superseded = () => ({ isConnected: getConnectionStatus(), message: 'Reconn
 const isTopLevelExt = (s: chrome.runtime.MessageSender) =>
   s.id === chrome.runtime.id && (s.frameId === undefined || s.frameId === 0);
 
-async function fetchPrimitivesFrom(uri: string, type: ConnectionType, forceRefresh: boolean) {
-  const session = getMcpSession();
-  await session.connect({ uri, type: resolveTransportType(uri, type) });
-  const res = await session.getPrimitives(forceRefresh);
-  return [
-    ...res.tools.map(value => ({ type: 'tool', value })),
-    ...res.resources.map(value => ({ type: 'resource', value })),
-    ...res.prompts.map(value => ({ type: 'prompt', value })),
-  ];
-}
-
 async function reconnectSession(uri: string, type: ConnectionType): Promise<void> {
   const session = getMcpSession();
   const resolved = resolveTransportType(uri, type);
@@ -233,7 +222,7 @@ async function tryConnectToServer(
   const attemptId = connectionAttempts.beginAuto(resetCounter);
   if (attemptId === null) return;
   try {
-    const primitives = await fetchPrimitivesFrom(uri, type, false);
+    const primitives = await fetchCurrentPrimitives(false, uri, type);
     if (!connectionAttempts.isCurrent(attemptId)) return;
     if (!isMcpServerConnected()) {
       updateConnectionStatus(false);
@@ -300,7 +289,7 @@ async function reconnectAndSync(
     broadcastConnectionStatus(isConnected);
     if (isConnected) {
       try {
-        const primitives = await fetchPrimitivesFrom(uri, type, true);
+        const primitives = await fetchCurrentPrimitives(true, uri, type);
         if (!connectionAttempts.isCurrent(attemptId)) return superseded();
         await broadcastToolsUpdate(normalizeTools(primitives));
       } catch (err) {
