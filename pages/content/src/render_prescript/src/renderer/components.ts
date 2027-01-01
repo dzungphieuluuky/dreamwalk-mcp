@@ -44,6 +44,7 @@ import {
   extractJSONParameters,
 } from '../parser/jsonFunctionParser';
 import { onDelegatedClick } from './delegatedEvents';
+import { syncLiveSourcePreview, type PreviewOptions } from './liveSourcePreview';
 import { clearStalledIndicator } from '../observer/stalledStreamHandler';
 import {
   clearActionStrip,
@@ -59,10 +60,10 @@ import { resolveToolName } from '../../../stores/toolEnablement';
 import { supportsHashline } from '../../../../../../packages/core-protocol/src/schema-sanitizer';
 import { toolCapability, toolParts } from '../../../../../../packages/core-protocol/src/tool-identity';
 import { testSummary } from '../../../services/result-markdown';
-import { validateHashlineEditBoundary } from '../../../services/result-markdown';
+import { validateHashlineEditBoundary, validateShellBoundary } from '../../../services/result-markdown';
 import { createLogger } from '@extension/shared/lib/logger';
 
-const resolveVerifiedHashlineEditBoundary = (functionName: string, result: any, rawResultText: string) => {
+const verifiedBuiltin = (functionName: string, result: any) => {
   if (!result || typeof result !== 'object' || result.isError === true) return undefined;
   const state = useAppState.getState();
   const tools = state.availableTools;
@@ -76,17 +77,14 @@ const resolveVerifiedHashlineEditBoundary = (functionName: string, result: any, 
   const tool = tools.find(t => t.name === resolvedName);
   if (!tool) return undefined;
   const provider = tool.providerId ?? toolParts(tool).provider;
-  if (provider !== 'dreamwalk' || toolCapability(tool.name, tool.providerId) !== 'edit' || !supportsHashline(tool)) {
-    return undefined;
-  }
+  if (provider !== 'dreamwalk') return undefined;
   const last = state.lastCompletedExecution;
   const verifiedRecord =
     (last && last.status === 'success' && last.toolName === resolvedName && last.result === result) ||
     Object.values(state.toolExecutions ?? {}).some(
       ex => ex && ex.status === 'success' && ex.toolName === resolvedName && ex.result === result,
     );
-  if (!verifiedRecord) return undefined;
-  return validateHashlineEditBoundary(rawResultText, result.structuredContent);
+  return verifiedRecord ? tool : undefined;
 };
 export function stableCallIdFallback(functionName: string, rawContent: string): string {
   const input = `${functionName}\0${rawContent}`;
@@ -260,48 +258,8 @@ const dispatchCompletion = (detail: Record<string, any>) =>
 const targetCardParent = (blockDiv: HTMLDivElement): Element =>
   blockDiv.classList.contains('function-buttons') ? blockDiv.closest('.function-block') || blockDiv : blockDiv;
 
-export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string): void => {
-  const blockId = blockDiv.getAttribute('data-block-id');
-  const originalPre = blockId ? document.querySelector(`div[data-block-id="${blockId}"]`) : null;
-  const cleanRaw = originalPre?.textContent?.trim() || rawContent;
-  const targetParent = targetCardParent(blockDiv);
-
-  if (blockDiv.querySelector('.raw-toggle')) {
-    const existingPre = targetParent.querySelector<HTMLPreElement>('.xml-results-panel pre');
-    if (existingPre && existingPre.textContent !== cleanRaw) existingPre.textContent = cleanRaw;
-    return;
-  }
-
-  const rawXmlContainer = el('div', {
-    className: 'function-results-panel xml-results-panel',
-    styles: { display: 'none', marginTop: '12px', marginBottom: '4px' },
-  });
-  rawXmlContainer.appendChild(
-    el('pre', {
-      textContent: cleanRaw,
-      styles: {
-        whiteSpace: 'pre-wrap',
-        margin: '0',
-        padding: '12px',
-        fontFamily: 'inherit',
-        fontSize: '13px',
-        lineHeight: '1.5',
-      },
-    }),
-  );
-  const toggleBtn = iconBtn('raw-toggle', ICONS.CODE, 'View raw', { type: 'button', 'aria-expanded': 'false' });
-  const textSpan = toggleBtn.querySelector('span')!;
-  let isVisible = false;
-  onDelegatedClick(toggleBtn, () => {
-    isVisible = !isVisible;
-    toggleBtn.setAttribute('aria-expanded', String(isVisible));
-    requestAnimationFrame(() => {
-      rawXmlContainer.style.display = isVisible ? 'block' : 'none';
-      textSpan.textContent = isVisible ? 'Hide raw' : 'View raw';
-    });
-  });
-  blockDiv.appendChild(toggleBtn);
-  targetParent.appendChild(rawXmlContainer);
+export const addRawXmlToggle = (blockDiv: HTMLDivElement, rawContent: string, options?: PreviewOptions): void => {
+  syncLiveSourcePreview(blockDiv, rawContent, options);
 };
 
 export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): void => {
@@ -478,6 +436,7 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
           mode: confirmUnknown ? 'rerun' : 'manual',
           confirmUnknown,
           trace,
+          signal: batch.signal,
           isStale: () => {
             if (hasLiteralCommand(rawContent)) {
               let source = fnBlock?._mcpSource;
@@ -569,6 +528,10 @@ export const addExecuteButton = (blockDiv: HTMLDivElement, rawContent: string): 
         }
         if (fnBlock) {
           fnBlock.dataset.ledgerStatus = 'succeeded';
+          fnBlock.toggleAttribute(
+            'data-job-started',
+            invoked.toolName === 'dreamwalk.sh' && !!invoked.result?.structuredContent?.job_id,
+          );
           clearLedgerBanner(fnBlock);
         }
         const elapsedMs = performance.now() - t0;
@@ -1000,9 +963,14 @@ export const displayResult = (
   const turnElement = (panelRoot instanceof ShadowRoot ? panelRoot.host : resultsPanel).closest(
     'model-response, [data-role="assistant"], [data-message-author-role="assistant"]',
   );
-  const editSummaryBoundary = isError
-    ? undefined
-    : resolveVerifiedHashlineEditBoundary(functionName, result, rawResultText);
+  const builtin = isError ? undefined : verifiedBuiltin(functionName, result);
+  const capability = builtin && toolCapability(builtin.name, builtin.providerId);
+  const editSummaryBoundary =
+    builtin && capability === 'edit' && supportsHashline(builtin)
+      ? validateHashlineEditBoundary(rawResultText, result.structuredContent)
+      : undefined;
+  const shellSummaryBoundary =
+    capability === 'sh' ? validateShellBoundary(rawResultText, result.structuredContent) : undefined;
   completion(
     {
       callId,
@@ -1016,6 +984,7 @@ export const displayResult = (
         ? { recoveryEligible: isRecoveryEligibleErrorCode(errorCode), recoveryKind: 'tool_error' as const }
         : {}),
       ...(editSummaryBoundary ? { editSummaryBoundary } : {}),
+      ...(shellSummaryBoundary ? { shellSummaryBoundary } : {}),
       nudge: kind,
       diagnosis: turnElement ? (diagnoseDrift(extractTurnTextWithoutCards(turnElement)) ?? undefined) : undefined,
     },

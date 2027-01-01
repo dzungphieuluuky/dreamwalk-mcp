@@ -706,7 +706,7 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
 
   it('round-trips provider-specific Hashline examples within the compact budget', async () => {
     const { BUILTIN_TOOLS } = await import('../../scripts/proxy/builtin-tools.mjs');
-    const tools = BUILTIN_TOOLS.map(tool => ({
+    const tools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(tool => ({
       name: 'dreamwalk.' + tool.name,
       description: tool.description,
       schema: JSON.stringify(tool.inputSchema),
@@ -793,7 +793,7 @@ describe('Phase 5 compact Hashline instructions', () => {
 
   async function loadHashlineTools() {
     const { BUILTIN_TOOLS } = await import('../../scripts/proxy/builtin-tools.mjs');
-    return BUILTIN_TOOLS.map(tool => ({
+    return BUILTIN_TOOLS.filter(t => t.name !== 'job').map(tool => ({
       name: 'dreamwalk.' + tool.name,
       description: tool.description,
       schema: JSON.stringify(tool.inputSchema),
@@ -1203,5 +1203,149 @@ describe('v2 generic @@DW_CALL envelope for meta-tools and external tools', () =
     expect(literalRows(shBadTimeout).finalError).toBe(true);
     expect(literalRows(shBadTimeout).error).toBe('Invalid @@DW_CALL header: "timeout_ms" must be a positive integer.');
     expect(complete(shBadTimeout)).toBe(false);
+  });
+});
+
+describe('live tool call source preview', () => {
+  const TOKEN = 'LVPRV9';
+  const hdr = (obj: Record<string, unknown>) => `@@DW_CALL ${TOKEN} ${JSON.stringify(obj)}`;
+  const endLine = (id: number) => `@@DW_END ${TOKEN} ${id}`;
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    performanceCleanup.clearAllCaches();
+  });
+  afterEach(() => {
+    performanceCleanup.clearAllCaches();
+    document.body.innerHTML = '';
+  });
+
+  it('shows incomplete chunks before @@DW_END, reuses one Text node, keeps execution blocked, and preserves after 1500ms on completion', () => {
+    vi.useFakeTimers();
+    try {
+      const host = document.createElement('div');
+      const pre = document.createElement('pre');
+      pre.setAttribute('data-block-id', 'live-preview-1');
+      const chunk1 = [
+        hdr({ id: 1, tool: 'dreamwalk.edit', path: 'src/app.ts', mode: 'write' }),
+        `@@DW_PART ${TOKEN} content`,
+        'const x = 1;',
+      ].join('\n');
+      pre.textContent = chunk1;
+      host.appendChild(pre);
+      document.body.appendChild(host);
+
+      renderFunctionCall(pre, { current: false }, false);
+      const card = findCardById('live-preview-1');
+      expect(card).toBeTruthy();
+      expect(card.classList.contains('expanded')).toBe(true);
+      expect(card.querySelector('.execute-button')).toBeNull();
+
+      const panel = card.querySelector<HTMLDivElement>('.xml-results-panel.dw-source-panel')!;
+      const rawToggle = card.querySelector<HTMLButtonElement>('.raw-toggle')!;
+      const previewPre = card.querySelector<HTMLPreElement>('.xml-results-panel pre')!;
+      expect(panel.style.display).toBe('flex');
+      expect(rawToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(rawToggle.textContent).toContain('Hide raw');
+      expect(previewPre.textContent).toBe(chunk1);
+      expect(card.querySelector('.dw-preview-path')?.textContent).toBe('src/app.ts');
+
+      const persistentTextNode = previewPre.firstChild;
+      expect(persistentTextNode?.nodeType).toBe(Node.TEXT_NODE);
+
+      // Append chunk 2 with HTML-like text and Unicode.
+      const chunk2 = `${chunk1}\nconst y = "<script>alert(1)</script> — café";`;
+      pre.textContent = chunk2;
+      renderFunctionCall(pre, { current: false }, false);
+      vi.runAllTimers();
+      expect(previewPre.firstChild).toBe(persistentTextNode);
+      expect(previewPre.textContent).toBe(chunk2);
+      expect(previewPre.querySelector('script')).toBeNull();
+      expect(card.querySelector('.execute-button')).toBeNull();
+
+      // Replace an earlier line (same-length edit).
+      const edited = chunk2.replace('const x = 1;', 'const x = 9;');
+      pre.textContent = edited;
+      renderFunctionCall(pre, { current: false }, false);
+      vi.runAllTimers();
+      expect(previewPre.firstChild).toBe(persistentTextNode);
+      expect(previewPre.textContent).toBe(edited);
+
+      // Complete synchronously and ensure open live preview does NOT auto-collapse after 1500ms.
+      const finalText = `${edited}\n${endLine(1)}`;
+      pre.textContent = finalText;
+      renderFunctionCall(pre, { current: false }, false);
+      expect(previewPre.textContent).toBe(finalText);
+      expect(card.querySelector('.execute-button')).not.toBeNull();
+
+      vi.advanceTimersByTime(2000);
+      expect(card.classList.contains('expanded')).toBe(true);
+      expect(panel.style.display).toBe('flex');
+
+      // Line numbers stay outside <pre> and Code tab shows write body without @@DW_END.
+      expect(card.querySelector('.dw-preview-gutter')?.textContent).toContain('5');
+      const codeTab = card.querySelector<HTMLButtonElement>('.dw-preview-tab[data-preview-view="code"]')!;
+      expect(codeTab.hidden).toBe(false);
+      expect(codeTab.getAttribute('aria-pressed')).toBe('false');
+      codeTab.click();
+      expect(codeTab.getAttribute('aria-pressed')).toBe('true');
+      expect(previewPre.textContent).toBe('const x = 9;\nconst y = "<script>alert(1)</script> — café";');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('respects manual collapse, keeps historical incomplete cards closed, and keeps initially complete cards closed', () => {
+    const mountPre = (id: string, text: string) => {
+      const wrapDiv = document.createElement('div');
+      const pre = document.createElement('pre');
+      pre.setAttribute('data-block-id', id);
+      pre.textContent = text;
+      wrapDiv.appendChild(pre);
+      document.body.appendChild(wrapDiv);
+      return pre;
+    };
+
+    // 1. Manual collapse stays collapsed on later chunks.
+    const startText = [hdr({ id: 1, tool: 'dreamwalk.sh', timeout_ms: 5000 }), 'echo 1'].join('\n');
+    const pre1 = mountPre('live-collapse-1', startText);
+    renderFunctionCall(pre1, { current: false }, false);
+    const card1 = findCardById('live-collapse-1');
+    expect(card1.classList.contains('expanded')).toBe(true);
+    card1.querySelector<HTMLButtonElement>('.expand-button')!.click();
+    expect(card1.classList.contains('expanded')).toBe(false);
+
+    pre1.textContent = `${startText}\necho 2`;
+    renderFunctionCall(pre1, { current: false }, false);
+    expect(card1.classList.contains('expanded')).toBe(false);
+
+    // 2. Historical incomplete card does not auto-open.
+    const pre2 = mountPre(
+      'hist-incomplete-1',
+      [hdr({ id: 2, tool: 'dreamwalk.sh', timeout_ms: 5000 }), 'echo old'].join('\n'),
+    );
+    (window as any).preExistingIncompleteBlocks = new Set(['hist-incomplete-1']);
+    try {
+      renderFunctionCall(pre2, { current: false }, false);
+      const card2 = findCardById('hist-incomplete-1');
+      expect(card2.classList.contains('expanded')).toBe(false);
+    } finally {
+      delete (window as any).preExistingIncompleteBlocks;
+    }
+
+    // 3. Initially complete card keeps raw panel closed by default and strips BiDi chars from displayed path.
+    const pre3 = mountPre(
+      'complete-first-1',
+      [
+        hdr({ id: 3, tool: 'dreamwalk.edit', path: 'src/\u202eevil.ts', mode: 'write' }),
+        `@@DW_PART ${TOKEN} content`,
+        'const ok = 1;',
+        endLine(3),
+      ].join('\n'),
+    );
+    renderFunctionCall(pre3, { current: false }, false);
+    const card3 = findCardById('complete-first-1');
+    expect(card3.querySelector<HTMLDivElement>('.xml-results-panel')!.style.display).toBe('none');
+    expect(card3.querySelector<HTMLButtonElement>('.raw-toggle')!.getAttribute('aria-expanded')).toBe('false');
+    expect(card3.querySelector<HTMLElement>('.dw-preview-path')?.textContent).toBe('src/evil.ts');
   });
 });

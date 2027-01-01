@@ -38,6 +38,7 @@ import {
 import { CONFIG, getUserTurnSelector } from '../core/config';
 import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
 import { addRawXmlToggle, addExecuteButton, executeActions } from './components';
+import { cleanupLiveSourcePreview, isLivePreviewOpen } from './liveSourcePreview';
 import { clearStalledIndicator } from '../observer/stalledStreamHandler';
 import { recordCompletedStream } from '../observer/streamObserver';
 import { emitToolErrorCompletion, queryExecutionStatus, showLedgerBanner } from './functionHistory';
@@ -98,7 +99,16 @@ const CHEVRON_SVG =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const streamingPendingOps = new Map<string, () => void>();
+const rawSourceVersion = new Map<string, number>();
 let streamingUpdateScheduled = false;
+const cancelStreamingUpdate = (key: string): void => {
+  streamingPendingOps.delete(key);
+};
+const bumpRawSourceVersion = (cardId: string): number => {
+  const next = (rawSourceVersion.get(cardId) ?? 0) + 1;
+  rawSourceVersion.set(cardId, next);
+  return next;
+};
 const batchStreamingUpdate = (key: string, op: () => void): void => {
   streamingPendingOps.set(key, op);
   if (streamingUpdateScheduled) return;
@@ -171,7 +181,9 @@ const setExpanded = (blockDiv: HTMLDivElement, expand: boolean, auto = false): v
       ? { display: 'block', maxHeight: 'none', opacity: '1', paddingTop: '12px', paddingBottom: '12px' }
       : { maxHeight: '0px', opacity: '0', paddingTop: '0', paddingBottom: '0', display: 'none' },
   );
-  const svg = blockDiv.querySelector<HTMLButtonElement>('.expand-button')?.querySelector('svg');
+  const expandBtn = blockDiv.querySelector<HTMLButtonElement>('.expand-button');
+  if (expandBtn) expandBtn.setAttribute('aria-expanded', String(expand));
+  const svg = expandBtn?.querySelector('svg');
   if (svg) svg.style.transform = expand ? 'rotate(180deg)' : 'rotate(0deg)';
 };
 
@@ -465,7 +477,7 @@ const syncParseErrorBanner = (
   isComplete: boolean,
   allowAuto: boolean,
   trace?: Context,
-): { hasError: boolean; hasSplitFence: boolean } => {
+): { hasError: boolean; hasSplitFence: boolean; hasFinalError: boolean } => {
   const error = literalError(rawContent);
   const splitFence = !isComplete && !hostBusy() ? detectSplitLiteralBlock(block, rawContent) : null;
   let warning = blockDiv.querySelector<HTMLElement>('.literal-error');
@@ -566,7 +578,7 @@ const syncParseErrorBanner = (
       );
     }
   }
-  return { hasError: Boolean(error), hasSplitFence: Boolean(splitFence) };
+  return { hasError: Boolean(error), hasSplitFence: Boolean(splitFence), hasFinalError: finalError };
 };
 
 const renderCard = (
@@ -627,6 +639,7 @@ const renderCard = (
     blockDiv.appendChild(header);
     const toggle = (e: Event) => {
       e.stopPropagation();
+      blockDiv.dataset.userToggledExpand = 'true';
       setExpanded(blockDiv, !blockDiv.classList.contains('expanded'));
     };
     onDelegatedClick(expandBtn, toggle);
@@ -686,9 +699,16 @@ const renderCard = (
     completeParameters = matchedTool ? coerceToolArgs(matchedTool, rawComplete) : rawComplete;
     contentSignature = generateContentSignature(functionName, completeParameters);
     blockDiv.dataset.callSignature = contentSignature;
-    if (blockDiv.classList.contains('auto-expanded'))
+    if (blockDiv.classList.contains('auto-expanded') && !isLivePreviewOpen(blockDiv))
       window.setTimeout(() => {
-        if (blockDiv.classList.contains('auto-expanded')) setExpanded(blockDiv, false);
+        if (
+          blockDiv.isConnected &&
+          blockDiv.dataset.userToggledExpand !== 'true' &&
+          blockDiv.classList.contains('auto-expanded') &&
+          !isLivePreviewOpen(blockDiv)
+        ) {
+          setExpanded(blockDiv, false);
+        }
       }, 1500);
   }
 
@@ -704,7 +724,7 @@ const renderCard = (
   if (!isComplete && !isJSONFunctionStreaming(rawContent) && !blockDiv.classList.contains('function-complete')) {
     record(trace, 'invalid');
   }
-  const { hasError, hasSplitFence } = syncParseErrorBanner(
+  const { hasError, hasSplitFence, hasFinalError } = syncParseErrorBanner(
     block,
     blockDiv,
     cardId,
@@ -739,7 +759,36 @@ const renderCard = (
     );
   }
 
-  if (isComplete || hasError || hasSplitFence) addRawXmlToggle(expandableContent, rawContent);
+  const rawKey = `${cardId}-raw-source`;
+  const applyRawPreview = (isStreaming: boolean): void => {
+    if (!blockDiv.isConnected) return;
+    addRawXmlToggle(expandableContent, rawContent, {
+      isStreaming,
+      isPreExistingIncomplete,
+      isComplete,
+      validatedArgs: isComplete ? completeParameters : null,
+    });
+  };
+  const isLiveStream = !isComplete && !isPreExistingIncomplete;
+  if (isComplete || hasFinalError || hasSplitFence || (!isLiveStream && hasError)) {
+    cancelStreamingUpdate(rawKey);
+    bumpRawSourceVersion(cardId);
+    applyRawPreview(false);
+  } else if (isLiveStream) {
+    const shouldAutoOpen = !blockDiv.dataset.livePreviewOpened && blockDiv.dataset.userToggledExpand !== 'true';
+    if (shouldAutoOpen) {
+      blockDiv.dataset.livePreviewOpened = 'true';
+      if (!blockDiv.classList.contains('expanded')) setExpanded(blockDiv, true, true);
+      bumpRawSourceVersion(cardId);
+      applyRawPreview(true);
+    } else {
+      const version = bumpRawSourceVersion(cardId);
+      batchStreamingUpdate(rawKey, () => {
+        if (!blockDiv.isConnected || rawSourceVersion.get(cardId) !== version) return;
+        applyRawPreview(true);
+      });
+    }
+  }
 
   if (isComplete && !blockDiv.querySelector('.execute-button')) {
     const callKey = opaqueCallKey(callId);
@@ -892,7 +941,8 @@ export const createOrUpdateParamElement = (
         } else paramValueEl.scrollTop = paramValueEl.scrollHeight;
       }
       const blockDiv = container.closest<HTMLDivElement>('.function-block');
-      if (blockDiv && !blockDiv.classList.contains('expanded')) setExpanded(blockDiv, true, true);
+      if (blockDiv && !blockDiv.classList.contains('expanded') && blockDiv.dataset.userToggledExpand !== 'true')
+        setExpanded(blockDiv, true, true);
     } else paramValueEl.removeAttribute('data-streaming');
   } else if (paramValueEl.textContent !== displayValue) {
     paramValueEl.textContent = displayValue;
@@ -901,12 +951,25 @@ export const createOrUpdateParamElement = (
 
 export const performanceCleanup = {
   clearAllCaches: (): void => {
-    for (const h of getAllCardHosts()) if (!h.host.isConnected) h.destroy();
+    for (const h of getAllCardHosts()) {
+      if (!h.host.isConnected) {
+        cleanupLiveSourcePreview(h.card);
+        h.destroy();
+      }
+    }
+    for (const card of renderedFunctionBlocks.values()) {
+      if (!card.isConnected) cleanupLiveSourcePreview(card);
+    }
     pruneDetachedFunctionBlocks();
     renderedFunctionBlocks.clear();
     streamingPendingOps.clear();
+    rawSourceVersion.clear();
   },
   clearBlockCache: (blockId: string): void => {
+    const card = renderedFunctionBlocks.get(blockId);
+    if (card) cleanupLiveSourcePreview(card);
+    cancelStreamingUpdate(`${blockId}-raw-source`);
+    rawSourceVersion.delete(blockId);
     renderedFunctionBlocks.delete(blockId);
   },
   getCacheStats: () => ({ renderedFunctionBlocksSize: renderedFunctionBlocks.size }),
