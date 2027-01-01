@@ -77,8 +77,11 @@ function findGeminiInsertionPoint(doc: Document): ButtonInsertionPoint | null {
   return fallback ? { container: fallback, insertAfter: null } : null;
 }
 
+const geminiSubmitRoot = (input: HTMLElement) =>
+  input.closest('form, .input-area-container, .input-area') ?? input.closest('.text-input-field');
+
 function findGeminiSendButton(input: HTMLElement): HTMLButtonElement | null {
-  const root = input.closest('form, .input-area-container, .input-area, .text-input-field') ?? document;
+  const root = geminiSubmitRoot(input) ?? document;
   for (const button of root.querySelectorAll<HTMLButtonElement>('button')) {
     const visible =
       typeof button.checkVisibility === 'function'
@@ -1184,7 +1187,7 @@ export const SITE_PROFILES = {
     isSubmitTarget: (target, input) => {
       const btn = target.closest?.('button');
       if (!btn) return false;
-      const root = input.closest('form, .input-area-container, .input-area, .text-input-field');
+      const root = geminiSubmitRoot(input);
       return (!root || root.contains(btn)) && isGeminiSendButton(btn);
     },
     popoverButton: {

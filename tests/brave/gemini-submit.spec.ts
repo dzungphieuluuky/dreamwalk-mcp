@@ -50,6 +50,50 @@ const enable = (page: Page) =>
 
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
+test.describe('Gemini adaptive shell error delivery', () => {
+  test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'adaptive' } });
+
+  test('sends a shell error once when Send sits beside the text field', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    await composer(page);
+    await page.evaluate(() => {
+      const form = document.querySelector('form')!;
+      form.className = 'input-area-container';
+      const field = document.createElement('div');
+      field.className = 'text-input-field';
+      const editor = form.querySelector<HTMLElement>('.ql-editor')!;
+      editor.replaceWith(field);
+      field.append(editor);
+      const outside = document.createElement('button');
+      outside.className = 'send-button';
+      outside.textContent = 'Outside composer';
+      outside.onclick = () => window.submissions.push('wrong button');
+      form.before(outside);
+    });
+    const block = [
+      '~~~text',
+      '@@DW_CALL BRVTST {"id":1,"tool":"dreamwalk.sh","timeout_ms":5000}',
+      'printf shell-error-probe >&2; exit 7',
+      '@@DW_END BRVTST 1',
+      '~~~',
+    ].join('\n');
+    const card = await turnAndRun(page, block);
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.sh failed');
+    await expect(page.locator('.ql-editor')).toContainText('shell-error-probe');
+    await page.screenshot({ path: info.outputPath('composer.png') });
+    await enable(page);
+    await expect.poll(() => sent(page)).toEqual([expect.stringContaining('shell-error-probe')]);
+    await expect(page.locator('.ql-editor')).toHaveText('');
+    await page.screenshot({ path: info.outputPath('sent.png') });
+    await turn(page, call('echo', 2, 'recovered'));
+    await expect
+      .poll(() => sent(page))
+      .toEqual([expect.stringContaining('shell-error-probe'), expect.stringContaining('recovered')]);
+    expect(lab.calls().map(c => c.name)).toEqual(['echo']);
+  });
+});
+
 test('Gemini keeps Auto Attach independent of Auto Submit across reload', async ({ lab }, info) => {
   const { page } = lab;
   await composer(page);
