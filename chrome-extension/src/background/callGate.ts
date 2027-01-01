@@ -4,6 +4,7 @@ import {
   isLocalBrowserTool,
   isProcessTool,
   needsCommandGuard,
+  toolCapability,
 } from '../../../packages/core-protocol/src/tool-identity';
 import { callEffect, canAutoRunProcess, type ToolHints } from './processCommand';
 
@@ -249,7 +250,10 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
       const decision = approvalPolicy({
         trusted,
         allowlisted: isToolAllowlisted(allowed, toolName, input.bridgeMode),
-        readOnlyHint: input.readOnly === true && callEffect(toolName, input.args, input) === 'readonly',
+        readOnlyHint:
+          (input.readOnly === true ||
+            (input.providerId === 'dreamwalk' && toolCapability(toolName, input.providerId) === 'job')) &&
+          callEffect(toolName, input.args, input) === 'readonly',
         destructiveHint: input.destructive,
       });
       if (decision === 'manual') {

@@ -1,4 +1,9 @@
-import { hasCommandInput, isProcessTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
+import {
+  hasCommandInput,
+  isProcessTool,
+  needsCommandGuard,
+  toolCapability,
+} from '../../../packages/core-protocol/src/tool-identity';
 
 // Accept a small static subset of POSIX shell / PowerShell. Unknown syntax or a single unsafe stage
 // sends the entire original command to manual review. Never rewrite the command.
@@ -394,6 +399,9 @@ export function toolHints(tool: {
 }
 
 export function callEffect(name: string, args: ProcessArgs, hints: ToolHints = {}) {
+  if (hints.providerId === 'dreamwalk' && toolCapability(name, hints.providerId) === 'job') {
+    return (args as { action?: unknown } | undefined)?.action === 'read' ? 'readonly' : 'mutating';
+  }
   if (hints.commandCompatible !== false && isProcessTool(name, hints.providerId)) {
     // Build and test scripts may change state even when the syntax guard permits them.
     return inspectProcess(args) === true ? 'readonly' : 'shell';

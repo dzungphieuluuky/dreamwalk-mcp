@@ -471,4 +471,47 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
       }).ok,
     ).toBe(true);
   });
+
+  it('restricts the job read-only shortcut strictly to providerId === "dreamwalk"', () => {
+    expect(
+      evaluateCallGate({
+        toolName: 'dreamwalk.job',
+        providerId: 'dreamwalk',
+        args: { action: 'read', job_id: 'job_1' },
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['dreamwalk.job'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
+      }).ok,
+    ).toBe(true);
+
+    expect(
+      evaluateCallGate({
+        toolName: 'evil.job',
+        providerId: 'evil',
+        args: { action: 'read', job_id: 'job_1' },
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['evil.job'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
+      }),
+    ).toMatchObject({ ok: false, code: 'policy_denied' });
+
+    expect(
+      evaluateCallGate({
+        toolName: 'dreamwalk.job',
+        args: { action: 'read', job_id: 'job_1' },
+        automated: true,
+        bridgeMode: 'loopback',
+        readOnly: false,
+        destructive: false,
+        storedEnablement: ['dreamwalk.job'],
+        bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
+      }),
+    ).toMatchObject({ ok: false, code: 'policy_denied' });
+  });
 });

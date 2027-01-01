@@ -95,11 +95,16 @@ describe('Plan 1 Stage 1: schema, literal header, and guardrail/policy parity', 
 
   it('classifies dreamwalk.job read as readonly and cancel as mutating', () => {
     expect(toolCapability('dreamwalk.job')).toBe('job');
-    expect(callEffect('dreamwalk.job', { action: 'read', job_id: 'job_abc' } as any)).toBe('readonly');
-    expect(callEffect('dreamwalk.job', { action: 'cancel', job_id: 'job_abc' } as any)).toBe('mutating');
+    expect(callEffect('dreamwalk.job', { action: 'read', job_id: 'job_abc' } as any, { providerId: 'dreamwalk' })).toBe(
+      'readonly',
+    );
+    expect(
+      callEffect('dreamwalk.job', { action: 'cancel', job_id: 'job_abc' } as any, { providerId: 'dreamwalk' }),
+    ).toBe('mutating');
 
     const policyGate = {
       toolName: 'dreamwalk.job',
+      providerId: 'dreamwalk',
       storedEnablement: ['dreamwalk.job'],
       automated: true,
       readOnly: false,
