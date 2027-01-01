@@ -66,7 +66,7 @@ describe('BUILTIN_TOOLS search metadata & CLI help', () => {
   it('exports search constants, metadata, annotations, and schema properties', () => {
     expect(DEFAULT_SEARCH_MAX_RESULTS).toBe(50);
     expect(MAX_SEARCH_RESULTS).toBe(200);
-    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search']);
+    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
 
     const searchTool = BUILTIN_TOOLS.find(t => t.name === 'search')!;
     expect(searchTool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
@@ -440,7 +440,7 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
   });
 
   it('generates 4-tool compact & json instructions within budget and preserves 3-tool legacy suite', () => {
-    const fourTools = BUILTIN_TOOLS.map(tool => ({
+    const fourTools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(tool => ({
       name: `dreamwalk.${tool.name}`,
       description: tool.description,
       schema: JSON.stringify(tool.inputSchema),

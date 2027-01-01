@@ -73,6 +73,7 @@ export interface ExecuteWavesOptions {
   defaultMaxLines?: number;
   executor: (item: CoalesceCallItem, callId?: string) => Promise<any>;
   parentCallId?: string;
+  signal?: AbortSignal;
 }
 
 export interface SlicedReadResult {
@@ -397,6 +398,7 @@ export async function executeCoalescedWaves(
 
   const runExecutor = async (item: CoalesceCallItem, callIdOverride?: string): Promise<CoalescedCallOutcome> => {
     try {
+      if (opts.signal?.aborted) throw abortErr();
       const result = await opts.executor(item, callIdOverride ?? childCallId(item.index));
       return {
         index: item.index,
@@ -416,7 +418,18 @@ export async function executeCoalescedWaves(
 
   const waves = planExecutionWaves(items);
 
+  const abortErr = () => {
+    const e = new Error('Batch call cancelled');
+    e.name = 'AbortError';
+    return e;
+  };
   for (const wave of waves) {
+    if (opts.signal?.aborted) {
+      for (const item of wave.items) {
+        outcomes.push({ index: item.index, toolName: item.toolName, error: abortErr(), isError: true });
+      }
+      continue;
+    }
     if (wave.kind === 'serial') {
       for (const item of wave.items) {
         if (item.invalidError) {

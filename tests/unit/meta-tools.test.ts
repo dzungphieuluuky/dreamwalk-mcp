@@ -368,6 +368,18 @@ describe('runMetaTool tool_lookup prefetch', () => {
 });
 
 describe('batch_call', () => {
+  it('stops queued subcalls when the turn is canceled', async () => {
+    const controller = new AbortController();
+    const dispatch = vi.fn(async () => {
+      controller.abort();
+      return { content: [] };
+    });
+    const result = await runMetaTool('batch_call', { calls: [{ name: 'first' }, { name: 'second' }] }, dispatch, {
+      signal: controller.signal,
+    });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(result.isError).toBe(true);
+  });
   it('executes subcalls sequentially and numbers results', async () => {
     const order: string[] = [];
     const callTool = async (name: string) => {

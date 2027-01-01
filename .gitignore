@@ -83,3 +83,5 @@ pages/content/src/utils/themeDetector.ts
 /.pi/
 /RTK.md
 /PONTAIL-AUDIT-*.md
+
+/native/commander/target/

@@ -1,3 +1,4 @@
+import { formatJobOutput, formatJobStart } from '../job-output';
 import { Type, type Static } from 'typebox';
 import { defineTool, projectToolSchemas, StringEnum, type ToolTextContent } from '../define-tool';
 
@@ -109,6 +110,12 @@ export const ShParamsSchema = Type.Object(
     ),
     cwd: Type.Optional(Type.String({ description: 'Working directory for the command.' })),
     shell: Type.Optional(Type.String({ description: 'Optional shell executable override.' })),
+    background: Type.Optional(
+      Type.Boolean({
+        default: false,
+        description: 'Run in background and return a job_id immediately (default: false).',
+      }),
+    ),
   },
   { additionalProperties: false },
 );
@@ -141,7 +148,33 @@ export const SearchParamsSchema = Type.Object(
 export type ReadArgs = Static<typeof ReadParamsSchema>;
 export type EditArgs = Static<typeof EditDiscriminatedSchema>;
 export type ShArgs = Static<typeof ShParamsSchema>;
+export const JobParamsSchema = Type.Object(
+  {
+    action: StringEnum(['read', 'cancel'], {
+      description: 'Operation: "read" streams retained output from cursor; "cancel" stops a running job.',
+    }),
+    job_id: Type.String({
+      minLength: 1,
+      maxLength: 128,
+      description: 'Opaque job ID returned by dreamwalk.sh background=true.',
+    }),
+    cursor: Type.Optional(
+      Type.Integer({ minimum: 0, default: 0, description: 'Next sequence cursor to read from (default: 0).' }),
+    ),
+    wait_ms: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        maximum: 5000,
+        default: 0,
+        description: 'Milliseconds to wait for new output or exit when reading (0-5000, default: 0).',
+      }),
+    ),
+  },
+  { additionalProperties: false },
+);
+
 export type SearchArgs = Static<typeof SearchParamsSchema>;
+export type JobArgs = Static<typeof JobParamsSchema>;
 
 // Strictly structural output schemas (zero description prose) to minimize bundle and wire overhead.
 export const ReadOutputSchema = Type.Object(
@@ -229,6 +262,36 @@ export const ShOutputSchema = Type.Object(
     stdout: Type.String(),
     stderr: Type.String(),
     error: Type.Optional(Type.String()),
+    job_id: Type.Optional(Type.String()),
+    state: Type.Optional(StringEnum(['running', 'exited', 'canceled', 'failed'])),
+    cursor: Type.Optional(Type.Integer({ minimum: 0 })),
+  },
+  { additionalProperties: false },
+);
+
+const JobRecordItemSchema = Type.Object(
+  {
+    seq: Type.Integer({ minimum: 0 }),
+    stream: StringEnum(['stdout', 'stderr']),
+    text: Type.String(),
+  },
+  { additionalProperties: false },
+);
+
+export const JobOutputSchema = Type.Object(
+  {
+    job_id: Type.String(),
+    state: StringEnum(['running', 'exited', 'canceled', 'failed']),
+    records: Type.Optional(Type.Array(JobRecordItemSchema)),
+    cursor: Type.Optional(Type.Integer({ minimum: 0 })),
+    nextCursor: Type.Optional(Type.Integer({ minimum: 0 })),
+    hasMore: Type.Optional(Type.Boolean()),
+    truncated: Type.Optional(Type.Boolean()),
+    canceled: Type.Optional(Type.Boolean()),
+    exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+    signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    errorClass: Type.Optional(Type.String()),
+    hint: Type.Optional(Type.String()),
   },
   { additionalProperties: false },
 );
@@ -263,6 +326,7 @@ export type ReadOutput = Static<typeof ReadOutputSchema>;
 export type EditOutput = Static<typeof EditOutputDiscriminatedSchema>;
 export type ShOutput = Static<typeof ShOutputSchema>;
 export type SearchOutput = Static<typeof SearchOutputSchema>;
+export type JobOutput = Static<typeof JobOutputSchema>;
 
 export function renderReadOutput(_args: ReadArgs, value: ReadOutput): ToolTextContent[] {
   const label = value.snapshot ? `${value.path}#${value.snapshot}` : value.path;
@@ -315,6 +379,9 @@ export function renderEditOutput(_args: EditArgs, value: EditOutput): ToolTextCo
 }
 
 export function renderShOutput(_args: ShArgs, value: ShOutput): ToolTextContent[] {
+  if (value.job_id && value.state && value.cursor !== undefined) {
+    return [{ type: 'text', text: formatJobStart(value.job_id, value.state, value.cursor) }];
+  }
   if (value.error !== undefined) {
     return [{ type: 'text', text: `[exit error · ${value.durationMs}ms]\n${value.error}` }];
   }
@@ -356,6 +423,10 @@ export function renderSearchOutput(_args: SearchArgs, value: SearchOutput): Tool
         : '';
   const body = value.matches.map(m => `${m.path}:${m.line}: ${m.snippet}`).join('\n');
   return [{ type: 'text', text: `${header}\n${body}${footer}` }];
+}
+
+export function renderJobOutput(_args: JobArgs, value: JobOutput): ToolTextContent[] {
+  return [{ type: 'text', text: formatJobOutput(value) }];
 }
 
 const noopExecute = () => {
@@ -421,6 +492,20 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     output: { schema: SearchOutputSchema, render: renderSearchOutput },
     annotations: { readOnlyHint: true, destructiveHint: false },
     isConcurrencySafe: true,
+    execute: noopExecute,
+  }),
+  defineTool({
+    name: 'job',
+    description:
+      `Read output or cancel a background job started by \`sh\` with background=true. ` +
+      `Use action="read" with cursor and optional wait_ms (0-5000) to stream stdout/stderr, or action="cancel" to stop a running job. ` +
+      `Do not pass PIDs or shell commands; jobs are scoped to the originating session and expire 5 minutes after completion. ` +
+      `Returns job state, ordered stdout/stderr records, nextCursor, hasMore, and exitCode/signal/errorClass on completion. ` +
+      `Example: {"action":"read","job_id":"job_0123456789abcdef","cursor":0,"wait_ms":1000}.`,
+    parameters: JobParamsSchema,
+    output: { schema: JobOutputSchema, render: renderJobOutput },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    isConcurrencySafe: false,
     execute: noopExecute,
   }),
 ] as const;

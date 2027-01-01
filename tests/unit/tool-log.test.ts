@@ -100,6 +100,13 @@ describe('tool-log', () => {
     expect(logged.preview).toBe('curl https://bob:[REDACTED]@example.com');
   });
 
+  it('handles a full output page without scanning the whole suffix for each possible URL start', () => {
+    const text = 'A'.repeat(65536) + ' https://user:secret@example.org';
+    const start = performance.now();
+    expect(redactString(text)).toContain('user:[REDACTED]@');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
   it('parses exit codes, truncates observations, and marks errors', () => {
     const ok = parseObservation({ result: { content: [{ text: '[exit 0 · 12ms]\nhello world' }] } }, 20);
     expect(ok.ok).toBe(true);
@@ -114,6 +121,24 @@ describe('tool-log', () => {
     expect(fail.ok).toBe(false);
     expect(fail.error_code).toBe('-32602');
     expect(fail.output).toBe('Bad params --token [REDACTED]');
+  });
+
+  it('omits background commands, output and job ids from logs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dw-job-log-'));
+    tempDirs.push(dir);
+    const log = createCallLogger(dir);
+    for (const name of ['dreamwalk.sh', 'dreamwalk.job']) {
+      log.write({
+        name,
+        args: name.endsWith('sh')
+          ? { background: true, command: 'privatecmd' }
+          : { action: 'read', job_id: 'job_private' },
+        meta: {},
+        preview: 'privatecmd',
+        response: { result: { content: [{ text: 'job_private sensitive result' }] } },
+      });
+    }
+    expect(readFileSync(log.filePath, 'utf8')).not.toMatch(/privatecmd|job_private|sensitive result/);
   });
 
   it('writes 0600 RL/SFT JSONL session files into a directory and increments step_id', () => {

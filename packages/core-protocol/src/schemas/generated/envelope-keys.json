@@ -40,6 +40,7 @@
     "stall_timeout_ms",
     "cwd",
     "shell",
+    "background",
     "encoding"
   ]
 }

@@ -13,13 +13,22 @@ const EXIT_CODE_RE = /^\[exit\s+(-?\d+)\b/;
 
 const SECRET_PATTERNS = [
   [/(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]'],
-  [/(\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}))/g, '[REDACTED]'],
-  [/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi, '$1[REDACTED]$2'],
+  [
+    /(\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}))/g,
+    '[REDACTED]',
+  ],
+  [/(:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi, '$1[REDACTED]$2'],
   [/(--token(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s'"]+)/gi, '$1[REDACTED]'],
-  [/(\b(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s'"]+)/gi, '$1[REDACTED]'],
+  [
+    /(\b(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET|PASSWORD|TOKEN)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s'"]+)/gi,
+    '$1[REDACTED]',
+  ],
 ];
 
-const clean = value => stripVTControlCharacters(String(value)).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim();
+const clean = value =>
+  stripVTControlCharacters(String(value))
+    .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ')
+    .trim();
 
 function cap(text, max) {
   return text.length <= max ? text : text.slice(0, Math.max(0, max - 1)) + '…';
@@ -33,7 +42,7 @@ export function redactString(text) {
   return out;
 }
 
-const sensitiveKey = /(?:token|secret|password|api_?key|authorization)/i;
+const sensitiveKey = /(?:token|secret|password|api_?key|authorization|job_?id)/i;
 
 export function redactValue(value, depth = 0) {
   if (depth > 6) return '[REDACTED]';
@@ -55,8 +64,12 @@ export function redactValue(value, depth = 0) {
 }
 
 // Extract a short head label for terminal display (e.g., "rm", "ls", "python3", "git status").
+function isBackgroundCall(name, args) {
+  return name === 'dreamwalk.job' || (name === 'dreamwalk.sh' && args?.background === true);
+}
+
 export function summarizeToolCall(name, args) {
-  if (!args || typeof args !== 'object') return '';
+  if (!args || typeof args !== 'object' || isBackgroundCall(name, args)) return '';
   if (SHELL_TOOL_RE.test(name) && typeof args.command === 'string') {
     const cmd = clean(redactString(args.command));
     if (!cmd) return '';
@@ -64,7 +77,7 @@ export function summarizeToolCall(name, args) {
     const tokens = cmd.split(/\s+/).filter(Boolean);
     let idx = 0;
     while (idx < tokens.length - 1 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
-    const head = tokens[idx] === 'rtk' && tokens[idx + 1] ? `${tokens[idx]} ${tokens[idx + 1]}` : tokens[idx] ?? '';
+    const head = tokens[idx] === 'rtk' && tokens[idx + 1] ? `${tokens[idx]} ${tokens[idx + 1]}` : (tokens[idx] ?? '');
     return cap(head, 40);
   }
   if (FILE_TOOL_RE.test(name)) {
@@ -145,6 +158,7 @@ export function createCallLogger(
 
   function write({ name, args, meta, response, durationMs = 0, preview }) {
     stepId += 1;
+    const background = isBackgroundCall(name, args);
     const record = {
       schema: 1,
       episode_id: episodeId,
@@ -158,12 +172,12 @@ export function createCallLogger(
         cwd: clean(redactString(typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd : cwd)),
       },
       tool: name,
-      preview: preview !== undefined ? clean(redactString(preview)) : summarizeToolCall(name, args),
+      preview: background ? '' : preview !== undefined ? clean(redactString(preview)) : summarizeToolCall(name, args),
       action: {
         name,
-        arguments: redactValue(args ?? {}),
+        arguments: background ? {} : redactValue(args ?? {}),
       },
-      observation: parseObservation(response, safeMax),
+      observation: parseObservation(response, background ? 0 : safeMax),
       duration_ms: Math.round(durationMs),
       reward: null,
       eval: null,

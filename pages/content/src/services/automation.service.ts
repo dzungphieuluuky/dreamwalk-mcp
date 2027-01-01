@@ -17,6 +17,7 @@ import { fitsAdaptiveInlineLimit, ResultDedup, toResultMarkdown, toResultMarkdow
 import {
   cappedArtifactText,
   compressHashlineEditInline,
+  compressRepeatedShellInline,
   fetchHintMarkdown,
   MAX_ARTIFACT_TOTAL_BYTES,
   MAX_ARTIFACTS,
@@ -747,19 +748,30 @@ export class AutomationService {
     }
     const registeredSemanticKeys: string[] = [];
     for (const pm of preparedMembers) {
-      const boundary = pm.detail.editSummaryBoundary;
+      const editBoundary = pm.detail.editSummaryBoundary;
+      const shellBoundary = !editBoundary ? pm.detail.shellSummaryBoundary : undefined;
       const explicitCallId = pm.detail.callId?.trim();
-      if (!boundary || !explicitCallId || pm.detail.forceManualInsert || pm.detail.isError) continue;
+      if ((!editBoundary && !shellBoundary) || !explicitCallId || pm.detail.forceManualInsert || pm.detail.isError)
+        continue;
       const normId = normalizeArtifactCallId(explicitCallId);
       if (claimedArtifactIds.has(normId) || resultArtifacts.has(explicitCallId)) continue;
-      const res = compressHashlineEditInline(pm.detail.result!, {
-        callId: explicitCallId,
-        fileName: pm.fileName,
-        boundary,
-        sessionToken,
-        lookupAvailable,
-        controlPayload: pm.controlPayload,
-      });
+      const res = editBoundary
+        ? compressHashlineEditInline(pm.detail.result!, {
+            callId: explicitCallId,
+            fileName: pm.fileName,
+            boundary: editBoundary,
+            sessionToken,
+            lookupAvailable,
+            controlPayload: pm.controlPayload,
+          })
+        : compressRepeatedShellInline(pm.detail.result!, {
+            callId: explicitCallId,
+            fileName: pm.fileName,
+            boundary: shellBoundary!,
+            sessionToken,
+            lookupAvailable,
+            controlPayload: pm.controlPayload,
+          });
       if (!res.compressed) continue;
       const artifactBytes = res.originalBody.length * 2;
       if (batchArtifactCount + 1 > MAX_ARTIFACTS || batchArtifactBytes + artifactBytes > MAX_ARTIFACT_TOTAL_BYTES) {
@@ -1235,20 +1247,29 @@ export class AutomationService {
             mode === 'inline' &&
             !detail.forceManualInsert &&
             !isError &&
-            detail.editSummaryBoundary &&
+            (detail.editSummaryBoundary || detail.shellSummaryBoundary) &&
             explicitCallId &&
             !resultArtifacts.has(explicitCallId)
           ) {
             const lookupAvailable =
               META_TOOLS.has(GET_TOOL_RESULT_RANGE) && Boolean(getMetaToolSchema(GET_TOOL_RESULT_RANGE));
-            const res = compressHashlineEditInline(detail.result, {
-              callId: explicitCallId,
-              fileName,
-              boundary: detail.editSummaryBoundary,
-              sessionToken,
-              lookupAvailable,
-              controlPayload,
-            });
+            const res = detail.editSummaryBoundary
+              ? compressHashlineEditInline(detail.result, {
+                  callId: explicitCallId,
+                  fileName,
+                  boundary: detail.editSummaryBoundary,
+                  sessionToken,
+                  lookupAvailable,
+                  controlPayload,
+                })
+              : compressRepeatedShellInline(detail.result, {
+                  callId: explicitCallId,
+                  fileName,
+                  boundary: detail.shellSummaryBoundary!,
+                  sessionToken,
+                  lookupAvailable,
+                  controlPayload,
+                });
             if (res.compressed) {
               resultArtifacts.register(explicitCallId, fileName, res.originalBody);
               if (resultArtifacts.hasExact(explicitCallId, res.originalBody)) {

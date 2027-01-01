@@ -211,7 +211,7 @@ export function toolResultText(result: unknown): string {
 async function executeBatch(
   args: Record<string, unknown>,
   callTool: (name: string, args: Record<string, unknown>, callId?: string) => Promise<any>,
-  opts?: { parentCallId?: string },
+  opts?: { parentCallId?: string; signal?: AbortSignal },
 ) {
   const calls = Array.isArray(args.calls) ? args.calls : [];
   if (!calls.length || calls.length > MAX_BATCH_CALLS) {
@@ -261,6 +261,7 @@ async function executeBatch(
     maxConcurrency: 4,
     remoteMaxConcurrency,
     parentCallId: opts?.parentCallId,
+    signal: opts?.signal,
     executor: (item, subCallId) => callTool(item.toolName, item.args, subCallId),
   });
 
@@ -292,7 +293,7 @@ export function runMetaTool(
   name: string,
   args: Record<string, unknown>,
   callTool?: (name: string, args: Record<string, unknown>, callId?: string) => Promise<any>,
-  opts?: { parentCallId?: string },
+  opts?: { parentCallId?: string; signal?: AbortSignal },
 ): any {
   if (name === BATCH_CALL) {
     if (!callTool)

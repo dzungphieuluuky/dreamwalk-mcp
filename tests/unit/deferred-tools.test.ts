@@ -67,7 +67,7 @@ async function catalog(eagerTools?: string[]) {
 it('keeps deferred tools discoverable and callable outside both prompts', async () => {
   const { manager, rpc, tools, eager } = await catalog();
   expect(eager).toEqual(builtin);
-  expect(tools).toHaveLength(29);
+  expect(tools).toHaveLength(30);
   expect((await rpc('tools/list', { cursor: 'unknown' })).error?.code).toBe(-32602);
   state.availableTools = tools;
   for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
@@ -97,7 +97,10 @@ it('partitions upstream names exactly once for arbitrary pin subsets', async () 
     fc.asyncProperty(fc.subarray(names), async pins => {
       const { tools, eager, deferred } = await catalog([...pins, ...pins, 'unknown.tool']);
       expect(eager).toEqual([...builtin, ...pins]);
-      expect(deferred).toEqual(names.filter(n => !pins.includes(n)));
+      expect(deferred).toEqual([
+        ...(pins.includes('dreamwalk.job') ? [] : ['dreamwalk.job']),
+        ...names.filter(n => !pins.includes(n)),
+      ]);
       for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
         const prompt = generate(tools);
         for (const name of names) expect(prompt.includes(name)).toBe(pins.includes(name));

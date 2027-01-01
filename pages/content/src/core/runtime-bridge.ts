@@ -33,6 +33,7 @@ export interface ContextMessage {
 }
 
 export interface CallToolMeta {
+  signal?: AbortSignal;
   automated?: boolean;
   manualApprovalToken?: string;
   trace?: Context;
@@ -571,7 +572,7 @@ export class RuntimeBridge implements RuntimeBridgeContract {
             }
             return this.callTool(name, subArgs, subCallId, { automated, trace: child });
           },
-          { parentCallId: callId },
+          { parentCallId: callId, signal: options?.signal },
         );
         if (result?.isError === true) throw new ToolResultError(toolResultText(result), result.structuredContent);
         record(trace, 'localOk', start);

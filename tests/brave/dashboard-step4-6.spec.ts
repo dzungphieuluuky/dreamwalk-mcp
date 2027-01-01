@@ -453,6 +453,9 @@ test('Step 4-6 dashboard states: Loading, Stale, HTTP 500 Error + Retry, Auth 40
     await authPage.route(
       url => url.origin === lab.origin && url.pathname === '/metrics/stream',
       async route => {
+        if (route.request().headers().authorization === 'Bearer fixture-valid') {
+          return route.fulfill({ contentType: 'text/event-stream', body: sseSnapshotBody(fixture) });
+        }
         await route.fulfill({
           status: 401,
           contentType: 'application/json',
@@ -466,7 +469,23 @@ test('Step 4-6 dashboard states: Loading, Stale, HTTP 500 Error + Retry, Auth 40
     await expect(authPage.locator('#auth-token-input')).toHaveAttribute('aria-describedby', 'auth-error');
     await expect(authPage.locator('header.topbar')).toBeVisible();
     await expect(authPage.locator('#main-content')).toBeVisible();
+    await expect(authPage.locator('.kpi-grid')).toBeHidden();
+    const token = authPage.getByLabel('Bearer token', { exact: true });
+    await expect(token).toBeFocused();
     await authPage.screenshot({ path: info.outputPath('step4-6-auth.png'), fullPage: true });
+    await authPage.setViewportSize({ width: 320, height: 640 });
+    await token.pressSequentially('fixture-invalid');
+    await token.press('Enter');
+    await expect(token).toHaveAttribute('aria-invalid', 'true');
+    await expect(token).toBeFocused();
+    await checkNoHorizontalOverflow(authPage);
+    await authPage.screenshot({ path: info.outputPath('auth-invalid.png'), fullPage: true });
+    await authPage.getByRole('button', { name: 'Clear' }).click();
+    await expect(token).toHaveValue('');
+    await authPage.keyboard.insertText('fixture-valid');
+    await authPage.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(authPage.locator('#kpi-requests')).toHaveText('20');
+    await expect(authPage.locator('#auth-banner')).toBeHidden();
   } finally {
     finishAuthErrors();
     await authPage.close();

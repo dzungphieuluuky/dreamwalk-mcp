@@ -51,7 +51,7 @@ export function resolveCoreSuite<T extends PromptTool>(tools: T[]): { read: T; e
   const groups = new Map<string, { read?: T; edit?: T; sh?: T; search?: T }>();
   for (const tool of tools) {
     const role = promptRole(tool);
-    if (!role || role === 'start_process') continue;
+    if (!role || role === 'start_process' || role === 'job') continue;
     const provider = tool.providerId ?? tool.name.slice(0, -role.length - 1);
     const group = groups.get(provider) ?? {};
     group[role] ??= tool;
@@ -405,12 +405,16 @@ export const generateInstructionsCompact = (
   const delimiter = getSessionDelimiter();
   const token = delimiter.replace(/^DW_END_/, '');
 
+  const jobs =
+    tools.some(t => t.name === 'dreamwalk.job') && kept.some(t => t.name === 'dreamwalk.sh')
+      ? '- Long command: set "background":true in dreamwalk.sh. Then call dreamwalk.job with job_id, action "read" (cursor 0, then nextCursor) or "cancel".'
+      : '';
   const mechanics = !primaryName
     ? '# How to call the tools'
     : suite
       ? `# How to call the tools
 
-- No native tools/python/canvas. One @@DW_CALL (batch_call: multi-read); wait for <function_result>; never invent.
+- No native tools/python/canvas. One @@DW_CALL (batch_call: 2-10 independent reads/searches); wait for <function_result>; never invent.
 - Edit: ${suite.edit.name} (1 file/call; no sh heredocs)
 - Shell: use python3 as codemode to invoke commands. Do not inline complex strings, assign variables before that.${rtkLine}
 
@@ -428,7 +432,7 @@ ${coreSuiteFormat(
 )}`
       : `# How to call the tools
 
-No native tools/python/canvas. Emit one fenced @@DW_CALL block, stop, wait for <function_result>. Never invent results.
+No native tools/python/canvas. One fenced @@DW_CALL (batch_call for 2-10 independent reads/searches); stop, wait for <function_result>. Never invent results.
 - ${primaryName} — ${oneLiner(primary[0]!.description)}
 - Always batch all necessary terminal commands for a step into ONE ${primaryName} call (${isWin ? 'Windows PowerShell; chain with ;' : 'Bash; chain with && or ; or heredoc'}). File writes: <=1 file/call (<120 lines), ~~~~text for Markdown/HTML/JS.${rtkLine}
 
@@ -441,7 +445,7 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
   const assemble = (otherBlock: string, activeReflections: readonly string[] = reflections) =>
-    `${header}\n\n${mechanics}\n${otherBlock}\n# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
+    `${header}\n\n${mechanics}${jobs ? '\n' + jobs : ''}\n${otherBlock}\n# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
 
   const fitWithReflectionTrim = (otherBlock: string): string => {
     const full = assemble(otherBlock, reflections);

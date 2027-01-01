@@ -29,6 +29,25 @@ export interface HashlineEditSummaryBoundary {
 
 const HASHLINE_SNAPSHOT_RE = /^[A-F0-9]{12}$/;
 
+export function validateShellBoundary(raw: string, metadata: unknown) {
+  if (!metadata || typeof metadata !== 'object') return;
+  const sc = metadata as Record<string, unknown>;
+  if (
+    sc.exitCode !== 0 ||
+    sc.signal !== null ||
+    sc.timedOut !== false ||
+    sc.stderr !== '' ||
+    sc.error ||
+    sc.job_id ||
+    !Number.isSafeInteger(sc.durationMs) ||
+    typeof sc.stdout !== 'string'
+  )
+    return;
+  const header = `[exit 0 · ${sc.durationMs}ms]`;
+  if (raw === `${header}\n${sc.stdout}`) return { headerEnd: header.length, exitCode: 0 as const };
+  return undefined;
+}
+
 export function validateHashlineEditBoundary(
   rawBody: string,
   structuredContent: unknown,

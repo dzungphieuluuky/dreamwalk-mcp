@@ -110,7 +110,7 @@ const META_ENUMS = {
   ],
   control: ['input', 'send', 'fileInput', 'preview', 'composer'],
   transport: ['sse', 'streamable-http', 'websocket', 'local'],
-  toolKind: ['builtin_read', 'builtin_edit', 'builtin_sh', 'browser', 'external'],
+  toolKind: ['builtin_read', 'builtin_edit', 'builtin_sh', 'builtin_job', 'browser', 'external'],
   errorCode: [
     'EDIT_UNKNOWN_SNAPSHOT',
     'EDIT_STALE_SNAPSHOT',

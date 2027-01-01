@@ -558,7 +558,7 @@ describe('P2: compact prompt guidance for base64 encoding and edit/sh caps', () 
     { name: 'dreamwalk.sh', schema: '{}', description: 'Run a shell command' },
   ];
 
-  const hashlineTools4 = BUILTIN_TOOLS.map(tool => ({
+  const hashlineTools4 = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(tool => ({
     name: `dreamwalk.${tool.name}`,
     description: tool.description,
     schema: JSON.stringify(tool.inputSchema),

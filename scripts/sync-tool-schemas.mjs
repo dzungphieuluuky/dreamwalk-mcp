@@ -17,6 +17,7 @@ import esbuild from 'esbuild';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const GATE_TARGET = 'scripts/proxy/tool-args-gate.mjs';
+const JOB_REGISTRY_TARGET = 'scripts/proxy/job-registry.mjs';
 
 const TARGETS = [
   'scripts/proxy/builtin-schemas.json',
@@ -24,6 +25,7 @@ const TARGETS = [
   'packages/core-protocol/src/schemas/generated/browser-schemas.json',
   'packages/core-protocol/src/schemas/generated/meta-schemas.json',
   GATE_TARGET,
+  JOB_REGISTRY_TARGET,
 ];
 
 function serializeJson(value) {
@@ -82,10 +84,26 @@ function buildExpectedArtifacts() {
       },
       write: false,
     });
+    const jobRegistryBundle = esbuild.buildSync({
+      entryPoints: [path.join(ROOT, 'packages/core-protocol/src/job-registry.ts')],
+      bundle: true,
+      format: 'esm',
+      platform: 'node',
+      target: 'node20',
+      minify: false,
+      banner: {
+        js: '// Generated from packages/core-protocol/src/job-registry.ts via pnpm sync:schemas — do not edit directly.\n',
+      },
+      write: false,
+    });
     const out = Object.fromEntries(
-      TARGETS.filter(rel => rel !== GATE_TARGET).map(rel => [rel, serializeJson(parsed[rel])]),
+      TARGETS.filter(rel => rel !== GATE_TARGET && rel !== JOB_REGISTRY_TARGET).map(rel => [
+        rel,
+        serializeJson(parsed[rel]),
+      ]),
     );
     out[GATE_TARGET] = gateBundle.outputFiles[0]?.text ?? '';
+    out[JOB_REGISTRY_TARGET] = jobRegistryBundle.outputFiles[0]?.text ?? '';
     return out;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

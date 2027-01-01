@@ -68,6 +68,7 @@ export async function invokeToolCall(opts: {
   mode: ManualApprovalMode;
   confirmUnknown: boolean;
   trace?: Context;
+  signal?: AbortSignal;
   isStale?: () => boolean;
   beforeCall?: () => boolean;
 }): Promise<InvokeToolCallResult> {
@@ -82,6 +83,7 @@ export async function invokeToolCall(opts: {
   if (beforeCall && !beforeCall()) return { stale: true };
   const result = await mcpClient.callTool(toolName, effectiveParams, callId, {
     automated: isAutomated,
+    signal: opts.signal,
     manualApprovalToken,
     executionMode: isAutomated ? 'automatic' : mode,
     ...(confirmUnknown ? { confirmUnknown: true } : {}),

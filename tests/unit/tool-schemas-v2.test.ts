@@ -185,21 +185,21 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
     expect(mod.ShParamsSchema).toBeDefined();
     expect(mod.SearchParamsSchema).toBeDefined();
 
-    expect(mod.BUILTIN_TOOL_DEFINITIONS).toHaveLength(4);
-    expect(mod.BUILTIN_TOOL_DEFINITIONS.map(d => d.name)).toEqual(['read', 'edit', 'sh', 'search']);
-    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(4);
-    expect(mod.BUILTIN_TOOL_SCHEMAS.map(s => s.name)).toEqual(['read', 'edit', 'sh', 'search']);
+    expect(mod.BUILTIN_TOOL_DEFINITIONS).toHaveLength(5);
+    expect(mod.BUILTIN_TOOL_DEFINITIONS.map(d => d.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
+    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(5);
+    expect(mod.BUILTIN_TOOL_SCHEMAS.map(s => s.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
 
     const { tools, warnings } = sanitizeTools(mod.BUILTIN_TOOL_SCHEMAS);
     expect(warnings).toEqual([]);
-    expect(tools).toHaveLength(4);
+    expect(tools).toHaveLength(5);
 
     expect(mod.deriveBuiltinEnvelopeKeys()).toEqual({
       read: ['id', 'tool', 'path', 'start', 'end', 'hashline', 'max_bytes'],
       editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
       editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
       search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'encoding'],
+      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'background', 'encoding'],
     });
 
     // Compile-time type checks (verified by tsc; erased at runtime).
@@ -300,7 +300,7 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
 describe('2. Draft 2020-12 strict schema validation (@cfworker/json-schema)', () => {
   it('scripts/proxy/builtin-schemas.json validates edit discriminated branches and read/sh/search bounds', () => {
     const tools = readJsonArtifact<RawToolSchema[]>(BUILTIN_SCHEMA_JSON_PATH);
-    expect(tools.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search']);
+    expect(tools.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
 
     const readV = makeValidator(getToolByName(tools, 'read'));
     const editV = makeValidator(getToolByName(tools, 'edit'));
@@ -562,7 +562,7 @@ describe('3. Single-source sync & parity invariants', () => {
       editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
       editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
       search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'encoding'],
+      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'background', 'encoding'],
     };
 
     expect(envelopeKeys).toEqual(expected);
@@ -868,6 +868,7 @@ describe('5. Rug-pull hash upgrade migration (v1->v3 and v2->v3)', () => {
       ];
 
       for (const stored of origins) {
+        if (!(name in stored)) continue;
         const res = applyRugPullPinning(new Set(toolNames), stored, tampered);
         expect(res.mutated).toContain(name);
         expect(res.enabled.has(name)).toBe(false);

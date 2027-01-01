@@ -98,6 +98,7 @@ const BUILTIN_KINDS: Record<string, DiagMeta['toolKind']> = {
   'dreamwalk.read': 'builtin_read',
   'dreamwalk.edit': 'builtin_edit',
   'dreamwalk.sh': 'builtin_sh',
+  'dreamwalk.job': 'builtin_job',
 };
 
 let mcpToolCount = 0;
@@ -822,9 +823,19 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
           ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}),
         };
         if (isLoopback(new URL(serverUrl))) {
-          callMeta['dreamwalk/loopScope'] = await sha256Hex(
-            loopSession + ':' + senderKey + ':' + normalizeExecutionScope(effectiveScopeUrl),
-          );
+          const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
+          callMeta['dreamwalk/loopScope'] = await sha256Hex(loopSession + ':' + senderKey + ':' + normalizedScope);
+          callMeta['dreamwalk/conversationScope'] = await sha256Hex(senderKey + ':' + normalizedScope);
+          if (toolName === 'dreamwalk.job' || (toolName === 'dreamwalk.sh' && args?.background === true)) {
+            callMeta['dreamwalk/jobOwner'] = await executionLedger.jobOwner(
+              JSON.stringify([serverUrl, senderKey, normalizedScope]),
+            );
+          }
+          if (idempotencyKey) {
+            callMeta['dreamwalk/executionKey'] = await sha256Hex(
+              senderKey + ':' + providerKey + ':' + normalizedScope + ':' + idempotencyKey,
+            );
+          }
           callMeta['dreamwalk/manual'] = !derivedAutomated;
         }
         const session = getMcpSession();

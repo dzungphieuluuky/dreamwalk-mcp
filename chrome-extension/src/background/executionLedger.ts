@@ -342,6 +342,12 @@ export class ExecutionLedger {
     this.ready = this.load();
   }
 
+  // Keep the session nonce private while HTTP sessions rotate.
+  async jobOwner(scope: string): Promise<string> {
+    await this.ready;
+    return scopedHash(this.sessionNonce, 'job:' + scope);
+  }
+
   private indexRecord(record: ExecutionLedgerRecord): void {
     this.byId.set(record.recordId, record);
     let callBucket = this.byCallKey.get(record.callKey);

@@ -332,3 +332,132 @@ export function compressHashlineEditInline(
     deliveredBytes: candidateBytes,
   };
 }
+
+export interface RepeatedShellSummaryBoundary {
+  headerEnd: number;
+  exitCode: 0;
+}
+
+export interface RepeatedShellCompressionOptions {
+  callId: string;
+  fileName: string;
+  boundary: RepeatedShellSummaryBoundary;
+  sessionToken?: string;
+  lookupAvailable?: boolean;
+  controlPayload: string;
+  maxDeliveredChars?: number;
+}
+
+const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+/**
+ * Collapses consecutive identical complete stdout lines in a verified
+ * successful built-in dreamwalk.sh inline result while preserving the exit
+ * header, one exact copy per run, every distinct line, order, and an exact
+ * get_tool_result_range recovery hint.
+ */
+export function compressRepeatedShellInline(
+  raw: string,
+  options: RepeatedShellCompressionOptions,
+): SemanticEditCompressionResult {
+  const env = unwrapResultEnvelope(raw);
+  const originalBody = env.body;
+  const controlBytes = utf8ByteLength(options.controlPayload);
+  const fallback = (): SemanticEditCompressionResult => ({
+    compressed: false,
+    payload: options.controlPayload,
+    originalBody,
+    originalBytes: controlBytes,
+    deliveredBytes: controlBytes,
+  });
+
+  if (options.lookupAvailable === false) return fallback();
+  const callId = options.callId.trim();
+  if (!callId || !originalBody || isHashlineReadContent(originalBody)) return fallback();
+  if (cappedArtifactText(originalBody) !== originalBody) return fallback();
+  if (options.boundary.exitCode !== 0) return fallback();
+
+  const { headerEnd } = options.boundary;
+  if (
+    !Number.isSafeInteger(headerEnd) ||
+    headerEnd <= 0 ||
+    headerEnd >= originalBody.length - 1 ||
+    originalBody.charCodeAt(headerEnd) !== 10
+  ) {
+    return fallback();
+  }
+
+  const header = originalBody.slice(0, headerEnd);
+  if (!/^\[exit 0\s+·\s+\d+ms\]$/.test(header)) return fallback();
+  const stdoutBody = originalBody.slice(headerEnd + 1);
+  if (CONTROL_CHAR_RE.test(stdoutBody)) return fallback();
+
+  // Split preserving exact line terminators (\r\n or \n) so comparisons stay exact.
+  const lines: string[] = [];
+  for (let start = 0; start < stdoutBody.length;) {
+    const nl = stdoutBody.indexOf('\n', start);
+    if (nl < 0) {
+      lines.push(stdoutBody.slice(start));
+      break;
+    }
+    lines.push(stdoutBody.slice(start, nl + 1));
+    start = nl + 1;
+  }
+
+  if (lines.length < 4) return fallback();
+
+  const out: string[] = [];
+  let totalOmitted = 0;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    let j = i + 1;
+    while (j < lines.length && lines[j] === line) j++;
+    const runLen = j - i;
+    out.push(line);
+    if (runLen >= 3) {
+      const omitted = runLen - 1;
+      const startLine = i + 3; // 1-based line in originalBody (+1 header, +1 kept copy)
+      const endLine = j + 1;
+      const sep = line.endsWith('\r\n') ? '\r\n' : '\n';
+      out.push(
+        `[... ${omitted} identical line${omitted === 1 ? '' : 's'} omitted by Dreamwalk (lines ${startLine}-${endLine}); full output stored.]${sep}`,
+      );
+      totalOmitted += omitted;
+    } else if (runLen === 2) {
+      out.push(line);
+    }
+    i = j;
+  }
+
+  if (totalOmitted === 0) return fallback();
+
+  const index = indexLines(originalBody, headerEnd);
+  const hint = fetchHintMarkdown(
+    callId,
+    options.fileName,
+    originalBody,
+    true,
+    originalBody.length,
+    { startLine: 2, endLine: Math.min(index.totalLines, 1 + MAX_RANGE_LINES) },
+    options.sessionToken,
+    index,
+  ).trimEnd();
+  const body = out.join('');
+  const inner = `${header}\n${body.endsWith('\n') ? body.slice(0, -1) : body}${hint}`;
+  const candidate = env.wrapped && env.openTag ? `${env.openTag}\n${inner}\n</function_result>` : inner;
+
+  if (options.maxDeliveredChars !== undefined && candidate.length > options.maxDeliveredChars) {
+    return fallback();
+  }
+  const candidateBytes = utf8ByteLength(candidate);
+  if (candidateBytes >= controlBytes) return fallback();
+
+  return {
+    compressed: true,
+    payload: candidate,
+    originalBody,
+    originalBytes: controlBytes,
+    deliveredBytes: candidateBytes,
+  };
+}

@@ -39,6 +39,7 @@ export function toolCapability(name: string, providerId?: string) {
     case 'edit':
     case 'search':
     case 'sh':
+    case 'job':
     case 'start_process':
       return member;
   }

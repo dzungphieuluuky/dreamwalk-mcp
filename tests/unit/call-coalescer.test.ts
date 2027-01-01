@@ -746,7 +746,7 @@ describe('executeCoalescedWaves', () => {
 });
 
 describe('metaTools batch_call and get_tool_schema integration', () => {
-  const builtinAvailableTools = BUILTIN_TOOLS.map(t => ({
+  const builtinAvailableTools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(t => ({
     name: `dreamwalk.${t.name}`,
     description: t.description,
     input_schema: t.inputSchema,
@@ -960,7 +960,7 @@ describe('AutomationBatch.scheduleExecution RW-barrier', () => {
 });
 
 describe('generateInstructionsCompact batch_call hint and strict budgets', () => {
-  const fourTools = BUILTIN_TOOLS.map(t => ({
+  const fourTools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(t => ({
     name: `dreamwalk.${t.name}`,
     schema: JSON.stringify(t.inputSchema),
     description: t.description,

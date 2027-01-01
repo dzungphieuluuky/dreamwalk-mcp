@@ -24,6 +24,7 @@ export interface ToolExecutionCompleteDetail {
   recoveryEligible?: boolean;
   recoveryKind?: RecoveryFailureKind;
   editSummaryBoundary?: HashlineEditSummaryBoundary;
+  shellSummaryBoundary?: { headerEnd: number; exitCode: 0 };
 }
 
 export interface AutomationState {

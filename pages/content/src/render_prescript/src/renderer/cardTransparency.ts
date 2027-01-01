@@ -164,6 +164,9 @@ export function renderRiskBadge(headerRow: HTMLElement, risk: CardRiskInfo): voi
 }
 
 export function renderLifecyclePill(card: HTMLElement, display: CardLifecycleDisplay): void {
+  if (display.tone === 'success' && display.label.startsWith('Completed') && card.hasAttribute('data-job-started')) {
+    display = { tone: 'info', label: 'Job started' };
+  }
   const container =
     card.querySelector<HTMLElement>('.function-name-left') ?? card.querySelector<HTMLElement>('.function-name') ?? card;
   const pill = container.querySelector<HTMLSpanElement>('.dw-lifecycle-pill') ?? container.appendChild(mk('span'));

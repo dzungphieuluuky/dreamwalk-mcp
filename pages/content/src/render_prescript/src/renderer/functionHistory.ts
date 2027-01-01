@@ -263,6 +263,7 @@ export const updateHistoryPanel = (
           mode: 'rerun',
           confirmUnknown,
           trace,
+          signal: batch?.signal,
           isStale: () => {
             if (batch?.validTurn && !batch.current) {
               record(trace, 'navigation');
@@ -278,6 +279,10 @@ export const updateHistoryPanel = (
         if (invoked.stale) return;
         if (fnBlock) {
           fnBlock.dataset.ledgerStatus = 'succeeded';
+          fnBlock.toggleAttribute(
+            'data-job-started',
+            invoked.toolName === 'dreamwalk.sh' && !!invoked.result?.structuredContent?.job_id,
+          );
           clearLedgerBanner(fnBlock);
           fnBlock.classList.replace('exec-running', 'exec-success');
           renderLifecyclePill(fnBlock, { tone: 'success', label: 'Completed' });

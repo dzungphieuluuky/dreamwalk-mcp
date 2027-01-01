@@ -443,6 +443,43 @@ test('/dashboard Final QA Pass: Known-Totals Parity, Words Audit, Contrast, Sali
     await dashboard.screenshot({ path: testInfo.outputPath(shot.file), fullPage: true });
   }
 
+  // A clipped range group can overlap Pause without overflowing the page itself.
+  for (const width of [320, 375, 600, 720, 900, 1024, 1440]) {
+    await dashboard.setViewportSize({ width, height: 800 });
+    await checkNoHorizontalOverflow(dashboard);
+    const clipped = await dashboard
+      .locator('.range-btn, .topbar .btn:visible, .kpi-meta, .table-wrapper')
+      .evaluateAll(nodes =>
+        nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.id || node.className),
+      );
+    expect(clipped, `layout at ${width}px`).toEqual([]);
+    if (width === 320) await dashboard.screenshot({ path: testInfo.outputPath('narrow.png'), fullPage: true });
+  }
+
+  await dashboard.setViewportSize({ width: 720, height: 450 });
+  await errorRateCard.press('Space');
+  await expect(errorRateCard).toHaveAttribute('aria-pressed', 'true');
+  const errors = dashboard.locator('[data-filter="errors"]');
+  await expect(errors).toBeFocused();
+  await expect(errors).toBeInViewport();
+  await expect(dashboard.locator('#activity-count')).toHaveText(/\d+ \/ 5/);
+  await dashboard.keyboard.press('Escape');
+  await expect(dashboard.locator('#activity-count')).toHaveText('5');
+  await dashboard.keyboard.press('Tab');
+  await dashboard.keyboard.press('Shift+Tab');
+  await expect(errors).toBeFocused();
+  await ttftCard.press('Enter');
+  await expect(dashboard.locator('[data-filter="llm"]')).toBeFocused();
+  await dashboard.keyboard.press('Escape');
+  const search = dashboard.getByRole('searchbox');
+  await search.pressSequentially('sample.');
+  await dashboard.keyboard.insertText('fast');
+  await expect(dashboard.locator('#activity-count')).toHaveText('1 / 5');
+  await dashboard.screenshot({ path: testInfo.outputPath('activity-search.png') });
+  await dashboard.locator('#btn-theme').click();
+  await dashboard.reload();
+  await expect(dashboard.locator('#btn-theme')).toHaveText('Dark');
+
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

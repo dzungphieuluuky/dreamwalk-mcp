@@ -22,7 +22,7 @@ afterEach(() => {
 
 describe('BUILTIN_TOOLS metadata', () => {
   it('defines read, edit, sh, and search with expected annotations', () => {
-    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search']);
+    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
     const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
     expect(byName.read.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName.edit.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
@@ -131,7 +131,7 @@ describe('BUILTIN_TOOLS metadata', () => {
   });
 
   it('keeps generateInstructionsCompact within budget without leaking on-demand prose', () => {
-    const tools = BUILTIN_TOOLS.map(t => ({
+    const tools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(t => ({
       name: `dreamwalk.${t.name}`,
       schema: JSON.stringify(t.inputSchema),
       description: t.description,

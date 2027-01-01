@@ -468,7 +468,7 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
     return { ok: true, token: token!, id: header.id, tool, kind: 'search', params };
   }
 
-  if (capability === undefined) {
+  if (capability === undefined || capability === 'job') {
     if (header.encoding !== undefined && header.encoding !== 'utf8' && header.encoding !== 'base64') {
       return headerError('"encoding" must be "utf8" or "base64".');
     }
@@ -513,6 +513,9 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
   const stallTimeoutMs = coerceInt(header.stall_timeout_ms, 0);
   if (stallTimeoutMs === 'invalid') return headerError('"stall_timeout_ms" must be a non-negative integer.');
   if (stallTimeoutMs !== undefined) params.stall_timeout_ms = stallTimeoutMs;
+  const background = coerceOptionalBool(header.background);
+  if (background === 'invalid') return headerError('"background" must be a boolean.');
+  if (background !== undefined) params.background = background;
   if (shell !== undefined) params.shell = shell;
   if (cwd !== undefined) params.cwd = cwd;
   return {

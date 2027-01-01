@@ -14,11 +14,13 @@ import {
   snapshots,
   splitLinesPreserveCount,
 } from './hashline.mjs';
+import { formatJobOutput, formatJobStart } from './job-registry.mjs';
 import { createBoundedCollector, DEFAULT_SEARCH_MAX_RESULTS, MAX_SEARCH_RESULTS, runSearch } from './search.mjs';
 import {
   errMsg,
   isPositiveInt,
   runChildWithTimeout,
+  safeTerminate,
   spawnManaged,
   textResult,
   validatePathArg,
@@ -504,6 +506,53 @@ async function runSh(args = {}, options = {}) {
   } catch (err) {
     return textResult(`Failed to prepare shell command: ${errMsg(err)}`, true);
   }
+  if (args.background === true) {
+    if (!options.jobRegistry) {
+      return textResult('Background jobs are unavailable in this execution context.', true, {
+        errorClass: 'job_scope_required',
+      });
+    }
+    const startedAt = Date.now();
+    try {
+      const argsHash = createHash('sha256')
+        .update(
+          canonicalJson({
+            command: args.command,
+            cwd: cwd ?? null,
+            shell: args.shell ?? null,
+            timeoutMs,
+            stallTimeoutMs,
+          }),
+        )
+        .digest('hex');
+      const started = await options.jobRegistry.start({
+        scope: options.jobScope,
+        executionKey: options.executionKey,
+        argsHash,
+        timeoutMs,
+        stallTimeoutMs,
+        spawn: () => launcher.spawn(),
+        terminate: safeTerminate,
+        classifyExit: (code, signal) => {
+          const { errorClass } = classifyShellExit(args.command, code, signal, false);
+          return errorClass ? { errorClass } : undefined;
+        },
+      });
+      return textResult(formatJobStart(started.job_id, started.state, started.cursor), false, {
+        job_id: started.job_id,
+        state: started.state,
+        cursor: started.cursor,
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        durationMs: Date.now() - startedAt,
+        stdout: '',
+        stderr: '',
+      });
+    } catch (err) {
+      return textResult(errMsg(err), true, { errorClass: err?.code ?? 'job_error' });
+    }
+  }
   const [startMs, stdoutCap, stderrCap] = [
     Date.now(),
     createBoundedCollector(MAX_SH_STREAM_BYTES),
@@ -593,6 +642,23 @@ const failures = new Map();
 const FAILURE_WINDOW_MS = 60_000;
 const MAX_FAILURE_SCOPES = 128;
 
+async function runJob(args = {}, options = {}) {
+  if (!options.jobRegistry) {
+    return textResult('Background jobs are unavailable in this execution context.', true, {
+      errorClass: 'job_scope_required',
+    });
+  }
+  try {
+    const result =
+      args.action === 'read'
+        ? await options.jobRegistry.read(options.jobScope, args.job_id, args.cursor ?? 0, args.wait_ms ?? 0)
+        : await options.jobRegistry.cancel(options.jobScope, args.job_id);
+    return textResult(formatJobOutput(result), false, result);
+  } catch (err) {
+    return textResult(errMsg(err), true, { errorClass: err?.code ?? 'job_error' });
+  }
+}
+
 export function canonicalJson(value) {
   const seen = new Set();
   const serialize = (val, inArray) => {
@@ -623,12 +689,15 @@ export function resetLoopBreaker() {
 }
 
 export async function executeBuiltinTool(name, args = {}, options = {}) {
-  if (name !== 'read' && name !== 'edit' && name !== 'sh' && name !== 'search') {
+  if (name !== 'read' && name !== 'edit' && name !== 'sh' && name !== 'search' && name !== 'job') {
     return textResult(`Unknown built-in tool: ${name}`, true);
   }
   const scope = options.loopScope;
   const scoped = typeof scope === 'string' && scope.length > 0 && scope.length <= 128;
-  const callKey = () => createHash('sha256').update(name + ':' + canonicalJson(args)).digest('hex');
+  const callKey = () =>
+    createHash('sha256')
+      .update(name + ':' + canonicalJson(args))
+      .digest('hex');
   const previous = scoped ? failures.get(scope) : undefined;
   if (
     !options.manual &&
@@ -646,6 +715,7 @@ export async function executeBuiltinTool(name, args = {}, options = {}) {
   if (name === 'read') result = await runRead(args);
   else if (name === 'edit') result = await (args.mode === 'undo' ? undoLastEdit(args) : runEdit(args));
   else if (name === 'sh') result = await runSh(args, options);
+  else if (name === 'job') result = await runJob(args, options);
   else result = await runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
   if (scoped) {
     const last = failures.get(scope);

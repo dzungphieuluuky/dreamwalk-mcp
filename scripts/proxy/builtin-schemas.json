@@ -422,6 +422,11 @@
         "shell": {
           "type": "string",
           "description": "Optional shell executable override."
+        },
+        "background": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run in background and return a job_id immediately (default: false)."
         }
       },
       "additionalProperties": false
@@ -486,6 +491,22 @@
         },
         "error": {
           "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "exited",
+            "canceled",
+            "failed"
+          ]
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": false
@@ -613,6 +634,144 @@
     },
     "annotations": {
       "readOnlyHint": true,
+      "destructiveHint": false
+    }
+  },
+  {
+    "name": "job",
+    "description": "Read output or cancel a background job started by `sh` with background=true. Use action=\"read\" with cursor and optional wait_ms (0-5000) to stream stdout/stderr, or action=\"cancel\" to stop a running job. Do not pass PIDs or shell commands; jobs are scoped to the originating session and expire 5 minutes after completion. Returns job state, ordered stdout/stderr records, nextCursor, hasMore, and exitCode/signal/errorClass on completion. Example: {\"action\":\"read\",\"job_id\":\"job_0123456789abcdef\",\"cursor\":0,\"wait_ms\":1000}.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "action",
+        "job_id"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "read",
+            "cancel"
+          ],
+          "description": "Operation: \"read\" streams retained output from cursor; \"cancel\" stops a running job."
+        },
+        "job_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Opaque job ID returned by dreamwalk.sh background=true."
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Next sequence cursor to read from (default: 0)."
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000,
+          "default": 0,
+          "description": "Milliseconds to wait for new output or exit when reading (0-5000, default: 0)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "job_id",
+        "state"
+      ],
+      "properties": {
+        "job_id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "exited",
+            "canceled",
+            "failed"
+          ]
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "seq",
+              "stream",
+              "text"
+            ],
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stream": {
+                "type": "string",
+                "enum": [
+                  "stdout",
+                  "stderr"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "nextCursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "canceled": {
+          "type": "boolean"
+        },
+        "exitCode": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "errorClass": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
       "destructiveHint": false
     }
   }

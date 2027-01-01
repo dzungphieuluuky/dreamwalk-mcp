@@ -463,10 +463,10 @@ export function createProxyServer({
         if (message && !Array.isArray(message) && message.id === undefined) {
           res.writeHead(202, { 'Mcp-Session-Id': sessionId });
           res.end();
-          void manager.handleRequest(message).catch(() => {});
+          void manager.handleRequest(message, { clientId: sessionId }).catch(() => {});
           return;
         }
-        const reply = await manager.handleRequest(message);
+        const reply = await manager.handleRequest(message, { clientId: sessionId });
         if (reply === undefined) {
           res.writeHead(202, { 'Mcp-Session-Id': sessionId });
           res.end();
