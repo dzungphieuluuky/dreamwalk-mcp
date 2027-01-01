@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Build Extension](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml/badge.svg?branch=main)](https://github.com/dzungphieuluuky/dreamwalk-mcp/actions/workflows/build-zip.yml)
 
-**Dreamwalk MCP — a Chrome & Brave extension that runs local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools inside ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and 15+ AI chat websites, with your approval on every call.** Every tool call becomes an inspectable card inside the chat: review the arguments, run it manually or with guardrails, and decide what goes back to the model.
+**Dreamwalk MCP — a Chrome & Brave extension that runs local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools inside ChatGPT, Claude, Gemini, Google AI Studio, DeepSeek, and 15+ AI chat websites, with inspectable, guarded tool calls.** Every tool call becomes an inspectable card inside the chat: review the arguments, run it manually or with guardrails, and decide what goes back to the model.
 
 > [!WARNING]
 > The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box. They run with your user permissions and can read and change files and run commands. Pass `--no-builtin` to disable them. See [Security model](#privacy-security-and-permissions).
@@ -126,6 +126,7 @@ Report a vulnerability privately — see [SECURITY.md](SECURITY.md). Do not open
 | `scripting` | Required | Read page content for the Tabs picker and page capture you initiate |
 | `activeTab` | Required | Temporary access when you invoke page capture (`Alt+Shift+A`) |
 | `alarms` | Required | Periodic maintenance such as connection checks |
+| `sidePanel` | Required | Open the Trace panel beside the chat; falls back to a Trace tab where unavailable |
 | `nativeMessaging` | Optional | Only if you opt into the local native messaging bridge |
 | `<all_urls>` | Optional host permission | Only if you grant access to additional sites for Tabs or page capture |
 | Supported chat sites (host permissions) | Required | Show the MCP button, render tool cards, and insert approved results on those sites only |
