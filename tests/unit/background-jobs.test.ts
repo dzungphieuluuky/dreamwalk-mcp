@@ -689,3 +689,40 @@ it('rejects pending and deduplicated starts when close() races before spawn', as
   await closing;
   expect(terminated).toContain(true);
 });
+
+it('fails closed on invalid jobOwner/conversationScope and isolates owner: vs session: namespaces', async () => {
+  const mgr = makeManager();
+  const owner = 'a'.repeat(64);
+  const call = async (name: string, args: Record<string, unknown>, clientId: string, meta: Record<string, unknown>) =>
+    (await mgr.handleRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta: meta } },
+      { clientId },
+    ))!.result;
+
+  const badOwner = await call('dreamwalk.sh', { command: 'printf hi', background: true }, 'sess-1', {
+    ...TRUSTED_A.meta,
+    'dreamwalk/jobOwner': 'not-a-sha256',
+  });
+  expect(badOwner.isError).toBe(true);
+  expect(badOwner.structuredContent?.errorClass).toBe('job_scope_required');
+
+  const badConv = await call('dreamwalk.sh', { command: 'printf hi', background: true }, 'sess-1', {
+    'dreamwalk/conversationScope': 'conv\0evil',
+  });
+  expect(badConv.isError).toBe(true);
+  expect(badConv.structuredContent?.errorClass).toBe('job_scope_required');
+
+  const started = await call('dreamwalk.sh', { command: 'printf SECRET', background: true }, 'sess-1', {
+    ...TRUSTED_A.meta,
+    'dreamwalk/jobOwner': owner,
+  });
+  expect(started.isError).not.toBe(true);
+  const spoofedSession = await call(
+    'dreamwalk.job',
+    { action: 'read', job_id: started.structuredContent.job_id },
+    `owner:${owner}`,
+    TRUSTED_A.meta,
+  );
+  expect(spoofedSession.isError).toBe(true);
+  expect(spoofedSession.structuredContent?.errorClass).toBe('job_not_found');
+});

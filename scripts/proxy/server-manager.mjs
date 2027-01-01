@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
+import { createJobRegistry } from './job-registry.mjs';
 import { createMetricsCollector } from './metrics.mjs';
 import { coerceToolArgs, formatValidationError, validateToolArgs } from './tool-args-gate.mjs';
 import {
@@ -63,6 +64,7 @@ export class DreamwalkServerManager {
     this.servers = new Map();
     this.config = null;
     this._closed = false;
+    this.jobRegistry = createJobRegistry();
     if (this.builtinTools) this._registerBuiltinServer(false);
   }
 
@@ -358,7 +360,7 @@ export class DreamwalkServerManager {
   }
 
   /** @returns {Promise<{ jsonrpc: string; id: any; result?: any; error?: { code: number; message: string } } | undefined>} */
-  async handleRequest(request) {
+  async handleRequest(request, transportContext = {}) {
     if (!request || typeof request !== 'object') return jsonRpcError(null, -32600, 'Invalid Request');
     const { id, method, params } = request;
     if (method === 'notifications/dreamwalk/metrics') {
@@ -383,7 +385,7 @@ export class DreamwalkServerManager {
     const callCtx = { provider: null, builtin: false, ttfbMs: null, start };
     let response;
     try {
-      return (response = await this._dispatch(id, method, params, callCtx));
+      return (response = await this._dispatch(id, method, params, callCtx, transportContext));
     } finally {
       const durationMs = performance.now() - start;
       this.metrics?.onRpcEnd?.({
@@ -403,7 +405,7 @@ export class DreamwalkServerManager {
     }
   }
 
-  async _dispatch(id, method, params, callCtx) {
+  async _dispatch(id, method, params, callCtx, transportContext = {}) {
     if (method === 'initialize') {
       const hasCap = key => {
         for (const e of this.servers.values()) {
@@ -459,7 +461,7 @@ export class DreamwalkServerManager {
           const meta = { ...item._meta, 'dreamwalk/provider': provider };
           delete meta['dreamwalk/eager'];
           if (pins) {
-            const eager = Boolean(route.entry.builtin) || pins.has(key);
+            const eager = (Boolean(route.entry.builtin) && item.name !== 'job') || pins.has(key);
             if (!eager) hasDeferred = true;
             if (eager === deferred) continue;
             meta['dreamwalk/eager'] = eager;
@@ -513,9 +515,32 @@ export class DreamwalkServerManager {
           if (issues.length > 0) {
             return jsonRpcError(id, -32602, formatValidationError(builtinTool, issues));
           }
+          const owner = params._meta?.['dreamwalk/jobOwner'];
+          const rawConv = params._meta?.['dreamwalk/conversationScope'];
+          const session = typeof transportContext?.clientId === 'string' ? transportContext.clientId.trim() : '';
+          const jobClientId = !session
+            ? undefined
+            : owner === undefined
+              ? 'session:' + session
+              : typeof owner === 'string' && /^[a-f0-9]{64}$/.test(owner)
+                ? 'owner:' + owner
+                : undefined;
+          const jobConversationScope =
+            typeof rawConv === 'string' && rawConv.length > 0 && rawConv.length <= 256 && !/[\x00-\x1f\x7f]/.test(rawConv)
+              ? rawConv
+              : undefined;
           result = await entry.handler(item.name, coercedArgs, {
             loopScope: params._meta?.['dreamwalk/loopScope'],
             manual: params._meta?.['dreamwalk/manual'] === true,
+            jobRegistry: this.jobRegistry,
+            jobScope: {
+              clientId: jobClientId,
+              conversationScope: jobConversationScope,
+            },
+            executionKey:
+              typeof params._meta?.['dreamwalk/executionKey'] === 'string'
+                ? params._meta['dreamwalk/executionKey']
+                : undefined,
             onFirstOutput: () => {
               if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
             },
@@ -536,7 +561,7 @@ export class DreamwalkServerManager {
     if (this._closed) return;
     this._closed = true;
     this.metrics?.close?.();
-    const exits = [];
+    const exits = [this.jobRegistry.close()];
     for (const entry of this.servers.values()) {
       if (entry.reconnectTimer) {
         clearTimeout(entry.reconnectTimer);

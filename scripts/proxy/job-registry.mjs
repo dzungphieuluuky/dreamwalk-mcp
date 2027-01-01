@@ -455,9 +455,12 @@ var JobRegistry = class {
       if (job.state === "running") {
         job.cancelRequested = true;
         job.terminate(job.child, { force: false });
-        const forceTimer = setTimeout(() => {
-          if (job.state === "running") job.terminate(job.child, { force: true });
-        }, Math.min(this.limits.killGraceMs, 1e3));
+        const forceTimer = setTimeout(
+          () => {
+            if (job.state === "running") job.terminate(job.child, { force: true });
+          },
+          Math.min(this.limits.killGraceMs, 1e3)
+        );
         forceTimer.unref?.();
         pending.push(
           Promise.race([
