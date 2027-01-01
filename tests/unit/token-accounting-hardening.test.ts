@@ -78,7 +78,9 @@ describe('Token accounting hardening invariants (#1–#3, fast-check)', () => {
       for (const range of ['session', '1m', '5m']) {
         const window = selectWindow(snap, range);
         expect(window.current.totalTokensEst).toBe(48);
-        expect(buildChartSeries(window, 'tokens').points.reduce((n, point) => n + point.total, 0)).toBe(48);
+        expect(
+          buildChartSeries(window, 'tokens').points.reduce((n: number, point: { total: number }) => n + point.total, 0),
+        ).toBe(48);
       }
     } finally {
       collector.close();
