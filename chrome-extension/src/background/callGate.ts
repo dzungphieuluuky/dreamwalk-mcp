@@ -21,7 +21,7 @@ export { isProcessTool };
 
 export interface CallGateInput extends ToolHints {
   toolName: string;
-  args?: { command?: unknown; shell?: unknown };
+  args?: { command?: unknown; shell?: unknown; action?: unknown; job_id?: unknown };
   automated?: boolean;
   commandGuardrail?: boolean;
   /** Transport or bridge mode (e.g. 'loopback', 'native', 'websocket', 'sse', 'streamable-http'). */

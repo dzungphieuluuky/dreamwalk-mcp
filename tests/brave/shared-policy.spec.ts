@@ -12,8 +12,15 @@ test('script eligibility, effect badges and repeat protection agree across short
     [`@@DW_CALL SHRPOL ${JSON.stringify({ id, tool, timeout_ms: 30000 })}`, value, `@@DW_END SHRPOL ${id}`].join('\n');
   const arm = await turnAndRun(page, call('echo', 1, 'ready'));
   await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+  await page.locator('.mcp-close-button').click();
   const script = await turn(page, command(2, 'npm test', 'start_process'));
   await expect(script.locator('.dw-risk-badge')).toContainText('Shell command');
+  await expect(script).toContainText('requires manual approval');
+  await expect(script.locator('.dw-lifecycle-pill')).toHaveText('Blocked');
+  await script.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(script.getByRole('status')).toHaveText('start_process finished');
   const repeat = await turn(page, command(3, 'npm test'));
   await expect(repeat).toContainText('requires manual approval');

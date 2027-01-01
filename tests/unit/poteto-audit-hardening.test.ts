@@ -26,13 +26,13 @@ describe('Poteto audit hardening invariants', () => {
         fc.dictionary(fc.constantFrom(...keys), fc.string({ minLength: 0, maxLength: 24 })),
         fc.string({ minLength: 1, maxLength: 16 }),
         (hostOverrides, customVal) => {
-          const env = sanitizeShellEnv({
+          const env: Record<string, string> = sanitizeShellEnv({
             PATH: '/usr/bin',
             CUSTOM_SAFE_VAR: customVal,
             ...hostOverrides,
           });
-          for (const k of keys) {
-            expect(env[k]).toBe(NONINTERACTIVE_SHELL_ENV[k]);
+          for (const [k, value] of Object.entries(NONINTERACTIVE_SHELL_ENV)) {
+            expect(env[k]).toBe(value);
           }
           expect(env.CUSTOM_SAFE_VAR).toBe(customVal);
 

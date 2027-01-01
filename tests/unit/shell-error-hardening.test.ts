@@ -12,8 +12,7 @@ type ClassifyFn = (
 ) => { isError: boolean; errorClass: string };
 
 const classifyShellExit = (builtinTools as unknown as { classifyShellExit?: ClassifyFn }).classifyShellExit;
-const NONINTERACTIVE_SHELL_ENV = (builtinTools as unknown as { NONINTERACTIVE_SHELL_ENV?: Record<string, string> })
-  .NONINTERACTIVE_SHELL_ENV;
+const { NONINTERACTIVE_SHELL_ENV } = builtinTools;
 
 const DIAGNOSTIC_CMDS = ['grep', 'rg', 'egrep', 'fgrep', 'git grep', 'diff', 'git diff', 'test', '['];
 const REAL_CMDS = ['find', 'grep-helper', 'node', 'npm', 'python3', 'cargo', 'vitest', 'sh', 'bash', 'cat'];

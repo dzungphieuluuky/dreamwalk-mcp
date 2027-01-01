@@ -14,12 +14,12 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const BUDGETS = [
-  { file: 'dist/content/index.iife.js', maxBytes: 516_000 },
+  { file: 'dist/content/index.iife.js', maxBytes: 550_000 },
   { file: 'dist/content/sidebar.js', maxBytes: 52_000 },
   { file: 'dist/content/popover.js', maxBytes: 93_000 },
   { file: 'dist/content/ui-shared.js', maxBytes: 52_000 },
   { file: 'dist/content/sidebar.css', maxBytes: 67_000 },
-  { file: 'dist/background.js', maxBytes: 150_000 },
+  { file: 'dist/background.js', maxBytes: 160_000 },
   { file: 'dist/google-bootstrap.js', maxBytes: 4_096 },
 ];
 

@@ -45,3 +45,4 @@ jobs:
           name: brave-test-results
           path: test-results/brave
           retention-days: 7
+          if-no-files-found: ignore
