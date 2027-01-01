@@ -15,6 +15,7 @@ var browserTools = [
   "browser_interact_tab"
 ];
 var BROWSER_TOOL_SET = new Set(browserTools);
+var isLocalBrowserTool = (name) => BROWSER_TOOL_SET.has(name);
 
 // packages/core-protocol/src/schema-sanitizer.ts
 function isRecord(value) {
@@ -829,6 +830,7 @@ Expected signature: ${formatToolSignature(tool)}`;
 export {
   coerceToolArgs,
   formatValidationError,
+  isLocalBrowserTool,
   validateToolArgs,
   validateToolOutput
 };

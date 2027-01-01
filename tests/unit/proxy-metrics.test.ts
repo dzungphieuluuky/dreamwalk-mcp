@@ -7,7 +7,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 it('keeps tool failure rates independent of discovery errors and counts each HTTP rejection once', async () => {
   await fc.assert(
@@ -42,6 +42,61 @@ it('retains both five-minute windows at one request per second', () => {
   }
   const window = selectWindow(collector.snapshot(), '5m');
   expect([window.current.requests, window.previous?.requests]).toEqual([300, 300]);
+  collector.close();
+});
+
+it('keeps one bucket per second in the newest bounded time window after clock changes', () => {
+  fc.assert(
+    fc.property(fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 3 }), seconds => {
+      let now = 0;
+      const collector = collect({ now: () => now, maxBuckets: 5 });
+      for (const second of seconds) {
+        now = second * 1000;
+        collector.onRpcEnd({ method: 'ping', response: { result: {} } });
+      }
+      const latest = [...new Set(seconds)].sort((a, b) => a - b).slice(-5);
+      expect(collector.snapshot().buckets.map((b: MetricsBucket) => [b.ts, b.requests])).toEqual(
+        latest.map(second => [second * 1000, seconds.filter(s => s === second).length]),
+      );
+      collector.close();
+    }),
+  );
+});
+
+it('counts every error label as a numeric own property', () => {
+  const collector = collect();
+  for (const errorClass of Object.getOwnPropertyNames(Object.prototype)) {
+    const result = { isError: true, structuredContent: { errorClass } };
+    for (let i = 0; i < 2; i++) collector.onRpcEnd({ method: 'tools/call', response: { result } });
+    expect(collector.snapshot().totals.errorClasses[errorClass]).toBe(2);
+  }
+  collector.close();
+});
+
+it('bounds catalog churn and conserves call counts across overflow and reset', () => {
+  const collector = collect();
+  for (let i = 0; i < 600; i++) {
+    collector.onRpcEnd({ method: 'tools/call', provider: 'lab', name: 'lab.' + i, response: { result: {} } });
+  }
+  const { tools } = collector.snapshot();
+  expect(tools).toHaveLength(513);
+  expect(tools[0]).toMatchObject({ name: '(other tools)', calls: 88 });
+  collector.reset();
+  expect(collector.snapshot().tools).toEqual([]);
+  collector.close();
+});
+
+it('keeps repeated snapshots current through sample rollover and reset', () => {
+  const collector = collect({ maxSamplesPerTool: 2, now: () => 1000 });
+  for (const durationMs of [10, 30, 20]) {
+    collector.onClientMetrics({ kind: 'local_tool', name: 'browser_read_tab', durationMs });
+    const snap = collector.snapshot();
+    expect(collector.snapshot()).toEqual(snap);
+  }
+  const snap = collector.snapshot();
+  expect([snap.latency.avgMs, snap.tools[0].avgMs]).toEqual([20, 25]);
+  collector.reset();
+  expect(collector.snapshot().latency.count).toBe(0);
   collector.close();
 });
 
@@ -898,12 +953,12 @@ describe('DreamwalkServerManager metrics integration', () => {
     const snap = manager.metrics!.snapshot();
     const echo = snap.tools.find(t => t.name === 'sample.echo');
     const fail = snap.tools.find(t => t.name === 'sample.fail');
-    const missing = snap.tools.find(t => t.name === 'sample.missing');
+    const missing = snap.tools.find(t => t.name === '(other tools)');
 
     expect(echo).toMatchObject({ provider: 'sample', calls: 1, ok: 1, toolErrors: 0, rpcErrors: 0, errorRate: 0 });
     expect(echo!.totalDurationMs).toBeGreaterThanOrEqual(0);
     expect(fail).toMatchObject({ provider: 'sample', calls: 1, ok: 0, toolErrors: 1, rpcErrors: 0, errorRate: 1 });
-    expect(missing).toMatchObject({ provider: 'sample', calls: 1, ok: 0, errorRate: 1 });
+    expect(missing).toMatchObject({ provider: 'proxy', calls: 1, ok: 0, errorRate: 1 });
     expect(missing!.toolErrors + missing!.rpcErrors).toBe(1);
 
     const statuses = snap.events.map(e => e.status);
@@ -1056,6 +1111,42 @@ describe('createProxyServer dashboard and metrics routes', () => {
     });
     expect(Array.isArray(body.upstreams)).toBe(true);
     expect(body.upstreams.some(u => u.name === 'sample' && u.connected)).toBe(true);
+  });
+
+  it('bounds unknown tool statistics without losing counts or recent names', async () => {
+    const { DreamwalkServerManager } = await loadServerManager();
+    const manager = new DreamwalkServerManager({ logger: createSilentLogger() });
+    managers.push(manager);
+    for (let id = 0; id < 230; id++) {
+      await manager.handleRequest({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'missing.' + id } });
+      manager.metrics!.onClientMetrics({ kind: 'local_tool', name: 'bogus.' + id, ok: false });
+    }
+    const snap = manager.metrics!.snapshot();
+    expect(snap.tools).toHaveLength(1);
+    expect(snap.tools[0]).toMatchObject({ calls: 460, rpcErrors: 230, toolErrors: 230 });
+    expect(snap.events.at(-1)?.name).toBe('bogus.229');
+  });
+
+  it('skips blocked dashboard writes and resumes after drain', async () => {
+    const { createProxyServer } = await loadTransports();
+    const { manager } = await startTestManager();
+    const proxy = createProxyServer({ manager, host: '127.0.0.1', port: 0 });
+    servers.push(proxy);
+    const { port } = await proxy.start();
+    const dash = await openSseStream(port, '/metrics/stream');
+    const write = vi.spyOn(http.ServerResponse.prototype, 'write');
+    try {
+      write.mockReturnValueOnce(false);
+      for (let i = 0; i < 100; i++) manager.metrics!.onHttpError({ status: 400, path: '/mcp', reason: 'invalid' });
+      expect(write).toHaveBeenCalledTimes(1);
+      const response = write.mock.contexts[0] as http.ServerResponse;
+      response.emit('drain');
+      manager.metrics!.onHttpError({ status: 400, path: '/mcp', reason: 'invalid' });
+      await expect.poll(() => dash.getFrames().some(f => f.event === 'metric')).toBe(true);
+    } finally {
+      write.mockRestore();
+      dash.close();
+    }
   });
 
   it('streams /metrics/stream and pushes metric events', async () => {

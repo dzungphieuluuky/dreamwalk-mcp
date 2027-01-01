@@ -128,7 +128,7 @@ test.describe('discovery-first prompt, enabled-only lookup, and compact signatur
     await card.getByRole('button', { name: 'Show details', exact: true }).click();
     const resultPre = card.locator('.function-result-error');
     await expect(resultPre).toContainText('Expected signature: dreamwalk.edit(');
-    await expect(resultPre).toContainText('(hashline|write|append)');
+    await expect(resultPre).toContainText('(hashline|write|append|undo)');
     await expect(resultPre).not.toContainText('Expected input_schema');
     await expect(resultPre).not.toContainText('"properties": {');
 

@@ -1,5 +1,8 @@
+import { isLocalBrowserTool } from './tool-args-gate.mjs';
 import { extractAdapter, extractSite, parseObservation, redactString, summarizeToolCall } from './tool-log.mjs';
 
+const MAX_TRACKED_TOOLS = 512;
+const OTHER_TOOLS = '(other tools)';
 const DEFAULT_MAX_EVENTS = 200;
 const DEFAULT_MAX_BUCKETS = 600; // Current and previous five-minute windows at one bucket per second.
 const DEFAULT_MAX_SAMPLES_PER_TOOL = 200;
@@ -62,20 +65,17 @@ class SampleRing {
   }
   push(value) {
     if (this.capacity === 0) return;
+    this.stats = null;
     this.buf[this.head] = value;
     this.head = (this.head + 1) % this.capacity;
     if (this.size < this.capacity) this.size += 1;
   }
-  toArray() {
-    if (this.size === 0) return [];
-    const out = new Array(this.size);
-    const start = this.size < this.capacity ? 0 : this.head;
-    for (let i = 0; i < this.size; i++) {
-      out[i] = this.buf[(start + i) % this.capacity];
-    }
-    return out;
+  percentiles() {
+    // Sorting ignores ring order. Reuse the summary until the next sample or reset.
+    return (this.stats ??= computePercentiles(this.size ? Array.from(this.buf.subarray(0, this.size)) : []));
   }
   clear() {
+    this.stats = null;
     this.head = 0;
     this.size = 0;
   }
@@ -109,7 +109,7 @@ function createEmptyTotals() {
     llmOutputTokensEst: 0,
     tokensSavedEst: 0,
     policyBlocks: 0,
-    errorClasses: {},
+    errorClasses: Object.create(null),
   };
 }
 
@@ -135,8 +135,7 @@ export function estimateTokens(chars) {
   return typeof chars === 'number' && Number.isFinite(chars) && chars > 0 ? Math.ceil(chars / 3) : 0;
 }
 
-export function computePercentiles(samples) {
-  const input = samples instanceof SampleRing ? samples.toArray() : samples;
+export function computePercentiles(input) {
   const valid = [];
   if (Array.isArray(input)) {
     for (const sample of input) {
@@ -234,13 +233,15 @@ export function createMetricsCollector({
     const bucketTs = Math.floor(tsMs / 1000) * 1000;
     const last = buckets[buckets.length - 1];
     if (last && last.ts === bucketTs) return last;
-    if (last && bucketTs < last.ts) {
-      const existing = buckets.find(b => b.ts === bucketTs);
-      if (existing) return existing;
-    }
     const created = createEmptyBucket(bucketTs);
     if (maxBuckets > 0) {
-      buckets.push(created);
+      if (last && bucketTs < last.ts) {
+        const index = buckets.findIndex(b => b.ts >= bucketTs);
+        if (buckets[index].ts === bucketTs) return buckets[index];
+        buckets.splice(index, 0, created);
+      } else {
+        buckets.push(created);
+      }
       if (buckets.length > maxBuckets) buckets.splice(0, buckets.length - maxBuckets);
     }
     return created;
@@ -263,6 +264,83 @@ export function createMetricsCollector({
       startedAt: safeNow(),
     });
     return token;
+  }
+
+  function recordRequest(event, durationMs, known) {
+    const { ts, status, errorClass, inputChars, outputChars, inputTokensEst, outputTokensEst } = event;
+    const isTool = event.kind === 'tool';
+    totals.requests += 1;
+    if (isTool) totals.toolCalls += 1;
+    if (status === 'tool_error') {
+      totals.toolErrors += 1;
+      totals.errors += 1;
+    } else if (status === 'rpc_error') {
+      totals.rpcErrors += 1;
+      if (isTool) totals.toolRpcErrors += 1;
+      totals.errors += 1;
+    }
+    if (isTool && errorClass && errorClass !== 'ok') {
+      totals.errorClasses[errorClass] = (totals.errorClasses[errorClass] ?? 0) + 1;
+    }
+    totals.inputChars += inputChars;
+    totals.outputChars += outputChars;
+    totals.inputTokensEst += inputTokensEst;
+    totals.outputTokensEst += outputTokensEst;
+
+    latencySamples.push(durationMs);
+
+    const bucket = getBucket(ts);
+    bucket.requests += 1;
+    if (isTool) bucket.toolCalls += 1;
+    if (status !== 'ok') bucket.errors += 1;
+    bucket.latencySumMs += durationMs;
+    bucket.latencyCount += 1;
+    bucket.inputTokensEst += inputTokensEst;
+    bucket.outputTokensEst += outputTokensEst;
+
+    if (isTool) {
+      // Preserve names in bounded activity history. Only routed tools get individual sample rings.
+      const trackedCount = toolsMap.size - (toolsMap.has(OTHER_TOOLS) ? 1 : 0);
+      const tracked = known && (trackedCount < MAX_TRACKED_TOOLS || toolsMap.has(event.name));
+      const name = tracked ? event.name : OTHER_TOOLS;
+      if (!tracked) event.toolGroup = name;
+      const provider = tracked ? event.provider : 'proxy';
+      const builtin = tracked && event.builtin;
+      let entry = toolsMap.get(name);
+      if (!entry) {
+        entry = {
+          name,
+          provider,
+          builtin,
+          calls: 0,
+          ok: 0,
+          toolErrors: 0,
+          rpcErrors: 0,
+          totalDurationMs: 0,
+          samples: new SampleRing(maxSamplesPerTool),
+          inputChars: 0,
+          outputChars: 0,
+          inputTokensEst: 0,
+          outputTokensEst: 0,
+        };
+        toolsMap.set(name, entry);
+      } else if (!entry.provider || entry.provider === 'proxy') {
+        entry.provider = provider;
+      }
+      if (builtin) entry.builtin = true;
+      entry.calls += 1;
+      if (status === 'ok') entry.ok += 1;
+      else if (status === 'tool_error') entry.toolErrors += 1;
+      else entry.rpcErrors += 1;
+      entry.totalDurationMs += durationMs;
+      entry.inputChars += inputChars;
+      entry.outputChars += outputChars;
+      entry.inputTokensEst += inputTokensEst;
+      entry.outputTokensEst += outputTokensEst;
+      entry.samples.push(durationMs);
+    }
+    pushBounded(events, event, maxEvents);
+    emit({ type: 'metric', data: event });
   }
 
   function onRpcEnd({ callToken, id, method, name, provider, builtin, args, meta, response, durationMs, ttfbMs } = {}) {
@@ -288,74 +366,11 @@ export function createMetricsCollector({
     const inputTokensEst = estimateTokens(inputChars);
     const outputTokensEst = estimateTokens(outputChars);
 
-    totals.requests += 1;
-    if (isTool) totals.toolCalls += 1;
-    if (isToolError) {
-      totals.toolErrors += 1;
-      totals.errors += 1;
-    } else if (isRpcError) {
-      totals.rpcErrors += 1;
-      if (isTool) totals.toolRpcErrors += 1;
-      totals.errors += 1;
-    }
-    if (isTool && errorClass && errorClass !== 'ok') {
-      totals.errorClasses[errorClass] = (totals.errorClasses[errorClass] ?? 0) + 1;
-    }
-    totals.inputChars += inputChars;
-    totals.outputChars += outputChars;
-    totals.inputTokensEst += inputTokensEst;
-    totals.outputTokensEst += outputTokensEst;
-
-    latencySamples.push(safeDuration);
-
     const ts = safeNow();
-    const bucket = getBucket(ts);
-    bucket.requests += 1;
-    if (isTool) bucket.toolCalls += 1;
-    if (status !== 'ok') bucket.errors += 1;
-    bucket.latencySumMs += safeDuration;
-    bucket.latencyCount += 1;
-    bucket.inputTokensEst += inputTokensEst;
-    bucket.outputTokensEst += outputTokensEst;
-
     const resolvedProvider =
       typeof provider === 'string' && provider ? provider : isTool ? providerFromName(label) : 'proxy';
     const isBuiltin = Boolean(builtin);
 
-    if (isTool) {
-      let entry = toolsMap.get(label);
-      if (!entry) {
-        entry = {
-          name: label,
-          provider: resolvedProvider,
-          builtin: isBuiltin,
-          calls: 0,
-          ok: 0,
-          toolErrors: 0,
-          rpcErrors: 0,
-          totalDurationMs: 0,
-          samples: new SampleRing(maxSamplesPerTool),
-          inputChars: 0,
-          outputChars: 0,
-          inputTokensEst: 0,
-          outputTokensEst: 0,
-        };
-        toolsMap.set(label, entry);
-      } else if (!entry.provider || entry.provider === 'proxy') {
-        entry.provider = resolvedProvider;
-      }
-      if (isBuiltin) entry.builtin = true;
-      entry.calls += 1;
-      if (status === 'ok') entry.ok += 1;
-      else if (status === 'tool_error') entry.toolErrors += 1;
-      else entry.rpcErrors += 1;
-      entry.totalDurationMs += safeDuration;
-      entry.inputChars += inputChars;
-      entry.outputChars += outputChars;
-      entry.inputTokensEst += inputTokensEst;
-      entry.outputTokensEst += outputTokensEst;
-      entry.samples.push(safeDuration);
-    }
 
     const preview = isTool ? safeToolPreview(label, args) || started?.preview || '' : '';
     const reason =
@@ -389,8 +404,7 @@ export function createMetricsCollector({
       ...(reason ? { reason } : {}),
     };
 
-    pushBounded(events, event, maxEvents);
-    emit({ type: 'metric', data: event });
+    recordRequest(event, safeDuration, provider !== null);
     return event;
   }
 
@@ -528,57 +542,7 @@ export function createMetricsCollector({
           : 'TOOL_ERROR'
         : null;
 
-      totals.requests += 1;
-      totals.toolCalls += 1;
-      if (!ok) {
-        totals.toolErrors += 1;
-        totals.errors += 1;
-      }
-      totals.inputChars += inputChars;
-      totals.outputChars += outputChars;
-      totals.inputTokensEst += inputTokensEst;
-      totals.outputTokensEst += outputTokensEst;
-      latencySamples.push(durationMs);
-
       const ts = safeNow();
-      const bucket = getBucket(ts);
-      bucket.requests += 1;
-      bucket.toolCalls += 1;
-      if (!ok) bucket.errors += 1;
-      bucket.latencySumMs += durationMs;
-      bucket.latencyCount += 1;
-      bucket.inputTokensEst += inputTokensEst;
-      bucket.outputTokensEst += outputTokensEst;
-
-      let entry = toolsMap.get(name);
-      if (!entry) {
-        entry = {
-          name,
-          provider: 'browser',
-          builtin: false,
-          calls: 0,
-          ok: 0,
-          toolErrors: 0,
-          rpcErrors: 0,
-          totalDurationMs: 0,
-          samples: new SampleRing(maxSamplesPerTool),
-          inputChars: 0,
-          outputChars: 0,
-          inputTokensEst: 0,
-          outputTokensEst: 0,
-        };
-        toolsMap.set(name, entry);
-      }
-      entry.calls += 1;
-      if (ok) entry.ok += 1;
-      else entry.toolErrors += 1;
-      entry.totalDurationMs += durationMs;
-      entry.inputChars += inputChars;
-      entry.outputChars += outputChars;
-      entry.inputTokensEst += inputTokensEst;
-      entry.outputTokensEst += outputTokensEst;
-      entry.samples.push(durationMs);
-
       const preview = sanitizeText([adapter, site].filter(Boolean).join(' · ') || name, MAX_PREVIEW_CHARS);
       const event = {
         ts,
@@ -601,8 +565,7 @@ export function createMetricsCollector({
         preview,
         ...(!ok && errorCode ? { reason: errorCode } : {}),
       };
-      pushBounded(events, event, maxEvents);
-      emit({ type: 'metric', data: event });
+      recordRequest(event, durationMs, isLocalBrowserTool(name));
       return;
     }
 
@@ -696,11 +659,11 @@ export function createMetricsCollector({
   }
 
   function snapshot(extra) {
-    const latencyPct = computePercentiles(latencySamples);
-    const ttftPct = computePercentiles(ttftSamples);
+    const latencyPct = latencySamples.percentiles();
+    const ttftPct = ttftSamples.percentiles();
     const tools = Array.from(toolsMap.values())
       .map(t => {
-        const pct = computePercentiles(t.samples);
+        const pct = t.samples.percentiles();
         const toolErrs = t.toolErrors + t.rpcErrors;
         return {
           name: t.name,

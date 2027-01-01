@@ -68,6 +68,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
     })
     .toBeGreaterThan(0);
 
+  await expect(dashboard.locator('#footer-streams')).toHaveText(/^\d+ HTTP · [1-9]\d* dashboard$/);
   const table = dashboard.getByRole('table');
   await expect(table).toContainText('sample.echo');
   await expect(table).toContainText('sample.fail');
@@ -86,6 +87,19 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   await expect(activity).not.toContainText('sample.echo');
   await dashboard.getByRole('button', { name: 'All', exact: true }).click();
   await expect(activity).toContainText('sample.echo');
+
+  for (const id of [901, 902]) {
+    const response = await dashboard.request.post(new URL('/mcp', lab.origin).href, {
+      data: { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'missing.' + id } },
+    });
+    expect((await response.json()).error.code).toBe(-32601);
+  }
+  const other = table.getByRole('button', { name: '(other tools)' });
+  await other.click();
+  await expect(activity).toContainText('missing.901');
+  await expect(activity).toContainText('missing.902');
+  await expect(activity).not.toContainText('sample.echo');
+  await other.click();
 
   // Pause and resume stream.
   await dashboard.getByRole('button', { name: 'Pause', exact: true }).click();

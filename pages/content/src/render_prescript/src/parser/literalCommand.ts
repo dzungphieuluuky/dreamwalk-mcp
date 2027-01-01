@@ -403,25 +403,25 @@ function parseEnvelopeHeader(line: string): EnvelopeHeader | { ok: false; error:
 
   if (capability === 'edit') {
     const mode = header.mode ?? 'hashline';
-    const hashline = mode === 'hashline';
-    const keyErr = checkAllowedKeys(keys, hashline ? EDIT_HASHLINE_ALLOWED_KEYS : EDIT_CONTENT_ALLOWED_KEYS);
+    const needsSnapshot = mode === 'hashline' || mode === 'undo';
+    const keyErr = checkAllowedKeys(keys, needsSnapshot ? EDIT_HASHLINE_ALLOWED_KEYS : EDIT_CONTENT_ALLOWED_KEYS);
     if (keyErr) return keyErr;
     if (typeof header.path !== 'string' || header.path.length === 0) {
       return headerError('"path" must be a non-empty string.');
     }
-    if (hashline) {
+    if (needsSnapshot) {
       if (typeof header.snapshot !== 'string' || !SNAPSHOT_RE.test(header.snapshot)) {
         return headerError('"snapshot" must be a 12-character uppercase hex string.');
       }
     } else if (mode !== 'write' && mode !== 'append') {
-      return headerError('"mode" must be "hashline", "write", or "append".');
+      return headerError('"mode" must be "hashline", "write", "append", or "undo".');
     }
     if (header.encoding !== undefined && header.encoding !== 'utf8' && header.encoding !== 'base64') {
       return headerError('"encoding" must be "utf8" or "base64".');
     }
     const params: Record<string, unknown> = { path: header.path };
     if (header.mode !== undefined) params.mode = header.mode;
-    if (hashline) params.snapshot = header.snapshot;
+    if (needsSnapshot) params.snapshot = header.snapshot;
     return {
       ok: true,
       token: token!,
@@ -741,6 +741,11 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
   }
 
   if (header.kind === 'edit') {
+    if (header.params.mode === 'undo') {
+      if (rawBody.trim() || header.encoding) return reject('Undo takes no body or encoding.', true);
+      for (const [key, value] of Object.entries(header.params)) pushParam(key, value);
+      return finish();
+    }
     const parts: Array<{ start: number; contentStart: number; name: string }> = [];
     const bodyLen = rawBody.length;
     let pPos = 0;
@@ -770,7 +775,7 @@ function parseEnvelopeDirect(content: string): ParsedLiteralResult {
 
     const mode = header.params.mode as string | undefined;
     if (mode !== 'hashline' && mode !== 'write' && mode !== 'append') {
-      return reject('Missing or unsupported edit mode. Use "hashline", "write", or "append".', true);
+      return reject('Missing or unsupported edit mode. Use "hashline", "write", "append", or "undo".', true);
     }
     const key = mode === 'hashline' ? 'patch' : 'content';
     const firstPart = parts[0]!;

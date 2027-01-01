@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as builtinTools from '../../scripts/proxy/builtin-tools.mjs';
 
@@ -62,6 +62,24 @@ describe('1-slot digest-guarded Undo buffer for editHashline', () => {
     expect(secondUndo.structuredContent?.code).toBe('EDIT_UNDO_UNAVAILABLE');
   });
 
+  it('drops retained content at the deadline even without an undo request', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const read = await executeBuiltinTool('read', { path: file, hashline: true });
+      const edit = await executeBuiltinTool('edit', {
+        path: file,
+        snapshot: read.structuredContent?.snapshot,
+        patch: 'PUT 1.=1:\n+changed',
+      });
+      expect(edit.isError).toBeFalsy();
+      vi.advanceTimersByTime(10_000);
+      const result = await undoLastEdit!({ path: file, snapshot: String(edit.structuredContent?.snapshot) });
+      expect(result.structuredContent?.code).toBe('EDIT_UNDO_UNAVAILABLE');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects undo after TTL expires without touching the file', async () => {
     expect(typeof undoLastEdit).toBe('function');
     const readRes = await executeBuiltinTool('read', { path: file, hashline: true });
@@ -99,6 +117,28 @@ describe('1-slot digest-guarded Undo buffer for editHashline', () => {
     expect(undoRes.isError).toBe(true);
     expect(undoRes.structuredContent?.code).toBe('EDIT_STALE_SNAPSHOT');
     expect(await readFile(file, 'utf8')).toBe('external-edit\nline2\nline3\n');
+  });
+
+  it('does not expand the original read range on undo', async () => {
+    const read = await executeBuiltinTool('read', { path: file, hashline: true, end: 1 });
+    const edit = await executeBuiltinTool('edit', {
+      path: file,
+      snapshot: read.structuredContent?.snapshot,
+      patch: 'PUT 1.=1:\n+changed',
+    });
+    const undo = await executeBuiltinTool('edit', {
+      path: file,
+      mode: 'undo',
+      snapshot: edit.structuredContent?.snapshot,
+    });
+    expect(undo.isError).toBeFalsy();
+    const unseen = await executeBuiltinTool('edit', {
+      path: file,
+      snapshot: undo.structuredContent?.snapshot,
+      patch: 'PUT 3.=3:\n+unseen',
+    });
+    expect(unseen.isError).toBe(true);
+    expect(await readFile(file, 'utf8')).toBe('line1\nline2\nline3\n');
   });
 
   it('replaces the single slot when a newer hashline edit succeeds', async () => {

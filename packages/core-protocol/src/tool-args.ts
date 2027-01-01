@@ -1,6 +1,8 @@
 import { isRecord, resolveToolInputSchema } from './schema-sanitizer';
 import { formatToolSignature } from './tool-signature';
 
+export { isLocalBrowserTool } from './tool-identity';
+
 export type ArgToolLike = {
   name: string;
   input_schema?: unknown;

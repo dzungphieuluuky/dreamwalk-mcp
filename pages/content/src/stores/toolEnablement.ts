@@ -55,6 +55,11 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['392d49bc5ee5f782', 'df10a7b88b4ed1d4'],
     ['ee53dd72425e4405', 'df10a7b88b4ed1d4'],
     ['3215414971526188', 'df10a7b88b4ed1d4'],
+    ['5a9d60996e1c9a3a', 'ccdbbe22d3df61b5'],
+    ['392d49bc5ee5f782', 'ccdbbe22d3df61b5'],
+    ['ee53dd72425e4405', 'ccdbbe22d3df61b5'],
+    ['3215414971526188', 'ccdbbe22d3df61b5'],
+    ['df10a7b88b4ed1d4', 'ccdbbe22d3df61b5'],
   ],
   'dreamwalk.sh': [
     ['395629d00c413ea6', '67ca99b495227122'],

@@ -49,7 +49,7 @@ describe('BUILTIN_TOOLS metadata', () => {
     expect(byName.edit.inputSchema.required).toEqual(['path']);
     expect(byName.sh.inputSchema.required).toEqual(['command']);
     expect(byName.search.inputSchema.required).toEqual(['query']);
-    expect(byName.edit.inputSchema.properties.mode.enum).toEqual(['hashline', 'write', 'append']);
+    expect(byName.edit.inputSchema.properties.mode.enum).toEqual(['hashline', 'write', 'append', 'undo']);
     expect(byName.edit.inputSchema.properties.snapshot.pattern).toBe('^[A-F0-9]{12}$');
   });
 
@@ -73,7 +73,7 @@ describe('BUILTIN_TOOLS metadata', () => {
     }
 
     expect(byName.edit.description).toMatch(/\bUse\b/);
-    for (const token of ['10 MiB', 'hashline', 'write', 'append', 'EDIT_']) {
+    for (const token of ['10 MiB', 'hashline', 'write', 'append', 'undo', 'EDIT_']) {
       expect(byName.edit.description, `edit missing ${token}`).toContain(token);
     }
 
@@ -715,7 +715,7 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     expect(byName['dreamwalk.read'].inputSchema.properties.hashline.type).toBe('boolean');
     expect(byName['dreamwalk.read'].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName['dreamwalk.edit'].inputSchema.properties).toMatchObject({
-      mode: { enum: ['hashline', 'write', 'append'] },
+      mode: { enum: ['hashline', 'write', 'append', 'undo'] },
       snapshot: { type: 'string' },
       patch: { type: 'string' },
     });

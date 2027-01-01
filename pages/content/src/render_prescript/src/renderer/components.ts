@@ -769,6 +769,7 @@ export function formatResultScent(
   if (cap === 'edit') {
     if (structuredContent && typeof structuredContent === 'object' && !Array.isArray(structuredContent)) {
       const sc = structuredContent as Record<string, unknown>;
+      if (sc.mode === 'undo' && typeof sc.path === 'string') return `Restored ${baseName(sc.path)}`;
       if (
         sc.mode === 'hashline' &&
         typeof sc.path === 'string' &&

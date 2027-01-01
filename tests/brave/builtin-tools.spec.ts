@@ -185,6 +185,25 @@ test.describe('built-in 3-tool workflow (read / edit / sh)', () => {
       await expect(draft).toHaveValue('Keep this draft');
       expect(await page.evaluate(() => window.submissions)).toEqual([]);
       await page.screenshot({ path: info.outputPath('edit-guidance.png') });
+      await page.keyboard.press('Escape');
+      const editedTag = preview.match(/#([A-F0-9]{12})/)![1]!;
+      const undo = await turn(
+        page,
+        [
+          '~~~text',
+          `@@DW_CALL ${token} ${JSON.stringify({ id: 7, tool: 'dreamwalk.edit', path: source, mode: 'undo', snapshot: editedTag })}`,
+          `@@DW_END ${token} 7`,
+          '~~~',
+        ].join('\n'),
+      );
+      await expect(undo).toContainText('Modifies state');
+      await undo.getByRole('button', { name: 'Run', exact: true }).click();
+      await expect(undo.getByRole('status')).toHaveText('dreamwalk.edit finished');
+      await expect(undo).toContainText('Restored app.ts');
+      expect(readFileSync(source, 'utf8')).toBe('export const label = "BEFORE_EDIT";');
+      await expect(draft).toHaveValue('Keep this draft');
+      expect(await page.evaluate(() => window.submissions)).toEqual([]);
+      await page.screenshot({ path: info.outputPath('undo.png') });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

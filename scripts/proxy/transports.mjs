@@ -374,18 +374,27 @@ export function createProxyServer({
           Connection: 'keep-alive',
         });
         res.flushHeaders?.();
-        const keepalive = setInterval(() => {
-          if (!res.destroyed && !res.writableEnded) res.write(': keepalive\n\n');
-        }, KEEPALIVE_MS);
+        let blocked = false;
+        const write = frame => {
+          if (blocked || res.destroyed || res.writableEnded) return;
+          if (!res.write(frame)) {
+            blocked = true;
+            res.once('drain', () => {
+              blocked = false;
+            });
+          }
+        };
+        const keepalive = setInterval(() => write(': keepalive\n\n'), KEEPALIVE_MS);
         keepalive.unref?.();
         const stream = { res, keepalive, unsubscribe: null, cleaned: false };
         openDashboardStreams.add(stream);
         const writeEvent = (name, data) => {
-          if (!res.destroyed && !res.writableEnded) res.write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+          write(`event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
         };
         writeEvent('snapshot', buildSnapshot());
         stream.unsubscribe = metrics.subscribe(ev => {
-          if (!ev || res.destroyed || res.writableEnded) return;
+          // The next full tick replaces any updates missed while the client was blocked.
+          if (!ev || blocked || res.destroyed || res.writableEnded) return;
           if (ev.type === 'tick' || ev.type === 'reset') {
             writeEvent(ev.type, buildSnapshot(ev.data));
           } else {

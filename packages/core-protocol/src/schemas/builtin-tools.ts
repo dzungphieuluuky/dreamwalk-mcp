@@ -59,13 +59,22 @@ export const EditContentBranch = Type.Object(
   { additionalProperties: false },
 );
 
-export const EditDiscriminatedSchema = Type.Union([EditHashlineBranch, EditContentBranch]);
+export const EditUndoBranch = Type.Object(
+  {
+    path: Type.String({ minLength: 1 }),
+    mode: Type.Literal('undo'),
+    snapshot: Type.String({ pattern: '^[A-F0-9]{12}$' }),
+  },
+  { additionalProperties: false },
+);
+
+export const EditDiscriminatedSchema = Type.Union([EditHashlineBranch, EditContentBranch, EditUndoBranch]);
 
 export const EditParamsSchema = Type.Object(
   {
     path: Type.String({ minLength: 1, description: 'Path to the file to edit or write.' }),
     mode: Type.Optional(
-      StringEnum(['hashline', 'write', 'append'], {
+      StringEnum(['hashline', 'write', 'append', 'undo'], {
         default: 'hashline',
         description: 'Edit mode (default: hashline).',
       }),
@@ -76,7 +85,7 @@ export const EditParamsSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    oneOf: [EditHashlineBranch, EditContentBranch],
+    oneOf: [EditHashlineBranch, EditContentBranch, EditUndoBranch],
   },
 );
 
@@ -176,11 +185,20 @@ export const EditWriteAppendOutputBranch = Type.Object(
   { additionalProperties: false },
 );
 
-export const EditOutputDiscriminatedSchema = Type.Union([EditHashlineOutputBranch, EditWriteAppendOutputBranch]);
+export const EditUndoOutputBranch = Type.Object(
+  { ...EditUndoBranch.properties, totalLines: Type.Integer({ minimum: 0 }) },
+  { additionalProperties: false },
+);
+
+export const EditOutputDiscriminatedSchema = Type.Union([
+  EditHashlineOutputBranch,
+  EditWriteAppendOutputBranch,
+  EditUndoOutputBranch,
+]);
 
 export const EditOutputSchema = Type.Object(
   {
-    mode: StringEnum(['hashline', 'write', 'append']),
+    mode: StringEnum(['hashline', 'write', 'append', 'undo']),
     path: Type.String(),
     snapshot: Type.Optional(Type.String({ pattern: '^[A-F0-9]{12}$' })),
     hunks: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -194,7 +212,7 @@ export const EditOutputSchema = Type.Object(
   },
   {
     additionalProperties: false,
-    oneOf: [EditHashlineOutputBranch, EditWriteAppendOutputBranch],
+    oneOf: [EditHashlineOutputBranch, EditWriteAppendOutputBranch, EditUndoOutputBranch],
   },
 );
 
@@ -274,6 +292,14 @@ export function renderReadOutput(_args: ReadArgs, value: ReadOutput): ToolTextCo
 }
 
 export function renderEditOutput(_args: EditArgs, value: EditOutput): ToolTextContent[] {
+  if (value.mode === 'undo') {
+    return [
+      {
+        type: 'text',
+        text: `Undid edit to ${value.path}; restored snapshot #${value.snapshot} (${value.totalLines} lines).`,
+      },
+    ];
+  }
   if (value.mode === 'hashline') {
     return [
       {
@@ -357,7 +383,7 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     description:
       `Create, append, or edit a UTF-8 text file using snapshot line ranges (hashline). ` +
       `Use instead of \`sh\` heredocs or \`sed\` for file changes (max ${maxReadMiB} MiB, atomic write). ` +
-      `Modes (default "hashline"): "hashline" uses snapshot+patch from a hashline read; "write" creates/overwrites content; "append" appends content. ` +
+      `Modes (default "hashline"): "hashline" uses snapshot+patch from a hashline read; "write" creates/overwrites content; "append" appends content. "undo" restores the last hashline edit within 10 seconds using its returned snapshot and path, with no body. ` +
       `Returns a summary, new "#TAG", and context diff in hashline mode; fails with EDIT_* codes on stale snapshot, overlap, or invalid range without writing. ` +
       `Example: {"path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402","patch":"PUT 2.=2:\\n+const x = 2;"}.`,
     parameters: EditParamsSchema,

@@ -1088,7 +1088,7 @@ function renderToolsTable(tools) {
 }
 
 function matchesActivityFilter(ev) {
-  if (state.toolFilter && ev.name !== state.toolFilter) return false;
+  if (state.toolFilter && (ev.toolGroup ?? ev.name) !== state.toolFilter) return false;
   if (state.filter === 'tools' && ev.kind !== 'tool') return false;
   if (state.filter === 'errors' && !isErrorEvent(ev)) return false;
   if (state.filter === 'llm' && ev.kind !== 'llm_turn') return false;
@@ -1266,12 +1266,9 @@ function renderHeaderAndFooter(snap) {
   const upstreams = Array.isArray(snap.upstreams) ? snap.upstreams : [];
   const upCount = upstreams.filter(u => u.connected).length;
   const c = snap.connections;
-  const transport = c?.transport || 'SSE';
+  const transport = c?.transport === 'streamableHttp' ? 'Streamable HTTP' : c?.transport || 'Proxy';
   el('connection-meta').textContent = `${transport} · ${upCount}/${upstreams.length} up`;
-  if (c) {
-    el('footer-streams').textContent =
-      `${c.openSseStreams} SSE · ${c.httpSessions} HTTP · ${c.wsSockets} WS · ${c.dashboardStreams} dashboard`;
-  }
+  el('footer-streams').textContent = c ? `${c.httpSessions ?? 0} HTTP · ${c.dashboardStreams ?? 0} dashboard` : '';
 }
 
 function renderSnapshot(snap) {
