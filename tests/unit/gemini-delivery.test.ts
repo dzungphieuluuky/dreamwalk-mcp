@@ -759,6 +759,30 @@ it('GeminiAdapter.findSubmitButton and getChipAnchors().isSubmitTarget match loc
       expect(isSubmitTarget(micBtn.querySelector('mat-icon')!)).toBe(false);
       expect(isSubmitTarget(outsideBtn)).toBe(false);
       expect(isSubmitTarget(outsideBtn.querySelector('mat-icon')!)).toBe(false);
+
+      const editor = document.querySelector('.ql-editor')!;
+      const area = document.createElement('div');
+      area.className = 'input-area';
+      editor.before(area);
+      area.append(editor);
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBe(submitBtn);
+      expect.soft(isSubmitTarget(submitBtn)).toBe(true);
+
+      area.replaceWith(editor);
+      submitBtn.disabled = true;
+      submitBtn.insertAdjacentHTML(
+        'afterend',
+        '<gem-icon-button aria-label="Send message"><button type="button">↑</button></gem-icon-button>',
+      );
+      const arrow = document.querySelector<HTMLButtonElement>('gem-icon-button button')!;
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBe(arrow);
+      expect.soft(isSubmitTarget(arrow)).toBe(true);
+      arrow.setAttribute('aria-label', 'Microphone');
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBeNull();
+      arrow.removeAttribute('aria-label');
+      arrow.parentElement!.setAttribute('aria-disabled', 'true');
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBeNull();
+      expect.soft(isSubmitTarget(arrow)).toBe(false);
     }
   } finally {
     await adapter.cleanup();

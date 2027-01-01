@@ -14,7 +14,11 @@ import {
   waitForAttachmentResult,
   type AttachmentConfirmMode,
 } from '../../../../../packages/host-adapters/src/result-attachments';
-import { isElementVisible, resolveFirstHealthyElement } from '../../../../../packages/host-adapters/src/health';
+import {
+  isControlDisabled,
+  isElementVisible,
+  resolveFirstHealthyElement,
+} from '../../../../../packages/host-adapters/src/health';
 
 const GEMINI_BUTTON_CSS = [
   '.mcp-gemini-button-base{display:inline-flex;align-items:center;justify-content:center;position:relative;height:40px;min-width:40px;padding:0 12px;gap:6px;border:none;border-radius:20px;background:transparent;color:var(--gem-sys-color--on-surface-variant,#5f6368);font-family:"Google Sans",Roboto,sans-serif;font-size:14px;font-weight:500;cursor:pointer;user-select:none;white-space:nowrap;transition:background-color 150ms ease,color 150ms ease}',
@@ -31,12 +35,15 @@ const GEMINI_INPUT_SELECTOR =
   '[data-test-id="prompt-input"][contenteditable="true"], div.ql-editor.textarea.new-input-ui, .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"], div[contenteditable="true"]';
 const GEMINI_SEND_SELECTOR =
   'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="send"]), button:has(mat-icon[data-mat-icon-name="send"]), button.mat-mdc-icon-button.send-button, button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
+const GEMINI_WRAPPED_SEND =
+  'gem-icon-button:is([aria-label="Send message" i], [aria-label="Send" i], [data-test-id="send-button"], [data-testid="send-button"], .send-button) button';
 const GEMINI_SEND_ICONS = new Set(['send', 'arrow_upward']);
 const GEMINI_NON_SEND_ICONS = new Set(['stop', 'mic', 'mic_none', 'keyboard_voice', 'graphic_eq']);
 
 function isGeminiSendButton(button: HTMLButtonElement): boolean {
   if (
     button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
+    button.matches('[aria-label*="Mic" i], [aria-label*="Dictat" i], [aria-label^="Stop" i]') ||
     button.querySelector(
       'mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"], mat-icon[fonticon="mic"], mat-icon[data-mat-icon-name="mic"]',
     )
@@ -45,11 +52,9 @@ function isGeminiSendButton(button: HTMLButtonElement): boolean {
   }
   const iconText = button.querySelector('mat-icon')?.textContent?.trim();
   if (iconText && GEMINI_NON_SEND_ICONS.has(iconText)) return false;
-  if (button.matches(GEMINI_SEND_SELECTOR)) return true;
+  if (button.matches(GEMINI_SEND_SELECTOR) || button.matches(GEMINI_WRAPPED_SEND)) return true;
   if (iconText && GEMINI_SEND_ICONS.has(iconText)) return true;
-  return Boolean(
-    button.closest('.send-button-container') && !button.matches('[aria-label*="Mic" i], [aria-label*="Dictat" i]'),
-  );
+  return Boolean(button.closest('.send-button-container'));
 }
 
 let geminiDropBridgeToken: string | null = null;
@@ -78,7 +83,7 @@ function findGeminiInsertionPoint(doc: Document): ButtonInsertionPoint | null {
 }
 
 const geminiSubmitRoot = (input: HTMLElement) =>
-  input.closest('form, .input-area-container, .input-area') ?? input.closest('.text-input-field');
+  input.closest('form, .input-area-container') ?? input.closest('.input-area') ?? input.closest('.text-input-field');
 
 function findGeminiSendButton(input: HTMLElement): HTMLButtonElement | null {
   const root = geminiSubmitRoot(input) ?? document;
@@ -87,7 +92,7 @@ function findGeminiSendButton(input: HTMLElement): HTMLButtonElement | null {
       typeof button.checkVisibility === 'function'
         ? button.checkVisibility({ visibilityProperty: true, opacityProperty: true })
         : isElementVisible(button);
-    if (!visible || !isGeminiSendButton(button)) continue;
+    if (!visible || isControlDisabled(button) || !isGeminiSendButton(button)) continue;
     return button;
   }
   return null;
@@ -1163,7 +1168,7 @@ export const SITE_PROFILES = {
             tier: 'fallback',
           },
           {
-            selector: '.send-button-container button, button:has(mat-icon)',
+            selector: `.send-button-container button, button:has(mat-icon), ${GEMINI_WRAPPED_SEND}`,
             tier: 'fallback',
             validate: el => el instanceof HTMLButtonElement && isGeminiSendButton(el),
           },

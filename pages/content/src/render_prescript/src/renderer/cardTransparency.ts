@@ -124,6 +124,12 @@ export function formatLifecycleStatus(
       detail: (r && BLOCK_DETAILS[r]) || (r ? `Blocked (${r})` : 'Blocked by safety policy'),
     };
   }
+  if (outcome === 'failed' && turn?.deliveryStage === 'submitting' && call?.stage === 'processed')
+    return {
+      tone: 'warning',
+      label: 'Send failed',
+      detail: 'The tool finished. Check the composer before sending manually.',
+    };
   if (outcome === 'failed')
     return { tone: 'error', label: 'Failed', detail: call?.reason ?? turn?.reason ?? 'Tool execution failed' };
   if (outcome === 'completed') return { tone: 'success', label: 'Completed' };

@@ -25,6 +25,7 @@ export interface ToolExecutionCompleteDetail {
   recoveryKind?: RecoveryFailureKind;
   editSummaryBoundary?: HashlineEditSummaryBoundary;
   shellSummaryBoundary?: { headerEnd: number; exitCode: 0 };
+  onDeliveryResult?: (inserted: boolean) => void;
 }
 
 export interface AutomationState {

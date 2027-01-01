@@ -869,7 +869,10 @@ export class AutomationService {
 
   private async handleToolExecutionComplete(event: CustomEvent<ToolExecutionCompleteDetail>): Promise<void> {
     const detail = event.detail;
-    if (!detail || this.checkConversation()) return;
+    if (!detail || this.checkConversation()) {
+      detail?.onDeliveryResult?.(false);
+      return;
+    }
     flushPendingSelfReflectionsFromLatestTurn();
     const trace = deliveries.get(detail);
     retireUnconfirmedSubmission();
@@ -879,6 +882,7 @@ export class AutomationService {
     this.machine.registerCall(callKey, 'processed');
     this.machine.advanceCallTo(callKey, 'processed');
     const turn = this.machine.activeTurn!;
+    let delivered = false;
     try {
       const state = this.getAutomationState();
       if (!state) return;
@@ -906,6 +910,7 @@ export class AutomationService {
         return;
       }
       const inserted = await this.handleAutoInsert(effectiveDetail, callKey, state.autoSubmit);
+      delivered = inserted;
       if (turn !== this.machine.activeTurn || turn.outcome || turn.signal.aborted || this.checkConversation()) return;
       if (this.recoveryCappedTurn === turn.turnId) {
         record(trace, 'noSubmit', undefined, { subReason: 'recovery_capped' });
@@ -917,6 +922,8 @@ export class AutomationService {
     } catch (error) {
       record(trace, 'processingError');
       logger.error('Error handling tool execution complete:', error);
+    } finally {
+      detail.onDeliveryResult?.(delivered);
     }
   }
 

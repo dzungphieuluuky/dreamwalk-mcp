@@ -112,6 +112,7 @@ export interface AnnounceUnrunnableBlockParams {
   hostIsBusy?: boolean;
   autoAllowed?: boolean;
   force?: boolean;
+  onDeliveryResult?: (inserted: boolean) => void;
 }
 
 export interface AnnounceUnrunnableBlockResult {
@@ -160,6 +161,10 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
       recoveryKind: params.reason,
       recoveryEligible: true,
       forceManualInsert: Boolean(params.force),
+      onDeliveryResult: (inserted: boolean) => {
+        if (!inserted) announcedCards.delete(params.cardId);
+        params.onDeliveryResult?.(inserted);
+      },
     },
   });
   if (beforeRun) headerRecoveryEvents.add(event);

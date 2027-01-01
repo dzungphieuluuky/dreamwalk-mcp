@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
-import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, openTrace, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
   await page.route('https://gemini.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -42,6 +42,17 @@ async function composer(page: Page, modern = false) {
   await expect(page.getByTitle('Server settings', { exact: true })).toBeVisible();
 }
 
+async function acknowledgeSubmission(page: Page) {
+  await page.evaluate(() => {
+    document.querySelector('form')!.addEventListener('submit', () => {
+      const el = document.createElement('article');
+      el.dataset.messageAuthorRole = 'user';
+      el.textContent = window.submissions[0];
+      document.querySelector('main')!.append(el);
+    });
+  });
+}
+
 const sent = (page: Page) => page.evaluate(() => window.submissions);
 const ready = (page: Page) => page.locator('.file-preview').evaluate(el => el.removeAttribute('aria-busy'));
 const enable = (page: Page) =>
@@ -51,8 +62,70 @@ const enable = (page: Page) =>
 
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
-test.describe('Gemini adaptive shell error delivery', () => {
+test.describe('Gemini adaptive shell delivery', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'adaptive' } });
+
+  for (const layout of ['wrapped arrow', 'missing Send']) {
+    test('successful shell result with ' + layout, async ({ lab }, info) => {
+      const { page } = lab;
+      await lab.connect();
+      await composer(page);
+      await acknowledgeSubmission(page);
+      await page.evaluate(() => {
+        const form = document.querySelector('form')!;
+        form.className = 'input-area-container';
+        const area = document.createElement('div');
+        area.className = 'input-area';
+        form.prepend(area);
+        area.append(form.querySelector('.ql-editor')!);
+        form.querySelector('[data-test-id="send-button"]')!.remove();
+        form.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Microphone">Mic</button>');
+        form.before(
+          Object.assign(document.createElement('button'), {
+            textContent: 'Outside',
+            onclick: () => window.submissions.push('wrong button'),
+          }),
+        );
+      });
+      const block = [
+        '~~~text',
+        '@@DW_CALL BRVTST {"id":421,"tool":"dreamwalk.sh","timeout_ms":30000}',
+        'printf successful-shell-probe',
+        '@@DW_END BRVTST 421',
+        '~~~',
+      ].join('\n');
+      const card = await turnAndRun(page, block);
+      await expect(card.getByRole('status')).toHaveText('dreamwalk.sh finished');
+      const editor = page.locator('.ql-editor');
+      await expect(editor).toContainText('successful-shell-probe');
+      const draft = await editor.innerText();
+      const mountArrow = () =>
+        page.locator('form').evaluate(form => {
+          form.insertAdjacentHTML(
+            'beforeend',
+            '<gem-icon-button aria-label="Send message"><button>↑</button></gem-icon-button>',
+          );
+        });
+      if (layout === 'wrapped arrow') await mountArrow();
+      await page.screenshot({ path: info.outputPath('inserted.png') });
+      const pill = card.locator('.dw-lifecycle-pill');
+      if (layout === 'missing Send') {
+        await expect(pill).toHaveText('Send failed', { timeout: 14000 });
+        expect(await sent(page)).toEqual([]);
+        expect(await editor.innerText()).toBe(draft);
+        await page.screenshot({ path: info.outputPath('blocked.png') });
+        const trace = await openTrace(lab);
+        await expect(trace.locator('li').filter({ hasText: 'Page control not found' })).toContainText('control=send');
+        await page.bringToFront();
+        await mountArrow();
+        await page.locator('gem-icon-button button').click();
+      }
+      if (layout === 'wrapped arrow') await expect(pill).toHaveText('Completed');
+      await expect.poll(() => sent(page)).toEqual([draft]);
+      await expect(editor).toHaveText('');
+      await page.screenshot({ path: info.outputPath('outcome.png') });
+    });
+  }
 
   test('sends a shell error once when Send sits beside the text field', async ({ lab }, info) => {
     const { page } = lab;
@@ -99,14 +172,7 @@ test('Gemini counts a delayed submission with its file once', async ({ lab }) =>
   const { page } = lab;
   await lab.connect();
   await composer(page);
-  await page.evaluate(() => {
-    document.querySelector('form')!.addEventListener('submit', () => {
-      const el = document.createElement('article');
-      el.dataset.messageAuthorRole = 'user';
-      el.textContent = window.submissions[0];
-      document.querySelector('main')!.append(el);
-    });
-  });
+  await acknowledgeSubmission(page);
   const metrics = new URL('/metrics', lab.origin).href;
   const total = async () => (await (await page.request.get(metrics)).json()).totals.deliveredTokensEst;
   await page.request.post(metrics + '/reset');

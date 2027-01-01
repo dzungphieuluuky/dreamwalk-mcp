@@ -537,10 +537,19 @@ const syncParseErrorBanner = (
         reason: reason!,
         callId: blockDiv.dataset.callId || undefined,
         ...opts,
+        onDeliveryResult: inserted => {
+          if (!blockDiv.isConnected) return;
+          if (inserted) {
+            blockDiv.dataset.errorAnnounced = 'true';
+            renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: message });
+          } else {
+            delete blockDiv.dataset.errorAnnounced;
+            renderLifecyclePill(blockDiv, { tone: 'warning', label: 'Not inserted', detail: message });
+          }
+        },
       });
       if (res.status === 'dispatched') {
         blockDiv.dataset.errorAnnounced = 'true';
-        renderLifecyclePill(blockDiv, { tone: 'info', label: 'Error sent', detail: message });
       } else if (res.status === 'capped')
         renderLifecyclePill(blockDiv, { tone: 'warning', label: 'Retry limit reached', detail: message });
     };
