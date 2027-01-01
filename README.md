@@ -263,7 +263,9 @@ Tests used simulated Google Search and AI Mode pages, including the composer and
 
 ## Automation trace
 
-Open **Options → Open Dashboard** (or click **Trace** in the **MCP** popover status bar) to inspect live proxy activity and recent call outcomes. Per-card status reflects parsing, permissions, dispatch, execution, and processing:
+Choose **Options → Open Trace** or click **Trace** in the **MCP** popover to inspect recent calls and copy diagnostics for a selected turn. If the side panel is unavailable, Trace opens in a separate tab.
+
+Each tool card shows progress through parsing, permissions, dispatch, execution, and processing.
 
 - **Blocked** means a check stopped the call. For a manual approval request, review the original card.
 - **Execution in progress** means the call is still awaiting a result. Wait for it to finish. If another card requires approval, review that card separately.
@@ -272,7 +274,7 @@ Open **Options → Open Dashboard** (or click **Trace** in the **MCP** popover s
 - **Execution succeeded** means the tool returned successfully. Check the attachment and the conversation separately. An upload attempt or Send click cannot confirm delivery.
 - **Delivery** requires a cleared composer and a new user message or a fresh busy signal from the host. If Dreamwalk cannot verify both, check the conversation before sending anything again. Dreamwalk only replaces repeated output with a reference after it observes a confirmed submission in the same conversation.
 
-The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results. (The legacy in-extension `trace.html` viewer was retired in favor of `/dashboard`.)
+Use **Options → Open Dashboard** for live proxy activity. The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results.
 
 ## Known limitations
 

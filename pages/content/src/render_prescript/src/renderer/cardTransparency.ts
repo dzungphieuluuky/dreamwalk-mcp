@@ -297,7 +297,13 @@ export function showActionStrip(card: HTMLElement, opts: ActionStripOptions): vo
 }
 
 export async function openTraceViewer(): Promise<boolean> {
-  return false;
+  if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') return false;
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'mcp:open-trace' });
+    return Boolean(resp?.ok || resp?.success || resp?.payload?.ok);
+  } catch {
+    return false;
+  }
 }
 
 export const isAdapterControlError = (message: string): boolean =>

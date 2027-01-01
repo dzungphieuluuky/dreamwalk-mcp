@@ -3,6 +3,7 @@ import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
+import { installTraceInspector, traces } from '../../../apps/extension/src/background/trace-store';
 import { bridgeRequest } from './protocol-service';
 import {
   checkMcpServerConnection,
@@ -428,6 +429,7 @@ void telemetryTick();
 void telemetry.setUninstallUrl();
 telemetryStorage.subscribe(() => void telemetry.setUninstallUrl());
 initCaptureFlow();
+installTraceInspector();
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes['browser-bridge-settings']) return;
@@ -574,6 +576,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       );
     return true;
   }
+  if (type === 'mcp:open-trace') {
+    if (sender.id !== chrome.runtime.id) return false;
+    const windowId = sender.tab?.windowId;
+    const openTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+    void (
+      windowId !== undefined && typeof chrome.sidePanel?.open === 'function'
+        ? chrome.sidePanel.open({ windowId })
+        : openTab()
+    ).then(
+      () => sendResponse({ ok: true }),
+      () =>
+        openTab().then(
+          () => sendResponse({ ok: true }),
+          () => sendResponse({ ok: false }),
+        ),
+    );
+    return true;
+  }
   if (type === 'mcp:command-guardrail') {
     void commandGuardrail(sender, message.enabled).then(
       enabled => sendResponse({ enabled }),
@@ -590,6 +610,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         error => sendResponse({ error: String(error) }),
       );
     return true;
+  }
+  if (type === 'mcp:trace') {
+    if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && typeof message.event?.turnId === 'string') {
+      traces.append(sender.tab.id, message.event);
+    }
+    sendResponse({ ok: true });
+    return false;
   }
   if (type === 'mcp:metrics') {
     if (sender.id === chrome.runtime.id) forwardClientMetric(message.event, sender);
@@ -728,7 +755,14 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
       : ALLOWED_TYPES.has(connType)
         ? connType
         : undefined;
-    const observe = (_reason: Reason, _start?: number, _meta?: DiagMeta) => {};
+    const observe = (reason: Reason, start?: number, meta?: DiagMeta) => {
+      if (context && sender.tab?.id !== undefined) {
+        traces.append(
+          sender.tab.id,
+          diagnostic(context, reason, start === undefined ? undefined : Math.round(performance.now() - start), meta),
+        );
+      }
+    };
     const revision = getConnectionRevision();
     const tokenInfo = consumeManualApprovalToken(manualApprovalToken, sender.tab?.id, toolName, args);
     if (manualApprovalToken !== undefined && !tokenInfo.valid) {

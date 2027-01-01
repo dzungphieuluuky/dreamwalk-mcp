@@ -247,6 +247,11 @@ const OptionsInner = () => {
   };
 
   const dashUrl = dashboardUrlFor(uri, { metricsSupported });
+  const openTrace = () => {
+    const openTab = () => chrome.tabs.create({ url: chrome.runtime.getURL('options/trace.html') });
+    if (windowId === undefined || !chrome.sidePanel?.open) return openTab();
+    return chrome.sidePanel.open({ windowId }).catch(openTab);
+  };
 
   return (
     <div className="min-h-screen bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
@@ -272,6 +277,9 @@ const OptionsInner = () => {
               if (dashUrl) void chrome.tabs.create({ url: dashUrl });
             }}>
             Open Dashboard
+          </GlassButton>
+          <GlassButton material="tinted" size="sm" className={secondaryGlassClass} onClick={openTrace}>
+            Open Trace
           </GlassButton>
         </div>
 

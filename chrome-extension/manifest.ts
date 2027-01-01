@@ -56,10 +56,11 @@ const manifest = {
     '*://*.claude.ai/*',
   ],
 
-  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms'],
+  permissions: ['storage', 'clipboardWrite', 'tabs', 'scripting', 'activeTab', 'alarms', 'sidePanel'],
   optional_permissions: ['nativeMessaging'],
   optional_host_permissions: ['<all_urls>'],
   options_page: 'options/index.html',
+  side_panel: { default_path: 'options/trace.html' },
   commands: {
     'capture-page': {
       suggested_key: {

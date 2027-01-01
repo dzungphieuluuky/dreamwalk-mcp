@@ -780,3 +780,9 @@ export async function restartWorker(extension: Page, worker: Lab['worker']) {
   await stopped;
   await cdp.detach();
 }
+
+export async function openTrace({ page, worker }: Lab) {
+  const panel = await page.context().newPage();
+  await panel.goto(new URL('/options/trace.html', worker.url()).href);
+  return panel;
+}
