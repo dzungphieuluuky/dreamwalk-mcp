@@ -77,34 +77,31 @@ export function markNudged(turn: TurnSession | undefined) {
 }
 
 export const RESULT_TRAILERS = [
-  'Done—answer directly or emit your next @@DW_CALL.',
-  'Result ready—synthesize and reply, or fire the next @@DW_CALL.',
-  'Step complete—verify and answer, or push forward with @@DW_CALL.',
-  'Output captured—conclude clearly or run your next @@DW_CALL.',
-  'Got it—respond now or issue another @@DW_CALL.',
-  'Finished—act on this and wrap up, or chain the next @@DW_CALL.',
+  'Boom—evidence secured. Answer with it or launch the next @@DW_CALL.',
+  "Fresh intel landed. Use it, don't just admire it—reply or call again.",
+  'Nice haul. Turn that output into an answer, or chase the next @@DW_CALL.',
+  'The terminal has spoken. Listen, then respond or run the next call.',
+  'Plot twist delivered. React decisively—answer now or fire @@DW_CALL.',
+  'Receipt received. Spend it on a conclusion, or earn the next one.',
+  'Your tool did the homework. Present findings—or assign more.',
+  'Data point: acquired. Convert it to words, or collect another.',
 ] as const;
 
 export const EMPTY_OUTPUT_TRAILERS = [
-  'Clean run, zero output. Confirm and continue.',
-  'Passed silently. Verify status or take the next step.',
-  'Succeeded with no output. Move forward.',
-  'Clean exit—no output. Proceed or conclude.',
+  'Silence from the terminal—and that silence passed. Confirm and continue.',
+  'Nothing printed, everything fine. Take the win and move on.',
+  'Quiet success. No output, no drama—proceed.',
+  'Zero bytes of bad news. Onward.',
 ] as const;
 
 export const ATTACHMENT_PROMPTS = [
-  'Inspect the attached results. Answer now or call the next tool.',
-  'Check the attachments and act: answer or invoke the next tool.',
-  'Scan the attached output, extract key facts, and move forward.',
-  'Verify findings in the attachment. Reply directly or continue.',
-  'Pull what matters from the attached files and respond decisively.',
-  'Read the attached evidence and drive the next step.',
-  'Dig into the attached results. Conclude or fire your next call.',
-  'Audit the attached output and answer or iterate.',
-  'Grab the facts from the attachment and finish or follow up.',
-  'Mine the attached files for answers, then act.',
-  'Review the attached output. Deliver the answer or keep digging.',
-  'Analyze the attachments. Answer clearly or issue the next call.',
+  'The attachments have entered the chat. Interrogate them, then answer or call again.',
+  'Homework attached. Read it before forming opinions—then reply or iterate.',
+  'Fresh evidence, still warm. Extract the facts and act.',
+  'Your tools left you a paper trail. Follow it to the answer.',
+  'Attachments decoded? Good. Conclude boldly or dig deeper.',
+  'The files have stories. Summarize the plot, then decide.',
+  'Evidence bagged and tagged. Verdict time—or one more call.',
 ] as const;
 
 const previousByPool = new Map<string, string>();
