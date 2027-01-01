@@ -42,6 +42,7 @@ const GEMINI_NON_SEND_ICONS = new Set(['stop', 'mic', 'mic_none', 'keyboard_voic
 
 function isGeminiSendButton(button: HTMLButtonElement): boolean {
   if (
+    button.hasAttribute('aria-haspopup') ||
     button.closest('gem-icon-button[disabled], gem-icon-button[aria-disabled="true"]') ||
     button.matches('[aria-label*="Mic" i], [aria-label*="Dictat" i], [aria-label^="Stop" i]') ||
     button.querySelector(
@@ -54,7 +55,9 @@ function isGeminiSendButton(button: HTMLButtonElement): boolean {
   if (iconText && GEMINI_NON_SEND_ICONS.has(iconText)) return false;
   if (button.matches(GEMINI_SEND_SELECTOR) || button.matches(GEMINI_WRAPPED_SEND)) return true;
   if (iconText && GEMINI_SEND_ICONS.has(iconText)) return true;
-  return Boolean(button.closest('.send-button-container'));
+  // Container alone proves nothing: model selector and other trailing-action
+  // buttons also live there. Fall back only for icon-less buttons.
+  return !iconText && Boolean(button.closest('.send-button-container'));
 }
 
 let geminiDropBridgeToken: string | null = null;
