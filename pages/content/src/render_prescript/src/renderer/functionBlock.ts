@@ -36,7 +36,9 @@ import {
   showCardCountdown,
 } from './cardTransparency';
 import { CONFIG, getUserTurnSelector } from '../core/config';
-import { containsFunctionCalls, extractLanguageTag } from '../parser/index';
+import { getSessionToken } from '../../../components/sidebar/Instructions/instructionGeneratorCompact';
+import { isComposerClear } from '../../../services/automation-delivery';
+import { containsFunctionCalls, extractLanguageTag, hasSessionEnvelope } from '../parser/index';
 import { addRawXmlToggle, addExecuteButton, executeActions } from './components';
 import { cleanupLiveSourcePreview, isLivePreviewOpen } from './liveSourcePreview';
 import { clearStalledIndicator } from '../observer/stalledStreamHandler';
@@ -548,6 +550,14 @@ const syncParseErrorBanner = (
       actions: [{ label: 'Send error to chat', kind: 'secondary', onClick: () => dispatch({ force: true }) }],
     });
     const s = getAutomationState();
+    // A fresh header error can request correction before Run, without arming tool execution.
+    const canReport = () =>
+      isAutomationArmed() ||
+      (reason === 'invalid_header' &&
+        finalError &&
+        isInLatestTurn(block) &&
+        hasSessionEnvelope(rawContent, getSessionToken()) &&
+        isComposerClear());
     const canAuto =
       allowAuto &&
       !isInUserMessage(block) &&
@@ -555,7 +565,7 @@ const syncParseErrorBanner = (
       (reason === 'split_fence' || isComplete || finalError) &&
       s.autoExecute &&
       s.autoInsert &&
-      isAutomationArmed() &&
+      canReport() &&
       blockDiv.dataset.errorAnnounced !== 'true';
     if (canAuto && !parseErrorTimers.has(cardId)) {
       parseErrorTimers.set(
@@ -570,7 +580,7 @@ const syncParseErrorBanner = (
             blockDiv.dataset.errorAnnounced === 'true' ||
             !latest.autoExecute ||
             !latest.autoInsert ||
-            !isAutomationArmed()
+            !canReport()
           )
             return;
           dispatch({ autoAllowed: true });

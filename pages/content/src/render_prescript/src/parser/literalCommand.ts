@@ -96,6 +96,14 @@ export function isSessionSentinel(delimiter: string): boolean {
   return SESSION_SENTINEL_RE.test(delimiter);
 }
 
+export function hasSessionEnvelope(text: string, token: string): boolean {
+  const lines = text.split(/\r?\n/);
+  const header = lines.find(line => ENVELOPE_CALL_LINE_RE.test(line));
+  if (!header || ENVELOPE_HEADER_RE.exec(header)?.[1] !== token) return false;
+  const end = lines.findLast(line => !isHarmlessTrailingLine(line));
+  return !!end && ENVELOPE_END_RE.exec(end)?.[1] === token;
+}
+
 export function hasEnvelopeCall(text: string): boolean {
   let pos = 0;
   for (;;) {

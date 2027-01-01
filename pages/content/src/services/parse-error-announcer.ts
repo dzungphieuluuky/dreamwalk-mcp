@@ -25,6 +25,8 @@ export type ParseErrorAnnouncementStatus = 'dispatched' | 'capped' | 'duplicate'
 const HEADER_SKELETON = 'Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}';
 
 const announcedCards = new Set<string>();
+// Only the exact event created for a fresh header may pass the manual-start gate once.
+export const headerRecoveryEvents = new WeakSet<Event>();
 let resetHookRegistered = false;
 
 function ensureResetHookRegistered(): void {
@@ -122,10 +124,11 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
   const trimmed = params.message.trim();
   if (!trimmed) return { status: 'skipped' };
 
+  const beforeRun = !params.force && !isAutomationArmed();
   if (!params.force) {
     if (params.inUserMessage) return { status: 'skipped' };
     if (params.autoAllowed === false) return { status: 'skipped' };
-    if (!isAutomationArmed()) return { status: 'skipped' };
+    if (beforeRun && !(params.reason === 'invalid_header' && params.autoAllowed)) return { status: 'skipped' };
     if (params.hostIsBusy ?? hostBusy()) return { status: 'skipped' };
     if (announcedCards.has(params.cardId)) return { status: 'duplicate' };
   }
@@ -147,20 +150,20 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
   }
 
   if (typeof document === 'undefined') return { status: 'skipped' };
-  document.dispatchEvent(
-    new CustomEvent('mcp:tool-execution-complete', {
-      detail: {
-        result: text,
-        isError: true,
-        callId: params.callId ?? 'parse-error',
-        functionName: PARSE_ERROR_FUNCTION_NAME,
-        diagnosis: params.reason,
-        recoveryKind: params.reason,
-        recoveryEligible: true,
-        forceManualInsert: Boolean(params.force),
-      },
-    }),
-  );
+  const event = new CustomEvent('mcp:tool-execution-complete', {
+    detail: {
+      result: text,
+      isError: true,
+      callId: params.callId ?? 'parse-error',
+      functionName: PARSE_ERROR_FUNCTION_NAME,
+      diagnosis: params.reason,
+      recoveryKind: params.reason,
+      recoveryEligible: true,
+      forceManualInsert: Boolean(params.force),
+    },
+  });
+  if (beforeRun) headerRecoveryEvents.add(event);
+  document.dispatchEvent(event);
 
   announcedCards.add(params.cardId);
   if (!params.force) {

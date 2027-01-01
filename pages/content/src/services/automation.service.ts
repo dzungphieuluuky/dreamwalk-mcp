@@ -53,7 +53,12 @@ import {
   buildCompactInstructions,
   syncInstructionsForConversation,
 } from '../components/sidebar/Instructions/instructionsService';
-import { PARSE_ERROR_FUNCTION_NAME, resetParseErrorState, resetParseErrorStreak } from './parse-error-announcer';
+import {
+  headerRecoveryEvents,
+  PARSE_ERROR_FUNCTION_NAME,
+  resetParseErrorState,
+  resetParseErrorStreak,
+} from './parse-error-announcer';
 import {
   consumeRecoveryAttempt,
   flushPendingSelfReflectionsFromLatestTurn,
@@ -878,7 +883,8 @@ export class AutomationService {
     try {
       const state = this.getAutomationState();
       if (!state) return;
-      if (!isAutomationArmed() && !detail.forceManualInsert) {
+      const headerRecovery = headerRecoveryEvents.delete(event) && state.autoExecute;
+      if (!isAutomationArmed() && !detail.forceManualInsert && !headerRecovery) {
         record(trace, 'noInsert', undefined, { subReason: 'not_armed' });
         return;
       }
