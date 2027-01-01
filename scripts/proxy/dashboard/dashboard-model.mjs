@@ -96,12 +96,19 @@ export function formatDelta(current, previous, opts = {}) {
   return { text, tone, smallBase: false };
 }
 
+function modelTokensFromParts({ outputTokensEst = 0, llmOutputTokensEst = 0, deliveredTokensEst = 0, deliveryCount = 0, tokensSavedEst = 0 } = {}) {
+  const netTool = deliveryCount > 0 ? deliveredTokensEst : Math.max(0, outputTokensEst - tokensSavedEst);
+  return netTool + llmOutputTokensEst;
+}
+
 function sumBuckets(buckets) {
   let requests = 0;
   let errors = 0;
   let inputTokensEst = 0;
   let outputTokensEst = 0;
   let llmOutputTokensEst = 0;
+  let deliveredTokensEst = 0;
+  let deliveryCount = 0;
   let tokensSavedEst = 0;
   let combinedMaxLatencyMs = 0;
 
@@ -111,6 +118,8 @@ function sumBuckets(buckets) {
     inputTokensEst += b.inputTokensEst ?? 0;
     outputTokensEst += b.outputTokensEst ?? 0;
     llmOutputTokensEst += b.llmOutputTokensEst ?? 0;
+    deliveredTokensEst += b.deliveredTokensEst ?? 0;
+    deliveryCount += b.deliveryCount ?? 0;
     tokensSavedEst += b.tokensSavedEst ?? 0;
     if ((b.latencyCount ?? 0) > 0) {
       const avg = (b.latencySumMs ?? 0) / b.latencyCount;
@@ -128,7 +137,9 @@ function sumBuckets(buckets) {
     inputTokensEst,
     outputTokensEst,
     llmOutputTokensEst,
-    totalTokensEst: inputTokensEst + outputTokensEst + llmOutputTokensEst,
+    deliveredTokensEst,
+    deliveryCount,
+    totalTokensEst: modelTokensFromParts({ outputTokensEst, llmOutputTokensEst, deliveredTokensEst, deliveryCount, tokensSavedEst }),
     tokensSavedEst,
     combinedMaxLatencyMs,
   };
@@ -164,8 +175,11 @@ export function selectWindow(snapshot, range = 'session') {
   const inputTokensEst = totals.inputTokensEst ?? 0;
   const outputTokensEst = totals.outputTokensEst ?? 0;
   const llmOutputTokensEst = totals.llmOutputTokensEst ?? 0;
-  const totalTokensEst = totals.totalTokensEst ?? inputTokensEst + outputTokensEst + llmOutputTokensEst;
+  const deliveredTokensEst = totals.deliveredTokensEst ?? 0;
+  const deliveryCount = totals.deliveryCount ?? 0;
   const tokensSavedEst = totals.tokensSavedEst ?? 0;
+  const totalTokensEst =
+    totals.totalTokensEst ?? modelTokensFromParts({ outputTokensEst, llmOutputTokensEst, deliveredTokensEst, deliveryCount, tokensSavedEst });
 
   return {
     window: 'session',
@@ -175,6 +189,8 @@ export function selectWindow(snapshot, range = 'session') {
       inputTokensEst,
       outputTokensEst,
       llmOutputTokensEst,
+      deliveredTokensEst,
+      deliveryCount,
       totalTokensEst,
       tokensSavedEst,
     },
@@ -410,22 +426,19 @@ export function buildChartSeries(windowed, tab = 'requests') {
   }
 
   if (tab === 'tokens') {
-    const points = buckets.map(b => ({
+    const toPoint = b => ({
       ts: Number.isFinite(Number(b?.ts)) ? Number(b.ts) : 0,
-      total:
-        safeNonNegative(b?.inputTokensEst) +
-        safeNonNegative(b?.outputTokensEst) +
-        safeNonNegative(b?.llmOutputTokensEst),
+      total: modelTokensFromParts({
+        outputTokensEst: safeNonNegative(b?.outputTokensEst),
+        llmOutputTokensEst: safeNonNegative(b?.llmOutputTokensEst),
+        deliveredTokensEst: safeNonNegative(b?.deliveredTokensEst),
+        deliveryCount: safeNonNegative(b?.deliveryCount),
+        tokensSavedEst: safeNonNegative(b?.tokensSavedEst),
+      }),
       saved: safeNonNegative(b?.tokensSavedEst),
-    }));
-    const prevPoints = rawPrevBuckets.map(b => ({
-      ts: Number.isFinite(Number(b?.ts)) ? Number(b.ts) : 0,
-      total:
-        safeNonNegative(b?.inputTokensEst) +
-        safeNonNegative(b?.outputTokensEst) +
-        safeNonNegative(b?.llmOutputTokensEst),
-      saved: safeNonNegative(b?.tokensSavedEst),
-    }));
+    });
+    const points = buckets.map(toPoint);
+    const prevPoints = rawPrevBuckets.map(toPoint);
     const hasSaved = points.some(p => p.saved > 0);
     const rawMax = points.reduce((m, p) => Math.max(m, hasSaved ? p.total + p.saved : p.total), 0);
     const prevMax = prevPoints.reduce((m, p) => Math.max(m, p.total + p.saved), 0);
@@ -586,9 +599,15 @@ export function formatKpiTooltip(key, snapshot, windowed) {
     const inp = current.inputTokensEst ?? totals.inputTokensEst ?? 0;
     const out = current.outputTokensEst ?? totals.outputTokensEst ?? 0;
     const llm = current.llmOutputTokensEst ?? totals.llmOutputTokensEst ?? 0;
-    const total = current.totalTokensEst ?? totals.totalTokensEst ?? inp + out + llm;
+    const del = current.deliveredTokensEst ?? totals.deliveredTokensEst ?? 0;
+    const delCount = current.deliveryCount ?? totals.deliveryCount ?? 0;
     const saved = current.tokensSavedEst ?? totals.tokensSavedEst ?? 0;
-    return `~${formatExactInt(total)} est. tokens (in ${formatExactInt(inp)} · out ${formatExactInt(out)} · llm ${formatExactInt(llm)}) · ${formatExactInt(saved)} saved`;
+    const total =
+      current.totalTokensEst ??
+      totals.totalTokensEst ??
+      modelTokensFromParts({ outputTokensEst: out, llmOutputTokensEst: llm, deliveredTokensEst: del, deliveryCount: delCount, tokensSavedEst: saved });
+    const delPart = delCount > 0 ? ` · del ${formatExactInt(del)}` : '';
+    return `~${formatExactInt(total)} est. tokens (in ${formatExactInt(inp)} · out ${formatExactInt(out)}${delPart} · llm ${formatExactInt(llm)}) · ${formatExactInt(saved)} saved`;
   }
 
   return '';

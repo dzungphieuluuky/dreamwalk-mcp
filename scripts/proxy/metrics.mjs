@@ -107,6 +107,8 @@ function createEmptyTotals() {
     inputTokensEst: 0,
     outputTokensEst: 0,
     llmOutputTokensEst: 0,
+    deliveredTokensEst: 0,
+    deliveryCount: 0,
     tokensSavedEst: 0,
     policyBlocks: 0,
     errorClasses: Object.create(null),
@@ -125,6 +127,8 @@ function createEmptyBucket(ts) {
     inputTokensEst: 0,
     outputTokensEst: 0,
     llmOutputTokensEst: 0,
+    deliveredTokensEst: 0,
+    deliveryCount: 0,
     tokensSavedEst: 0,
     ttftSumMs: 0,
     ttftCount: 0,
@@ -362,7 +366,7 @@ export function createMetricsCollector({
     const errorClass = typeof rawErrorClass === 'string' && rawErrorClass ? rawErrorClass : null;
 
     const inputChars = isTool ? measureChars(args) : 0;
-    const outputChars = measureResponseChars(response);
+    const outputChars = isTool ? measureResponseChars(response) : 0;
     const inputTokensEst = estimateTokens(inputChars);
     const outputTokensEst = estimateTokens(outputChars);
 
@@ -493,9 +497,14 @@ export function createMetricsCollector({
           ? sanitizeText(payload.deliveryMode, 32)
           : 'file';
 
+      const deliveredTokens = estimateTokens(deliveredChars);
       const ts = safeNow();
       const bucket = getBucket(ts);
+      totals.deliveredTokensEst += deliveredTokens;
+      totals.deliveryCount += 1;
       totals.tokensSavedEst += savedTokens;
+      bucket.deliveredTokensEst += deliveredTokens;
+      bucket.deliveryCount += 1;
       bucket.tokensSavedEst += savedTokens;
 
       const preview = sanitizeText(
@@ -514,6 +523,7 @@ export function createMetricsCollector({
         durationMs: 0,
         rawChars: Math.round(rawChars),
         deliveredChars: Math.round(deliveredChars),
+        deliveredTokensEst: deliveredTokens,
         tokensSavedEst: savedTokens,
         ...(sessionEstTokens !== null ? { sessionEstTokens: Math.round(sessionEstTokens) } : {}),
         deliveryMode,
@@ -694,7 +704,7 @@ export function createMetricsCollector({
       totals: {
         ...totals,
         errorClasses: { ...totals.errorClasses },
-        totalTokensEst: totals.inputTokensEst + totals.outputTokensEst + totals.llmOutputTokensEst,
+        totalTokensEst: (totals.deliveryCount > 0 ? totals.deliveredTokensEst : Math.max(0, totals.outputTokensEst - totals.tokensSavedEst)) + totals.llmOutputTokensEst,
         errorRate: totals.requests > 0 ? Math.min(1, totals.errors / totals.requests) : 0,
         toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.toolRpcErrors) / totals.toolCalls) : 0,
       },

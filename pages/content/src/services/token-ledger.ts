@@ -6,12 +6,8 @@ import {
 /**
  * Session token ledger — estimates tokens delivered to the host model from
  * tool results (delivered attachment bodies + range fetches) at chars/3
- * (deliberate over-count vs the usual chars/4, so thresholds fire early).
- *
- * The host owns chat history (200k–1M window, unknown), so this cannot
- * compact — it only tightens future deliveries: capScale shrinks the
- * post-processor budgets as the cumulative estimate grows past half of a
- * conservative 150k-token budget, floored at 0.25.
+ * (deliberate over-count vs the usual chars/4, so thresholds fire early),
+ * and optionally re-anchors to host-reported ground-truth context tokens.
  *
  * Resets when the chat path changes (SPA conversation switch).
  */
@@ -19,9 +15,38 @@ import {
 export const LEDGER_BUDGET_TOKENS = 150_000;
 const SCALE_FLOOR = 0.25;
 const CHARS_PER_TOKEN = 3;
+const CODE_PUNCT = new Set('{}[]()<>:;,.=+-*/\\|&!?\'\"`~@#$%^');
+
+/**
+ * Exact integer-twelfths content-aware token estimator (zero float drift):
+ * - CJK / fullwidth: 8/12 token/char (~1.5 chars/token)
+ * - Code / JSON punctuation: 4/12 token/char (3 chars/token)
+ * - Prose / Latin / whitespace: 3/12 token/char (4 chars/token)
+ */
+export function estimateTextTokens(text: string): number {
+  if (typeof text !== 'string' || text.length === 0) return 0;
+  let twelfths = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (
+      (c >= 0x3000 && c <= 0x9fff) ||
+      (c >= 0xac00 && c <= 0xd7af) ||
+      (c >= 0xf900 && c <= 0xfaff) ||
+      (c >= 0xff00 && c <= 0xffef)
+    ) {
+      twelfths += 8;
+    } else if (CODE_PUNCT.has(text[i])) {
+      twelfths += 4;
+    } else {
+      twelfths += 3;
+    }
+  }
+  return Math.ceil(twelfths / 12);
+}
 
 export class TokenLedger {
   private chars = 0;
+  private anchoredTokens = 0;
   private path: string | null = null;
 
   /** Reset when the conversation key changes (SPA conversation switch), preserving on ephemeral promotion. */
@@ -38,6 +63,7 @@ export class TokenLedger {
     }
     this.path = nextKey;
     this.chars = 0;
+    this.anchoredTokens = 0;
   }
 
   /** Reset when the conversation path differs from the tracked one. */
@@ -53,6 +79,11 @@ export class TokenLedger {
     this.addChars(text.length);
   }
 
+  /** Re-anchor ledger to ground-truth host context tokens (e.g. AI Studio token counter). */
+  anchorContextTokens(tokens: number): void {
+    if (Number.isFinite(tokens) && tokens >= 0) this.anchoredTokens = Math.floor(tokens);
+  }
+
   get totalChars(): number {
     return this.chars;
   }
@@ -61,9 +92,13 @@ export class TokenLedger {
     return Math.ceil(this.chars / CHARS_PER_TOKEN);
   }
 
+  get effectiveTokens(): number {
+    return Math.max(this.estimatedTokens, this.anchoredTokens);
+  }
+
   /** 1.0 below half budget, linear to SCALE_FLOOR at budget, floored after. */
   capScale(): number {
-    const est = this.estimatedTokens;
+    const est = this.effectiveTokens;
     const start = LEDGER_BUDGET_TOKENS / 2;
     if (est <= start) return 1;
     if (est >= LEDGER_BUDGET_TOKENS) return SCALE_FLOOR;
@@ -72,6 +107,7 @@ export class TokenLedger {
 
   reset(): void {
     this.chars = 0;
+    this.anchoredTokens = 0;
   }
 }
 

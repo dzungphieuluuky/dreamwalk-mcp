@@ -1,4 +1,5 @@
-import { ASSISTANT_TURN_SELECTOR } from '../render_prescript/src/parser/literalCommand';
+import { ASSISTANT_TURN_SELECTOR, stripInjectedNoise } from '../render_prescript/src/parser/literalCommand';
+import { tokenLedger } from './token-ledger';
 import { hostBusy } from './automation-batch';
 import { subscribeDomHub, type DomHubEvent, type DomHubOptions } from '../core/dom-hub';
 import { normalizeConversationKey } from '../../../../packages/core-automation/src/conversation-scope';
@@ -68,8 +69,21 @@ function defaultReadContextTokens(): number | undefined {
   }
 }
 
-const cleanTextLen = (el: Element): number => (el.textContent ?? '').trim().length;
 const isNoise = (el: Element): boolean => Boolean(el.closest(NOISE_SELECTOR));
+const isNonModelTurn = (el: Element): boolean => {
+  if (el.tagName.toLowerCase() !== 'ms-chat-turn') return false;
+  const roleEl = el.querySelector('[data-turn-role]');
+  return Boolean(roleEl && roleEl.getAttribute('data-turn-role') !== 'Model');
+};
+const cleanTextLen = (el: Element): number => {
+  if (isNoise(el)) return 0;
+  if (el.childElementCount > 0 && el.querySelector(NOISE_SELECTOR)) {
+    const clone = el.cloneNode(true) as Element;
+    for (const node of clone.querySelectorAll(NOISE_SELECTOR)) node.remove();
+    return stripInjectedNoise(clone).trim().length;
+  }
+  return stripInjectedNoise(el).trim().length;
+};
 
 function composerTextLen(el: Element): number {
   return (
@@ -92,10 +106,10 @@ function collectAssistantCandidates(event: DomHubEvent): Element[] {
     const el = node instanceof Element ? node : node.parentElement;
     if (!el || isNoise(el)) return;
     const owner = el.closest(ASSISTANT_TURN_SELECTOR);
-    if (owner && !isNoise(owner)) seen.add(owner);
+    if (owner && !isNoise(owner) && !isNonModelTurn(owner)) seen.add(owner);
     if (node instanceof Element) {
       for (const match of node.querySelectorAll(ASSISTANT_TURN_SELECTOR)) {
-        if (!isNoise(match)) seen.add(match);
+        if (!isNoise(match) && !isNonModelTurn(match)) seen.add(match);
       }
     }
   };
@@ -126,6 +140,7 @@ export class MetricsObserver {
   private prevNodes = new Set<Element>();
   private prevLastNode: Element | null = null;
   private prevLastLen = 0;
+  private baseTextLen = 0;
   private activeNode: Element | null = null;
   private unsubImmediate: (() => void) | null = null;
   private unsubSettle: (() => void) | null = null;
@@ -207,7 +222,7 @@ export class MetricsObserver {
     const prevNodes = new Set<Element>();
     let last: Element | null = null;
     for (const node of existing) {
-      if (isNoise(node)) continue;
+      if (isNoise(node) || isNonModelTurn(node)) continue;
       prevNodes.add(node);
       last = node;
     }
@@ -221,6 +236,7 @@ export class MetricsObserver {
     this.prevNodes = prevNodes;
     this.prevLastNode = last;
     this.prevLastLen = last ? cleanTextLen(last) : 0;
+    this.baseTextLen = 0;
     this.activeNode = null;
 
     this.ttftTimer = setTimeout(() => {
@@ -250,6 +266,7 @@ export class MetricsObserver {
     this.activeNode = null;
     this.prevNodes.clear();
     this.prevLastNode = null;
+    this.baseTextLen = 0;
   }
 
   private onT1Mutation(event: DomHubEvent): void {
@@ -274,6 +291,7 @@ export class MetricsObserver {
     const t1 = this.now();
     this.t1 = t1;
     this.lastTokenAt = t1;
+    this.baseTextLen = matched === this.prevLastNode ? this.prevLastLen : 0;
     this.lastTextLen = matchedLen;
     this.activeNode = matched;
     this.phase = 'settling';
@@ -312,7 +330,8 @@ export class MetricsObserver {
         this.scheduleSettle();
         return;
       }
-      const chars = this.activeNode ? Math.max(this.lastTextLen, cleanTextLen(this.activeNode)) : this.lastTextLen;
+      const rawChars = this.activeNode ? Math.max(this.lastTextLen, cleanTextLen(this.activeNode)) : this.lastTextLen;
+      const chars = Math.max(0, rawChars - this.baseTextLen);
       const ttftMs = Math.max(0, Math.round(this.t1 - this.t0));
       const generationMs = Math.max(0, Math.round(this.lastTokenAt - this.t1));
       const estOutputTokens = chars > 0 ? Math.ceil(chars / 4) : 0;
@@ -321,6 +340,7 @@ export class MetricsObserver {
           ? Math.round((estOutputTokens / (generationMs / 1000)) * 100) / 100
           : 0;
       const contextTokens = this.readContextTokens();
+      if (contextTokens !== undefined) tokenLedger.anchorContextTokens(contextTokens);
       const adapter = this.getAdapter();
       this.cancelPending();
       this.emit({
