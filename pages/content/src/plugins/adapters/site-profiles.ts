@@ -34,7 +34,7 @@ const GEMINI_BUTTON_CSS = [
 const GEMINI_INPUT_SELECTOR =
   '[data-test-id="prompt-input"][contenteditable="true"], div.ql-editor.textarea.new-input-ui, .ql-editor, div[contenteditable="true"][role="textbox"], form [contenteditable="true"], div[contenteditable="true"]';
 const GEMINI_SEND_SELECTOR =
-  'button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="send"]), button:has(mat-icon[data-mat-icon-name="send"]), button.mat-mdc-icon-button.send-button, button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
+  'button[aria-label="Send message" i]:has(gem-icon mat-icon[fonticon="arrow_upward"], gem-icon mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="arrow_upward"]), button:has(mat-icon[data-mat-icon-name="arrow_upward"]), button:has(mat-icon[fonticon="send"]), button:has(mat-icon[data-mat-icon-name="send"]), button.mat-mdc-icon-button.send-button, button.send-button, button[aria-label*="Send"], button[data-testid="send-button"], button[data-test-id="send-button"], form button[type="submit"]';
 const GEMINI_WRAPPED_SEND =
   'gem-icon-button:is([aria-label="Send message" i], [aria-label="Send" i], [data-test-id="send-button"], [data-testid="send-button"], .send-button) button';
 const GEMINI_SEND_ICONS = new Set(['send', 'arrow_upward']);
@@ -1162,7 +1162,7 @@ export const SITE_PROFILES = {
         submit: [
           {
             selector:
-              'button[data-test-id="send-button"], button[data-testid="send-button"], button:has(mat-icon[fonticon="arrow_upward"])',
+              'button[aria-label="Send message" i]:has(gem-icon mat-icon[fonticon="arrow_upward"], gem-icon mat-icon[data-mat-icon-name="arrow_upward"]), button[data-test-id="send-button"], button[data-testid="send-button"], button:has(mat-icon[fonticon="arrow_upward"])',
             tier: 'primary',
           },
           {

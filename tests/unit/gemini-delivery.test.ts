@@ -783,6 +783,27 @@ it('GeminiAdapter.findSubmitButton and getChipAnchors().isSubmitTarget match loc
       arrow.parentElement!.setAttribute('aria-disabled', 'true');
       expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBeNull();
       expect.soft(isSubmitTarget(arrow)).toBe(false);
+
+      submitBtn.remove();
+      stopBtn.remove();
+      micBtn.remove();
+      arrow.closest('gem-icon-button')?.remove();
+      const field = document.querySelector('.text-input-field')!;
+      field.insertAdjacentHTML(
+        'beforeend',
+        '<div class="send-button-container">' +
+          '<button type="button" class="model-selector" aria-haspopup="menu" aria-label="Model selector, current model Neon"><span>Neon</span><mat-icon fonticon="expand_more">expand_more</mat-icon></button>' +
+          '<button type="button" aria-label="Microphone"><mat-icon fonticon="mic">mic</mat-icon></button>' +
+          '<button type="button" class="mdc-icon-button mat-mdc-icon-button mat-mdc-button-base mat-badge-hidden" aria-label="Send message" aria-disabled="false"><span class="mat-mdc-button-persistent-ripple mdc-icon-button__ripple"></span><gem-icon><mat-icon role="img" data-mat-icon-name="arrow_upward" fonticon="arrow_upward"></mat-icon></gem-icon><span class="mat-mdc-button-touch-target"></span></button>' +
+          '</div>',
+      );
+      const modelBtn = field.querySelector<HTMLButtonElement>('.model-selector')!;
+      const realSend = field.querySelector<HTMLButtonElement>('.mat-mdc-icon-button')!;
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBe(realSend);
+      expect.soft(isSubmitTarget(realSend)).toBe(true);
+      expect.soft(isSubmitTarget(modelBtn)).toBe(false);
+      realSend.setAttribute('aria-disabled', 'true');
+      expect.soft(SITE_PROFILES.gemini.findSubmitButton!(document)).toBeNull();
     }
   } finally {
     await adapter.cleanup();
