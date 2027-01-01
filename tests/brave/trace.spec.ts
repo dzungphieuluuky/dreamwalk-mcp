@@ -1,6 +1,6 @@
 import { test, turn, turnAndRun, call, openTrace, restartWorker } from './fixture';
 import { expect } from '@playwright/test';
-test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
+test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 test('Trace records a shared delivery without exposing content', async ({ lab }, info) => {
   const panel = await lab.page.context().newPage();
   await panel.setViewportSize({ width: 360, height: 780 });
@@ -16,7 +16,7 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   });
   await panel.getByRole('button', { name: 'Clear history' }).click();
   await expect(panel.getByText(/No recent activity/)).toBeVisible();
-  await turn(lab.page, call('echo', 1, 'SECRET_TRACE') + '\n' + call('echo', 2, 'SECOND'));
+  await turn(lab.page, [call('echo', 1, 'SECRET_TRACE'), call('echo', 2, 'SECOND')]);
   await expect.poll(() => lab.calls().filter(c => c.args.message !== 'arm-session').length).toBe(2);
   await expect.poll(() => lab.page.evaluate(() => window.submissions.length), { timeout: 14000 }).toBe(1);
   expect(await lab.page.evaluate(() => window.uploads.length)).toBe(2);
