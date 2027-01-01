@@ -15,7 +15,7 @@ import {
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
 const MAX_RTK_PROBE_BYTES = 256;
-const MAX_TOOL_PAGES = 100;
+const MAX_DISCOVERY_PAGES = 100;
 
 export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platform = process.platform } = {}) {
   let child;
@@ -232,21 +232,7 @@ export class DreamwalkServerManager {
         clientInfo: { name: 'dreamwalk-proxy', version: this.version },
       });
       await this._notify(entry, 'notifications/initialized', {});
-      const tools = [];
-      const cursors = new Set();
-      let cursor;
-      while (true) {
-        const page = await this._send(entry, 'tools/list', cursor ? { cursor } : {});
-        if (!Array.isArray(page?.tools)) throw new Error('Invalid upstream tool list');
-        tools.push(...page.tools);
-        cursor = page.nextCursor;
-        if (cursor === undefined || cursor === '') break;
-        if (typeof cursor !== 'string' || cursors.has(cursor) || cursors.size + 1 >= MAX_TOOL_PAGES) {
-          throw new Error('Invalid or excessive upstream tools/list pagination');
-        }
-        cursors.add(cursor);
-      }
-      entry.tools = tools;
+      entry.tools = await this._listPages(entry, 'tools/list', 'tools');
       const caps = initRes?.capabilities && typeof initRes.capabilities === 'object' ? initRes.capabilities : {};
       entry.capabilities = caps;
       const listCap = (cap, method, key) =>
@@ -277,14 +263,26 @@ export class DreamwalkServerManager {
     }
   }
 
+  async _listPages(entry, method, key) {
+    const items = [];
+    const cursors = new Set();
+    let cursor;
+    while (true) {
+      const page = await this._send(entry, method, cursor ? { cursor } : {});
+      if (!Array.isArray(page?.[key])) throw new Error(`Invalid upstream ${method} response`);
+      for (const item of page[key]) items.push(item);
+      cursor = page.nextCursor;
+      if (cursor === undefined || cursor === '') return items;
+      if (typeof cursor !== 'string' || cursors.has(cursor) || cursors.size + 1 >= MAX_DISCOVERY_PAGES) {
+        throw new Error(`Invalid or excessive upstream ${method} pagination`);
+      }
+      cursors.add(cursor);
+    }
+  }
+
   async _listOptional(entry, method, key) {
     try {
-      const res = await this._send(entry, method, {});
-      if (!Array.isArray(res?.[key])) {
-        this.logger?.warn?.(`Server ${entry.name} returned non-array ${key} for ${method}`);
-        return { status: 'failed', items: [], error: `Invalid ${key} response` };
-      }
-      return { status: 'ok', items: res[key] };
+      return { status: 'ok', items: await this._listPages(entry, method, key) };
     } catch (err) {
       const message = errMsg(err);
       if (err?.code === -32601 || /not found|not supported|unsupported/i.test(message)) {

@@ -293,12 +293,16 @@ export class McpSession {
     if (!forceRefresh && this.primitivesCache && Date.now() - this.primitivesCacheTime < PRIMITIVES_CACHE_TTL_MS) {
       return this.primitivesCache;
     }
+    const client = this.coreClient;
+    const epoch = this.connectEpoch;
+    const current = () => client === this.coreClient && epoch === this.connectEpoch;
     try {
       const [{ catalog, warnings: toolWarnings }, resourcesResult, promptsResult] = await Promise.all([
-        this.coreClient.listTools(),
+        client.listTools(),
         this.fetchOptional('resources'),
         this.fetchOptional('prompts'),
       ]);
+      if (!current()) throw new Error('Connection changed during tool discovery');
       const warnings = [
         ...(Array.isArray(toolWarnings) ? toolWarnings : []),
         ...(resourcesResult.warning ? [resourcesResult.warning] : []),
@@ -334,7 +338,7 @@ export class McpSession {
       this.primitivesCacheTime = Date.now();
       return this.primitivesCache;
     } catch (error) {
-      await this.handleFailureIfUnhealthy('Connection lost while getting primitives');
+      if (current()) await this.handleFailureIfUnhealthy('Connection lost while getting primitives');
       throw error;
     }
   }

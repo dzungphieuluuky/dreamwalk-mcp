@@ -1,3 +1,6 @@
+import * as fc from 'fast-check';
+import { createMetricsCollector as collect } from '../../scripts/proxy/metrics.mjs';
+import { selectWindow, formatKpiTooltip, evaluateProblems } from '../../scripts/proxy/dashboard/dashboard-model.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
@@ -5,6 +8,42 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+
+it('keeps tool failure rates independent of discovery errors and counts each HTTP rejection once', async () => {
+  await fc.assert(
+    fc.property(fc.integer({ min: 1, max: 20 }), fc.integer({ min: 0, max: 12 }), (rpc, http) => {
+      const collector = collect();
+      for (let i = 0; i < 10; i++)
+        collector.onRpcEnd({ method: 'tools/call', name: 'lab.echo', response: { result: {} } });
+      for (let i = 0; i < rpc; i++)
+        collector.onRpcEnd({ method: 'resources/list', response: { error: { code: -32601 } } });
+      for (let i = 0; i < http; i++) collector.onHttpError({ status: 401, path: '/mcp' });
+      const snap = collector.snapshot();
+      expect(snap.totals).toMatchObject({ requests: 10 + rpc + http, errors: rpc + http, toolErrorRate: 0 });
+      expect(selectWindow(snap, '1m').current.requests).toBe(10 + rpc + http);
+      expect(formatKpiTooltip('errorRate', snap, selectWindow(snap))).toContain('0 of 10 tool calls');
+      expect(evaluateProblems(snap).some(p => p.title.startsWith('Tool error rate'))).toBe(false);
+      collector.onRpcEnd({ method: 'tools/call', name: 'missing', response: { error: { code: -32601 } } });
+      expect(collector.snapshot().totals.toolErrorRate).toBeCloseTo(1 / 11);
+      collector.onRpcEnd({ method: 'custom/status', response: { result: { isError: true } } });
+      expect(collector.snapshot().totals.toolErrorRate).toBeCloseTo(1 / 11);
+      collector.close();
+    }),
+    { numRuns: 30 },
+  );
+});
+
+it('retains both five-minute windows at one request per second', () => {
+  let now = 0;
+  const collector = collect({ now: () => now });
+  for (let i = 0; i < 600; i++) {
+    now += 1000;
+    collector.onRpcEnd({ method: 'ping', response: { result: {} } });
+  }
+  const window = selectWindow(collector.snapshot(), '5m');
+  expect([window.current.requests, window.previous?.requests]).toEqual([300, 300]);
+  collector.close();
+});
 
 interface LatencyStats {
   avgMs: number;

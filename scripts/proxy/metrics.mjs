@@ -1,7 +1,7 @@
 import { extractAdapter, extractSite, parseObservation, redactString, summarizeToolCall } from './tool-log.mjs';
 
 const DEFAULT_MAX_EVENTS = 200;
-const DEFAULT_MAX_BUCKETS = 300;
+const DEFAULT_MAX_BUCKETS = 600; // Current and previous five-minute windows at one bucket per second.
 const DEFAULT_MAX_SAMPLES_PER_TOOL = 200;
 const DEFAULT_TICK_MS = 1000;
 const MAX_UPTIME_HISTORY = 12;
@@ -99,6 +99,7 @@ function createEmptyTotals() {
     toolCalls: 0,
     errors: 0,
     toolErrors: 0,
+    toolRpcErrors: 0,
     rpcErrors: 0,
     httpErrors: 0,
     inputChars: 0,
@@ -277,7 +278,7 @@ export function createMetricsCollector({
 
     const obs = parseObservation(response, 0);
     const isRpcError = Boolean(!response || response.error);
-    const isToolError = !isRpcError && Boolean(response?.result?.isError);
+    const isToolError = isTool && !isRpcError && Boolean(response?.result?.isError);
     const status = isRpcError ? 'rpc_error' : isToolError ? 'tool_error' : 'ok';
     const rawErrorClass = response?.result?.structuredContent?.errorClass;
     const errorClass = typeof rawErrorClass === 'string' && rawErrorClass ? rawErrorClass : null;
@@ -294,6 +295,7 @@ export function createMetricsCollector({
       totals.errors += 1;
     } else if (isRpcError) {
       totals.rpcErrors += 1;
+      if (isTool) totals.toolRpcErrors += 1;
       totals.errors += 1;
     }
     if (isTool && errorClass && errorClass !== 'ok') {
@@ -397,11 +399,13 @@ export function createMetricsCollector({
     const safePath = sanitizeText(path ?? '/', MAX_PREVIEW_CHARS);
     const safeReason = sanitizeText(reason ?? '', MAX_REASON_CHARS);
 
+    totals.requests += 1;
     totals.httpErrors += 1;
     totals.errors += 1;
 
     const ts = safeNow();
     const bucket = getBucket(ts);
+    bucket.requests += 1;
     bucket.httpErrors += 1;
     bucket.errors += 1;
 
@@ -729,7 +733,7 @@ export function createMetricsCollector({
         errorClasses: { ...totals.errorClasses },
         totalTokensEst: totals.inputTokensEst + totals.outputTokensEst + totals.llmOutputTokensEst,
         errorRate: totals.requests > 0 ? Math.min(1, totals.errors / totals.requests) : 0,
-        toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.rpcErrors) / totals.toolCalls) : 0,
+        toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.toolRpcErrors) / totals.toolCalls) : 0,
       },
       latency: {
         ...latencyPct,

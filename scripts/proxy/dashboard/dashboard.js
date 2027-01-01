@@ -417,7 +417,7 @@ function renderKpis(snap, windowed) {
 
   // Error rate (session headline uses toolCalls denominator so pings never dilute it)
   const toolCallsCount = totals.toolCalls ?? 0;
-  const toolErrCount = (totals.toolErrors ?? 0) + (totals.rpcErrors ?? 0);
+  const toolErrCount = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
   const useToolDenom = isSession && toolCallsCount > 0;
   const errInfo = useToolDenom
     ? formatHonestPercent(toolErrCount, toolCallsCount)

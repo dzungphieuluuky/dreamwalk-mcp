@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import * as fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const storageListeners: Array<(changes: Record<string, unknown>, area: string) => void> = [];
@@ -47,6 +48,7 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
     vi.useFakeTimers();
     const sessionStore = createMemoryStorage();
     const localStore = createMemoryStorage();
+    const push = vi.fn();
 
     vi.stubGlobal('chrome', {
       storage: {
@@ -54,7 +56,7 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
         local: localStore,
       },
       commands: { onCommand: { addListener: vi.fn() } },
-      tabs: { query: vi.fn(), create: vi.fn(), update: vi.fn(), sendMessage: vi.fn() },
+      tabs: { query: vi.fn(), create: vi.fn(), update: vi.fn(), sendMessage: push },
       windows: { update: vi.fn() },
       scripting: { executeScript: vi.fn() },
     });
@@ -79,7 +81,7 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
     >;
 
     const queuePendingCapture = captureModule.queuePendingCapture as
-      ((tabId: number, text: string, autoSubmit: boolean) => Promise<void>) | undefined;
+      ((tabId: number, text: string, autoSubmit: boolean, push?: boolean) => Promise<void>) | undefined;
     const handleContentReady = captureModule.handleContentReady as (
       sender: chrome.runtime.MessageSender,
       sendResponse: (response: {
@@ -121,6 +123,26 @@ describe('Phase 8 · #30 Capture queuing & insertion receipt', () => {
     await queuePendingCapture!(9, 'stale', false);
     vi.advanceTimersByTime(91_000);
     await queuePendingCapture!(9, 'fresh', true);
+
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.string(), { minLength: 2, maxLength: 16 }), async texts => {
+        const writes = texts.map(text => queuePendingCapture!(7, text, false));
+        const [first, second] = await Promise.all([drainTab(7), drainTab(7), ...writes]);
+        expect(first.pendingQueue?.map(item => item.text)).toEqual(texts.slice(-10));
+        expect(second.pendingQueue).toBeUndefined();
+      }),
+      { numRuns: 25 },
+    );
+    await queuePendingCapture!(7, 'a', false);
+    const [before] = await Promise.all([drainTab(7), queuePendingCapture!(7, 'b', false)]);
+    expect(before.pending?.text).toBe('a');
+    expect((await drainTab(7)).pending?.text).toBe('b');
+
+    push.mockResolvedValueOnce({ success: true }).mockRejectedValueOnce(new Error('not ready'));
+    await queuePendingCapture!(8, 'sent', false);
+    const [, receipt] = await Promise.all([queuePendingCapture!(8, 'pending', true, true), drainTab(8)]);
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(receipt.pendingQueue).toEqual([{ text: 'pending', autoSubmit: true }]);
 
     const afterTtl = await drainTab(9);
     expect(afterTtl.pendingQueue).toEqual([{ text: 'fresh', autoSubmit: true }]);

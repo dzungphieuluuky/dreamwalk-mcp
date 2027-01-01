@@ -11,7 +11,7 @@
 > [!WARNING]
 > The launcher includes built-in, zero-dependency `read`, `edit`, and `sh` tools out of the box. They run with your user permissions and can read and change files and run commands. Pass `--no-builtin` to disable them. See [Security model](#privacy-security-and-permissions).
 
-- **Zero-dependency built-in proxy:** Run `npx -y dzungphieuluuky/dreamwalk-mcp` for SSE, Streamable HTTP, and WebSocket with no external proxy package.
+- **Zero-dependency built-in proxy:** Run `npx -y dzungphieuluuky/dreamwalk-mcp` to serve Streamable HTTP at `http://localhost:3006/mcp`.
 - **Safe & transparent execution:** Live risk badges (`Read-only`, `Modifies state`, `Shell command`), cancellable countdowns, a persistent duplicate-execution ledger across restarts, opt-in Command Guardrail, and a redacted Trace inspector. Automation always starts paused when opening or reloading a chat so old tool calls never auto-run — click **Run** on any tool card to start the auto chain for that conversation.
 - **Fast & lightweight:** Works across 15+ AI chat sites with a lazy-mounted sidebar, delegated card events, and one-click **Insert / Attach** straight from the **MCP** hover menu.
 
@@ -70,13 +70,13 @@ Install Node.js 22.12 or newer and Git. The built extension and local proxy run 
 npx -y dzungphieuluuky/dreamwalk-mcp
 ```
 
-The launcher runs Dreamwalk's built-in, zero-dependency Node.js proxy (supporting SSE, Streamable HTTP, and WebSocket). Leave the terminal open. The default endpoint is `http://localhost:3006/sse`. Press **Ctrl+C** in that terminal to stop the proxy.
+The launcher starts Dreamwalk's built-in Streamable HTTP proxy at `http://localhost:3006/mcp`. Leave the terminal open. Press **Ctrl+C** in that terminal to stop the proxy.
 
-For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Options → MCP server, enter the matching URL and transport, fill in **Proxy token**, and save. The token is tied to that exact loopback URL for the browser session. Clear the field and save to remove it. SSE and Streamable HTTP use a Bearer header. WebSocket uses the proxy’s token query parameter during connection, which can appear in network diagnostics. Remote servers require `https://` or `wss://`.
+For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Options → MCP server, enter the matching URL and transport, fill in **Proxy token**, and save. The token is tied to that exact loopback URL for the browser session. Clear the field and save to remove it. The extension sends the token in a Bearer header. Remote servers require `https://`.
 
 ### 3. Connect and run a first command
 
-1. Click **MCP** beside the message box to see the live connection status (`Connected · N tools`) and **Reconnect** without opening the sidebar. Opening the sidebar (**Show Sidebar**) is optional—use it anytime to browse/toggle tools or change **Server settings** (e.g., SSE at `http://localhost:3006/sse`).
+1. Click **MCP** beside the message box to see the live connection status (`Connected · N tools`) and **Reconnect** without opening the sidebar. Opening the sidebar (**Show Sidebar**) is optional—use it anytime to browse/toggle tools or change **Server settings** (Streamable HTTP at `http://localhost:3006/mcp`).
 2. Start a new chat. Hover **MCP** beside the message box and click **Insert** (or **Attach**) to add the tool instructions—this works immediately even while the sidebar is hidden. Add the following request and send the message.
 
    > Use the local terminal to print “Hello from Dreamwalk” and wait for the result.
@@ -84,7 +84,7 @@ For a local proxy started with `--token` or `DREAMWALK_TOKEN`, open extension Op
 3. Expand the tool card in the assistant's reply. Check the risk badge and that the command only prints the greeting, then click **Run**.
 4. Review the result. Choose **Insert** to add the output to your draft or **Attach File** to upload it on sites that support attachments. Send the message when you're ready.
 
-The generated instructions focus on `start_process`. The **Tools** list can contain more tools than the model sees in that prompt. Insert the instructions again when you start a new conversation or change the available tools.
+The starter configuration includes `dreamwalk.read`, `dreamwalk.edit`, `dreamwalk.search`, and `dreamwalk.sh`. The **Tools** list can contain more tools than the model sees in that prompt. Insert the instructions again when you start a new conversation or change the available tools.
 
 ## Privacy, security, and permissions
 
@@ -194,13 +194,9 @@ If two servers advertise the same full tool name, prompt name or resource URI, t
 
 ### Connection types
 
-Match **Connection Type** and **Server URI** in the sidebar to the proxy you started. Append the flags below to the launcher command.
+Choose **Streamable HTTP** and enter `http://localhost:3006/mcp` as the **Server URI**. This is the only supported transport. The launcher selects it automatically.
 
-| Connection type | Launcher flags | Server URI |
-| --- | --- | --- |
-| Server-Sent Events (SSE) | Default | `http://localhost:3006/sse` |
-| Streamable HTTP | `--outputTransport streamableHttp` | `http://localhost:3006/mcp` |
-| WebSocket | `--outputTransport ws` | `ws://localhost:3006/message` |
+The proxy gives servers up to 250 ms to join the first catalog. Slower servers continue connecting in the background. If a tool is missing, check the server status in the dashboard and refresh **Tools** after it connects.
 
 If port 3006 is busy, add `--port 3007` and change the port in the sidebar too. Run `npx -y dzungphieuluuky/dreamwalk-mcp --help` for all proxy options. Keep the listener on localhost.
 
@@ -300,7 +296,7 @@ Common questions: Can the chat run my local tools? Only after you click **Run** 
 | No sidebar or MCP button | The sidebar starts hidden by default—hover **MCP** beside the message box and click **Show Sidebar**. If the **MCP** button is missing, confirm the extension is enabled, check that the site is supported, and reload the chat tab. |
 | Page control not found or website restricted | Open the **MCP** popover to see which capability was paused. Clear any sign-in gate or verification challenge, then click **Re-check page controls**. Manual **Run** and copying results still work while affected automation is paused. |
 | Disconnected | Check the terminal for startup errors. Verify the transport, port and path, then click **Save & Reconnect**. |
-| Connected but no terminal tool | Check which configuration file the proxy loaded. Search **Tools** for `start_process` and check its switch. Restart the proxy after editing the file. |
+| Connected but no terminal tool | Check which configuration file the proxy loaded. Search **Tools** for `dreamwalk.sh` or your configured `start_process` tool and check its switch. Restart the proxy after editing the file. |
 | The assistant replies with text instead of a card | Use **MCP → Copy** to paste the full instructions into the chat and request a fresh, complete call. Check the [example](#tool-call-format) below. |
 | A tool is disabled after upgrading | Dreamwalk now includes the effect hints from discovery when checking a saved definition. An older fingerprint may differ. Review that tool in **Tools** before enabling it again. |
 | A call needs approval | Expand the card and review the whole command before clicking **Run**. Check tool and bridge permissions if it remains blocked. |

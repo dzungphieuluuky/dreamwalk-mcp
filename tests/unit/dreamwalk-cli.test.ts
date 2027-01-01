@@ -1,8 +1,51 @@
-import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+
+it('serves built-ins while a slow upstream starts, then exposes its tools', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dreamwalk-start-'));
+  const config = join(home, 'config.json');
+  const args = ['-e', "setTimeout(() => import('./tests/brave/server.mjs'), 2000)", 'fixture', home];
+  writeFileSync(config, JSON.stringify({ mcpServers: { slow: { command: process.execPath, args } } }));
+  const start = performance.now();
+  const child = spawn(process.execPath, ['scripts/dreamwalk.mjs', '--config', config, '--no-rtk', '--port', '0'], {
+    env: { ...process.env, DREAMWALK_TOKEN: '', NO_COLOR: '1' },
+  });
+  const closed = once(child, 'close');
+  let logs = '';
+  child.stderr.on('data', chunk => {
+    logs += chunk;
+  });
+  try {
+    await vi.waitFor(() => expect(logs).toContain('Listening on'), { timeout: 5000 });
+    const origin = logs.match(/Listening on (http:\/\/127\.0\.0\.1:\d+)/)![1];
+    const list = async (params = {}) => {
+      const res = await fetch(origin + '/mcp', {
+        method: 'POST',
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params }),
+      });
+      return (await res.json()).result;
+    };
+    const early = await list();
+    expect(early.tools).toContainEqual(expect.objectContaining({ name: 'dreamwalk.read' }));
+    expect(performance.now() - start).toBeLessThan(2000);
+    await vi.waitFor(
+      async () => {
+        expect((await list({ cursor: 'deferred' })).tools).toContainEqual(
+          expect.objectContaining({ name: 'slow.echo' }),
+        );
+      },
+      { timeout: 5000 },
+    );
+  } finally {
+    child.kill();
+    await closed;
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 12000);
 
 it('creates the home config once and respects explicit config paths', () => {
   const home = mkdtempSync(join(tmpdir(), 'dreamwalk home '));

@@ -61,8 +61,8 @@ const SetupHelp = ({ connectionType, serverUri }: { connectionType: string; serv
       {open && (
         <ol className="mt-2 space-y-2">
           <li className="text-slate-500 dark:text-slate-400">
-            Install Node.js 22.12+ and Git. The first run creates ~/.dreamwalk/config.json with Desktop Commander
-            enabled. It can access files and run commands.
+            Install Node.js 22.12+ and Git. The first run creates ~/.dreamwalk/config.json with built-in tools enabled.
+            It can access files and run commands.
           </li>
           <Step
             n={1}

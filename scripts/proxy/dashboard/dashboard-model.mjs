@@ -210,7 +210,7 @@ export function evaluateProblems(snapshot, thresholds = {}) {
   const totalReq = totals.requests ?? 0;
   const totalErr = totals.errors ?? 0;
   const toolCalls = totals.toolCalls ?? 0;
-  const toolErrCount = (totals.toolErrors ?? 0) + (totals.rpcErrors ?? 0);
+  const toolErrCount = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
   const denom = toolCalls > 0 ? toolCalls : totalReq;
   const numer = toolCalls > 0 ? toolErrCount : totalErr;
   const globalRate = denom > 0 ? numer / denom : 0;
@@ -559,7 +559,7 @@ export function formatKpiTooltip(key, snapshot, windowed) {
     const reqs = current.requests ?? totals.requests ?? 0;
     const errs = current.errors ?? totals.errors ?? 0;
     const toolCalls = totals.toolCalls ?? 0;
-    const toolErrs = (totals.toolErrors ?? 0) + (totals.rpcErrors ?? 0);
+    const toolErrs = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
     const pct = formatHonestPercent(errs, reqs).text;
     if (isSession && toolCalls > 0) {
       const toolPct = formatHonestPercent(toolErrs, toolCalls).text;

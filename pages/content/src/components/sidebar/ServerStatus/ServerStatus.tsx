@@ -381,24 +381,9 @@ const ServerStatus: React.FC<{ status: string }> = ({ status: initialStatus }) =
                   </div>
                   <div className="mt-2 space-y-1">
                     <div>
-                      Available transport: <code>streamableHttp</code>
+                      Use Streamable HTTP at <code>http://localhost:3006/mcp</code> by default.
                     </div>
-                    <div className={cn(NOTE_BOX, 'bg-slate-50 dark:bg-slate-800/50 space-y-1')}>
-                      <div className="font-medium text-slate-700 dark:text-slate-200">Public Endpoints Supported:</div>
-                      <div>
-                        • <strong>Zapier:</strong> Public MCP endpoints with CORS enabled
-                      </div>
-                      <div>
-                        • <strong>Composio:</strong> SSE and Streamable HTTP endpoints
-                      </div>
-                      <div>
-                        • <strong>Custom servers:</strong> Any MCP server with CORS headers
-                      </div>
-                      <div className={cn('pt-1', MUTED_XS)}>
-                        <strong>Note:</strong> WebSocket connections require local servers or proxy due to browser
-                        security restrictions.
-                      </div>
-                    </div>
+                    <div>For a remote server, use its HTTPS Streamable HTTP endpoint.</div>
                   </div>
                 </details>
               </div>

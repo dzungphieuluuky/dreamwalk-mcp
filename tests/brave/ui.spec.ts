@@ -6,7 +6,12 @@ test('setup, failure and recovery preserve the draft and expose accurate status'
   const { page } = lab;
   const capture = (name: string) => page.screenshot({ path: info.outputPath(name + '.png'), animations: 'disabled' });
   await expect(page.getByRole('button', { name: 'Copy', exact: true })).toBeVisible();
+  await expect(page.getByText(/config.json with built-in tools/)).toBeVisible();
+  await page.getByTitle('Server settings', { exact: true }).click();
+  await page.getByText('Setup help', { exact: true }).click();
+  await expect(page.getByText('http://localhost:3006/mcp', { exact: true })).toBeVisible();
   await capture('setup');
+  await page.getByTitle('Server settings', { exact: true }).click();
   await lab.connect();
   await capture('connected');
   const draft = page.getByPlaceholder('Message');

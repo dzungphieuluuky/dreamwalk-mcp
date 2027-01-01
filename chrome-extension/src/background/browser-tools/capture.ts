@@ -25,7 +25,16 @@ interface PendingCapture {
 
 const getPendingStore = () => chrome.storage?.session ?? chrome.storage.local;
 const pendingKey = (tabId: number) => `${PENDING_KEY_PREFIX}${tabId}`;
-const drainingTabs = new Set<number>();
+const pendingWrites = new Map<number, Promise<void>>();
+
+function withPendingTab(tabId: number, work: () => Promise<void>): Promise<void> {
+  const previous = pendingWrites.get(tabId) ?? Promise.resolve();
+  const next = previous.then(work, work).finally(() => {
+    if (pendingWrites.get(tabId) === next) pendingWrites.delete(tabId);
+  });
+  pendingWrites.set(tabId, next);
+  return next;
+}
 
 function readPendingQueue(raw: unknown, now = Date.now()): PendingCapture[] {
   const isFresh = (entry: unknown): entry is PendingCapture => {
@@ -48,36 +57,47 @@ async function pruneExpiredPending(): Promise<void> {
   const store = getPendingStore();
   const all = await store.get(null);
   const now = Date.now();
-  const expired: string[] = [];
-  const updates: Record<string, PendingCapture[]> = {};
-  for (const [k, v] of Object.entries(all ?? {})) {
-    if (!k.startsWith(PENDING_KEY_PREFIX)) continue;
-    const fresh = readPendingQueue(v, now);
-    if (fresh.length === 0) {
-      expired.push(k);
-    } else if (Array.isArray(v) && fresh.length < v.length) {
-      updates[k] = fresh;
-    }
-  }
-  if (expired.length > 0) {
-    await store.remove(expired);
-  }
-  if (Object.keys(updates).length > 0) {
-    await store.set(updates);
+  for (const [key, value] of Object.entries(all ?? {})) {
+    if (!key.startsWith(PENDING_KEY_PREFIX)) continue;
+    const fresh = readPendingQueue(value, now);
+    if (fresh.length && (!Array.isArray(value) || fresh.length === value.length)) continue;
+    const tabId = Number(key.slice(PENDING_KEY_PREFIX.length));
+    await withPendingTab(tabId, async () => {
+      // A capture may have arrived since the sweep started.
+      const current = readPendingQueue((await store.get(key))[key]);
+      if (current.length) await store.set({ [key]: current });
+      else await store.remove(key);
+    });
   }
 }
 
 /** Queue a pending capture for a tab in a bounded FIFO queue (max 10, 90 s TTL). */
-export async function queuePendingCapture(tabId: number, text: string, autoSubmit: boolean): Promise<void> {
-  const store = getPendingStore();
-  const key = pendingKey(tabId);
-  const now = Date.now();
-  const existing = await store.get(key);
-  const queue = readPendingQueue(existing?.[key], now);
-  queue.push({ text, autoSubmit, ts: now });
-  const bounded = queue.length > PENDING_MAX_QUEUE ? queue.slice(queue.length - PENDING_MAX_QUEUE) : queue;
-  await store.set({ [key]: bounded });
-  void pruneExpiredPending().catch(() => {});
+export function queuePendingCapture(tabId: number, text: string, autoSubmit: boolean, push = false): Promise<void> {
+  return withPendingTab(tabId, async () => {
+    const store = getPendingStore();
+    const key = pendingKey(tabId);
+    const existing = await store.get(key);
+    const queue = readPendingQueue(existing?.[key]);
+    queue.push({ text, autoSubmit, ts: Date.now() });
+    if (queue.length > PENDING_MAX_QUEUE) queue.splice(0, queue.length - PENDING_MAX_QUEUE);
+    await store.set({ [key]: queue });
+    void pruneExpiredPending().catch(() => {});
+
+    // A ready ping can race the initial push. Keep unacknowledged items for the next drain.
+    while (push && queue.length) {
+      const item = queue[0];
+      const reply = await chrome.tabs
+        .sendMessage(tabId, {
+          type: 'browser-bridge:insert-capture',
+          payload: { text: item.text, autoSubmit: item.autoSubmit },
+        })
+        .catch(() => undefined);
+      if (reply?.success !== true) return;
+      queue.shift();
+      if (queue.length) await store.set({ [key]: queue });
+      else await store.remove(key);
+    }
+  });
 }
 
 /** Register the command listener. Call once at background startup. */
@@ -104,32 +124,20 @@ export function handleContentReady(
     sendResponse({});
     return;
   }
-  // Prevent concurrent content-ready pings for the same tab from reading before remove completes.
-  if (drainingTabs.has(tabId)) {
-    sendResponse({});
-    return;
-  }
-  drainingTabs.add(tabId);
-  void (async () => {
-    try {
-      const store = getPendingStore();
-      const key = pendingKey(tabId);
-      const data = await store.get(key);
-      const queue = readPendingQueue(data?.[key], Date.now());
-      if (data && key in data) {
-        await store.remove(key);
-      }
-      if (queue.length > 0) {
-        const pendingQueue = queue.map(({ text, autoSubmit }) => ({ text, autoSubmit }));
-        sendResponse({ pendingQueue, pending: pendingQueue[0] });
-        return;
-      }
+  void withPendingTab(tabId, async () => {
+    const store = getPendingStore();
+    const key = pendingKey(tabId);
+    const data = await store.get(key);
+    const queue = readPendingQueue(data?.[key]);
+    if (data && key in data) await store.remove(key);
+    if (queue.length) {
+      const pendingQueue = queue.map(({ text, autoSubmit }) => ({ text, autoSubmit }));
+      sendResponse({ pendingQueue, pending: pendingQueue[0] });
+    } else {
       void pruneExpiredPending().catch(() => {});
       sendResponse({});
-    } finally {
-      drainingTabs.delete(tabId);
     }
-  })().catch(err => {
+  }).catch(err => {
     logger.error('[CaptureFlow] failed to drain pending capture:', err);
     sendResponse({});
   });
@@ -195,43 +203,11 @@ async function routeToTarget(
       if (target.id != null) {
         await chrome.tabs.update(target.id, { active: true });
         if (target.windowId != null) await chrome.windows.update(target.windowId, { focused: true });
-        try {
-          const reply = (await chrome.tabs.sendMessage(target.id, {
-            type: 'browser-bridge:insert-capture',
-            payload: { text, autoSubmit },
-          })) as { success?: boolean } | undefined;
-          if (reply?.success !== true) {
-            await queuePendingCapture(target.id, text, autoSubmit);
-          }
-        } catch {
-          // Content script not ready yet — queue for its content-ready ping.
-          await queuePendingCapture(target.id, text, autoSubmit);
-        }
-        return;
+        return queuePendingCapture(target.id, text, autoSubmit, true);
       }
     }
   }
 
   const created = await chrome.tabs.create({ url: platform.newChatUrl });
-  if (created.id != null) {
-    await queuePendingCapture(created.id, text, autoSubmit);
-    // If the new tab's content script already fired content-ready before queuePendingCapture landed,
-    // push directly and clear the pending entry on success (no duplicate delivery).
-    if (!drainingTabs.has(created.id)) {
-      drainingTabs.add(created.id);
-      try {
-        const reply = (await chrome.tabs.sendMessage(created.id, {
-          type: 'browser-bridge:insert-capture',
-          payload: { text, autoSubmit },
-        })) as { success?: boolean } | undefined;
-        if (reply?.success === true) {
-          await getPendingStore().remove(pendingKey(created.id));
-        }
-      } catch {
-        // Content script not ready yet — it will drain via content-ready ping (with retry).
-      } finally {
-        drainingTabs.delete(created.id);
-      }
-    }
-  }
+  if (created.id != null) await queuePendingCapture(created.id, text, autoSubmit, true);
 }

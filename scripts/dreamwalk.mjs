@@ -161,12 +161,13 @@ try {
 
 manager.builtinTools = !noBuiltin && manager.config.builtinTools !== false;
 const rtkEnabled = !noRtk && manager.config.rtk !== false;
-const [rtkAvailable] = await Promise.all([
-  rtkEnabled ? probeRtkAvailable() : Promise.resolve(false),
+const discovery = Promise.all([
   manager.startAll(manager.config.mcpServers),
-]);
-manager.rtkAvailable = rtkAvailable;
-if (rtkAvailable) logger.info('  - rtk: available');
+  rtkEnabled && probeRtkAvailable().then(available => {
+    manager.rtkAvailable = available;
+    if (available) logger.info('  - rtk: available');
+  }),
+]).catch(err => logger.error('Server discovery failed', err));
 
 const proxy = createProxyServer({
   manager,
@@ -191,6 +192,8 @@ process.on('SIGINT', () => void shutdown());
 process.on('SIGTERM', () => void shutdown());
 
 try {
+  // Give fast local servers a chance to join the first catalog without waiting on stalled ones.
+  await Promise.race([discovery, new Promise(resolve => setTimeout(resolve, 250))]);
   await proxy.start();
 } catch (error) {
   logger.error(`Failed to start proxy server: ${error instanceof Error ? error.message : String(error)}`);

@@ -44,6 +44,14 @@ describe('doc, rule, and command integrity', () => {
   const docs = activeDocFiles(tracked);
   const pkgScripts = new Set(Object.keys(JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).scripts ?? {}));
 
+  it('keeps setup instructions on the supported proxy endpoint', () => {
+    for (const file of ['README.md', 'site/index.html', 'site/privacy.html']) {
+      const text = readFileSync(join(ROOT, file), 'utf8');
+      expect(text).toContain('http://localhost:3006/mcp');
+      expect(text).not.toMatch(/localhost:3006\/(sse|message)|--outputTransport (ws|sse)\b/);
+    }
+  });
+
   it('resolves every @include directive in tracked agent docs to a git-tracked file', () => {
     const errors: string[] = [];
     for (const rel of docs) {

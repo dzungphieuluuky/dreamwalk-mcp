@@ -17,6 +17,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
 
+  expect((await dashboard.request.post(new URL('/metrics/reset', lab.origin).href)).ok()).toBe(true);
   await dashboard.goto(dashboardUrl);
 
   // Live status badge, KPI cards, and connected upstream server.
@@ -34,6 +35,12 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   const echoCard = await turn(page, call('echo', 1, secret));
   await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
+
+  const discovery = await dashboard.request.post(new URL('/mcp', lab.origin).href, {
+    data: { jsonrpc: '2.0', id: 900, method: 'unknown/list' },
+  });
+  expect((await discovery.json()).error.code).toBe(-32601);
+  await expect(dashboard.locator('#card-error-rate')).toHaveAttribute('title', /^0 of 1 tool calls/);
 
   const failCard = await turn(page, call('fail', 2, 'expected failure'));
   await failCard.getByRole('button', { name: 'Run', exact: true }).click();

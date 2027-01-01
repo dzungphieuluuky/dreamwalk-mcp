@@ -402,6 +402,26 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
         '_send',
       ).mockImplementation(async entry => (entry._sendImpl as () => Promise<unknown>)());
 
+      for (const kind of ['resources', 'prompts']) {
+        let page = 0;
+        const paged = makeFakeEntry(async () => ({
+          [kind]: [++page],
+          nextCursor: page < 3 ? String(page) : undefined,
+        }));
+        expect(await manager._listOptional(paged, kind + '/list', kind)).toEqual({ status: 'ok', items: [1, 2, 3] });
+        let pages = 0;
+        const endless = makeFakeEntry(async () => ({ [kind]: [], nextCursor: String(++pages) }));
+        expect(await manager._listOptional(endless, kind + '/list', kind)).toMatchObject({
+          status: 'failed',
+          items: [],
+        });
+        expect(pages).toBe(100);
+        for (const nextCursor of ['repeat', 123]) {
+          const bad = makeFakeEntry(async () => ({ [kind]: [1], nextCursor }));
+          expect(await manager._listOptional(bad, kind + '/list', kind)).toMatchObject({ status: 'failed', items: [] });
+        }
+      }
+
       const okRes = await manager._listOptional(
         makeFakeEntry(async () => ({ resources: [] })),
         'resources/list',
@@ -428,6 +448,30 @@ describe('Phase 5 · Transport, protocol negotiation, connection state, and disc
         'prompts',
       );
       expect(failedRes).toMatchObject({ status: 'failed', items: [] });
+    });
+
+    it('rejects a late catalog without overwriting the replacement session', async () => {
+      const client = new McpClient();
+      const core = (uri: string) => ({
+        listTools: async () => ({ catalog: { manifest: () => [] } }),
+        listResources: async () => [{ uri }],
+        listPrompts: async () => [],
+      });
+      let release!: () => void;
+      const wait = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      const old = core('old');
+      Object.assign(client, {
+        isConnectedFlag: true,
+        coreClient: { ...old, listTools: () => wait.then(old.listTools) },
+      });
+      const stale = client.getPrimitives(true);
+      Object.assign(client, { coreClient: core('current') });
+      const fresh = await client.getPrimitives(true);
+      release();
+      await expect(stale).rejects.toThrow(/connection changed/i);
+      expect(await client.getPrimitives()).toBe(fresh);
     });
 
     it('McpClient.getPrimitives populates discoveryStatus distinguishing ok, unsupported, and failed', async () => {
