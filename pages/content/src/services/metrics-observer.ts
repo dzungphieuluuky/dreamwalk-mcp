@@ -1,5 +1,5 @@
 import { ASSISTANT_TURN_SELECTOR, stripInjectedNoise } from '../render_prescript/src/parser/literalCommand';
-import { tokenLedger } from './token-ledger';
+import { estimateTextTokens, tokenLedger } from './token-ledger';
 import { hostBusy } from './automation-batch';
 import { subscribeDomHub, type DomHubEvent, type DomHubOptions } from '../core/dom-hub';
 import { normalizeConversationKey } from '../../../../packages/core-automation/src/conversation-scope';
@@ -75,15 +75,16 @@ const isNonModelTurn = (el: Element): boolean => {
   const roleEl = el.querySelector('[data-turn-role]');
   return Boolean(roleEl && roleEl.getAttribute('data-turn-role') !== 'Model');
 };
-const cleanTextLen = (el: Element): number => {
-  if (isNoise(el)) return 0;
+const cleanText = (el: Element): string => {
+  if (isNoise(el)) return '';
   if (el.childElementCount > 0 && el.querySelector(NOISE_SELECTOR)) {
     const clone = el.cloneNode(true) as Element;
     for (const node of clone.querySelectorAll(NOISE_SELECTOR)) node.remove();
-    return stripInjectedNoise(clone).trim().length;
+    return stripInjectedNoise(clone).trim();
   }
-  return stripInjectedNoise(el).trim().length;
+  return stripInjectedNoise(el).trim();
 };
+const cleanTextLen = (el: Element): number => cleanText(el).length;
 
 function composerTextLen(el: Element): number {
   return (
@@ -330,16 +331,20 @@ export class MetricsObserver {
         this.scheduleSettle();
         return;
       }
-      const rawChars = this.activeNode ? Math.max(this.lastTextLen, cleanTextLen(this.activeNode)) : this.lastTextLen;
+      const fullText = this.activeNode ? cleanText(this.activeNode) : '';
+      const rawChars = Math.max(this.lastTextLen, fullText.length);
       const chars = Math.max(0, rawChars - this.baseTextLen);
+      const turnText = fullText.length > this.baseTextLen ? fullText.slice(this.baseTextLen) : '';
       const ttftMs = Math.max(0, Math.round(this.t1 - this.t0));
       const generationMs = Math.max(0, Math.round(this.lastTokenAt - this.t1));
-      const estOutputTokens = chars > 0 ? Math.ceil(chars / 4) : 0;
+      const estOutputTokens = turnText.length > 0 ? estimateTextTokens(turnText) : chars > 0 ? Math.ceil(chars / 4) : 0;
       const tokensPerSec =
         generationMs >= 50 && estOutputTokens > 0
           ? Math.round((estOutputTokens / (generationMs / 1000)) * 100) / 100
           : 0;
       const contextTokens = this.readContextTokens();
+      if (typeof location !== 'undefined') tokenLedger.trackConversation(location.href);
+      if (chars > 0) tokenLedger.addChars(chars);
       if (contextTokens !== undefined) tokenLedger.anchorContextTokens(contextTokens);
       const adapter = this.getAdapter();
       this.cancelPending();

@@ -146,9 +146,10 @@ describe('Token accounting hardening invariants (#1–#3, fast-check)', () => {
     fire(document.body, [turn]);
     vi.advanceTimersByTime(150);
     expect(emitted).toHaveLength(1);
-    expect(emitted[0].estOutputTokens).toBe(Math.ceil(realText.length / 4));
+    expect(emitted[0].estOutputTokens).toBe(estimateTextTokens!(realText));
 
-    // (b) Reused container measures delta only (not pre-existing history).
+    // (b) Reused container measures delta only (not pre-existing history) and updates tokenLedger.
+    ledgerMod.tokenLedger.reset();
     const col = document.createElement('div');
     col.setAttribute('data-container-id', 'main-col');
     col.textContent = 'Old history.'.repeat(50);
@@ -160,8 +161,8 @@ describe('Token accounting hardening invariants (#1–#3, fast-check)', () => {
     fire(col);
     vi.advanceTimersByTime(150);
     expect(emitted).toHaveLength(2);
-    expect(emitted[1].estOutputTokens).toBe(Math.ceil(deltaText.length / 4));
-
+    expect(emitted[1].estOutputTokens).toBe(estimateTextTokens!(deltaText));
+    expect(ledgerMod.tokenLedger.totalChars).toBe(deltaText.length);
     // (c) AI Studio User ms-chat-turn is ignored.
     const userTurn = document.createElement('ms-chat-turn');
     userTurn.innerHTML = '<div data-turn-role="User">User prompt text</div>';

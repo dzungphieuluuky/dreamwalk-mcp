@@ -811,7 +811,7 @@ export class AutomationService {
         reportDeliveryMetrics({
           rawChars: pm.full.length,
           deliveredChars: pm.payload.length,
-          sessionEstTokens: tokenLedger.estimatedTokens,
+          sessionEstTokens: tokenLedger.effectiveTokens,
           deliveryMode: 'inline',
         });
         record(pm.trace, 'inserted', undefined, { deliveryMode: 'inline', payloadChars: pm.payload.length });
@@ -1185,7 +1185,7 @@ export class AutomationService {
           reportDeliveryMetrics({
             rawChars: prep.full.length,
             deliveredChars: body.length,
-            sessionEstTokens: tokenLedger.estimatedTokens,
+            sessionEstTokens: tokenLedger.effectiveTokens,
             deliveryMode: stub ? 'stub' : delta ? 'delta' : 'file',
           });
           if (
@@ -1265,7 +1265,7 @@ export class AutomationService {
             reportDeliveryMetrics({
               rawChars: prep.full.length,
               deliveredChars: payload.length,
-              sessionEstTokens: tokenLedger.estimatedTokens,
+              sessionEstTokens: tokenLedger.effectiveTokens,
               deliveryMode: mode,
             });
             this.machine.advanceDelivery('verified');
