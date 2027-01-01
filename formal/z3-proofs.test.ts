@@ -14,6 +14,7 @@ describe('Z3 SMT formal proofs', () => {
     const hasExplicitPolicy = Bool.const('hasExplicitPolicy');
     const hasLegacyPolicy = Bool.const('hasLegacyPolicy');
     const processTool = Bool.const('processTool');
+    const commandGuardrail = Bool.const('commandGuardrail');
     const commandOk = Bool.const('commandOk');
     const needsCmdGuard = Bool.const('needsCmdGuard');
     const trusted = Bool.const('trusted');
@@ -25,10 +26,11 @@ describe('Z3 SMT formal proofs', () => {
     const policyStateLocalDefaultDeny = And(Not(hasExplicitPolicy), isLocalBridge);
     const approvalAllows = Or(allowlisted, And(trusted, readOnly, Not(destructive)));
 
+    // Mirrors callGate: manual approval applies only when commandGuardrail === true.
     const allowed = And(
       enabled,
       Implies(
-        And(Not(isBrowserTool), automated),
+        And(Not(isBrowserTool), automated, commandGuardrail),
         And(
           Implies(needsCmdGuard, commandOk),
           Not(policyStateLocalDefaultDeny),
@@ -45,31 +47,41 @@ describe('Z3 SMT formal proofs', () => {
       expect(await s.check()).toBe('unsat');
     }
 
-    // Proof 2: local bridge without explicit policy denies automated non-browser calls
-    {
-      const s = new Solver();
-      s.add(Not(Implies(And(isLocalBridge, Not(hasExplicitPolicy), automated, Not(isBrowserTool)), Not(allowed))));
-      expect(await s.check()).toBe('unsat');
-    }
-
-    // Proof 3: no policy + !processTool + destructive + automated + !isBrowserTool => !allowed
-    {
-      const s = new Solver();
-      s.add(
-        Not(
-          Implies(And(policyStateNoPolicy, Not(processTool), destructive, automated, Not(isBrowserTool)), Not(allowed)),
-        ),
-      );
-      expect(await s.check()).toBe('unsat');
-    }
-
-    // Proof 4: approvalPolicy monotonicity — trusted read-only non-destructive or allowlisted is required when policy exists
+    // Proof 2: local bridge without explicit policy denies automated non-browser calls (guardrail on)
     {
       const s = new Solver();
       s.add(
         Not(
           Implies(
-            And(automated, Not(isBrowserTool), Or(hasExplicitPolicy, hasLegacyPolicy), allowed),
+            And(isLocalBridge, Not(hasExplicitPolicy), automated, Not(isBrowserTool), commandGuardrail),
+            Not(allowed),
+          ),
+        ),
+      );
+      expect(await s.check()).toBe('unsat');
+    }
+
+    // Proof 3: no policy + !processTool + destructive + automated + guardrail on => !allowed
+    {
+      const s = new Solver();
+      s.add(
+        Not(
+          Implies(
+            And(policyStateNoPolicy, Not(processTool), destructive, automated, Not(isBrowserTool), commandGuardrail),
+            Not(allowed),
+          ),
+        ),
+      );
+      expect(await s.check()).toBe('unsat');
+    }
+
+    // Proof 4: approvalPolicy monotonicity (guardrail on) — trusted read-only non-destructive or allowlisted required when policy exists
+    {
+      const s = new Solver();
+      s.add(
+        Not(
+          Implies(
+            And(automated, Not(isBrowserTool), commandGuardrail, Or(hasExplicitPolicy, hasLegacyPolicy), allowed),
             Or(allowlisted, And(trusted, readOnly, Not(destructive))),
           ),
         ),
@@ -77,10 +89,19 @@ describe('Z3 SMT formal proofs', () => {
       expect(await s.check()).toBe('unsat');
     }
 
-    // Proof 5: command guard fail-closed
+    // Proof 5: command guard fail-closed (guardrail on)
     {
       const s = new Solver();
-      s.add(Not(Implies(And(automated, Not(isBrowserTool), needsCmdGuard, Not(commandOk)), Not(allowed))));
+      s.add(
+        Not(Implies(And(automated, Not(isBrowserTool), commandGuardrail, needsCmdGuard, Not(commandOk)), Not(allowed))),
+      );
+      expect(await s.check()).toBe('unsat');
+    }
+
+    // Proof 6: guardrail off (default) => no approval gate; enabled calls allowed regardless of policy/command/destructive
+    {
+      const s = new Solver();
+      s.add(Not(Implies(And(enabled, Not(commandGuardrail)), allowed)));
       expect(await s.check()).toBe('unsat');
     }
   }, 20_000);
