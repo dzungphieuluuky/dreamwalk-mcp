@@ -322,4 +322,60 @@ describe('Exhaustive BFS finite-state model checking', () => {
     expect(res.truncated).toBe(false);
     expect(res.statesExplored).toBeGreaterThan(20);
   });
+
+  it('Gemini Send identification: buggy container fallback clicks model selector; fixed predicate only clicks Send', () => {
+    type Btn = 'model' | 'mic' | 'add' | 'send';
+    interface S {
+      order: Btn[];
+      sendDisabled: boolean;
+      clicked: Btn | 'none' | null;
+    }
+    const meta: Record<Btn, { haspopup: boolean; icon: string; inContainer: boolean; primary: boolean }> = {
+      model: { haspopup: true, icon: 'expand_more', inContainer: true, primary: false },
+      mic: { haspopup: false, icon: 'mic', inContainer: true, primary: false },
+      add: { haspopup: true, icon: 'add', inContainer: false, primary: false },
+      send: { haspopup: false, icon: 'arrow_upward', inContainer: true, primary: true },
+    };
+    const isSend = (b: Btn, fixed: boolean): boolean => {
+      const m = meta[b];
+      if (m.icon === 'mic') return false;
+      if (!fixed) return m.primary || m.inContainer;
+      return !m.haspopup && (m.primary || (m.inContainer && m.icon === 'none'));
+    };
+    const find = (s: S, fixed: boolean): Btn | undefined =>
+      s.order.find(b => isSend(b, fixed) && !(b === 'send' && s.sendDisabled));
+
+    const buildSpec = (fixed: boolean) => ({
+      init: { order: ['send', 'add', 'mic', 'model'] as Btn[], sendDisabled: false, clicked: null as S['clicked'] },
+      actions: (s: S) => {
+        const acts = ['swap0', 'swap1', 'swap2', 'toggleDisabled'];
+        if (s.clicked === null) acts.push('submit');
+        return acts;
+      },
+      step: (s: S, a: string): S => {
+        if (a === 'toggleDisabled') return { ...s, sendDisabled: !s.sendDisabled, clicked: null };
+        if (a === 'submit') return { ...s, clicked: find(s, fixed) ?? 'none' };
+        const i = Number(a.slice(4));
+        const order = [...s.order];
+        [order[i], order[i + 1]] = [order[i + 1]!, order[i]!];
+        return { ...s, order };
+      },
+      encode: (s: S) => `${s.order.join(',')}|${s.sendDisabled ? 1 : 0}|${s.clicked ?? '-'}`,
+      invariants: [
+        {
+          name: 'ClickTargetIsSendOrNone',
+          check: (s: S) => s.clicked === null || s.clicked === 'send' || s.clicked === 'none',
+        },
+        { name: 'SendFoundWhenEnabled', check: (s: S) => !(s.clicked === 'none' && !s.sendDisabled) },
+      ],
+    });
+
+    const buggy = exploreStateSpace(buildSpec(false));
+    expect(buggy.violation?.invariant).toBe('ClickTargetIsSendOrNone');
+
+    const fixed = exploreStateSpace(buildSpec(true));
+    expect(fixed.violation).toBeUndefined();
+    expect(fixed.truncated).toBe(false);
+    expect(fixed.statesExplored).toBeGreaterThan(20);
+  });
 });
