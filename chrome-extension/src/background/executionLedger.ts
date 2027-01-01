@@ -1,4 +1,5 @@
 import { McpCallError, type CallErrorCode } from '../../../packages/core-protocol/src/call-error';
+import { canonicalJson } from '../../../packages/core-protocol/src/schema-sanitizer';
 import { evaluateCallGate } from './callGate';
 import { callEffect, type ToolHints } from './processCommand';
 import {
@@ -8,7 +9,7 @@ import {
   normalizeConversationKey as normalizeExecutionScope,
 } from '../../../packages/core-automation/src/conversation-scope';
 
-export { normalizeExecutionScope, isEphemeralScope, isConcreteConversationScope };
+export { canonicalJson, normalizeExecutionScope, isEphemeralScope, isConcreteConversationScope };
 
 export const EXECUTION_LEDGER_KEY = 'mcp_execution_ledger_v1';
 const LEDGER_VERSION = 1;
@@ -94,84 +95,6 @@ const SHA256_K = new Uint32Array([
 ]);
 const sha256W = new Uint32Array(64);
 const SHA256_SYNC_LIMIT = 4096;
-
-function quoteStringFast(s: string): string {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x20 || c === 0x22 || c === 0x5c || (c >= 0xd800 && c <= 0xdfff)) {
-      return JSON.stringify(s);
-    }
-  }
-  return `"${s}"`;
-}
-
-const canonicalSeenStack: object[] = [];
-
-function canonicalize(value: unknown, inArray: boolean): string {
-  if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
-    value = (value as { toJSON: () => unknown }).toJSON();
-  }
-  const type = typeof value;
-  if (type === 'string') return quoteStringFast(value as string);
-  if (type === 'number') return Number.isFinite(value as number) ? String(value as number) : 'null';
-  if (type === 'boolean') return value ? 'true' : 'false';
-  if (value === null) return 'null';
-  if (type === 'undefined' || type === 'function' || type === 'symbol') return inArray ? 'null' : '';
-  if (type !== 'object') return 'null';
-  const obj = value as object;
-  for (let i = 0; i < canonicalSeenStack.length; i++) {
-    if (canonicalSeenStack[i] === obj) throw new TypeError('Converting circular structure to canonical JSON');
-  }
-  canonicalSeenStack.push(obj);
-  try {
-    if (Array.isArray(obj)) {
-      let out = '[';
-      for (let i = 0; i < obj.length; i++) {
-        if (i > 0) out += ',';
-        out += canonicalize(obj[i], true);
-      }
-      return out + ']';
-    }
-    const rec = obj as Record<string, unknown>;
-    const keys = Object.keys(rec);
-    const kLen = keys.length;
-    if (kLen <= 8) {
-      for (let i = 1; i < kLen; i++) {
-        const cur = keys[i]!;
-        let j = i - 1;
-        while (j >= 0 && keys[j]! > cur) {
-          keys[j + 1] = keys[j]!;
-          j--;
-        }
-        keys[j + 1] = cur;
-      }
-    } else {
-      keys.sort();
-    }
-    let out = '{';
-    let wrote = false;
-    for (let i = 0; i < kLen; i++) {
-      const key = keys[i]!;
-      const prop = canonicalize(rec[key], false);
-      if (prop !== '') {
-        if (wrote) out += ',';
-        out += quoteStringFast(key) + ':' + prop;
-        wrote = true;
-      }
-    }
-    return out + '}';
-  } finally {
-    canonicalSeenStack.pop();
-  }
-}
-
-export const canonicalJson = (value: unknown): string => {
-  try {
-    return canonicalize(value, false) || 'null';
-  } finally {
-    canonicalSeenStack.length = 0;
-  }
-};
 
 function sha256HexSync(input: string): string {
   const sLen = input.length;

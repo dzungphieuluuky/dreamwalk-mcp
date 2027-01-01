@@ -37,6 +37,14 @@ describe('Step 1 & 2 hardening invariants (fast-check)', () => {
     expect(env).not.toHaveProperty('OPENAI_API_KEY');
     expect(env.CI).toBe('true');
     expect(env.GIT_PAGER).toBe('cat');
+    const overridden = builtinTools.sanitizeShellEnv({
+      PAGER: 'less',
+      GIT_PAGER: 'less',
+      GIT_EDITOR: 'vim',
+      GIT_TERMINAL_PROMPT: '1',
+      CI: 'false',
+    });
+    expect(overridden).toMatchObject(NONINTERACTIVE_SHELL_ENV);
   });
 
   it('property: classifyShellExit is total and never masks timeout, signal, or exit >= 2', async () => {

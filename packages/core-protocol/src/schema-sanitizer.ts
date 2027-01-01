@@ -57,11 +57,33 @@ export interface ToolDefinition extends ToolIdentity {
   annotations?: Record<string, unknown>;
 }
 
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const keys = Object.keys(value as Record<string, unknown>).sort();
-  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(',')}}`;
+export function canonicalJson(value: unknown): string {
+  const seen = new Set<object>();
+  const serialize = (val: unknown, inArray: boolean): string | undefined => {
+    if (val !== null && typeof val === 'object' && typeof (val as { toJSON?: unknown }).toJSON === 'function') {
+      val = (val as { toJSON: () => unknown }).toJSON();
+    }
+    if (val === null) return 'null';
+    const type = typeof val;
+    if (type === 'undefined' || type === 'function' || type === 'symbol') return inArray ? 'null' : undefined;
+    if (type !== 'object') return JSON.stringify(val);
+    const obj = val as object;
+    if (seen.has(obj)) throw new TypeError('Converting circular structure to canonical JSON');
+    seen.add(obj);
+    try {
+      if (Array.isArray(obj)) return `[${obj.map(item => serialize(item, true)).join(',')}]`;
+      const rec = obj as Record<string, unknown>;
+      const parts: string[] = [];
+      for (const key of Object.keys(rec).sort()) {
+        const encoded = serialize(rec[key], false);
+        if (encoded !== undefined) parts.push(`${JSON.stringify(key)}:${encoded}`);
+      }
+      return `{${parts.join(',')}}`;
+    } finally {
+      seen.delete(obj);
+    }
+  };
+  return serialize(value, false) ?? 'null';
 }
 
 export interface CanonicalTool {

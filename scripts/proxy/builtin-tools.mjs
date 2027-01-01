@@ -467,7 +467,8 @@ export function sanitizeShellEnv(baseEnv = process.env) {
         (pass.has(k) || (!SENSITIVE_ENV_KEY_RE.test(k) && !(typeof v === 'string' && SENSITIVE_ENV_VALUE_RE.test(v)))),
     ),
   );
-  return { ...NONINTERACTIVE_SHELL_ENV, ...filtered };
+  const passedOverrides = Object.fromEntries(Object.entries(filtered).filter(([k]) => pass.has(k)));
+  return { ...filtered, ...NONINTERACTIVE_SHELL_ENV, ...passedOverrides };
 }
 
 const formatShellBody = (header, stdoutCap, stderrCap) => {
@@ -593,10 +594,28 @@ const FAILURE_WINDOW_MS = 60_000;
 const MAX_FAILURE_SCOPES = 128;
 
 export function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  const seen = new Set();
+  const serialize = (val, inArray) => {
+    if (val !== null && typeof val === 'object' && typeof val.toJSON === 'function') val = val.toJSON();
+    if (val === null) return 'null';
+    const t = typeof val;
+    if (t === 'undefined' || t === 'function' || t === 'symbol') return inArray ? 'null' : undefined;
+    if (t !== 'object') return JSON.stringify(val);
+    if (seen.has(val)) throw new TypeError('Converting circular structure to canonical JSON');
+    seen.add(val);
+    try {
+      if (Array.isArray(val)) return `[${val.map(v => serialize(v, true)).join(',')}]`;
+      const parts = [];
+      for (const k of Object.keys(val).sort()) {
+        const v = serialize(val[k], false);
+        if (v !== undefined) parts.push(`${JSON.stringify(k)}:${v}`);
+      }
+      return `{${parts.join(',')}}`;
+    } finally {
+      seen.delete(val);
+    }
+  };
+  return serialize(value, false) ?? 'null';
 }
 
 export function resetLoopBreaker() {

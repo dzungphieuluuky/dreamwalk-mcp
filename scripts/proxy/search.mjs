@@ -27,7 +27,6 @@ const FALLBACK_IGNORED_DIRS = new Set(
   '.git node_modules dist build target .next .turbo __pycache__ .venv venv'.split(' '),
 );
 const DEFAULT_RG_IGNORE_GLOB = `!{${[...FALLBACK_IGNORED_DIRS].join(',')}}/**`;
-const SEARCH_PROBE_BUF = Buffer.allocUnsafe(8192);
 
 export function createBoundedCollector(capBytes) {
   const chunks = [];
@@ -467,14 +466,14 @@ async function runRipgrepSearch(opts) {
   });
 }
 
-async function readUtf8SearchFile(filePath, size) {
+async function readUtf8SearchFile(filePath, size, probeBuf = Buffer.allocUnsafe(8192)) {
   let handle;
   try {
     handle = await open(filePath, 'r');
-    const { bytesRead: probeRead } = await handle.read(SEARCH_PROBE_BUF, 0, Math.min(SEARCH_PROBE_BUF.length, size), 0);
-    let data = SEARCH_PROBE_BUF.subarray(0, probeRead);
+    const { bytesRead: probeRead } = await handle.read(probeBuf, 0, Math.min(probeBuf.length, size), 0);
+    let data = probeBuf.subarray(0, probeRead);
     if (data.includes(0)) return null;
-    if (!(size <= SEARCH_PROBE_BUF.length && probeRead === size)) {
+    if (!(size <= probeBuf.length && probeRead === size)) {
       const buf = Buffer.alloc(size);
       data.copy(buf, 0);
       let len = probeRead;
@@ -523,6 +522,7 @@ async function runNodeSearch({ query, resolved, isFile, glob, caseSensitive, fix
 
   const deadline = Date.now() + SEARCH_TIMEOUT_MS;
   const recorder = createMatchRecorder(maxResults);
+  const probeBuf = Buffer.allocUnsafe(8192);
   let timedOut = false;
   let filesScanned = 0;
   const stopped = () => recorder.overflowed || timedOut || filesScanned >= MAX_FALLBACK_FILES;
@@ -542,7 +542,7 @@ async function runNodeSearch({ query, resolved, isFile, glob, caseSensitive, fix
     }
     if (!info.isFile() || info.size > MAX_FALLBACK_FILE_BYTES) return;
     filesScanned += 1;
-    const text = await readUtf8SearchFile(filePath, info.size);
+    const text = await readUtf8SearchFile(filePath, info.size, probeBuf);
     if (text === null || (!multilineRegex.test(text) && !(hasDollarAnchor && text.includes('\r')))) return;
     const lines = splitLinesPreserveCount(text);
     for (let i = 0; i < lines.length; i++) {

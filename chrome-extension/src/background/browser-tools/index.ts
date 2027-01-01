@@ -104,7 +104,16 @@ const textResult = (text: string, isError = false, structuredContent?: Record<st
 });
 const errorResult = (text: string) => textResult(text, true);
 const isExcludedHost = (host: string) => EXCLUDED_HOSTS.some(h => host === h || host.endsWith(`.${h}`));
-const parseTabId = (value: unknown): number | null => (Number.isFinite(Number(value)) ? Number(value) : null);
+export const parseTabId = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? value : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+};
 const hasAllUrls = () => chrome.permissions.contains({ origins: ['<all_urls>'] });
 
 export const tabExclusionReason = (tab: chrome.tabs.Tab, denylist: string[]): string | null => {
