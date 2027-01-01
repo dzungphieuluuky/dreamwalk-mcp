@@ -494,7 +494,7 @@ describe('Auto-submit after reload with historical tool error cards', () => {
         const body = insertedPayloads[0]!;
         let lastIdx = -1;
         for (let i = 1; i <= count; i++) {
-          const marker = `<function_result call_id="p6-${count}-${i}">ok</function_result>`;
+          const marker = `| Call ID | p6-${count}-${i} |`;
           const idx = body.indexOf(marker);
           expect(idx, `count=${count} contains ${marker}`).toBeGreaterThan(lastIdx);
           lastIdx = idx;

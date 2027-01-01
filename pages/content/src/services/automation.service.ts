@@ -728,7 +728,7 @@ export class AutomationService {
       const controlPayload = capped
         ? markdown +
           fetchHintMarkdown(callId, fileName, cappedArtifactText(full), true, full.length, continuation, sessionToken)
-        : d.result!;
+        : markdown;
       preparedMembers.push({
         detail: d,
         trace: deliveries.get(d),
@@ -1128,7 +1128,7 @@ export class AutomationService {
                   continuation,
                   getSessionToken(),
                 )
-              : text;
+              : markdown;
             if ((await insertInline(payload, 'inline_fallback', full)) && !stale()) {
               if (capped) resultArtifacts.register(callId, fileName, full);
               this.machine.advanceDelivery('verified');
@@ -1254,7 +1254,7 @@ export class AutomationService {
                 prep.continuation,
                 sessionToken,
               )
-            : detail.result;
+            : prep.markdown;
           let payload = controlPayload;
           let registeredSemanticKey: string | undefined;
           const explicitCallId = detail.callId?.trim();

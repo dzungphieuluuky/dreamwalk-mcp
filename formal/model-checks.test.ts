@@ -378,4 +378,44 @@ describe('Exhaustive BFS finite-state model checking', () => {
     expect(fixed.truncated).toBe(false);
     expect(fixed.statesExplored).toBeGreaterThan(20);
   });
+
+  it('Inline delivery parity: buggy builder sends raw when uncapped; fixed builder always sends post-processed markdown', () => {
+    type Delivery = 'inline' | 'attachment' | 'fallback';
+    interface S {
+      delivery: Delivery;
+      capped: boolean;
+      payload: 'none' | 'raw' | 'markdown';
+      hinted: boolean;
+    }
+    const buildSpec = (fixed: boolean) => ({
+      init: { delivery: 'inline' as Delivery, capped: false, payload: 'none' as S['payload'], hinted: false },
+      actions: (s: S) => {
+        const acts = ['setInline', 'setAttachment', 'setFallback', 'toggleCapped', 'deliver'];
+        return acts;
+      },
+      step: (s: S, a: string): S => {
+        if (a === 'setInline') return { ...s, delivery: 'inline', payload: 'none' as const, hinted: false };
+        if (a === 'setAttachment') return { ...s, delivery: 'attachment', payload: 'none' as const, hinted: false };
+        if (a === 'setFallback') return { ...s, delivery: 'fallback', payload: 'none' as const, hinted: false };
+        if (a === 'toggleCapped') return { ...s, capped: !s.capped, payload: 'none' as const, hinted: false };
+        // deliver: attachment always post-processed; inline/fallback only when capped (buggy) or always (fixed).
+        const postProcessed = fixed || s.delivery === 'attachment' || s.capped;
+        return { ...s, payload: postProcessed ? 'markdown' : 'raw', hinted: s.capped };
+      },
+      encode: (s: S) => `${s.delivery}|${s.capped ? 1 : 0}|${s.payload}|${s.hinted ? 1 : 0}`,
+      invariants: [
+        { name: 'PayloadPostProcessed', check: (s: S) => s.payload !== 'raw' },
+        { name: 'HintIffCapped', check: (s: S) => s.payload === 'none' || s.hinted === s.capped },
+      ],
+    });
+
+    const buggy = exploreStateSpace(buildSpec(false));
+    expect(buggy.violation?.invariant).toBe('PayloadPostProcessed');
+    expect(buggy.violation?.trace).toEqual(['deliver']);
+
+    const fixed = exploreStateSpace(buildSpec(true));
+    expect(fixed.violation).toBeUndefined();
+    expect(fixed.truncated).toBe(false);
+    expect(fixed.statesExplored).toBeGreaterThan(10);
+  });
 });
