@@ -262,8 +262,8 @@ function updateFilterChips() {
   }
   const errCard = el('card-error-rate');
   const ttftCard = el('card-ttft');
-  if (errCard) errCard.dataset.active = String(state.filter === 'errors');
-  if (ttftCard) ttftCard.dataset.active = String(state.filter === 'llm');
+  errCard.setAttribute('aria-pressed', String(state.filter === 'errors'));
+  ttftCard.setAttribute('aria-pressed', String(state.filter === 'llm'));
 
   const toolChip = el('active-tool-chip');
   if (toolChip) {
@@ -284,6 +284,13 @@ function applyFilterState({ filter, toolFilter }) {
   updateFilterChips();
   if (state.snapshot) renderToolsTable(state.snapshot.tools);
   renderActivity();
+}
+
+function showActivity(filter, toolFilter = '') {
+  applyFilterState({ filter, toolFilter });
+  const controls = document.querySelector('.activity-controls');
+  controls.closest('.panel').scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
+  controls.querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
 }
 
 function renderAttentionStrip(snap) {
@@ -308,15 +315,10 @@ function renderAttentionStrip(snap) {
       actionBtn.type = 'button';
       actionBtn.addEventListener('click', () => {
         const act = problem.action;
-        if (act.filterType === 'errors') {
-          applyFilterState({ filter: 'errors', toolFilter: '' });
-          el('activity-heading')?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
-        } else if (act.filterType === 'llm') {
-          applyFilterState({ filter: 'llm', toolFilter: '' });
-          el('activity-heading')?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
+        if (act.filterType === 'errors' || act.filterType === 'llm') {
+          showActivity(act.filterType);
         } else if (act.filterType === 'tool' && act.filterValue) {
-          applyFilterState({ filter: 'all', toolFilter: act.filterValue });
-          el('activity-heading')?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
+          showActivity('all', act.filterValue);
         } else if (act.target === 'upstreams') {
           el('upstreams-section')?.scrollIntoView({ behavior: scrollBehavior(), block: 'nearest' });
         } else if (act.target === 'inFlight' && act.subject) {
@@ -477,12 +479,18 @@ function renderKpis(snap, windowed) {
 
   // Tokens
   const llmOut = current.llmOutputTokensEst ?? 0;
-  const totalTokens = current.totalTokensEst ?? (current.inputTokensEst ?? 0) + (current.outputTokensEst ?? 0) + llmOut;
+  const delCount = current.deliveryCount ?? 0;
+  const delTokens = current.deliveredTokensEst ?? 0;
+  const totalTokens =
+    current.totalTokensEst ??
+    (delCount > 0 ? delTokens : Math.max(0, (current.outputTokensEst ?? 0) - (current.tokensSavedEst ?? 0))) + llmOut;
   const savedTokens = current.tokensSavedEst ?? 0;
   el('kpi-tokens').textContent = totalTokens > 0 ? `~${formatTruncatedCompact(totalTokens)}` : '0';
   const llmPart = llmOut > 0 ? ` · llm ${formatTruncatedCompact(llmOut)}` : '';
   el('kpi-tokens-meta').textContent =
-    `in ${formatTruncatedCompact(current.inputTokensEst ?? 0)} · out ${formatTruncatedCompact(current.outputTokensEst ?? 0)}${llmPart} · ${formatTruncatedCompact(savedTokens)} saved`;
+    delCount > 0
+      ? `del ${formatTruncatedCompact(delTokens)}${llmPart} · ${formatTruncatedCompact(savedTokens)} saved`
+      : `in ${formatTruncatedCompact(current.inputTokensEst ?? 0)} · out ${formatTruncatedCompact(current.outputTokensEst ?? 0)}${llmPart} · ${formatTruncatedCompact(savedTokens)} saved`;
   renderSavedBar(el('bar-tokens-saved'), savedTokens, totalTokens);
 
   // Exact raw breakdown tooltips
@@ -1172,6 +1180,10 @@ function formatExactNumber(value) {
 function renderActivity() {
   const list = el('activity-list');
   const filtered = state.events.filter(matchesActivityFilter).slice().reverse();
+  el('activity-count').textContent =
+    filtered.length === state.events.length
+      ? formatNumber(filtered.length)
+      : `${formatNumber(filtered.length)} / ${formatNumber(state.events.length)}`;
   clearChildren(list);
 
   if (!filtered.length) {
@@ -1301,6 +1313,7 @@ function showAuthBanner(message, invalid = false) {
     else input.removeAttribute('aria-invalid');
   }
   setLiveStatus('auth', 'Auth required');
+  input?.focus();
 }
 
 function hideAuthBanner() {
@@ -1414,7 +1427,7 @@ async function connectStream() {
       showAuthBanner(
         hasToken
           ? 'The saved token was rejected. Enter a valid Bearer token.'
-          : 'Enter the proxy Bearer token to view metrics. Stored in sessionStorage only.',
+          : 'Enter your proxy token to view metrics. It stays in this tab until you close it.',
         hasToken,
       );
       return;
@@ -1576,7 +1589,7 @@ function wireControls() {
     const card = el(id);
     if (!card) return;
     const toggle = () => {
-      applyFilterState({ filter: state.filter === filterName ? 'all' : filterName, toolFilter: '' });
+      showActivity(state.filter === filterName ? 'all' : filterName);
     };
     card.addEventListener('click', toggle);
     card.addEventListener('keydown', event => {

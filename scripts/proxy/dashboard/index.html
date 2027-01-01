@@ -53,7 +53,7 @@
       <section class="auth-banner" id="auth-banner" hidden aria-labelledby="auth-heading">
         <div>
           <h2 id="auth-heading" class="panel-title">Bearer token required</h2>
-          <p class="auth-hint" id="auth-error">Enter the proxy Bearer token to view metrics. Stored in sessionStorage only.</p>
+          <p class="auth-hint" id="auth-error" role="status">Enter your proxy token to view metrics. It stays in this tab until you close it.</p>
         </div>
         <form class="auth-form" id="auth-form">
           <label class="sr-only" for="auth-token-input">Bearer token</label>
@@ -103,7 +103,7 @@
           <span class="kpi-delta tabular" id="kpi-requests-delta" hidden></span>
         </article>
 
-        <article class="kpi-card kpi-card-action" id="card-error-rate" role="button" tabindex="0" aria-label="Error rate — click to filter errors">
+        <article class="kpi-card kpi-card-action" id="card-error-rate" role="button" tabindex="0" aria-pressed="false" aria-controls="activity-list" aria-label="Error rate — click to filter errors">
           <h2 class="kpi-label">Error rate</h2>
           <p class="kpi-value tabular" id="kpi-error-rate"><span class="skeleton skel-val" aria-hidden="true"></span></p>
           <p class="kpi-meta tabular" id="kpi-error-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
@@ -117,7 +117,7 @@
           <div class="target-bar" id="bar-latency-target" aria-hidden="true"></div>
         </article>
 
-        <article class="kpi-card kpi-card-action" id="card-ttft" role="button" tabindex="0" aria-label="TTFT — click to filter LLM turns">
+        <article class="kpi-card kpi-card-action" id="card-ttft" role="button" tabindex="0" aria-pressed="false" aria-controls="activity-list" aria-label="TTFT — click to filter LLM turns">
           <h2 class="kpi-label">TTFT</h2>
           <p class="kpi-value tabular" id="kpi-ttft"><span class="skeleton skel-val" aria-hidden="true"></span></p>
           <p class="kpi-meta tabular" id="kpi-ttft-meta"><span class="skeleton skel-meta" aria-hidden="true"></span></p>
@@ -190,6 +190,7 @@
             <div class="panel-header activity-header">
               <div class="activity-title-row">
                 <h2 id="activity-heading" class="panel-title">Live activity</h2>
+                <span id="activity-count" class="panel-meta tabular"></span>
                 <button type="button" class="active-filter-chip" id="active-tool-chip" hidden></button>
               </div>
               <div class="activity-controls">
