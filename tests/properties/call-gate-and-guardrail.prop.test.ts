@@ -121,6 +121,7 @@ describe('CallGate & shell guardrail properties', () => {
               readOnly,
               destructive,
               automated: true,
+              commandGuardrail: true,
               storedEnablement: [toolName],
               bridgePolicies: undefined,
             });
@@ -136,6 +137,7 @@ describe('CallGate & shell guardrail properties', () => {
               readOnly,
               destructive: true,
               automated: true,
+              commandGuardrail: true,
               storedEnablement: [toolName],
               bridgePolicies: undefined,
               trustedBridges: undefined,
@@ -194,6 +196,7 @@ describe('CallGate & shell guardrail properties', () => {
             readOnly,
             destructive,
             automated: true,
+            commandGuardrail: true,
             storedEnablement: [toolName],
           };
           const before = evaluateCallGate({
@@ -242,6 +245,7 @@ describe('CallGate & shell guardrail properties', () => {
       readOnly: false,
       destructive: false,
       automated: true,
+      commandGuardrail: true,
       storedEnablement: ['fs.read'],
       trustedBridges: ['native'],
     });
@@ -252,6 +256,7 @@ describe('CallGate & shell guardrail properties', () => {
       readOnly: false,
       destructive: false,
       automated: true,
+      commandGuardrail: true,
       storedEnablement: ['fs.read'],
       bridgePolicies: migrated.bridgePolicies,
       trustedBridges: migrated.removeLegacyKeys ? undefined : ['native'],

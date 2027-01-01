@@ -109,7 +109,7 @@ See [Browser access and privacy](#browser-access-and-privacy) and the [Privacy P
 | Proxy listener | Localhost only (`http://localhost:3006`) | Remote servers require `https://` or `wss://`; add `--token` for bearer auth |
 | Extension code | No remote code; Content Security Policy allows only bundled scripts (`script-src 'self'`) | Load unpacked builds run the same bundled code |
 | Automation | All switches off; restored calls stay paused until you click **Run** | Enable per site in the MCP popover |
-| Shell commands | Require manual approval by default. With Command Guardrail and Auto Execute on, eligible commands can run automatically. | Turn the guardrail on per tab |
+| Shell commands | Run without manual approval by default. Turn Command Guardrail on to check commands; risky or unrecognized commands then need approval. | Turn the guardrail on per tab |
 | Unknown outcomes | Never retried automatically after a disconnect or timeout | Two-step **Confirm rerun** after you check for partial effects |
 | Built-in tools | `read`, `edit`, and `sh` run with your user permissions | Pass `--no-builtin` to disable them |
 | Duplicate execution | A persistent ledger blocks replay across reloads and restarts | Inspect outcomes in [Automation trace](#automation-trace) |
@@ -139,13 +139,13 @@ Open **MCP** beside the message box. All automation switches (**Auto Execute**, 
 | **Auto Execute** | Runs eligible tool calls as the assistant finishes writing them. Calls that need approval wait for **Run**. |
 | **Auto Attach** | Adds tool results and errors to the composer using the selected result delivery mode. |
 | **Auto Submit** | Sends the results when the chat is ready. Requires **Auto Attach**. An unsent draft or an edit during the delay prevents automatic submission. |
-| **Command Guardrail** | Allows Auto Execute to run checked `start_process` and `sh` commands. With this switch off, both require manual approval. A risky or unrecognized step sends the entire command block to manual review. |
+| **Command Guardrail** | Opt-in manual approval. When on, Auto Execute runs only checked `start_process` and `sh` commands; a risky or unrecognized step sends the entire command block to manual review. When off (default), no manual approval is required. |
 
 Choose **Settings → Result delivery** in the sidebar. **Adaptive** (default) skips uploads for text results up to 4 KiB (4,096 UTF-8 bytes) and attaches larger results. **Attachment** uploads files where supported, with a text fallback. **Inline** prefers text even for larger results, subject to existing output limits. Manual **Insert** and **Attach File** actions stay independent.
 
 For a first session, leave automation off. To review the output before it goes to the AI provider, keep **Auto Submit** off. If the output may contain private data, keep **Auto Attach** off too. Uploads can happen before you press Send.
 
-**Command Guardrail** is opt-in per site and tab. Turning it on applies to the current site in the current tab and survives reloads until you turn it back off (which asks for confirmation) or close the tab. Other tabs keep their own settings. Turning the guardrail off does not enable Auto Execute or override disabled tools and bridge permissions.
+**Command Guardrail** is opt-in per site and tab. Turning it on applies to the current site in the current tab and survives reloads until you turn it back off (which asks for confirmation) or close the tab. Other tabs keep their own settings. Turning the guardrail off does not enable Auto Execute. Auto Execute and tool enablement still apply.
 
 The guardrail checks command syntax. A build, test or project check can pass that check and still change files. Dreamwalk labels those calls **Shell command** and asks for approval before repeating them automatically. Review unfamiliar projects before allowing automatic execution.
 

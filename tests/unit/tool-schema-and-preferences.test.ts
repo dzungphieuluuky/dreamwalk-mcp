@@ -431,6 +431,7 @@ describe('Phase 6 · #10 Explicit grant state & cross-mode prefix isolation', ()
     const base = {
       toolName: 'sample.echo',
       automated: true,
+      commandGuardrail: true,
       readOnly: true,
       destructive: false,
       bridgeMode: 'loopback',
@@ -463,6 +464,7 @@ describe('Phase 6 · #10 Explicit grant state & cross-mode prefix isolation', ()
     const base = {
       toolName: 'sample.echo',
       automated: true,
+      commandGuardrail: true,
       readOnly: true,
       destructive: false,
       bridgeMode: 'sse',

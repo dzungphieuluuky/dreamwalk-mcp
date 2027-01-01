@@ -24,6 +24,7 @@ describe('background callGate', () => {
     const res = evaluateCallGate({
       toolName: 'read_file',
       automated: true,
+      commandGuardrail: true,
       bridgeMode: 'websocket',
       readOnly: true,
       destructive: false,
@@ -52,6 +53,7 @@ describe('background callGate', () => {
       evaluateCallGate({
         toolName: 'wipe_disk',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'websocket',
         readOnly: true,
         destructive: true,
@@ -87,7 +89,7 @@ describe('start_process command approval', () => {
     destructive: true,
     bridgeMode: 'sse',
   };
-  it('requires approval for every command without an explicit guardrail opt-in', async () => {
+  it('auto-runs every command without an explicit guardrail opt-in (guardrail defaults off)', async () => {
     await fc.assert(
       fc.property(fc.constantFrom('sh', 'dreamwalk.sh', toolName), fc.string(), (name, command) => {
         for (const commandGuardrail of [undefined, false]) {
@@ -99,21 +101,36 @@ describe('start_process command approval', () => {
             commandGuardrail,
             args: { command },
           };
-          expect(evaluateCallGate(call).code).toBe('approval_required');
+          expect(evaluateCallGate(call).ok).toBe(true);
           expect(evaluateCallGate({ ...call, automated: false }).ok).toBe(true);
         }
       }),
     );
   });
 
-  it('preserves validation and tool permissions', () => {
+  it('requires no manual approval for any tool when the guardrail is off', () => {
+    expect(
+      evaluateCallGate({
+        toolName: 'wipe_disk',
+        automated: true,
+        commandGuardrail: false,
+        bridgeMode: 'native',
+        destructive: true,
+        storedEnablement: ['wipe_disk'],
+        trustedBridges: [],
+        allowedTools: [],
+      }).ok,
+    ).toBe(true);
+  });
+
+  it('guardrail off auto-runs commands; guardrail on and enablement still block', () => {
     const call = { ...input, commandGuardrail: false, args: { command: 'rm example' } };
-    expect(evaluateCallGate(call).ok).toBe(false);
+    expect(evaluateCallGate(call).ok).toBe(true);
     expect(evaluateCallGate({ ...call, commandGuardrail: true }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, args: undefined }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, allowedTools: [] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, args: undefined }).ok).toBe(true);
+    expect(evaluateCallGate({ ...call, allowedTools: [] }).ok).toBe(true);
     expect(evaluateCallGate({ ...call, storedEnablement: [] }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, toolName: 'write', storedEnablement: ['write'] }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, toolName: 'write', storedEnablement: ['write'] }).ok).toBe(true);
   });
 
   it.each([
@@ -182,7 +199,7 @@ describe('start_process command approval', () => {
     expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell: '/tmp/custom' } }).ok).toBe(false);
     expect(
       evaluateCallGate({ ...input, args: { command: 'pwd', shell: 'C:\\Temp\\evil.exe' }, commandGuardrail: false }).ok,
-    ).toBe(false);
+    ).toBe(true);
     for (const shell of ['zsh', '/bin/zsh', '/usr/bin/zsh']) {
       expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
     }
@@ -200,7 +217,7 @@ describe('start_process command approval', () => {
     expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"' } }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, commandGuardrail: false, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(
-      false,
+      true,
     );
     for (const name of ['start_process', 'mcp__desktop__start_process', 'server-start_process']) {
       expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name] }).ok).toBe(true);
@@ -243,6 +260,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
       evaluateCallGate({
         toolName: 'other_write',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'loopback',
         readOnly: false,
         destructive: false,
@@ -267,6 +285,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
       evaluateCallGate({
         toolName: 'read_file',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'native',
         readOnly: true,
         destructive: false,
@@ -286,6 +305,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
       evaluateCallGate({
         toolName: 'read_file',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'sse',
         readOnly: true,
         destructive: false,
@@ -312,6 +332,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
       evaluateCallGate({
         toolName: 'other_write',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'websocket',
         readOnly: false,
         destructive: false,
@@ -328,6 +349,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
         evaluateCallGate({
           toolName: 'custom_write',
           automated: true,
+          commandGuardrail: true,
           bridgeMode,
           readOnly: false,
           destructive: false,
@@ -342,6 +364,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
         evaluateCallGate({
           toolName: 'read_file',
           automated: true,
+          commandGuardrail: true,
           bridgeMode,
           readOnly: true,
           destructive: false,
@@ -430,7 +453,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
       expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x' }, allowedTools: [toolName] }).ok).toBe(
         false,
       );
-      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(false);
+      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(true);
     }
   });
 
@@ -454,6 +477,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
         bridgeMode: 'loopback',
         readOnly: false,
         destructive: false,
+        commandGuardrail: true,
         storedEnablement: ['dreamwalk.edit'],
         bridgePolicies: { loopback: { trusted: true, allowedTools: [] } },
       }).ok,
@@ -493,6 +517,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
         providerId: 'evil',
         args: { action: 'read', job_id: 'job_1' },
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'loopback',
         readOnly: false,
         destructive: false,
@@ -506,6 +531,7 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
         toolName: 'dreamwalk.job',
         args: { action: 'read', job_id: 'job_1' },
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'loopback',
         readOnly: false,
         destructive: false,

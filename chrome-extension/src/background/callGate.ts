@@ -210,7 +210,9 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   //   policy whenever configured in storage; when no trust policy exists (fresh install), explicitly
   //   destructive automated calls are still blocked while enabled non-destructive tools may auto-run.
   const isBrowserTool = isLocalBrowserTool(toolName);
-  if (!isBrowserTool && input.automated === true) {
+  // Manual approval is opt-in through Command Guardrail and defaults off: with the
+  // guardrail off (or unset), automated calls need no approval. Enablement above still applies.
+  if (!isBrowserTool && input.automated === true && input.commandGuardrail === true) {
     const scopedPolicy =
       input.bridgeMode && isPlainObject(input.bridgePolicies)
         ? normalizeBridgePolicy(input.bridgePolicies[input.bridgeMode], input.bridgeMode)
@@ -223,7 +225,7 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
           ? 'legacy_policy'
           : 'no_policy';
     const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
-    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, input.commandGuardrail === true)) {
+    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, true)) {
       return {
         ok: false,
         code: 'approval_required',

@@ -73,6 +73,7 @@ describe('Phase 7 · #23 Typed error/control codes', () => {
     const policyDenied = evaluateCallGate({
       toolName: 'sample.write',
       automated: true,
+      commandGuardrail: true,
       bridgeMode: 'sse',
       storedEnablement: ['sample.write'],
       trustedBridges: [],

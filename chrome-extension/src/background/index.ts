@@ -1,7 +1,7 @@
 import { assertTransportUrl, isLoopback } from '../../../packages/core-protocol/src/streamable-http';
 import { McpCallError, getCallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { ProtocolError } from '../../../packages/core-protocol/src/client';
-import { isLocalBrowserTool, needsCommandGuard } from '../../../packages/core-protocol/src/tool-identity';
+import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 import { diagnostic, validate, type Reason } from '../../../packages/core-automation/src/diagnostics';
 import { bridgeRequest } from './protocol-service';
 import {
@@ -778,7 +778,7 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         }
         return { hints: hintsFor(toolName), gateArgs: cachedToolAnnotations.has(toolName) ? args : undefined };
       },
-      commandGuardrail: derivedAutomated && needsCommandGuard(toolName) ? () => commandGuardrail(sender) : undefined,
+      commandGuardrail: derivedAutomated ? () => commandGuardrail(sender) : undefined,
       isStale: isBrowserTool ? undefined : () => revision !== getConnectionRevision(),
       onDeny: (reason, subReason) => {
         observe(

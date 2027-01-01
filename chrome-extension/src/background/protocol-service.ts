@@ -183,6 +183,15 @@ export async function bridgeRequest(
         bridgeMode: mode,
         tabId: sender.tab?.id,
         resolveHints: async () => ({ hints, gateArgs: message.args }),
+        commandGuardrail: derivedAutomated
+          ? async () => {
+              const tabId = sender.tab?.id;
+              const origin = sender.origin;
+              if (tabId == null || !origin || origin === 'null') return false;
+              const key = `commandGuardrailOn:${tabId}`;
+              return (await chrome.storage.session.get(key))[key] === origin;
+            }
+          : undefined,
         isStale: () => modeGeneration !== generation,
         staleMessage: 'Bridge mode changed before tool call; please retry',
         dispatch: () => client.callTool(desc.name, message.args || {}),

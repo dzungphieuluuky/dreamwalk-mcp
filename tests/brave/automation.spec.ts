@@ -14,6 +14,10 @@ test('only a real approval writes the file, and the next write needs its own app
     .first()
     .evaluate(el => el.remove());
   const nonArmCalls = () => calls().filter(c => c.args.message !== 'arm-session');
+  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+  await page.locator('.mcp-close-button').click();
   for (const [index, text] of ['first draft', 'second draft'].entries()) {
     const card = await turn(page, call('write', index + 1, text));
     await expect(card).toContainText('requires manual approval');
@@ -318,7 +322,7 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   };
   const toggle = await open();
   await expect(toggle).not.toBeChecked();
-  await expect(page.getByText(/Shell commands require manual approval/)).toBeVisible();
+  await expect(page.getByText(/Manual approval is off/)).toBeVisible();
   await expect(page.locator('.mcp-hover-overlay')).toHaveCount(0);
   await page.locator('.mcp-popover').screenshot({ path: info.outputPath('guardrail-off.png'), animations: 'disabled' });
   const label = page.getByText('Command Guardrail', { exact: true });
@@ -372,9 +376,6 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await expect(toggle).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
   const manual = await turn(page, command(3));
-  await expect(manual).toContainText('requires manual approval');
-  expect(calls().filter(c => c.args.command)).toEqual([]);
-  await manual.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(manual.getByRole('status')).toHaveText('sample.start_process finished');
   expect(
     calls()

@@ -99,6 +99,7 @@ it('applies bridge policy to third-party browser-prefixed tools and exempts only
     evaluateCallGate({
       toolName,
       automated: true,
+      commandGuardrail: true,
       bridgeMode: 'native',
       storedEnablement: [toolName],
     }).ok;

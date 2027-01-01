@@ -21,7 +21,14 @@ it.each([
   const args = { command };
   expect(canAutoRunProcess(args)).toBe(false);
   for (const toolName of ['sample.start_process', 'dreamwalk.sh']) {
-    const input = { toolName, args, automated: true, storedEnablement: [toolName], readOnly: true };
+    const input = {
+      toolName,
+      args,
+      automated: true,
+      commandGuardrail: true,
+      storedEnablement: [toolName],
+      readOnly: true,
+    };
     expect(evaluateCallGate({ ...input, bridgeMode: 'sse' }).ok).toBe(false);
     expect(classifyCallRisk(toolName, args, { readOnly: true }).level).toBe('shell');
     expect(evaluateCallGate({ ...input, bridgeMode: 'native', trustedBridges: ['native'] }).ok).toBe(false);
@@ -56,6 +63,7 @@ it('does not turn an unrelated suffix into a shell privilege', () => {
     toolName,
     args: { command: 'pwd' },
     automated: true,
+    commandGuardrail: true,
     destructive: true,
     storedEnablement: [toolName],
   };
@@ -70,6 +78,7 @@ it.each(['sample.publish_sh', 'other_start_process', 'SAMPLE.SH'])(
       evaluateCallGate({
         toolName,
         automated: true,
+        commandGuardrail: true,
         storedEnablement: [toolName],
         allowedTools: [toolName],
         args: { command: 'bash script.sh' },
@@ -105,7 +114,16 @@ it.each(['inputSchema', 'input_schema'])('checks the discovered %s before applyi
   const args = { command: 'pwd' };
   expect(hints.commandCompatible).toBe(false);
   expect(classifyCallRisk(toolName, args, hints).level).not.toBe('readonly');
-  expect(evaluateCallGate({ toolName, args, ...hints, automated: true, storedEnablement: [toolName] }).ok).toBe(false);
+  expect(
+    evaluateCallGate({
+      toolName,
+      args,
+      ...hints,
+      automated: true,
+      commandGuardrail: true,
+      storedEnablement: [toolName],
+    }).ok,
+  ).toBe(false);
 });
 
 it('skips an unrelated sh schema in favor of a compatible shell in the prompt', () => {

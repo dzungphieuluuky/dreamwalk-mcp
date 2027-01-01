@@ -58,6 +58,7 @@ describe('Step 1 regressions: batch_call & callGate', () => {
       evaluateCallGate({
         toolName: 'write_file',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'websocket',
         readOnly: false,
         destructive: false,
@@ -72,6 +73,7 @@ describe('Step 1 regressions: batch_call & callGate', () => {
       evaluateCallGate({
         toolName: 'read_file',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'websocket',
         readOnly: true,
         destructive: false,
@@ -86,6 +88,7 @@ describe('Step 1 regressions: batch_call & callGate', () => {
       evaluateCallGate({
         toolName: 'write_file',
         automated: true,
+        commandGuardrail: true,
         bridgeMode: 'loopback',
         readOnly: false,
         destructive: false,
@@ -278,7 +281,7 @@ describe('Core Rust WASM & enablement regressions', () => {
       bridgeMode: 'sse',
       destructive: tool.annotations.destructiveHint,
     };
-    expect(evaluateCallGate({ ...input, automated: true }).ok).toBe(false);
+    expect(evaluateCallGate({ ...input, automated: true, commandGuardrail: true }).ok).toBe(false);
     expect(evaluateCallGate({ ...input, automated: false }).ok).toBe(true);
   });
 
