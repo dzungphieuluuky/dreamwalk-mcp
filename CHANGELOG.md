@@ -1,5 +1,36 @@
 # Dreamwalk MCP changelog
 
+## v0.10.6 (2027-01-01)
+
+- **Manual approval is now opt-in (breaking behavior change).** Command Guardrail starts off and no manual approval is required by default; turn it on per tab to auto-run only checked `start_process`/`sh` commands and send risky or unrecognized blocks to manual review. Tool enablement and duplicate-execution protection still apply.
+- **Gemini delivery hardening.** Send detection now matches the live Angular Material button shape (`aria-label="Send message"` plus `arrow_upward` icon), wrapped `gem-icon-button` sends, and sends beside the text field — and never mistakes the model selector for Send, so your selected model (e.g. Neon) survives insert + auto-submit instead of flipping to the default (Helium). Failed submissions after a successful run now read `Send failed` with the draft kept for manual send.
+- **Background jobs, batch execution & live preview.** Completed background-job schemas with batch cancellation and shell parity checks, plus a live tool-call source preview in cards with follow/pause.
+- **Dashboard & token metrics.** Proxy dashboard topbar redesign with a11y filter controls and net-delivery chart; estimated tokens now count confirmed prompts, tool attachments, and replies consistently.
+- **Proxy & shell hardening.** Silent-stall detection, identical-failure loop breaker, stricter exit classification, noninteractive shell environment, and job scope validation with cancel/stderr race fixes.
+
+### Fixes
+
+- [x] Gemini: wrapped `gem-icon-button` Send button detected; inserted results no longer time out on `control=send` (`Page control not found`).
+- [x] Gemini: model selector no longer matched as Send — inserting results no longer opens the model menu or changes the selected model.
+- [x] Gemini: Send matched by exact live-DOM shape (`Send message` label + `arrow_upward` icon, `aria-disabled="true"` only).
+- [x] Gemini: failed submission after a successful tool run labeled `Send failed`; composer draft preserved for manual send.
+- [x] Gemini: Send found when it sits beside the text field outside the previous submit root.
+- [x] Automation: current-session header errors delivered before manual Run without arming tools.
+- [x] Trace: diagnostics restored from Options and the MCP popover, with a separate tab when the side panel is unavailable.
+- [x] UI: transparent gap beside the sticky preview line-number gutter removed.
+- [x] Jobs/proxy: cancel and stderr formatting preserved, spawn/close races closed, job scope metadata validated, job read-only shortcut restricted to the dreamwalk provider.
+- [x] CI: typecheck, bundle budgets, and shared-policy guardrail test fixed.
+
+### Enhancements
+
+- [x] Command Guardrail is opt-in manual approval: on = checked commands auto-run, risky blocks wait for review; off (default) = no approval gate.
+- [x] Playful tool-result announcements: funny, encouraging trailers and attachment prompts that still end with a clear next action (answer now or emit the next `@@DW_CALL`).
+- [x] Background jobs and batch execution completed: schemas, batch cancellation, and identical guardrail/policy checks for foreground and background shell calls.
+- [x] Live tool-call source preview in cards with follow/pause and view-source.
+- [x] Dashboard redesign (topbar, a11y filters, net-delivery chart) and consistent confirmed-token accounting across prompts, attachments, and replies.
+- [x] Shell reliability: stall detection, identical-failure loop breaker, exit classification hardening, noninteractive environment isolation, search-probe isolation.
+- [x] Docs: recorded first-run demo GIF, verified capability and browser matrices, `sidePanel` permission documented.
+
 ## v0.10.5 (2026-12-31)
 
 - **Adaptive, batched & compressed result delivery (Phases 5–7).** Added `adaptive`/`inline` result delivery (now the default: text up to 4 KiB stays inline, larger results attach), event-driven submission that fires as soon as the turn is ready, batched inline insertion for result bursts, and semantic compression of successful Hashline edit diffs with exact on-demand retrieval via `get_tool_result_range`.
