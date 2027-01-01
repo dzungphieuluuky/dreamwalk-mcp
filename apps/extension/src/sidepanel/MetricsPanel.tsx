@@ -100,7 +100,6 @@ function applyMetricEvent(prev: MetricsSnapshot | null, ev: MetricEvent): Metric
     const errors = prev.totals.errors + (isToolErr || isRpcErr ? 1 : 0);
     const inputTokensEst = prev.totals.inputTokensEst + (ev.inputTokensEst ?? 0);
     const outputTokensEst = prev.totals.outputTokensEst + (ev.outputTokensEst ?? 0);
-    const llmOutputTokensEst = prev.totals.llmOutputTokensEst ?? 0;
     return {
       ...prev,
       now: ev.ts || Date.now(),
@@ -113,22 +112,23 @@ function applyMetricEvent(prev: MetricsSnapshot | null, ev: MetricEvent): Metric
         rpcErrors: prev.totals.rpcErrors + (isRpcErr ? 1 : 0),
         inputTokensEst,
         outputTokensEst,
-        totalTokensEst: inputTokensEst + outputTokensEst + llmOutputTokensEst,
         errorRate: requests > 0 ? Math.min(1, errors / requests) : 0,
       },
       events,
     };
   }
-  if (ev.kind === 'llm_turn') {
+  if (ev.kind === 'llm_turn' || ev.kind === 'delivery') {
+    const deliveredTokensEst = (prev.totals.deliveredTokensEst ?? 0) + (ev.deliveredTokensEst ?? 0);
     const llmOutputTokensEst = (prev.totals.llmOutputTokensEst ?? 0) + (ev.outputTokensEst ?? 0);
-    const totalTokensEst = prev.totals.inputTokensEst + prev.totals.outputTokensEst + llmOutputTokensEst;
     return {
       ...prev,
       now: ev.ts || Date.now(),
       totals: {
         ...prev.totals,
         llmOutputTokensEst,
-        totalTokensEst,
+        deliveredTokensEst,
+        totalTokensEst: deliveredTokensEst + llmOutputTokensEst,
+        tokensSavedEst: prev.totals.tokensSavedEst + (ev.tokensSavedEst ?? 0),
       },
       events,
     };
@@ -381,7 +381,8 @@ export function MetricsPanel() {
   const inFlightCount = snapshot?.inFlight?.length ?? 0;
   const errInfo = totals ? formatHonestPercent(totals.errors, totals.requests) : formatHonestPercent(0, 0);
   const llmOut = totals?.llmOutputTokensEst ?? 0;
-  const totalTokens = totals ? (totals.totalTokensEst ?? totals.inputTokensEst + totals.outputTokensEst + llmOut) : 0;
+  const inputTokens = totals?.deliveredTokensEst ?? 0;
+  const totalTokens = totals?.totalTokensEst ?? inputTokens + llmOut;
   const savedTokens = totals?.tokensSavedEst ?? 0;
   const savedRatio =
     totalTokens + savedTokens > 0 ? Math.min(100, Math.max(0, (savedTokens / (totalTokens + savedTokens)) * 100)) : 0;
@@ -567,7 +568,7 @@ export function MetricsPanel() {
             {isLoading ? (
               <span className="mp-skel mp-skel-sub" aria-hidden="true" />
             ) : totals ? (
-              `in ${formatTruncatedCompact(totals.inputTokensEst)} · out ${formatTruncatedCompact(totals.outputTokensEst)}${llmOut > 0 ? ` · llm ${formatTruncatedCompact(llmOut)}` : ''}${savedTokens > 0 ? ` · ${formatTruncatedCompact(savedTokens)} saved` : ''}${ttft && ttft.latestContextTokens > 0 ? ` · ctx ${formatTruncatedCompact(ttft.latestContextTokens)}` : ''}`
+              `input ${formatTruncatedCompact(inputTokens)} · output ${formatTruncatedCompact(llmOut)}${savedTokens > 0 ? ` · ${formatTruncatedCompact(savedTokens)} saved` : ''}${ttft && ttft.latestContextTokens > 0 ? ` · ctx ${formatTruncatedCompact(ttft.latestContextTokens)}` : ''}`
             ) : (
               'in 0 · out 0'
             )}

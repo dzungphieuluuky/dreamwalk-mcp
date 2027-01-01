@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
 import { attachmentPrompt, call, test } from './fixture';
 
 import { incident, literal } from '../google-literal';
@@ -328,10 +329,14 @@ test.describe('automatic AI Mode delivery', () => {
         document.body.prepend(decoy);
       }
     });
+    const metrics = new URL('/metrics', lab.origin).href;
     await response(page, call('echo', 54, 'first'));
     const progress = page.getByRole('progressbar', { name: 'Uploading file' });
     await progress.evaluate(node => node.remove());
     await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/054-sample-echo/);
+    const delivered = async () => (await (await page.request.get(metrics)).json()).totals.deliveredTokensEst;
+    await expect.poll(delivered).toBeGreaterThan(0);
+    const previous = await delivered();
     await page.waitForTimeout(2500);
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     await page
@@ -339,6 +344,10 @@ test.describe('automatic AI Mode delivery', () => {
       .evaluate(node => node.setAttribute('hidden', ''));
     const submissions = () => page.evaluate(() => window.submissions);
     await expect.poll(submissions).toEqual([expect.stringContaining('054-sample-echo.txt')]);
+    const prompt = (await submissions())[0];
+    const file = await page.evaluate(() => window.uploads[0].text());
+    await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.removeAttribute('hidden'));
+    await expect.poll(delivered).toBe(previous + estimateTextTokens(prompt) + estimateTextTokens(file));
     await page.evaluate(() => {
       document.querySelectorAll('body > button[data-xid], .lUxx6').forEach(node => node.remove());
       (window as any).remount();

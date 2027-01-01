@@ -278,6 +278,8 @@ Each tool card shows progress through parsing, permissions, dispatch, execution,
 
 Use **Options → Open Dashboard** for live proxy activity. The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results.
 
+**Estimated tokens** adds confirmed prompt text, Dreamwalk tool-result text files, and observed assistant replies. Raw tool traffic is tracked separately. Repeated history, hidden reasoning, and other uploads are outside the estimate.
+
 ## Known limitations
 
 | Site or page | Limitation | Workaround |

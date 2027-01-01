@@ -489,15 +489,15 @@ export function createMetricsCollector({
     if (kind === 'delivery') {
       const rawChars = finiteNonNegative(payload.rawChars) ?? 0;
       const deliveredChars = finiteNonNegative(payload.deliveredChars) ?? 0;
-      const savedTokens =
-        rawChars > deliveredChars ? Math.max(0, estimateTokens(rawChars) - estimateTokens(deliveredChars)) : 0;
+      const deliveredTokens = Math.round(finiteNonNegative(payload.estInputTokens) ?? estimateTokens(deliveredChars));
+      const rawTokens = Math.round(finiteNonNegative(payload.estRawTokens) ?? estimateTokens(rawChars));
+      const savedTokens = Math.max(0, rawTokens - deliveredTokens);
       const sessionEstTokens = finiteNonNegative(payload.sessionEstTokens);
       const deliveryMode =
         typeof payload.deliveryMode === 'string' && payload.deliveryMode
           ? sanitizeText(payload.deliveryMode, 32)
           : 'file';
 
-      const deliveredTokens = estimateTokens(deliveredChars);
       const ts = safeNow();
       const bucket = getBucket(ts);
       totals.deliveredTokensEst += deliveredTokens;
@@ -704,7 +704,7 @@ export function createMetricsCollector({
       totals: {
         ...totals,
         errorClasses: { ...totals.errorClasses },
-        totalTokensEst: (totals.deliveryCount > 0 ? totals.deliveredTokensEst : Math.max(0, totals.outputTokensEst - totals.tokensSavedEst)) + totals.llmOutputTokensEst,
+        totalTokensEst: totals.deliveredTokensEst + totals.llmOutputTokensEst,
         errorRate: totals.requests > 0 ? Math.min(1, totals.errors / totals.requests) : 0,
         toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.toolRpcErrors) / totals.toolCalls) : 0,
       },

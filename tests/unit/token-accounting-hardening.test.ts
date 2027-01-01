@@ -48,6 +48,52 @@ describe('Token accounting hardening invariants (#1–#3, fast-check)', () => {
     expect(ledger.capScale()).toBe(1);
   });
 
+  it('keeps raw tool traffic out of every model total, even across bucket boundaries', () => {
+    let now = 1_700_000_000_000;
+    const collector = createMetricsCollector({ now: () => now, tickMs: 0 });
+    try {
+      collector.onRpcEnd({
+        method: 'tools/call',
+        name: 'dreamwalk.read',
+        args: { path: 'private' },
+        response: { result: { content: [{ type: 'text', text: 'x'.repeat(600) }] } },
+      });
+      const before = collector.snapshot();
+      expect(before.totals.outputTokensEst).toBeGreaterThan(0);
+      expect(before.totals.totalTokensEst).toBe(0);
+      expect(selectWindow(before, '1m').current.totalTokensEst).toBe(0);
+
+      now += 15_000;
+      collector.onClientMetrics({
+        kind: 'delivery',
+        rawChars: 120,
+        deliveredChars: 60,
+        estInputTokens: 40,
+        estRawTokens: 55,
+      });
+      collector.onClientMetrics({ kind: 'llm_turn', estOutputTokens: 8, ttftMs: 50 });
+      const snap = collector.snapshot();
+      expect(snap.totals.totalTokensEst).toBe(48);
+      expect(snap.totals.tokensSavedEst).toBe(15);
+      for (const range of ['session', '1m', '5m']) {
+        const window = selectWindow(snap, range);
+        expect(window.current.totalTokensEst).toBe(48);
+        expect(buildChartSeries(window, 'tokens').points.reduce((n, point) => n + point.total, 0)).toBe(48);
+      }
+    } finally {
+      collector.close();
+    }
+  });
+
+  it('uses content-aware estimates for known text in the conversation ledger', () => {
+    const ledger = new ledgerMod.TokenLedger();
+    ledger.addText('日本語'.repeat(20));
+    expect(ledger.estimatedTokens).toBe(40);
+    ledger.reset();
+    ledger.addText('word'.repeat(20));
+    expect(ledger.estimatedTokens).toBe(20);
+  });
+
   it('#2 property: non-tool RPCs add 0 tokens, and delivered + llm never double-counts raw output or tool input args', () => {
     fc.assert(
       fc.property(
@@ -159,7 +205,9 @@ describe('Token accounting hardening invariants (#1–#3, fast-check)', () => {
     const deltaText = 'New turn answer.';
     col.textContent += deltaText;
     fire(col);
-    vi.advanceTimersByTime(150);
+    // A fast follow-up can arrive before the previous reply settles.
+    vi.advanceTimersByTime(50);
+    obs.markPromptSubmitted('auto');
     expect(emitted).toHaveLength(2);
     expect(emitted[1].estOutputTokens).toBe(estimateTextTokens!(deltaText));
     expect(ledgerMod.tokenLedger.totalChars).toBe(deltaText.length);

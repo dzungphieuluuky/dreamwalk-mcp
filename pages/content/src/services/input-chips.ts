@@ -3,6 +3,8 @@ import {
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
 import { hostBusy } from './automation-batch';
+import type { ResultUsage } from '../types/plugins';
+import { metricsObserver } from './metrics-observer';
 import { isComposerClear } from './automation-delivery';
 import type { AdapterPlugin, ChipAnchors } from '../plugins/adapter-controller';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -117,6 +119,7 @@ interface Chip {
   label: string;
   text: string;
   source: ChipSource;
+  usage?: ResultUsage;
 }
 interface PersistedChipBucket {
   updatedAt: number;
@@ -132,6 +135,7 @@ interface CaptureOptions {
   label?: string;
   raw?: boolean;
   blocks?: string[];
+  usage?: ResultUsage[];
 }
 
 const isValidChip = (c: unknown): c is Chip =>
@@ -374,7 +378,7 @@ class InputChipManager {
     this.discardStaleResults();
     const key = normalizeConversationKey(location.href);
     const items = options?.blocks?.length ? options.blocks : [text];
-    for (const itemText of items) {
+    for (const [index, itemText] of items.entries()) {
       this.chips.push({
         conversationKey: key,
         id: crypto.randomUUID(),
@@ -384,6 +388,7 @@ class InputChipManager {
             : labelFor(options?.source, itemText),
         text: itemText,
         source: options?.source ?? 'unknown',
+        usage: options?.usage?.[index],
       });
     }
     this.syncKeyBucket(key);
@@ -478,6 +483,14 @@ class InputChipManager {
       this.removeListeners();
       this.stopWatchdog();
       this.removeUI();
+    }
+    const input = adapter.getChipAnchors?.()?.input;
+    if (input && normalizeConversationKey(location.href) === flushKey) {
+      metricsObserver.markPromptSubmitted(
+        'manual',
+        input,
+        flushed.flatMap(chip => chip.usage ?? []),
+      );
     }
     return captureText === undefined || (!this.chips.length && isComposerClear(adapter, payload));
   }

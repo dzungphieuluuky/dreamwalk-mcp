@@ -1,3 +1,4 @@
+import type { ResultUsage } from '../../types/plugins';
 import { previews } from '../../services/diagnostics';
 import {
   attachmentsReady,
@@ -177,7 +178,7 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     await super.cleanup();
   }
 
-  async insertText(text: string, options?: { source?: string }) {
+  async insertText(text: string, options?: { source?: string; usage?: ResultUsage[] }) {
     const input = googleInput();
     if (!input) return false;
     const receipt = options?.source === 'tool-result';
@@ -202,7 +203,10 @@ export class GoogleAIModeAdapter extends BaseAdapterPlugin {
     }
     const { selectionStart, selectionEnd, selectionDirection } = input;
     input.value = value;
-    if (receipt && batch) batch.receipt = value;
+    if (receipt && batch) {
+      batch.receipt = value;
+      if (options.usage) batch.receiptUsage.push(...options.usage);
+    }
     input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
     input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
     return input.value === value;

@@ -61,6 +61,14 @@ export interface ChipAnchors {
   isSubmitTarget?: (target: Element) => boolean;
 }
 
+export interface ResultUsage {
+  mode: string;
+  fileChars: number;
+  fileTokens: number;
+  savedChars: number;
+  savedTokens: number;
+}
+
 export interface AdapterPlugin {
   readonly name: string;
   readonly version: string;
@@ -79,6 +87,7 @@ export interface AdapterPlugin {
       label?: string;
       raw?: boolean;
       blocks?: string[];
+      usage?: ResultUsage[];
     },
   ): Promise<boolean>;
   getChipAnchors?(): ChipAnchors | null;

@@ -22,6 +22,7 @@ export interface MetricsTotals {
   inputTokensEst: number;
   outputTokensEst: number;
   llmOutputTokensEst?: number;
+  deliveredTokensEst?: number;
   totalTokensEst?: number;
   tokensSavedEst: number;
   policyBlocks: number;
@@ -93,6 +94,7 @@ export interface MetricEvent {
   outputChars?: number;
   inputTokensEst?: number;
   outputTokensEst?: number;
+  deliveredTokensEst?: number;
   tokensSavedEst?: number;
   site?: string | null;
   adapter?: string | null;

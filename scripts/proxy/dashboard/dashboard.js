@@ -479,18 +479,12 @@ function renderKpis(snap, windowed) {
 
   // Tokens
   const llmOut = current.llmOutputTokensEst ?? 0;
-  const delCount = current.deliveryCount ?? 0;
   const delTokens = current.deliveredTokensEst ?? 0;
-  const totalTokens =
-    current.totalTokensEst ??
-    (delCount > 0 ? delTokens : Math.max(0, (current.outputTokensEst ?? 0) - (current.tokensSavedEst ?? 0))) + llmOut;
+  const totalTokens = current.totalTokensEst ?? delTokens + llmOut;
   const savedTokens = current.tokensSavedEst ?? 0;
   el('kpi-tokens').textContent = totalTokens > 0 ? `~${formatTruncatedCompact(totalTokens)}` : '0';
-  const llmPart = llmOut > 0 ? ` · llm ${formatTruncatedCompact(llmOut)}` : '';
   el('kpi-tokens-meta').textContent =
-    delCount > 0
-      ? `del ${formatTruncatedCompact(delTokens)}${llmPart} · ${formatTruncatedCompact(savedTokens)} saved`
-      : `in ${formatTruncatedCompact(current.inputTokensEst ?? 0)} · out ${formatTruncatedCompact(current.outputTokensEst ?? 0)}${llmPart} · ${formatTruncatedCompact(savedTokens)} saved`;
+    `input ${formatTruncatedCompact(delTokens)} · output ${formatTruncatedCompact(llmOut)} · ${formatTruncatedCompact(savedTokens)} saved`;
   renderSavedBar(el('bar-tokens-saved'), savedTokens, totalTokens);
 
   // Exact raw breakdown tooltips

@@ -1,5 +1,6 @@
 import { cardTrace, record, completion, type Context } from '../../../services/diagnostics';
 import { ToolResultError } from '../../../types/mcp';
+import { resultUsage } from '../../../services/token-ledger';
 import { resultFilename } from '../../../services/result-filename';
 import {
   automationBatch,
@@ -209,10 +210,19 @@ function adapterSupportsCapability(capability: string): boolean {
   return false;
 }
 
-const callAdapterInsert = async (adapter: any, text: string, logErrors = false): Promise<boolean> => {
+const callAdapterInsert = async (
+  adapter: any,
+  text: string,
+  logErrors = false,
+  fileText?: string,
+): Promise<boolean> => {
   if (typeof adapter.insertText === 'function') {
     try {
-      if (await adapter.insertText(text)) return true;
+      const options =
+        fileText === undefined
+          ? undefined
+          : { source: 'tool-result', usage: [resultUsage(fileText, fileText, 'file')] };
+      if (await adapter.insertText(text, options)) return true;
     } catch (err) {
       if (logErrors) logger.error('Adapter insertText failed:', err);
     }
@@ -701,7 +711,7 @@ const attachResultAsFile = async (
     const turn = automationMachine.activeTurn;
     const nudge = turnNudge(turn, kind);
     const confirmationText = attachmentReceipt(fileName, isError, undefined, true, nudge);
-    if ((await callAdapterInsert(adapter, confirmationText)) && nudge) markNudged(turn);
+    if ((await callAdapterInsert(adapter, confirmationText, false, rawResultText)) && nudge) markNudged(turn);
     dispatchCompletion({
       file,
       result: confirmationText,

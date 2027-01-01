@@ -1,8 +1,13 @@
 import { ASSISTANT_TURN_SELECTOR, stripInjectedNoise } from '../render_prescript/src/parser/literalCommand';
 import { estimateTextTokens, tokenLedger } from './token-ledger';
+import type { ResultUsage } from '../types/plugins';
+import { countUserTurns } from './automation-delivery';
 import { hostBusy } from './automation-batch';
 import { subscribeDomHub, type DomHubEvent, type DomHubOptions } from '../core/dom-hub';
-import { normalizeConversationKey } from '../../../../packages/core-automation/src/conversation-scope';
+import {
+  canPromoteConversation,
+  normalizeConversationKey,
+} from '../../../../packages/core-automation/src/conversation-scope';
 import { usage as readAiStudioTokens } from '../plugins/adapters/aistudio-cleanup';
 
 export type ClientMetricPayload =
@@ -22,6 +27,8 @@ export type ClientMetricPayload =
       adapter?: string;
       rawChars: number;
       deliveredChars: number;
+      estInputTokens?: number;
+      estRawTokens?: number;
       sessionEstTokens?: number;
       deliveryMode?: string;
     };
@@ -86,16 +93,16 @@ const cleanText = (el: Element): string => {
 };
 const cleanTextLen = (el: Element): number => cleanText(el).length;
 
-function composerTextLen(el: Element): number {
-  return (
-    el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement ? el.value : (el.textContent ?? '')
-  ).trim().length;
+function composerText(el: Element): string {
+  return el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement
+    ? el.value
+    : ((el instanceof HTMLElement ? el.innerText : undefined) ?? el.textContent ?? '');
 }
 
 function hasSendableContent(form: HTMLFormElement | null): boolean {
   if (!form) return true;
   const composer = form.querySelector(COMPOSER_SELECTOR);
-  if (composer && composerTextLen(composer) > 0) return true;
+  if (composer && composerText(composer).trim()) return true;
   const fileInputs = form.querySelectorAll<HTMLInputElement>('input[type="file"]');
   for (const input of fileInputs) if (input.files && input.files.length > 0) return true;
   return Boolean(form.querySelector(FILE_CHIP_SELECTOR));
@@ -148,23 +155,34 @@ export class MetricsObserver {
   private ttftTimer: ReturnType<typeof setTimeout> | null = null;
   private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private listenersAttached = false;
+  private pendingInput?: {
+    input: Element;
+    userTurns: number;
+    chars: number;
+    tokens: number;
+    usage: ResultUsage[];
+  };
 
   private readonly onSubmit = (e: Event) => {
-    if (e.isTrusted && e.target instanceof HTMLFormElement) this.markPromptSubmitted('manual');
+    if (!e.isTrusted || !(e.target instanceof HTMLFormElement)) return;
+    const input = e.target.querySelector(COMPOSER_SELECTOR);
+    if (input && !isNoise(input)) this.markPromptSubmitted('manual', input);
   };
   private readonly onKeydown = (e: Event) => {
     const ke = e as KeyboardEvent;
     if (!ke.isTrusted || ke.key !== 'Enter' || ke.shiftKey || ke.isComposing) return;
     const target = ke.target instanceof Element ? ke.target : null;
     const composer = target?.closest(COMPOSER_SELECTOR);
-    if (composer && !isNoise(composer) && composerTextLen(composer) > 0) this.markPromptSubmitted('manual');
+    if (composer && !isNoise(composer) && composerText(composer).trim()) this.markPromptSubmitted('manual', composer);
   };
   private readonly onClick = (e: Event) => {
     if (!e.isTrusted) return;
     const target = e.target instanceof Element ? e.target : null;
     const btn = target?.closest(SEND_BUTTON_SELECTOR);
     if (!btn || isNoise(btn) || btn.matches(':disabled, [disabled], [aria-disabled="true"]')) return;
-    if (hasSendableContent(btn.closest('form'))) this.markPromptSubmitted('manual');
+    const form = btn.closest('form');
+    if (hasSendableContent(form))
+      this.markPromptSubmitted('manual', (form ?? document).querySelector(COMPOSER_SELECTOR));
   };
 
   constructor(options: MetricsObserverOptions = {}) {
@@ -214,10 +232,60 @@ export class MetricsObserver {
     this.cleanup();
   }
 
-  markPromptSubmitted(_source: 'auto' | 'manual'): void {
+  confirmPrompt(): void {
+    const pending = this.pendingInput;
+    if (!pending) return;
+    this.pendingInput = undefined;
+    const key = normalizeConversationKey(location.href);
+    if (key !== this.convKey && !canPromoteConversation(this.convKey, key)) return;
+    let { chars, tokens } = pending;
+    let savedChars = 0;
+    let savedTokens = 0;
+    for (const item of pending.usage) {
+      chars += item.fileChars;
+      tokens += item.fileTokens;
+      savedChars += item.savedChars;
+      savedTokens += item.savedTokens;
+    }
+    tokenLedger.trackConversation(location.href);
+    tokenLedger.addChars(chars, tokens);
+    this.emit({
+      kind: 'delivery',
+      site: this.getSite(),
+      adapter: this.getAdapter(),
+      deliveredChars: chars,
+      rawChars: chars + savedChars,
+      estInputTokens: tokens,
+      estRawTokens: tokens + savedTokens,
+      deliveryMode: pending.usage[0]?.mode ?? 'prompt',
+      sessionEstTokens: tokenLedger.effectiveTokens,
+    });
+  }
+
+  markPromptSubmitted(_source: 'auto' | 'manual', input?: Element | null, usage: ResultUsage[] = []): void {
     const now = this.now();
-    if (this.phase === 'waiting_t1' && now - this.t0 < this.dedupeWindowMs) return;
-    this.cancelPending();
+    const duplicate = this.phase === 'waiting_t1' && now - this.t0 < this.dedupeWindowMs;
+    const text = input ? composerText(input) : '';
+    const tokens = estimateTextTokens(text);
+    const pending = this.pendingInput;
+    // A host may enable Send well after the chips were flushed.
+    if (
+      !usage.length &&
+      pending?.usage.length &&
+      pending.input === input &&
+      pending.chars === text.length &&
+      pending.tokens === tokens
+    ) {
+      usage = pending.usage;
+    }
+    if (this.phase === 'settling') this.finishTurn();
+    else if (!duplicate) this.cancelPending();
+    if (input && (!duplicate || usage.length || !this.pendingInput)) {
+      if (text.trim()) {
+        this.pendingInput = { input, userTurns: countUserTurns(), chars: text.length, tokens, usage };
+      }
+    }
+    if (duplicate) return;
 
     const existing = typeof document !== 'undefined' ? document.querySelectorAll(ASSISTANT_TURN_SELECTOR) : [];
     const prevNodes = new Set<Element>();
@@ -264,6 +332,7 @@ export class MetricsObserver {
     this.unsubSettle?.();
     this.unsubSettle = null;
     this.phase = 'idle';
+    this.pendingInput = undefined;
     this.activeNode = null;
     this.prevNodes.clear();
     this.prevLastNode = null;
@@ -272,10 +341,13 @@ export class MetricsObserver {
 
   private onT1Mutation(event: DomHubEvent): void {
     if (this.phase !== 'waiting_t1') return;
-    if (typeof location !== 'undefined' && this.convKey && normalizeConversationKey(location.href) !== this.convKey) {
+    const key = typeof location !== 'undefined' ? normalizeConversationKey(location.href) : '';
+    if (this.convKey && key !== this.convKey && !canPromoteConversation(this.convKey, key)) {
       this.cancelPending();
       return;
     }
+    const pending = this.pendingInput;
+    if (pending && !composerText(pending.input).trim() && countUserTurns() > pending.userTurns) this.confirmPrompt();
     let matched: Element | null = null;
     let matchedLen = 0;
     for (const el of collectAssistantCandidates(event)) {
@@ -288,6 +360,7 @@ export class MetricsObserver {
       }
     }
     if (!matched) return;
+    if (pending && !composerText(pending.input).trim()) this.confirmPrompt();
 
     const t1 = this.now();
     this.t1 = t1;
@@ -331,34 +404,36 @@ export class MetricsObserver {
         this.scheduleSettle();
         return;
       }
-      const fullText = this.activeNode ? cleanText(this.activeNode) : '';
-      const rawChars = Math.max(this.lastTextLen, fullText.length);
-      const chars = Math.max(0, rawChars - this.baseTextLen);
-      const turnText = fullText.length > this.baseTextLen ? fullText.slice(this.baseTextLen) : '';
-      const ttftMs = Math.max(0, Math.round(this.t1 - this.t0));
-      const generationMs = Math.max(0, Math.round(this.lastTokenAt - this.t1));
-      const estOutputTokens = turnText.length > 0 ? estimateTextTokens(turnText) : chars > 0 ? Math.ceil(chars / 4) : 0;
-      const tokensPerSec =
-        generationMs >= 50 && estOutputTokens > 0
-          ? Math.round((estOutputTokens / (generationMs / 1000)) * 100) / 100
-          : 0;
-      const contextTokens = this.readContextTokens();
-      if (typeof location !== 'undefined') tokenLedger.trackConversation(location.href);
-      if (chars > 0) tokenLedger.addChars(chars);
-      if (contextTokens !== undefined) tokenLedger.anchorContextTokens(contextTokens);
-      const adapter = this.getAdapter();
-      this.cancelPending();
-      this.emit({
-        kind: 'llm_turn',
-        site: this.getSite(),
-        ...(adapter ? { adapter } : {}),
-        ttftMs,
-        generationMs,
-        estOutputTokens,
-        tokensPerSec,
-        ...(contextTokens !== undefined ? { contextTokens } : {}),
-      });
+      this.finishTurn();
     }, this.settleDebounceMs);
+  }
+
+  private finishTurn(): void {
+    const fullText = this.activeNode ? cleanText(this.activeNode) : '';
+    const rawChars = Math.max(this.lastTextLen, fullText.length);
+    const chars = Math.max(0, rawChars - this.baseTextLen);
+    const turnText = fullText.length > this.baseTextLen ? fullText.slice(this.baseTextLen) : '';
+    const ttftMs = Math.max(0, Math.round(this.t1 - this.t0));
+    const generationMs = Math.max(0, Math.round(this.lastTokenAt - this.t1));
+    const estOutputTokens = turnText.length > 0 ? estimateTextTokens(turnText) : chars > 0 ? Math.ceil(chars / 4) : 0;
+    const tokensPerSec =
+      generationMs >= 50 && estOutputTokens > 0 ? Math.round((estOutputTokens / (generationMs / 1000)) * 100) / 100 : 0;
+    const contextTokens = this.readContextTokens();
+    if (typeof location !== 'undefined') tokenLedger.trackConversation(location.href);
+    if (chars > 0) tokenLedger.addChars(chars, estOutputTokens);
+    if (contextTokens !== undefined) tokenLedger.anchorContextTokens(contextTokens);
+    const adapter = this.getAdapter();
+    this.cancelPending();
+    this.emit({
+      kind: 'llm_turn',
+      site: this.getSite(),
+      ...(adapter ? { adapter } : {}),
+      ttftMs,
+      generationMs,
+      estOutputTokens,
+      tokensPerSec,
+      ...(contextTokens !== undefined ? { contextTokens } : {}),
+    });
   }
 }
 

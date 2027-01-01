@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
+import { call, openTrace, test, turn } from './fixture';
 
 interface MetricsApiSnapshot {
   totals: {
@@ -77,6 +78,9 @@ test('live LLM TTFT and streaming throughput flow from chat page to /dashboard w
   const metricsRes = await dashboard.request.get(metricsUrl);
   expect(metricsRes.status()).toBe(200);
   const snapshot = (await metricsRes.json()) as MetricsApiSnapshot;
+  expect(snapshot.totals.deliveredTokensEst).toBe(estimateTextTokens('Hello MCP'));
+  expect(snapshot.totals.deliveryCount).toBe(1);
+  expect(JSON.stringify(snapshot)).not.toContain('Hello MCP');
   expect(snapshot.ttft.count).toBeGreaterThanOrEqual(1);
   expect(snapshot.ttft.latestMs).toBeGreaterThan(0);
   expect(snapshot.events.some(e => e.kind === 'llm_turn')).toBe(true);
@@ -93,6 +97,52 @@ test('live LLM TTFT and streaming throughput flow from chat page to /dashboard w
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test('manual attachment counts the draft and file after Send', async ({ lab }) => {
+  const { page } = lab;
+  await lab.connect();
+  const metrics = new URL('/metrics', lab.origin).href;
+  await page.locator('#prompt-textarea').fill('My draft');
+  const card = await turn(page, call('echo', 1, '手動テスト'.repeat(12)));
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await card.getByRole('button', { name: 'Attach File' }).click();
+  await expect(page.locator('#mcp-input-chips-host .chip')).toHaveCount(1);
+  await page.locator('[data-testid="send-button"]').click();
+  await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
+  const [prompt, file] = await page.evaluate(async () => [window.submissions[0], await window.uploads[0].text()]);
+  expect(prompt).toContain('My draft');
+  await expect
+    .poll(async () => (await (await page.request.get(metrics)).json()).totals.deliveredTokensEst)
+    .toBe(estimateTextTokens(prompt) + estimateTextTokens(file));
+});
+
+test.describe('confirmed token totals', () => {
+  test.use({ automation: { autoInsert: true, autoSubmit: true, resultDelivery: 'inline' } });
+
+  test('counts the submitted recovery prompt once and agrees with the side panel', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    const panel = await openTrace(lab);
+    await panel.getByText('Metrics', { exact: true }).first().click();
+    const metrics = new URL('/metrics', lab.origin).href;
+    await panel.request.post(metrics + '/reset');
+    await page.bringToFront();
+    const card = await turn(page, call('fail', 1, 'oops'));
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
+    const prompt = await page.evaluate(() => window.submissions[0]);
+    expect(prompt).toContain('AUTO RECOVERY');
+    const tokens = estimateTextTokens(prompt);
+    await panel.bringToFront();
+    await panel.setViewportSize({ width: 380, height: 780 });
+    await expect.poll(async () => (await (await panel.request.get(metrics)).json()).totals.totalTokensEst).toBe(tokens);
+    const kpi = panel.locator('.mp-kpi').filter({ hasText: 'Tokens' }).first();
+    await expect(kpi.locator('strong')).toHaveText('~' + tokens);
+    await expect(kpi).toContainText('input ' + tokens);
+    await panel.screenshot({ path: info.outputPath('metrics.png') });
+    expect(lab.calls()).toHaveLength(1);
+  });
 });
 
 test.describe('delivery savings metrics with autoInsert', () => {
@@ -121,6 +171,13 @@ test.describe('delivery savings metrics with autoInsert', () => {
       })
       .toBeGreaterThanOrEqual(1);
 
+    await expect(page.locator('#mcp-input-chips-host .chip')).toHaveCount(1);
+    const pending = await (await dashboard.request.get(metricsUrl)).json();
+    expect(pending.totals.deliveryCount).toBe(0);
+    expect(pending.totals.totalTokensEst).toBe(0);
+    await page.locator('[data-testid="send-button"]').click();
+    await expect.poll(() => page.evaluate(() => window.submissions.length)).toBe(1);
+
     await expect
       .poll(
         async () => {
@@ -138,6 +195,9 @@ test.describe('delivery savings metrics with autoInsert', () => {
 
     const finalSnap = (await (await dashboard.request.get(metricsUrl)).json()) as MetricsApiSnapshot;
     expect(finalSnap.totals.tokensSavedEst).toBeGreaterThan(0);
+    const [prompt, file] = await page.evaluate(async () => [window.submissions[0], await window.uploads[0].text()]);
+    expect(finalSnap.totals.totalTokensEst).toBe(estimateTextTokens(prompt) + estimateTextTokens(file));
+    expect(finalSnap.totals.deliveryCount).toBe(1);
 
     await dashboard.bringToFront();
     const tokensCard = dashboard.getByText('Tokens', { exact: true }).locator('..');

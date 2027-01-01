@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
 import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
@@ -92,6 +93,33 @@ test.describe('Gemini adaptive shell error delivery', () => {
       .toEqual([expect.stringContaining('shell-error-probe'), expect.stringContaining('recovered')]);
     expect(lab.calls().map(c => c.name)).toEqual(['echo']);
   });
+});
+
+test('Gemini counts a delayed submission with its file once', async ({ lab }) => {
+  const { page } = lab;
+  await lab.connect();
+  await composer(page);
+  await page.evaluate(() => {
+    document.querySelector('form')!.addEventListener('submit', () => {
+      const el = document.createElement('article');
+      el.dataset.messageAuthorRole = 'user';
+      el.textContent = window.submissions[0];
+      document.querySelector('main')!.append(el);
+    });
+  });
+  const metrics = new URL('/metrics', lab.origin).href;
+  const total = async () => (await (await page.request.get(metrics)).json()).totals.deliveredTokensEst;
+  await page.request.post(metrics + '/reset');
+  await turnAndRun(page, call('fail', 1, 'delayed'));
+  await ready(page);
+  await expect(page.locator('.ql-editor')).toContainText('dw-result-');
+  await page.waitForTimeout(700);
+  expect(await total()).toBe(0);
+  await enable(page);
+  await expect.poll(() => sent(page)).toHaveLength(1);
+  const prompt = (await sent(page))[0];
+  const file = await page.evaluate(() => window.uploads[0].text());
+  await expect.poll(total).toBe(estimateTextTokens(prompt) + estimateTextTokens(file));
 });
 
 test('Gemini keeps Auto Attach independent of Auto Submit across reload', async ({ lab }, info) => {

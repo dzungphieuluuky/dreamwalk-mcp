@@ -3,14 +3,7 @@ import {
   normalizeConversationKey,
 } from '../../../../packages/core-automation/src/conversation-scope';
 
-/**
- * Session token ledger — estimates tokens delivered to the host model from
- * tool results (delivered attachment bodies + range fetches) at chars/3
- * (deliberate over-count vs the usual chars/4, so thresholds fire early),
- * and optionally re-anchors to host-reported ground-truth context tokens.
- *
- * Resets when the chat path changes (SPA conversation switch).
- */
+import type { ResultUsage } from '../types/plugins';
 
 export const LEDGER_BUDGET_TOKENS = 150_000;
 const SCALE_FLOOR = 0.25;
@@ -23,7 +16,7 @@ const CODE_PUNCT = new Set('{}[]()<>:;,.=+-*/\\|&!?\'\"`~@#$%^');
  * - Code / JSON punctuation: 4/12 token/char (3 chars/token)
  * - Prose / Latin / whitespace: 3/12 token/char (4 chars/token)
  */
-export function estimateTextTokens(text: string): number {
+function tokenTwelfths(text: string): number {
   if (typeof text !== 'string' || text.length === 0) return 0;
   let twelfths = 0;
   for (let i = 0; i < text.length; i++) {
@@ -41,11 +34,29 @@ export function estimateTextTokens(text: string): number {
       twelfths += 3;
     }
   }
-  return Math.ceil(twelfths / 12);
+  return twelfths;
 }
 
+export function estimateTextTokens(text: string): number {
+  return Math.ceil(tokenTwelfths(text) / 12);
+}
+
+export function resultUsage(raw: string, body: string, mode: string): ResultUsage {
+  const file = mode === 'file' || mode === 'stub' || mode === 'delta';
+  const tokens = estimateTextTokens(body);
+  return {
+    mode,
+    fileChars: file ? body.length : 0,
+    fileTokens: file ? tokens : 0,
+    savedChars: Math.max(0, raw.length - body.length),
+    savedTokens: Math.max(0, estimateTextTokens(raw) - tokens),
+  };
+}
+
+/** Tracks confirmed input and observed replies separately from the host's context counter. */
 export class TokenLedger {
   private chars = 0;
+  private twelfths = 0;
   private anchoredTokens = 0;
   private path: string | null = null;
 
@@ -63,6 +74,7 @@ export class TokenLedger {
     }
     this.path = nextKey;
     this.chars = 0;
+    this.twelfths = 0;
     this.anchoredTokens = 0;
   }
 
@@ -71,12 +83,14 @@ export class TokenLedger {
     this.trackConversation(pathname);
   }
 
-  addChars(count: number): void {
-    if (Number.isFinite(count) && count > 0) this.chars += Math.floor(count);
+  addChars(count: number, tokens = count / CHARS_PER_TOKEN): void {
+    if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(tokens) || tokens < 0) return;
+    this.chars += Math.floor(count);
+    this.twelfths += Math.round(tokens * 12);
   }
 
   addText(text: string): void {
-    this.addChars(text.length);
+    this.addChars(text.length, tokenTwelfths(text) / 12);
   }
 
   /** Re-anchor ledger to ground-truth host context tokens (e.g. AI Studio token counter). */
@@ -89,7 +103,7 @@ export class TokenLedger {
   }
 
   get estimatedTokens(): number {
-    return Math.ceil(this.chars / CHARS_PER_TOKEN);
+    return Math.ceil(this.twelfths / 12);
   }
 
   get effectiveTokens(): number {
@@ -107,6 +121,7 @@ export class TokenLedger {
 
   reset(): void {
     this.chars = 0;
+    this.twelfths = 0;
     this.anchoredTokens = 0;
   }
 }

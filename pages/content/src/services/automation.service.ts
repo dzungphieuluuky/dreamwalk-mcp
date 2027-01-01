@@ -27,8 +27,9 @@ import {
 import { GET_TOOL_RESULT_RANGE, getMetaToolSchema, META_TOOLS } from '../core/metaTools';
 import { getSessionToken } from '../components/sidebar/Instructions/instructionGeneratorCompact';
 import { ResultDeltaTracker } from './result-delta';
-import { tokenLedger } from './token-ledger';
-import { metricsObserver, reportDeliveryMetrics } from './metrics-observer';
+import type { ResultUsage } from '../types/plugins';
+import { resultUsage, tokenLedger } from './token-ledger';
+import { metricsObserver } from './metrics-observer';
 import { attachmentReceipt, markNudged, turnNudge, withResultTrailer } from './result-trailer';
 import {
   activeAutomationBatch,
@@ -78,6 +79,7 @@ import {
 import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
 import {
   countUserTurns,
+  getComposerInput,
   isComposerClear,
   isEditToolName,
   isReadToolName,
@@ -817,20 +819,17 @@ export class AutomationService {
     const joined = blocks.join('\n\n');
     const combinedPayload = withResultTrailer(joined, diagnoses.join('\n') || undefined, nudge);
     const inserted = await postAdapter
-      .insertText(combinedPayload, { source: 'tool-result', blocks })
+      .insertText(combinedPayload, {
+        source: 'tool-result',
+        blocks,
+        usage: preparedMembers.map(pm => resultUsage(pm.full, pm.payload, 'inline')),
+      })
       .catch(err => (logger.error('Error inserting batched text:', err), false));
 
     if (inserted && !stale()) {
       if (nudge) markNudged(turn);
       for (const pm of preparedMembers) {
         if (!pm.semanticArtifact && pm.capped) resultArtifacts.register(pm.callId, pm.fileName, pm.full);
-        tokenLedger.addChars(pm.payload.length);
-        reportDeliveryMetrics({
-          rawChars: pm.full.length,
-          deliveredChars: pm.payload.length,
-          sessionEstTokens: tokenLedger.effectiveTokens,
-          deliveryMode: 'inline',
-        });
         record(pm.trace, 'inserted', undefined, { deliveryMode: 'inline', payloadChars: pm.payload.length });
       }
       this.machine.advanceDelivery('verified');
@@ -1031,6 +1030,7 @@ export class AutomationService {
         extra?: DiagnosticMeta,
         onOk?: () => void,
         recoverySuffix = '',
+        usage?: ResultUsage,
       ) => {
         if (!insertText) return false;
         const nudge = guidance(),
@@ -1040,7 +1040,7 @@ export class AutomationService {
             ? `${[text, this.trailerDiagnosis(detail), nudge].filter(Boolean).join('\n')}${recoverySuffix}`
             : withResultTrailer(text, this.trailerDiagnosis(detail), nudge)
           : `${text}${recoverySuffix}`;
-        const inserted = await insertText(payload, { source: 'tool-result' }).catch(
+        const inserted = await insertText(payload, { source: 'tool-result', usage: usage && [usage] }).catch(
           err => (logger.error('Error inserting text:', err), false),
         );
         if (inserted) {
@@ -1057,11 +1057,18 @@ export class AutomationService {
         });
         return inserted;
       };
-      const insertInline = (text: string, mode: 'inline' | 'inline_fallback' = 'inline') => {
+      const insertInline = (text: string, mode: 'inline' | 'inline_fallback', raw?: string) => {
         const recovery = getTurnRecoverySuffix();
-        return doInsert(text, mode, undefined, undefined, recovery.suffix);
+        return doInsert(
+          text,
+          mode,
+          undefined,
+          undefined,
+          recovery.suffix,
+          raw ? resultUsage(raw, text, mode) : undefined,
+        );
       };
-      const insertReceipt = async (name: string, mode: 'file' | 'stub' | 'delta' = 'file') => {
+      const insertReceipt = async (name: string, mode: 'file' | 'stub' | 'delta' = 'file', usage?: ResultUsage) => {
         if (!insertText) return false;
         await sleep(100);
         if (stale() || (batch?.validTurn && !batch.current)) return false;
@@ -1081,6 +1088,7 @@ export class AutomationService {
             this.promptedTurn = turn.turnId;
           },
           recovery.suffix,
+          usage,
         );
       };
 
@@ -1114,7 +1122,7 @@ export class AutomationService {
                   getSessionToken(),
                 )
               : text;
-            if ((await insertInline(payload, 'inline_fallback')) && !stale()) {
+            if ((await insertInline(payload, 'inline_fallback', full)) && !stale()) {
               if (capped) resultArtifacts.register(callId, fileName, full);
               this.machine.advanceDelivery('verified');
               return true;
@@ -1199,16 +1207,10 @@ export class AutomationService {
         }
         if (outcome === 'attached') {
           if (delta || prep.capped) resultArtifacts.register(callId, fileName, prep.full);
-          tokenLedger.addChars(body.length);
-          reportDeliveryMetrics({
-            rawChars: prep.full.length,
-            deliveredChars: body.length,
-            sessionEstTokens: tokenLedger.effectiveTokens,
-            deliveryMode: stub ? 'stub' : delta ? 'delta' : 'file',
-          });
+          const mode = stub ? 'stub' : delta ? 'delta' : 'file';
           if (
             insertText &&
-            !(await insertReceipt(file.name, stub ? 'stub' : delta ? 'delta' : 'file')) &&
+            !(await insertReceipt(file.name, mode, resultUsage(prep.full, body, mode))) &&
             batch?.validTurn
           ) {
             batch.failed = true;
@@ -1286,15 +1288,8 @@ export class AutomationService {
               }
             }
           }
-          if ((await insertInline(payload, mode)) && !stale()) {
+          if ((await insertInline(payload, mode, prep.full)) && !stale()) {
             if (!registeredSemanticKey && prep.capped) resultArtifacts.register(callId, fileName, prep.full);
-            tokenLedger.addChars(payload.length);
-            reportDeliveryMetrics({
-              rawChars: prep.full.length,
-              deliveredChars: payload.length,
-              sessionEstTokens: tokenLedger.effectiveTokens,
-              deliveryMode: mode,
-            });
             this.machine.advanceDelivery('verified');
             return true;
           }
@@ -1631,7 +1626,12 @@ export class AutomationService {
         busyBefore = hostBusy();
       if (!this.machine.advanceDelivery('submitting')) return;
       record(trace, 'submit');
-      metricsObserver.markPromptSubmitted('auto');
+      const batch = activeAutomationBatch();
+      metricsObserver.markPromptSubmitted(
+        'auto',
+        batch?.receipt ? getComposerInput(plugin) : null,
+        batch?.receiptUsage,
+      );
       if (!(await this.runWithTimeout(() => submitForm({ automatic: true }), 15_000, false, 'submitForm'))) {
         metricsObserver.cancelPending();
         if (stale()) return;
@@ -1677,6 +1677,7 @@ export class AutomationService {
         });
       }
       if (receipt === 'met') {
+        metricsObserver.confirmPrompt();
         record(trace, 'submitConfirmed', start);
         for (const { callId, fileName, markdown, capped } of this.pendingResults) {
           if (!capped) this.resultDedup.record(callId, fileName, markdown);

@@ -10,6 +10,7 @@ import {
   type TurnSession,
 } from '../../../../packages/core-automation/src/automation-machine';
 import { record, type Context } from './diagnostics';
+import type { ResultUsage } from '../types/plugins';
 import type { GoogleRequest } from '../google-request';
 import type { AdapterPlugin } from '../plugins/adapter-controller';
 import { getAllCardHosts } from '../../../../packages/ui-cards/src/card-host';
@@ -239,6 +240,7 @@ export class AutomationBatch {
   validTurn?: () => boolean;
   googleRequest?: GoogleRequest;
   receipt = '';
+  receiptUsage: ResultUsage[] = [];
   readonly pendingBlocks = new Set<string>();
   pending = 0;
   revision = 0;

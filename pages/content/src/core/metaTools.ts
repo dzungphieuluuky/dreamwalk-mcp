@@ -1,7 +1,6 @@
 import { useAppState } from '../stores/appState';
 import { resolveToolName } from '../stores/toolEnablement';
 import { MAX_ARTIFACTS, MAX_RANGE_LINES, resultArtifacts } from '../services/result-artifacts';
-import { tokenLedger } from '../services/token-ledger';
 import metaSchemas from '../../../../packages/core-protocol/src/schemas/generated/meta-schemas.json';
 import {
   executeCoalescedWaves,
@@ -285,7 +284,6 @@ async function executeBatch(
     ({ name, isError, text }, i) => `## ${i + 1}. ${name || '(unnamed)'} — ${isError ? 'ERROR' : 'ok'}\n${text}`,
   );
   const text = `Batch of ${calls.length} calls (${calls.length - failed} ok, ${failed} failed):\n\n${sections.join('\n\n')}`;
-  tokenLedger.addChars(text.length);
   return { isError: failed > 0, structuredContent: { results }, content: [{ type: 'text', text }] };
 }
 
@@ -314,8 +312,6 @@ export function runMetaTool(
         ],
       };
     }
-    tokenLedger.trackConversation(globalThis.location?.href ?? '');
-    tokenLedger.addChars(range.text.length);
     const nextStart = range.endLine + 1;
     const nextEnd = Math.min(range.totalLines, nextStart + MAX_RANGE_LINES - 1);
     const more = range.hasMoreAfter
