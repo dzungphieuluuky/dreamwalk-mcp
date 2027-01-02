@@ -138,46 +138,16 @@ export interface MetricsSnapshot {
   events: MetricEvent[];
 }
 
-const FRAME_SEPARATOR = /\r?\n\r?\n/;
-
-function parseFrame(rawFrame: string): SseEvent | null {
-  const lines = rawFrame.split(/\r?\n/);
-  let event = 'message';
-  const dataLines: string[] = [];
-
-  for (const line of lines) {
-    if (!line || line.startsWith(':')) continue;
-    const colonIdx = line.indexOf(':');
-    const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
-    const rawValue = colonIdx === -1 ? '' : line.slice(colonIdx + 1);
-    const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue;
-
-    if (field === 'event' && value) event = value;
-    else if (field === 'data') dataLines.push(value);
-  }
-
-  if (dataLines.length === 0) return null;
-  try {
-    return { event, data: JSON.parse(dataLines.join('\n')) };
-  } catch {
-    return null;
-  }
-}
+import { consumeSseChunk } from '../../../../packages/core-protocol/src/sse';
 
 export function parseSseChunk(buffer: string, chunk: string, onEvent: (ev: SseEvent) => void): string {
-  let rest = buffer + chunk;
-
-  while (true) {
-    const match = FRAME_SEPARATOR.exec(rest);
-    if (!match) break;
-
-    const frame = rest.slice(0, match.index);
-    rest = rest.slice(match.index + match[0].length);
-
-    const parsed = parseFrame(frame);
-    if (parsed) onEvent(parsed);
-  }
-
+  const { rest } = consumeSseChunk(buffer, chunk, raw => {
+    try {
+      onEvent({ event: raw.event, data: JSON.parse(raw.data) });
+    } catch {
+      // Ignore malformed JSON frames.
+    }
+  });
   return rest;
 }
 

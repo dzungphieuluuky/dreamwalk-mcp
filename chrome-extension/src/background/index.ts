@@ -127,7 +127,11 @@ async function reconnectSession(uri: string, type: ConnectionType): Promise<void
 function broadcast(type: string, payload: unknown, includeRuntime = true) {
   const msg: BaseMessage = { type, payload, origin: 'background', timestamp: Date.now() };
   chrome.tabs.query({}, tabs => {
-    for (const tab of tabs) if (tab.id) chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
+    for (const tab of tabs) {
+      if (!tab.id || tab.discarded) continue;
+      if (tab.url && !/^https?:\/\//i.test(tab.url)) continue;
+      chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
+    }
   });
   if (includeRuntime) chrome.runtime.sendMessage(msg).catch(() => {});
 }
@@ -159,6 +163,39 @@ const daemonEvents = createDaemonEventsClient({
     } catch {
       return undefined;
     }
+  },
+  checkToolAllowed: async toolName => {
+    try {
+      const data = await chrome.storage.local.get(['mcp_tool_enablement', 'mcp_tool_preferences_by_scope']);
+      const scoped = resolveScopedEnablement(data, 'local:browser');
+      if (Array.isArray(scoped)) {
+        const byScope = data.mcp_tool_preferences_by_scope as Record<string, unknown> | undefined;
+        const initialized = Boolean(byScope && Object.prototype.hasOwnProperty.call(byScope, 'local:browser'));
+        if (scoped.length > 0 || initialized) {
+          return scoped.includes(toolName);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  resolveSender: async conversationId => {
+    const base = { id: chrome.runtime.id } as chrome.runtime.MessageSender;
+    try {
+      const tabs = await chrome.tabs.query({});
+      const normalizedTarget = conversationId ? normalizeExecutionScope(conversationId) : '';
+      let matched = normalizedTarget
+        ? tabs.find(t => t.url && normalizeExecutionScope(t.url) === normalizedTarget)
+        : undefined;
+      if (!matched) {
+        matched = tabs.find(t => t.active && t.url && Boolean(platformForUrl(t.url)));
+      }
+      if (matched) return { ...base, tab: matched };
+    } catch {
+      // Fallback to extension-only sender if tabs.query fails.
+    }
+    return base;
   },
   executeBrowserTool,
   onApprovalNeeded: event => {
@@ -245,22 +282,22 @@ async function initializeExtension() {
   await waitForInitialization();
   updateConnectionStatus(false);
   (async () => {
-    let isConnected = false;
     try {
-      await tryConnectToServer(getServerUrl(), getConnectionType());
-      if (connectionAttempts.isConnecting) return;
-      isConnected = await checkMcpServerConnection();
-    } catch {
-      isConnected = false;
-    }
-    updateConnectionStatus(isConnected);
-    broadcastConnectionStatus(isConnected);
-    if (isConnected) {
-      try {
-        await broadcastToolsUpdate(normalizeTools(await currentPrimitives(false)));
-      } catch (err) {
-        logger.warn('[Background] Error broadcasting initial tools:', err);
+      const connected = await tryConnectToServer(getServerUrl(), getConnectionType());
+      if (connected || connectionAttempts.isConnecting) return;
+      const fallbackConnected = await checkMcpServerConnection();
+      if (fallbackConnected) {
+        updateConnectionStatus(true);
+        broadcastConnectionStatus(true);
+        try {
+          await broadcastToolsUpdate(normalizeTools(await currentPrimitives(false)));
+        } catch (err) {
+          logger.warn('[Background] Error broadcasting initial tools:', err);
+        }
       }
+    } catch {
+      updateConnectionStatus(false);
+      broadcastConnectionStatus(false);
     }
   })().finally(markConnectionChecked);
 }
@@ -269,18 +306,18 @@ async function tryConnectToServer(
   uri: string,
   type: ConnectionType = getConnectionType(),
   resetCounter = false,
-): Promise<void> {
+): Promise<boolean> {
   const attemptId = connectionAttempts.beginAuto(resetCounter);
-  if (attemptId === null) return;
+  if (attemptId === null) return false;
   try {
     const primitives = await fetchCurrentPrimitives(false, uri, type);
-    if (!connectionAttempts.isCurrent(attemptId)) return;
+    if (!connectionAttempts.isCurrent(attemptId)) return false;
     if (!isMcpServerConnected()) {
       updateConnectionStatus(false);
       broadcastConnectionStatus(false);
       connectionAttempts.finish(attemptId);
       scheduleReconnectAfterDisconnect(uri, type);
-      return;
+      return false;
     }
     updateConnectionStatus(true);
     broadcastConnectionStatus(true);
@@ -290,8 +327,9 @@ async function tryConnectToServer(
       logger.warn('[Background] Error broadcasting tools after connection:', err);
     }
     connectionAttempts.markConnected(attemptId);
+    return true;
   } catch (error: any) {
-    if (!connectionAttempts.isCurrent(attemptId)) return;
+    if (!connectionAttempts.isCurrent(attemptId)) return false;
     const category = categorizeToolError(error instanceof Error ? error : new Error(String(error)));
     logger.warn(`MCP server connection failed (${category.category}): ${error?.message || String(error)}`);
     void telemetry.conn.connectFailed({
@@ -312,6 +350,7 @@ async function tryConnectToServer(
     } else {
       connectionAttempts.finish(attemptId);
     }
+    return false;
   }
 }
 
@@ -482,6 +521,18 @@ installTraceInspector();
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes['browser-bridge-settings']) return;
+  const oldVal = changes['browser-bridge-settings'].oldValue as
+    { browserToolsEnabled?: boolean; browserControlEnabled?: boolean } | undefined;
+  const newVal = changes['browser-bridge-settings'].newValue as
+    { browserToolsEnabled?: boolean; browserControlEnabled?: boolean } | undefined;
+  if (
+    oldVal &&
+    newVal &&
+    oldVal.browserToolsEnabled === newVal.browserToolsEnabled &&
+    oldVal.browserControlEnabled === newVal.browserControlEnabled
+  ) {
+    return;
+  }
   (async () => {
     await waitForInitialization();
     let mcpTools: any[] = [];
@@ -960,6 +1011,10 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         }
         const session = getMcpSession();
         await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, getConnectionType()) });
+        if (!getConnectionStatus() && session.isConnected()) {
+          updateConnectionStatus(true);
+          broadcastConnectionStatus(true);
+        }
         return session.callTool(
           toolName,
           args || {},
@@ -1222,10 +1277,8 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     return { success: true };
   },
 
-  'mcp:heartbeat': async (payload, _sender, message) => {
+  'mcp:heartbeat': async payload => {
     const isConnected = await getFreshConnectionStatus();
-    if (message.id)
-      setTimeout(() => broadcast('mcp:heartbeat-response', { timestamp: Date.now(), isConnected }, false), 0);
     return { timestamp: Date.now(), isConnected, receivedTimestamp: payload.timestamp };
   },
 };
@@ -1238,6 +1291,9 @@ async function dispatchRoute(
   const start = Date.now();
   const type = message.type;
   try {
+    if (sender.id !== chrome.runtime.id) {
+      throw new Error(`Unauthorized MCP message: ${type}`);
+    }
     await waitForInitialization();
     const handler = MCP_ROUTES[type];
     if (!handler) throw new Error(`Unhandled MCP message type: ${type}`);

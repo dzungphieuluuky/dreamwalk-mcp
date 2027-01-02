@@ -39,19 +39,28 @@ export async function sha256Hex(input: string): Promise<string> {
 
 export async function getJobOwner(scope: string): Promise<string> {
   if (!cachedJobNonce) {
-    cachedJobNonce = (async () => {
+    const pending = (async () => {
       const fallback = globalThis.crypto.randomUUID();
       const session = globalThis.chrome?.storage?.session;
-      if (!session) return fallback;
+      if (!session) return { nonce: fallback, persisted: false };
       try {
         const { ledgerSession } = await session.get('ledgerSession');
-        if (typeof ledgerSession === 'string' && UUID_RE.test(ledgerSession)) return ledgerSession;
+        if (typeof ledgerSession === 'string' && UUID_RE.test(ledgerSession)) {
+          return { nonce: ledgerSession, persisted: true };
+        }
         await session.set({ ledgerSession: fallback });
+        return { nonce: fallback, persisted: true };
       } catch {
-        // Keep worker-local nonce.
+        return { nonce: fallback, persisted: false };
       }
-      return fallback;
     })();
+    const noncePromise = pending.then(res => {
+      if (!res.persisted && cachedJobNonce === noncePromise) {
+        cachedJobNonce = undefined;
+      }
+      return res.nonce;
+    });
+    cachedJobNonce = noncePromise;
   }
   const nonce = await cachedJobNonce;
   return sha256Hex(`${nonce}\0job:${scope}`);

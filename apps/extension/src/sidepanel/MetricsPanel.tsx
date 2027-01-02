@@ -147,7 +147,10 @@ export function MetricsPanel() {
       retryTimer = window.setTimeout(fn, delay);
     };
 
+    let connectGen = 0;
+
     const connect = async () => {
+      const myGen = ++connectGen;
       stopStream();
       if (!active) return;
 
@@ -157,6 +160,7 @@ export function MetricsPanel() {
       let serverUri = '';
       let metricsSupported = false;
       let storedAuth: StoredProxyAuth | null = null;
+      let isConnected = true;
 
       try {
         const [cfg, status, sessionData] = await Promise.all([
@@ -164,16 +168,18 @@ export function MetricsPanel() {
           getConnectionStatus().catch(() => null),
           chrome.storage.session.get<{ mcpProxyAuth?: StoredProxyAuth }>('mcpProxyAuth').catch(() => ({})),
         ]);
-        if (!active) return;
+        if (!active || myGen !== connectGen) return;
         serverUri = cfg?.uri || status?.uri || '';
         metricsSupported = status?.serverInfo?.metricsSupported === true;
+        isConnected = status?.isConnected !== false;
         storedAuth = (sessionData as { mcpProxyAuth?: StoredProxyAuth })?.mcpProxyAuth ?? null;
       } catch {
-        if (!active) return;
+        if (!active || myGen !== connectGen) return;
         setStreamState('unavailable');
         return;
       }
 
+      if (!active || myGen !== connectGen) return;
       const origin = metricsOriginFor(serverUri, { metricsSupported });
       const nextDashUrl = dashboardUrlFor(serverUri, { metricsSupported });
       const authHeaders = resolveMetricsAuthHeader(serverUri, storedAuth);
@@ -181,8 +187,12 @@ export function MetricsPanel() {
       setDashUrl(nextDashUrl);
 
       if (!origin) {
-        setSnapshot(null);
-        setStreamState('unavailable');
+        if (isConnected) {
+          setSnapshot(null);
+          setStreamState('unavailable');
+        } else {
+          setStreamState('disconnected');
+        }
         return;
       }
 
@@ -197,7 +207,7 @@ export function MetricsPanel() {
           cache: 'no-store',
         });
 
-        if (!active || controller.signal.aborted) return;
+        if (!active || myGen !== connectGen || controller.signal.aborted) return;
 
         if (response.status === 401 || response.status === 403) {
           setStreamState('auth_required');
@@ -220,11 +230,11 @@ export function MetricsPanel() {
         const decoder = new TextDecoder();
         let buffer = '';
 
-        while (active && !controller.signal.aborted) {
+        while (active && myGen === connectGen && !controller.signal.aborted) {
           const { done, value } = await reader.read();
           if (done) break;
           buffer = parseSseChunk(buffer, decoder.decode(value, { stream: true }), ev => {
-            if (!active) return;
+            if (!active || myGen !== connectGen) return;
             if ((ev.event === 'snapshot' || ev.event === 'tick' || ev.event === 'reset') && isSnapshot(ev.data)) {
               setSnapshot(ev.data);
             } else if (ev.event === 'upstream' && isUpstream(ev.data)) {
@@ -244,11 +254,11 @@ export function MetricsPanel() {
           });
         }
 
-        if (!active || controller.signal.aborted) return;
+        if (!active || myGen !== connectGen || controller.signal.aborted) return;
         setStreamState('disconnected');
         scheduleReconnect(() => void connect());
       } catch {
-        if (!active || controller.signal.aborted) return;
+        if (!active || myGen !== connectGen || controller.signal.aborted) return;
         setStreamState('disconnected');
         scheduleReconnect(() => void connect());
       }

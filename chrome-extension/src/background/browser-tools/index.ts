@@ -150,13 +150,51 @@ function validateHttpDestination(raw: string, denylist: string[], invalidMsg: st
 }
 
 async function waitForComplete(tabId: number, timeoutMs = 10000): Promise<chrome.tabs.Tab> {
-  const start = Date.now();
-  let tab = await chrome.tabs.get(tabId);
-  while (Date.now() - start < timeoutMs && (tab.status !== 'complete' || tab.discarded)) {
-    await sleep(200);
-    tab = await chrome.tabs.get(tabId);
+  const initial = await chrome.tabs.get(tabId);
+  if (initial.status === 'complete' && !initial.discarded) return initial;
+  if (!chrome.tabs.onUpdated) {
+    const start = Date.now();
+    let tab = initial;
+    while (Date.now() - start < timeoutMs && (tab.status !== 'complete' || tab.discarded)) {
+      await sleep(200);
+      tab = await chrome.tabs.get(tabId);
+    }
+    return tab;
   }
-  return tab;
+  return new Promise<chrome.tabs.Tab>(resolve => {
+    let settled = false;
+    const finish = (tab?: chrome.tabs.Tab) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved?.removeListener(onRemoved);
+      if (tab) {
+        resolve(tab);
+      } else {
+        chrome.tabs
+          .get(tabId)
+          .then(resolve)
+          .catch(() => resolve(initial));
+      }
+    };
+    const onUpdated = (updatedTabId: number, _info: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => {
+      if (updatedTabId === tabId && tab.status === 'complete' && !tab.discarded) finish(tab);
+    };
+    const onRemoved = (removedTabId: number) => {
+      if (removedTabId === tabId) finish();
+    };
+    const timer = setTimeout(() => finish(), timeoutMs);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
+    // Re-check once after attaching listener to eliminate the check-then-listen race.
+    chrome.tabs
+      .get(tabId)
+      .then(cur => {
+        if (cur.status === 'complete' && !cur.discarded) finish(cur);
+      })
+      .catch(() => finish());
+  });
 }
 
 async function loadReadyTab(tabId: number, denylist: string[]) {

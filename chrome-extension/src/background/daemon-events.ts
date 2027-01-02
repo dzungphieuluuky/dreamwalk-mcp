@@ -1,4 +1,5 @@
 import { isLoopback } from '../../../packages/core-protocol/src/streamable-http';
+import { readSseStream } from '../../../packages/core-protocol/src/sse';
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 
 export interface ReverseCallEvent {
@@ -22,6 +23,8 @@ export interface ApprovalNeededEvent {
 export interface DaemonEventsClientOptions {
   getServerUrl: () => string;
   getAuthToken?: () => Promise<string | undefined>;
+  checkToolAllowed?: (toolName: string) => Promise<boolean>;
+  resolveSender?: (conversationId?: string) => Promise<chrome.runtime.MessageSender>;
   executeBrowserTool: (
     toolName: string,
     args: Record<string, unknown>,
@@ -84,8 +87,21 @@ export function createDaemonEventsClient(opts: DaemonEventsClientOptions) {
       }).catch(() => {});
       return;
     }
+    if (opts.checkToolAllowed) {
+      const allowed = await opts.checkToolAllowed(data.toolName).catch(() => false);
+      if (!allowed) {
+        await postJson(origin, `/v1/reverse-calls/${encodeURIComponent(data.id)}`, {
+          error: { code: 'tool_disabled', message: `Browser tool "${data.toolName}" is disabled.` },
+        }).catch(() => {});
+        return;
+      }
+    }
     try {
-      const sender = { id: globalThis.chrome?.runtime?.id } as chrome.runtime.MessageSender;
+      const sender = opts.resolveSender
+        ? await opts
+            .resolveSender(data.conversationId)
+            .catch(() => ({ id: globalThis.chrome?.runtime?.id }) as chrome.runtime.MessageSender)
+        : ({ id: globalThis.chrome?.runtime?.id } as chrome.runtime.MessageSender);
       const result = await opts.executeBrowserTool(data.toolName, data.args ?? {}, sender);
       await postJson(origin, `/v1/reverse-calls/${encodeURIComponent(data.id)}`, { result });
     } catch (err) {
@@ -95,18 +111,10 @@ export function createDaemonEventsClient(opts: DaemonEventsClientOptions) {
     }
   }
 
-  function processSseBlock(origin: string, block: string): void {
-    let eventName = 'message';
-    const dataLines: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (!line || line.startsWith(':')) continue;
-      if (line.startsWith('event:')) eventName = line.slice(6).trim();
-      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-    }
-    if (dataLines.length === 0) return;
+  function processSseEvent(origin: string, eventName: string, rawData: string): void {
     let payload: unknown;
     try {
-      payload = JSON.parse(dataLines.join('\n'));
+      payload = JSON.parse(rawData);
     } catch {
       return;
     }
@@ -152,24 +160,13 @@ export function createDaemonEventsClient(opts: DaemonEventsClientOptions) {
         throw new Error(`SSE HTTP ${res.status}`);
       }
       attempt = 0;
-      const reader = res.body?.pipeThrough(new TextDecoderStream()).getReader();
-      if (!reader) throw new Error('Missing SSE stream body');
-      let buf = '';
-      try {
-        while (!current.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += value;
-          let match: RegExpExecArray | null;
-          while ((match = /\r?\n\r?\n/.exec(buf)) !== null) {
-            const block = buf.slice(0, match.index);
-            buf = buf.slice(match.index + match[0].length);
-            processSseBlock(origin, block);
-          }
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
+      await readSseStream(
+        res,
+        ev => {
+          processSseEvent(origin, ev.event, ev.data);
+        },
+        { signal: current.signal },
+      );
       if (!current.signal.aborted) scheduleReconnect(origin);
     } catch {
       if (!current.signal.aborted) scheduleReconnect(origin);

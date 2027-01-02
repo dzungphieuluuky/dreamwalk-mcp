@@ -75,54 +75,72 @@ export class TraceStore {
     }
     this.events.push(e);
     this.sequence = e.sequence;
-    while (this.events.length > 200 || JSON.stringify(this.events).length > 96000) {
-      const groups = new Map<string, Set<string>>();
+    const estimateRowBytes = (row: StoredTrace) => JSON.stringify(row).length + 1;
+    let totalBytes = this.events.reduce((sum, row) => sum + estimateRowBytes(row), 2);
+    if (this.events.length > 200 || totalBytes > 96000) {
+      const OPEN_REASONS = new Set(['candidate', 'request', 'bridge', 'dispatch', 'pending', 'submit', 'attachment']);
+      const CLOSE_REASONS = new Set([
+        'processed',
+        'inserted',
+        'insertError',
+        'noInsert',
+        'localOk',
+        'localError',
+        'invalid',
+        'skipped',
+        'offline',
+        'disabled',
+        'ambiguous',
+        'denied',
+        'approval',
+        'duplicateCompleted',
+        'duplicateUnknown',
+        'duplicateRepeat',
+        'bridgeError',
+        'reply',
+        'submitConfirmed',
+        'unchecked',
+        'stageTimeout',
+        'noSubmit',
+        'draft',
+        'navigation',
+        'cancelled',
+        'selectorBroken',
+        'hostRestricted',
+      ]);
+      const openByGroup = new Map<string, Set<string>>();
       for (const row of this.events) {
         const id = key(row);
-        if (!groups.has(id)) groups.set(id, new Set());
-        const open = groups.get(id)!;
+        let open = openByGroup.get(id);
+        if (!open) {
+          open = new Set();
+          openByGroup.set(id, open);
+        }
         const part = row.attemptId ?? row.batchId ?? 'rpc';
-        if (['candidate', 'request', 'bridge', 'dispatch', 'pending', 'submit', 'attachment'].includes(row.reason))
-          open.add(part);
-        if (
-          [
-            'processed',
-            'inserted',
-            'insertError',
-            'noInsert',
-            'localOk',
-            'localError',
-            'invalid',
-            'skipped',
-            'offline',
-            'disabled',
-            'ambiguous',
-            'denied',
-            'approval',
-            'duplicateCompleted',
-            'duplicateUnknown',
-            'duplicateRepeat',
-            'bridgeError',
-            'reply',
-            'submitConfirmed',
-            'unchecked',
-            'stageTimeout',
-            'noSubmit',
-            'draft',
-            'navigation',
-            'cancelled',
-            'selectorBroken',
-            'hostRestricted',
-          ].includes(row.reason)
-        )
-          open.delete(part);
+        if (OPEN_REASONS.has(row.reason)) open.add(part);
+        if (CLOSE_REASONS.has(row.reason)) open.delete(part);
       }
-      const closed = [...groups].find(([id, open]) => id !== key(e) && !open.size);
-      if (closed) this.events = this.events.filter(x => key(x) !== closed[0]);
-      else {
-        const removed = this.events.shift()!;
-        const next = this.events.find(x => key(x) === key(removed));
-        if (next) next.truncated = true;
+      const currentKey = key(e);
+      const closedKeys: string[] = [];
+      for (const [id, open] of openByGroup) {
+        if (id !== currentKey && open.size === 0) closedKeys.push(id);
+      }
+      let closedIdx = 0;
+      while (this.events.length > 200 || totalBytes > 96000) {
+        if (closedIdx < closedKeys.length) {
+          const dropKey = closedKeys[closedIdx++];
+          const kept: StoredTrace[] = [];
+          for (const row of this.events) {
+            if (key(row) === dropKey) totalBytes -= estimateRowBytes(row);
+            else kept.push(row);
+          }
+          this.events = kept;
+        } else {
+          const removed = this.events.shift()!;
+          totalBytes -= estimateRowBytes(removed);
+          const next = this.events.find(x => key(x) === key(removed));
+          if (next) next.truncated = true;
+        }
       }
     }
   }

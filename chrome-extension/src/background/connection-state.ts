@@ -22,7 +22,6 @@ const logger = createLogger('BACKGROUND');
 let serverUrl: string = DEFAULT_STREAMABLE_HTTP_URL;
 let connectionType: ConnectionType = DEFAULT_CONNECTION_TYPE;
 let isConnected = false;
-let connectionCount = 0;
 let configReadyPromise: Promise<void> | null = null;
 
 // Connection-health telemetry (in memory; a restarted worker records a fresh connect).
@@ -103,18 +102,6 @@ export function updateConnectionStatus(status: boolean): void {
   nextDropCause = undefined;
   isConnected = status;
   logger.debug('[Background] Connection status updated to:', status);
-}
-
-export function getConnectionCount(): number {
-  return connectionCount;
-}
-
-export function incrementConnectionCount(): void {
-  connectionCount++;
-}
-
-export function decrementConnectionCount(): void {
-  connectionCount = Math.max(0, connectionCount - 1);
 }
 
 export function getPendingConnectReport(): boolean {
