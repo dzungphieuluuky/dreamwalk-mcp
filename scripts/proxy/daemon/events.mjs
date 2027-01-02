@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 const DEFAULT_APPROVAL_TIMEOUT_MS = 120_000;
 const DEFAULT_REVERSE_CALL_TIMEOUT_MS = 30_000;
 const DEFAULT_KEEPALIVE_MS = 15_000;
+const MAX_SSE_SUBSCRIBERS = 64;
+const MAX_SSE_BACKPRESSURE_BYTES = 2 * 1024 * 1024;
 
 export class DaemonEventHub {
   constructor({
@@ -13,7 +15,7 @@ export class DaemonEventHub {
     this.approvalTimeoutMs = approvalTimeoutMs;
     this.reverseCallTimeoutMs = reverseCallTimeoutMs;
     this.keepaliveMs = keepaliveMs;
-    /** @type {Set<{ id: string; conversationId?: string; role: string; onEvent: (event: string, data: any) => void }>} */
+    /** @type {Set<{ id: string; conversationId?: string; role: string; onEvent: (event: string, data: any) => void; close?: () => void }>} */
     this._subscribers = new Set();
     /** @type {Map<string, { meta: any; resolve: (v: any) => void; timer: any; cleanupAbort?: () => void }>} */
     this._pendingApprovals = new Map();
@@ -36,13 +38,14 @@ export class DaemonEventHub {
     return false;
   }
 
-  /** @param {{ conversationId?: string; role?: string; onEvent: (event: string, data: any) => void }} opts */
-  subscribe({ conversationId = undefined, role = 'ui', onEvent }) {
+  /** @param {{ conversationId?: string; role?: string; onEvent: (event: string, data: any) => void; close?: () => void }} opts */
+  subscribe({ conversationId = undefined, role = 'ui', onEvent, close = undefined }) {
     const entry = {
       id: randomUUID(),
       conversationId: conversationId || undefined,
       role: role === 'bridge' ? 'bridge' : 'ui',
       onEvent,
+      close,
     };
     this._subscribers.add(entry);
     return () => {
@@ -64,6 +67,16 @@ export class DaemonEventHub {
   }
 
   attachSseResponse({ req, res, conversationId = undefined, role = 'ui' }) {
+    if (this._closed) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Daemon event hub is closed' }));
+      return () => {};
+    }
+    if (this._subscribers.size >= MAX_SSE_SUBSCRIBERS) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Too many active event subscribers' }));
+      return () => {};
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -72,17 +85,7 @@ export class DaemonEventHub {
     });
     res.flushHeaders?.();
     let closed = false;
-    const write = frame => {
-      if (closed || res.destroyed || res.writableEnded) return;
-      res.write(frame);
-    };
-    const sendEvent = (event, data) => {
-      write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
-    sendEvent('ready', { ok: true, role: role === 'bridge' ? 'bridge' : 'ui', ts: Date.now() });
-    const unsubscribe = this.subscribe({ conversationId, role, onEvent: sendEvent });
-    const keepalive = setInterval(() => write(': keepalive\n\n'), this.keepaliveMs);
-    keepalive.unref?.();
+    let unsubscribe = () => {};
     const cleanup = () => {
       if (closed) return;
       closed = true;
@@ -90,6 +93,21 @@ export class DaemonEventHub {
       unsubscribe();
       if (!res.destroyed && !res.writableEnded) res.end();
     };
+    const write = frame => {
+      if (closed || res.destroyed || res.writableEnded) return;
+      if ((res.writableLength ?? 0) > MAX_SSE_BACKPRESSURE_BYTES) {
+        cleanup();
+        return;
+      }
+      res.write(frame);
+    };
+    const sendEvent = (event, data) => {
+      write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    sendEvent('ready', { ok: true, role: role === 'bridge' ? 'bridge' : 'ui', ts: Date.now() });
+    const keepalive = setInterval(() => write(': keepalive\n\n'), this.keepaliveMs);
+    keepalive.unref?.();
+    unsubscribe = this.subscribe({ conversationId, role, onEvent: sendEvent, close: cleanup });
     req.on('close', cleanup);
     res.on('close', cleanup);
     return cleanup;
@@ -226,14 +244,26 @@ export class DaemonEventHub {
         timer,
         cleanupAbort,
       });
-      // Always deliver reverse_call to bridge clients regardless of conversationId filter.
-      for (const sub of this._subscribers) {
-        if (sub.role !== 'bridge') continue;
+      // Deliver reverse_call to a single active bridge owner (most recently connected
+      // healthy bridge) so mutating browser actions never execute in duplicate.
+      const bridges = [...this._subscribers].filter(sub => sub.role === 'bridge');
+      let delivered = false;
+      for (let i = bridges.length - 1; i >= 0; i -= 1) {
         try {
-          sub.onEvent('reverse_call', { ...meta, ts: Date.now() });
+          bridges[i].onEvent('reverse_call', { ...meta, ts: Date.now() });
+          delivered = true;
+          break;
         } catch {
-          // Ignore broken bridge subscriber.
+          // Try next healthy bridge subscriber.
         }
+      }
+      if (!delivered && cleanup()) {
+        reject(
+          Object.assign(
+            new Error('No healthy extension browser bridge accepted the reverse call.'),
+            { code: 'browser_bridge_unavailable' },
+          ),
+        );
       }
     });
   }
@@ -259,6 +289,13 @@ export class DaemonEventHub {
     }
     for (const entry of Array.from(this._pendingReverseCalls.values())) {
       entry.reject(Object.assign(new Error('Daemon event hub closed'), { code: 'daemon_closed' }));
+    }
+    for (const sub of Array.from(this._subscribers)) {
+      try {
+        sub.close?.();
+      } catch {
+        // Ignore subscriber cleanup errors.
+      }
     }
     this._subscribers.clear();
   }

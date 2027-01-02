@@ -2,6 +2,13 @@ import net from 'node:net';
 
 const endpoint = process.env.DW_IPC_SOCKET || '';
 const token = process.env.DW_IPC_TOKEN || '';
+// Scrub IPC credentials from process.env before untrusted guest code executes.
+delete process.env.DW_IPC_SOCKET;
+delete process.env.DW_IPC_TOKEN;
+
+const jsonStringify = JSON.stringify;
+const jsonParse = JSON.parse;
+const MAX_IPC_LINE_CHARS = 8 * 1024 * 1024;
 
 if (!endpoint || !token) {
   process.stderr.write('Missing DW_IPC_SOCKET or DW_IPC_TOKEN\n');
@@ -25,14 +32,15 @@ const pending = new Map();
 
 socket.on('data', chunk => {
   buffer += chunk;
+  let offset = 0;
   let nl;
-  while ((nl = buffer.indexOf('\n')) !== -1) {
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
-    if (!line) continue;
+  while ((nl = buffer.indexOf('\n', offset)) !== -1) {
+    const line = buffer.slice(offset, nl).trim();
+    offset = nl + 1;
+    if (!line || line.length > MAX_IPC_LINE_CHARS) continue;
     let msg;
     try {
-      msg = JSON.parse(line);
+      msg = jsonParse(line);
     } catch {
       continue;
     }
@@ -47,6 +55,10 @@ socket.on('data', chunk => {
       entry.resolve(msg.result);
     }
   }
+  if (offset > 0) buffer = buffer.slice(offset);
+  if (buffer.length > MAX_IPC_LINE_CHARS) {
+    socket.destroy(new Error('IPC line exceeded maximum length'));
+  }
 });
 
 socket.on('close', () => {
@@ -60,7 +72,7 @@ function rpc(method, params) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    socket.write(JSON.stringify({ id, method, params, token }) + '\n');
+    socket.write(jsonStringify({ id, method, params, token }) + '\n');
   });
 }
 
@@ -105,7 +117,7 @@ async function readStdin() {
 function safeJsonValue(val) {
   if (val === undefined) return null;
   try {
-    return JSON.parse(JSON.stringify(val));
+    return jsonParse(jsonStringify(val));
   } catch {
     return String(val);
   }

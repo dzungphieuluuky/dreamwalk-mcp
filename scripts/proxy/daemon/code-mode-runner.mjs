@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { errMsg, safeTerminate, unwrapMcpResultValue } from '../tool-utils.mjs';
 import { createCheckpointRecorder } from './checkpoints.mjs';
@@ -141,12 +142,31 @@ export async function runCodeMode({
   const effectiveTimeout = clampTimeout(timeoutMs);
   const abortController = new AbortController();
 
-  // Pausable execution timer so awaiting human approval never consumes the script timeout.
+  // Pausable execution timer + POSIX process-group freeze so awaiting human approval
+  // never consumes the script timeout AND guest CPU/IO cannot execute while timer is disarmed.
   let remainingMs = effectiveTimeout;
   let timerStartedAt = 0;
   let timer = null;
   let pauseCount = 0;
   let onTimeoutFired = null;
+  let activeChild = null;
+  let childStopped = false;
+  const signalChildGroup = sig => {
+    if (process.platform === 'win32' || !activeChild?.pid || activeChild.exitCode !== null || activeChild.killed) {
+      return false;
+    }
+    try {
+      process.kill(-activeChild.pid, sig);
+      return true;
+    } catch {
+      try {
+        process.kill(activeChild.pid, sig);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  };
   const armTimer = () => {
     if (pauseCount > 0 || !onTimeoutFired || timer) return;
     timerStartedAt = Date.now();
@@ -168,9 +188,18 @@ export async function runCodeMode({
     if (paused) {
       pauseCount += 1;
       pauseTimer();
+      if (pauseCount === 1 && !childStopped) {
+        childStopped = signalChildGroup('SIGSTOP');
+      }
     } else {
       pauseCount = Math.max(0, pauseCount - 1);
-      if (pauseCount === 0) armTimer();
+      if (pauseCount === 0) {
+        if (childStopped) {
+          signalChildGroup('SIGCONT');
+          childStopped = false;
+        }
+        armTimer();
+      }
     }
   };
 
@@ -214,16 +243,25 @@ export async function runCodeMode({
       cwd,
       env: { DW_IPC_SOCKET: ipc.ipcSocketAddress },
       sandboxMode: effectiveSandboxMode,
+      readonlyRoots: true,
       binary: sandboxBinary,
     });
     sandboxInfo = spec.sandbox;
 
     await new Promise(resolve => {
       let settled = false;
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      let stdoutBytes = 0;
+      let stderrBytes = 0;
       const finish = () => {
         if (settled) return;
         settled = true;
+        stdout += stdoutDecoder.end();
+        stderr += stderrDecoder.end();
         onTimeoutFired = null;
+        activeChild = null;
+        childStopped = false;
         pauseTimer();
         resolve();
       };
@@ -233,19 +271,30 @@ export async function runCodeMode({
         detached: process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
+      activeChild = child;
       onTimeoutFired = () => {
         timedOut = true;
         abortController.abort();
+        if (childStopped) {
+          signalChildGroup('SIGCONT');
+          childStopped = false;
+        }
         safeTerminate(child, { force: true });
       };
       armTimer();
 
       const maxCapture = Math.max(maxOutputBytes * 32, 2 * 1024 * 1024);
       child.stdout.on('data', chunk => {
-        if (stdout.length < maxCapture) stdout += chunk.toString('utf8');
+        if (stdoutBytes < maxCapture) {
+          stdoutBytes += chunk.length;
+          stdout += stdoutDecoder.write(chunk);
+        }
       });
       child.stderr.on('data', chunk => {
-        if (stderr.length < maxCapture) stderr += chunk.toString('utf8');
+        if (stderrBytes < maxCapture) {
+          stderrBytes += chunk.length;
+          stderr += stderrDecoder.write(chunk);
+        }
       });
       child.stdin.on('error', () => {});
       child.stdin.end(code, 'utf8');

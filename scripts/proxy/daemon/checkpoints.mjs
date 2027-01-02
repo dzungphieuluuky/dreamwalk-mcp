@@ -108,13 +108,20 @@ export function diffCheckpoint(store, checkpointId) {
   const cp = store.getCheckpoint(checkpointId);
   if (!cp) return null;
   const files = cp.files.map(entry => {
-    const originalBytes = entry.existed && typeof entry.contentBase64 === 'string'
-      ? Buffer.from(entry.contentBase64, 'base64').length
-      : 0;
+    const originalBuf =
+      entry.existed && typeof entry.contentBase64 === 'string'
+        ? Buffer.from(entry.contentBase64, 'base64')
+        : null;
+    const originalBytes = originalBuf ? originalBuf.length : 0;
     let currentBytes = null;
+    let unchanged = false;
     if (existsSync(entry.path)) {
       try {
-        currentBytes = statSync(entry.path).size;
+        const st = statSync(entry.path);
+        currentBytes = st.size;
+        if (originalBuf && currentBytes === originalBytes && currentBytes <= MAX_CHECKPOINT_FILE_BYTES) {
+          unchanged = readFileSync(entry.path).equals(originalBuf);
+        }
       } catch {
         currentBytes = null;
       }
@@ -125,7 +132,9 @@ export function diffCheckpoint(store, checkpointId) {
         : 'created'
       : currentBytes === null
         ? 'deleted'
-        : 'modified';
+        : unchanged
+          ? 'unchanged'
+          : 'modified';
     return {
       path: entry.path,
       kind,

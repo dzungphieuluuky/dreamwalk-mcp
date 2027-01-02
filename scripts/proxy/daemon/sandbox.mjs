@@ -115,6 +115,7 @@ export function buildSeatbeltProfile({
   runnerScriptPath = undefined,
   nodeExecPath = undefined,
   sandboxMode = 'strict',
+  readonlyRoots = false,
 } = {}) {
   const lines = [
     '(version 1)',
@@ -135,7 +136,7 @@ export function buildSeatbeltProfile({
   }
   for (const root of mountedRoots) {
     const real = safeRealpath(root);
-    const ops = sandboxMode === 'readonly' ? 'file-read*' : 'file-read* file-write*';
+    const ops = sandboxMode === 'readonly' || readonlyRoots ? 'file-read*' : 'file-read* file-write*';
     lines.push(`(allow ${ops} (subpath "${seatbeltEscape(real)}"))`);
   }
   if (ipcSocketPath) {
@@ -143,20 +144,6 @@ export function buildSeatbeltProfile({
     lines.push(`(allow network-outbound (remote unix-socket (path-literal "${seatbeltEscape(realSock)}")))`);
   }
   return lines.join('\n');
-}
-
-function pushUniqueRoBind(args, seen, filePath) {
-  if (!filePath || !isAbsolute(filePath)) return;
-  if (SYSTEM_RO_PREFIXES.some(prefix => filePath.startsWith(prefix))) return;
-  const real = safeRealpath(filePath);
-  if (!seen.has(real) && !SYSTEM_RO_PREFIXES.some(prefix => real.startsWith(prefix))) {
-    seen.add(real);
-    args.push('--ro-bind', real, real);
-  }
-  if (real !== filePath && !seen.has(filePath)) {
-    seen.add(filePath);
-    args.push('--ro-bind', filePath, filePath);
-  }
 }
 
 /**
@@ -189,6 +176,7 @@ export function buildSandboxSpawn({
   cwd = undefined,
   env = {},
   sandboxMode = 'strict',
+  readonlyRoots = false,
   platform = process.platform,
   binary = undefined,
 }) {
@@ -289,7 +277,7 @@ export function buildSandboxSpawn({
       }
     }
 
-    const bindFlag = sandboxMode === 'readonly' ? '--ro-bind' : '--bind';
+    const bindFlag = sandboxMode === 'readonly' || readonlyRoots ? '--ro-bind' : '--bind';
     for (const root of canonicalRoots) {
       bwrapArgs.push(bindFlag, root, root);
     }
@@ -318,6 +306,7 @@ export function buildSandboxSpawn({
       runnerScriptPath,
       nodeExecPath: command,
       sandboxMode,
+      readonlyRoots,
     });
     return {
       command: probe.binary,

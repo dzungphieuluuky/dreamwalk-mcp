@@ -440,7 +440,15 @@ export class DaemonStore {
         ? (this.getSession(convId)?.mountedRoots ?? [])
         : [];
     const abs = assertValidPathString(targetPath, RootAccessError);
-    if (roots.length === 0) return abs;
+    if (roots.length === 0) {
+      if (opts?.denyWhenEmpty) {
+        throw new RootAccessError(
+          `No workspace roots are mounted for this session; access to "${abs}" is denied.`,
+          abs,
+        );
+      }
+      return abs;
+    }
 
     // Resolve symlinks and walk up past missing leaf segments so missing files
     // inside a mounted root pass confinement (allowing ENOENT / write), while
@@ -738,7 +746,7 @@ export class DaemonStore {
     truncatedAtStoreCap = false,
     now = Date.now(),
   }) {
-    assertValidConvId(conversationId);
+    const convId = assertValidConvId(conversationId);
     if (typeof fileName !== 'string' || !fileName.trim()) throw new Error('fileName must be a non-empty string');
     if (typeof body !== 'string') throw new Error('body must be a string');
     const actualSourceChars = typeof sourceChars === 'number' && Number.isFinite(sourceChars) ? sourceChars : body.length;
@@ -751,6 +759,10 @@ export class DaemonStore {
     const totalLines = countLines(storedBody);
 
     return this._inTransaction(() => {
+      const existingOwner = this.db.prepare('SELECT conversation_id FROM artifacts WHERE id = ?').get(id);
+      if (existingOwner && existingOwner.conversation_id !== convId) {
+        throw Object.assign(new Error(`Artifact "${id}" belongs to another conversation.`), { code: 'policy_denied' });
+      }
       this.db
         .prepare(
           `INSERT INTO artifacts (
@@ -763,12 +775,12 @@ export class DaemonStore {
             truncated_at_store_cap = excluded.truncated_at_store_cap,
             updated_at = excluded.updated_at`,
         )
-        .run(id, conversationId, fileName, storedBody, totalLines, actualSourceChars, wasTruncated ? 1 : 0, now, now);
+        .run(id, convId, fileName, storedBody, totalLines, actualSourceChars, wasTruncated ? 1 : 0, now, now);
 
       // Evict oldest per-conversation artifacts over cap.
       const convRows = this.db
         .prepare('SELECT id FROM artifacts WHERE conversation_id = ? ORDER BY created_at DESC, rowid DESC')
-        .all(conversationId);
+        .all(convId);
       if (convRows.length > this.maxArtifactsPerConversation) {
         const del = this.db.prepare('DELETE FROM artifacts WHERE id = ?');
         for (const r of convRows.slice(this.maxArtifactsPerConversation)) del.run(r.id);
@@ -794,7 +806,7 @@ export class DaemonStore {
 
       return {
         id,
-        conversationId,
+        conversationId: convId,
         fileName,
         totalLines,
         sourceChars: actualSourceChars,
@@ -829,13 +841,13 @@ export class DaemonStore {
   }
 
   listArtifacts(conversationId) {
-    assertValidConvId(conversationId);
+    const convId = assertValidConvId(conversationId);
     return this.db
       .prepare(
         `SELECT id, conversation_id, file_name, total_lines, source_chars, truncated_at_store_cap, created_at, updated_at
          FROM artifacts WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC`,
       )
-      .all(conversationId)
+      .all(convId)
       .map(row => ({
         id: row.id,
         conversationId: row.conversation_id,
@@ -849,8 +861,8 @@ export class DaemonStore {
   }
 
   clearArtifacts(conversationId) {
-    assertValidConvId(conversationId);
-    this.db.prepare('DELETE FROM artifacts WHERE conversation_id = ?').run(conversationId);
+    const convId = assertValidConvId(conversationId);
+    this.db.prepare('DELETE FROM artifacts WHERE conversation_id = ?').run(convId);
   }
 
   // ── Policies ───────────────────────────────────────────────────────────

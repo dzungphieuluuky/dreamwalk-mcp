@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { isLocalBrowserTool } from '../tool-args-gate.mjs';
 import { errMsg } from '../tool-utils.mjs';
 
@@ -191,7 +192,11 @@ export async function createCodeModeIpc({
             sandboxMode === 'unsandboxed'
               ? undefined
               : (targetPath, opts) =>
-                  store.assertPathInMountedRoots(conversationId, targetPath, { ...opts, roots: mountedRoots }),
+                  store.assertPathInMountedRoots(conversationId, targetPath, {
+                    ...opts,
+                    roots: mountedRoots,
+                    denyWhenEmpty: true,
+                  }),
           sandbox: { mode: sandboxMode, mountedRoots, binary: sandboxBinary },
         });
       }
@@ -260,17 +265,20 @@ export async function createCodeModeIpc({
     sockets.add(conn);
     conn.on('close', () => sockets.delete(conn));
     conn.on('error', () => {});
+    const decoder = new StringDecoder('utf8');
     let buf = '';
     conn.on('data', chunk => {
-      buf += chunk.toString('utf8');
-      if (buf.length > MAX_IPC_LINE_BYTES) {
-        conn.destroy();
-        return;
-      }
+      buf += decoder.write(chunk);
+      let offset = 0;
       let nl;
-      while ((nl = buf.indexOf('\n')) !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
+      while ((nl = buf.indexOf('\n', offset)) !== -1) {
+        const rawLine = buf.slice(offset, nl);
+        offset = nl + 1;
+        if (Buffer.byteLength(rawLine, 'utf8') > MAX_IPC_LINE_BYTES) {
+          conn.destroy();
+          return;
+        }
+        const line = rawLine.trim();
         if (!line) continue;
         let msg;
         try {
@@ -300,6 +308,10 @@ export async function createCodeModeIpc({
               );
             }
           });
+      }
+      if (offset > 0) buf = buf.slice(offset);
+      if (Buffer.byteLength(buf, 'utf8') > MAX_IPC_LINE_BYTES) {
+        conn.destroy();
       }
     });
   });
