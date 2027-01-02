@@ -259,13 +259,27 @@ async function runRead(args = {}, options = {}) {
 
 const pendingEdits = new Map();
 const UNDO_TTL_MS = 10_000;
-/** @type {{ target: string, resolved: string, original: string, originalDigest: string, newDigest: string, expiresAt: number } | null} */
-let lastEditUndo = null;
-let undoTimer;
+const MAX_UNDO_SLOTS = 32;
+/** @type {Map<string, { target: string, resolved: string, original: string, originalDigest: string, newDigest: string, expiresAt: number, timer: ReturnType<typeof setTimeout> }>} */
+const editUndoSlots = new Map();
 
-function clearUndo() {
-  clearTimeout(undoTimer);
-  lastEditUndo = null;
+function clearUndoFor(target) {
+  const existing = editUndoSlots.get(target);
+  if (!existing) return;
+  clearTimeout(existing.timer);
+  editUndoSlots.delete(target);
+}
+
+function setUndoFor(entry) {
+  clearUndoFor(entry.target);
+  while (editUndoSlots.size >= MAX_UNDO_SLOTS) {
+    const oldestKey = editUndoSlots.keys().next().value;
+    if (oldestKey === undefined) break;
+    clearUndoFor(oldestKey);
+  }
+  const timer = setTimeout(() => clearUndoFor(entry.target), UNDO_TTL_MS);
+  timer.unref?.();
+  editUndoSlots.set(entry.target, { ...entry, timer });
 }
 
 async function runEdit(args = {}, options = {}) {
@@ -323,17 +337,14 @@ async function editHashline(resolved, target, args) {
     const newDigest = snapshotDigest(target, content);
     const tag = newDigest.slice(0, 12);
     await atomicWriteFile(resolved, content, { original, target, version });
-    clearUndo();
-    undoTimer = setTimeout(clearUndo, UNDO_TTL_MS);
-    undoTimer.unref?.();
-    lastEditUndo = {
+    setUndoFor({
       target,
       resolved,
       original,
       originalDigest: digest,
       newDigest,
       expiresAt: Date.now() + UNDO_TTL_MS,
-    };
+    });
     const nextIntervals = computeChainedIntervals(entry.intervals, ops, totalLines, shownIntervals);
     if (nextIntervals.length) for (const [a, b] of nextIntervals) snapshots.issue(target, newDigest, a, b);
     else if (!totalLines || !snapshots.get(tag)) snapshots.issue(target, newDigest, 1, 0);
@@ -781,11 +792,11 @@ export async function undoLastEdit(args = {}, { now, assertPathAllowed } = {}) {
   const target = await realpath(resolved).catch(() => null);
   if (!target) return editFailure(fileChanged('The file is no longer available.'));
   const run = async () => {
-    const slot = lastEditUndo;
+    const slot = editUndoSlots.get(target);
     if (!slot || slot.target !== target || slot.newDigest.slice(0, 12) !== args.snapshot) {
       return editFailure(new HashlineError('EDIT_UNDO_UNAVAILABLE', 'No matching edit is available to undo.'));
     }
-    clearUndo();
+    clearUndoFor(target);
     if ((now ?? Date.now()) >= slot.expiresAt) {
       return editFailure(new HashlineError('EDIT_UNDO_EXPIRED', 'Undo window expired.'));
     }

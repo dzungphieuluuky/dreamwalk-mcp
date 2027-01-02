@@ -21,8 +21,13 @@ if (
 const spec = resolveSpawnSpec(config.command, config.args);
 const child = spawn(spec.command, spec.args, {
   windowsHide: true,
+  detached: process.platform !== 'win32',
   ...spec.options,
   stdio: ['pipe', 'pipe', 'inherit'],
+});
+child.on('error', err => {
+  console.error('[native-host] Failed to spawn child:', err.message);
+  process.exit(1);
 });
 child.stdin.on('error', () => {});
 const REQUEST_TIMEOUT_MS = 300_000;
@@ -36,6 +41,9 @@ let sequence = 0;
 async function exchange(message: unknown) {
   if (!isRecord(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string')
     throw Object.assign(new Error('Invalid JSON-RPC message'), { code: -32600 });
+  if ((child.exitCode !== null && child.exitCode !== undefined) || child.killed || child.stdin.writable === false) {
+    throw Object.assign(new Error('Native child process is not writable'), { code: -32000 });
+  }
   if (message.id === undefined) {
     child.stdin.write(JSON.stringify(message) + '\n');
     return undefined;
@@ -51,6 +59,7 @@ async function exchange(message: unknown) {
           Object.assign(new Error(`Native child request timed out after ${REQUEST_TIMEOUT_MS}ms`), { code: -32001 }),
         );
     }, REQUEST_TIMEOUT_MS);
+    timer?.unref?.();
     pending.set(id, {
       resolve: reply => resolve(isRecord(reply) ? { ...reply, id: message.id } : reply),
       reject,

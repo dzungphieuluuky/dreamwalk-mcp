@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { createInterface } from 'node:readline';
+import { StringDecoder } from 'node:string_decoder';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { DaemonApiError, handleDaemonOp } from './daemon/api.mjs';
 import { runCodeMode as executeCodeMode } from './daemon/code-mode-runner.mjs';
@@ -23,6 +23,8 @@ const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
 const MAX_RTK_PROBE_BYTES = 256;
 const MAX_DISCOVERY_PAGES = 100;
+const MAX_UPSTREAM_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_PENDING_UPSTREAM_REQUESTS = 512;
 
 export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platform = process.platform } = {}) {
   let child;
@@ -316,14 +318,12 @@ export class DreamwalkServerManager {
 
     entry.child = child;
     entry.connected = false;
-    const rl = createInterface({ input: child.stdout });
-    entry.rl = rl;
-    // Drain stderr without echoing raw child output or potential secrets.
-    child.stderr?.on('data', () => {});
-    child.stdin?.on('error', () => {});
-
-    rl.on('line', line => {
-      if (!line.trim()) return;
+    let stdoutDecoder = new StringDecoder('utf8');
+    let stdoutBuf = '';
+    let droppingLine = false;
+    const handleLine = rawLine => {
+      const line = rawLine.trim();
+      if (!line) return;
       let msg;
       try {
         msg = JSON.parse(line);
@@ -339,7 +339,48 @@ export class DreamwalkServerManager {
         if (typeof msg.error.code === 'number') err.code = msg.error.code;
         pending.reject(err);
       } else pending.resolve(msg.result);
+    };
+    const onStdoutData = chunk => {
+      if (entry.child !== child) return;
+      stdoutBuf += stdoutDecoder.write(chunk);
+      let offset = 0;
+      let nl;
+      while ((nl = stdoutBuf.indexOf('\n', offset)) !== -1) {
+        const rawLine = stdoutBuf.slice(offset, nl);
+        offset = nl + 1;
+        if (droppingLine) {
+          droppingLine = false;
+          continue;
+        }
+        if (Buffer.byteLength(rawLine, 'utf8') > MAX_UPSTREAM_LINE_BYTES) {
+          this.logger?.warn?.(`Dropped oversized JSON-RPC line from server ${name}`);
+          continue;
+        }
+        handleLine(rawLine);
+      }
+      if (offset > 0) stdoutBuf = stdoutBuf.slice(offset);
+      if (!droppingLine && Buffer.byteLength(stdoutBuf, 'utf8') > MAX_UPSTREAM_LINE_BYTES) {
+        this.logger?.warn?.(`Dropped oversized JSON-RPC line from server ${name}`);
+        stdoutBuf = '';
+        droppingLine = true;
+      }
+    };
+    const rl = {
+      close: () => {
+        child.stdout?.off?.('data', onStdoutData);
+        stdoutBuf = '';
+      },
+    };
+    entry.rl = rl;
+    child.stdout?.on('data', onStdoutData);
+    // Drain stderr; log sanitized summary on verbose without leaking raw multi-line secrets.
+    let stderrSnippet = '';
+    child.stderr?.on('data', chunk => {
+      if (stderrSnippet.length < 240) {
+        stderrSnippet += chunk.toString('utf8').slice(0, 240 - stderrSnippet.length);
+      }
     });
+    child.stdin?.on('error', () => {});
 
     const handleDisconnect = () => {
       if (entry.child !== child) return;
@@ -388,10 +429,18 @@ export class DreamwalkServerManager {
     } catch (err) {
       entry.connected = false;
       this._rejectAllPending(entry, err instanceof Error ? err : new Error(String(err)));
-      safeTerminate(child);
+      // Escalate SIGTERM -> SIGKILL if hung child ignores graceful termination.
+      if (safeTerminate(child)) {
+        const killTimer = setTimeout(() => safeTerminate(child, { force: true }), 1500);
+        killTimer.unref?.();
+        child.once('exit', () => clearTimeout(killTimer));
+      }
       if (!this._closed && entry.child === child) {
         this._reportUpstream(entry, 'error');
-        this.logger?.error?.(`Failed to initialize server ${name}`);
+        const detail = stderrSnippet.trim().split(/\r?\n/)[0];
+        this.logger?.error?.(
+          detail ? `Failed to initialize server ${name}: ${detail}` : `Failed to initialize server ${name}`,
+        );
         this._scheduleReconnect(entry);
       }
     }
@@ -460,11 +509,15 @@ export class DreamwalkServerManager {
 
   _send(entry, method, params) {
     if (!this._isWritable(entry)) return Promise.reject(new Error(`Server ${entry.name} is not connected`));
+    if (entry.pending.size >= MAX_PENDING_UPSTREAM_REQUESTS) {
+      return Promise.reject(new Error(`Server ${entry.name} has too many pending requests`));
+    }
     const id = ++entry.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (entry.pending.delete(id)) reject(new Error(`Request timed out after ${this.requestTimeoutMs}ms`));
       }, this.requestTimeoutMs);
+      timer.unref?.();
       entry.pending.set(id, { resolve, reject, timer });
       try {
         entry.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
@@ -816,42 +869,71 @@ export class DreamwalkServerManager {
                 : baseSummary;
             result = textResult(summary, !runRes.ok, runRes);
           } else {
-            const hasSessionRoots = rootScopeKeys.some(
-              scopeKey => (this.store.getSession(scopeKey)?.mountedRoots?.length ?? 0) > 0,
-            );
-            const policySandboxMode =
+            const sessionRoots = [
+              ...new Set(rootScopeKeys.flatMap(scopeKey => this.store.getSession(scopeKey)?.mountedRoots ?? [])),
+            ];
+            const explicitPolicySandboxMode =
               rootScopeKeys.map(scopeKey => this.store.getPolicy(scopeKey)?.sandboxMode).find(Boolean) ??
               this.store.getPolicy('global')?.sandboxMode ??
               null;
-            const effectiveDirectSandboxMode = policySandboxMode ?? this.defaultSandboxMode ?? 'strict';
-            result = await entry.handler(item.name, coercedArgs, {
-              loopScope: metaObj['dreamwalk/loopScope'],
-              manual: metaObj['dreamwalk/manual'] === true,
-              jobRegistry: this.jobRegistry,
-              jobScope: {
-                clientId: jobClientId,
-                conversationScope: jobConversationScope,
-              },
-              executionKey:
-                typeof metaObj['dreamwalk/executionKey'] === 'string' ? metaObj['dreamwalk/executionKey'] : undefined,
-              assertPathAllowed: hasSessionRoots
-                ? (targetPath, opts) => {
-                    for (const scopeKey of rootScopeKeys) {
-                      this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
-                    }
-                  }
-                : this.defaultMountedRoots.length > 0 && effectiveDirectSandboxMode !== 'unsandboxed'
-                  ? (targetPath, opts) => {
-                      this.store.assertPathInMountedRoots(null, targetPath, {
-                        ...opts,
-                        roots: this.defaultMountedRoots,
-                      });
-                    }
-                  : undefined,
-              onFirstOutput: () => {
-                if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
-              },
-            });
+            const explicitSandboxMode = explicitPolicySandboxMode ?? this.defaultSandboxMode ?? null;
+            const effectiveDirectSandboxMode = explicitSandboxMode ?? 'strict';
+            const effectiveRoots =
+              sessionRoots.length > 0
+                ? sessionRoots
+                : effectiveDirectSandboxMode !== 'unsandboxed'
+                  ? [...this.defaultMountedRoots]
+                  : [];
+            const isDirectMutating =
+              item.name === 'edit' ||
+              item.name === 'sh' ||
+              (item.name === 'job' && coercedArgs?.action !== 'read');
+            if (explicitSandboxMode === 'readonly' && isDirectMutating) {
+              result = textResult(`Tool "dreamwalk.${item.name}" is blocked in readonly sandbox mode.`, true, {
+                errorClass: 'sandbox_readonly',
+              });
+            } else {
+              const directSandbox =
+                explicitSandboxMode !== null
+                  ? { mode: explicitSandboxMode, mountedRoots: effectiveRoots }
+                  : effectiveRoots.length > 0
+                    ? { mode: 'unsandboxed', mountedRoots: effectiveRoots }
+                    : undefined;
+              result = await entry.handler(item.name, coercedArgs, {
+                loopScope: metaObj['dreamwalk/loopScope'],
+                manual: metaObj['dreamwalk/manual'] === true,
+                jobRegistry: this.jobRegistry,
+                jobScope: {
+                  clientId: jobClientId,
+                  conversationScope: jobConversationScope,
+                },
+                executionKey:
+                  typeof metaObj['dreamwalk/executionKey'] === 'string'
+                    ? metaObj['dreamwalk/executionKey']
+                    : undefined,
+                sandbox: directSandbox,
+                assertPathAllowed:
+                  effectiveRoots.length > 0
+                    ? (targetPath, opts) => {
+                        this.store.assertPathInMountedRoots(null, targetPath, {
+                          ...opts,
+                          roots: effectiveRoots,
+                        });
+                      }
+                    : explicitSandboxMode !== null && explicitSandboxMode !== 'unsandboxed'
+                      ? (targetPath, opts) => {
+                          this.store.assertPathInMountedRoots(null, targetPath, {
+                            ...opts,
+                            roots: [],
+                            denyWhenEmpty: true,
+                          });
+                        }
+                      : undefined,
+                onFirstOutput: () => {
+                  if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
+                },
+              });
+            }
           }
         } else {
           result = await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} });

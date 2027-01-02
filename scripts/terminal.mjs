@@ -29,27 +29,25 @@ export function createTerminal({ quiet = false, verbose = false, callLog } = {})
     if (line === 'Starting...') return write('\n  ' + paint(1, 'DREAMWALK MCP') + '\n');
     if (line.startsWith('  - outputTransport: ')) {
       const transport = line.split(': ')[1];
-      return field(
-        'Transport',
-        { sse: 'SSE', ws: 'WebSocket', streamableHttp: 'Streamable HTTP' }[transport] ?? transport,
-      );
+      return field('Transport', transport === 'streamableHttp' ? 'Streamable HTTP' : transport);
     }
     if (line.startsWith('  - config: ')) return field('Config', line.slice(12));
     if (line.startsWith('  - mountedRoots: ')) return field('Roots', `mountedRoots: ${line.slice(18)}`);
     if (line.startsWith('  - sandboxMode: ')) return field('Sandbox', line.slice(17));
+    if (line.startsWith('  - auth: ')) return field('Auth', line.slice(10));
+    if (line.startsWith('  - callLog: ')) return field('CallLog', line.slice(13));
+    if (line.startsWith('  - rtk: ')) return field('RTK', line.slice(9));
     const server = /^Server (.+) has (\d+) tools$/.exec(line);
     if (server) return field('Server', `${server[1]}  ·  ${server[2]} tools`);
     if (line.startsWith('Listening on ')) return field('Status', line);
     const dashboard = /^Dashboard endpoint: (.+)$/.exec(line);
     if (dashboard) return field('Dashboard', dashboard[1]);
-    const endpoint = /^(?:SSE|WebSocket|StreamableHttp) endpoint: (.+)$/.exec(line);
+    const endpoint = /^StreamableHttp endpoint: (.+)$/.exec(line);
     if (endpoint) {
       field('Endpoint', endpoint[1].split(/[?#]/)[0]);
       event('READY', 'Accepting connections');
       return write(paint(90, '  Ctrl+C to stop\n  ' + '─'.repeat(Math.max(0, Math.min(68, (out.columns || 80) - 3)))));
     }
-    if (/^New (SSE|WebSocket) connection/.test(line)) return event('CONNECT', 'Client connected');
-    if (/^(SSE|WebSocket) connection closed/.test(line)) return event('CONNECT', 'Client disconnected');
     if (line.startsWith('Reconnecting to ')) return event('RETRY', line);
     if (line.startsWith('Reconnected to server: ')) return event('READY', line);
     if (verbose && /^(Connected to server:|Loaded config |Mode: |  - (host|port|CORS):)/.test(line)) {

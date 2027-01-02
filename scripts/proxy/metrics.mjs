@@ -290,7 +290,12 @@ export function createMetricsCollector({
       totals.errors += 1;
     }
     if (isTool && errorClass && errorClass !== 'ok') {
-      totals.errorClasses[errorClass] = (totals.errorClasses[errorClass] ?? 0) + 1;
+      const safeClass =
+        Object.prototype.hasOwnProperty.call(totals.errorClasses, errorClass) ||
+        Object.keys(totals.errorClasses).length < 64
+          ? errorClass
+          : 'other';
+      totals.errorClasses[safeClass] = (totals.errorClasses[safeClass] ?? 0) + 1;
     }
     totals.inputChars += inputChars;
     totals.outputChars += outputChars;
