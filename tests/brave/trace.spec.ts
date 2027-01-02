@@ -7,7 +7,7 @@ test('Trace records a shared delivery without exposing content', async ({ lab },
   await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
   await lab.connect();
   const arm = await turnAndRun(lab.page, call('echo', 999, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await expect.poll(() => lab.page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
   await lab.page.evaluate(() => {
     window.uploads.length = 0;
@@ -128,17 +128,32 @@ test.describe('execution guidance', () => {
     await lab.connect();
     const panel = await openTrace(lab);
     const arm = await turnAndRun(lab.page, call('echo', 998, 'arm-session'));
-    await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
     await lab.page
       .locator('main > div')
       .first()
       .evaluate(el => el.remove());
     await panel.getByRole('button', { name: 'Clear history' }).click();
     await expect(panel.getByText(/No recent activity/)).toBeVisible();
-    const cards = await turn(lab.page, [call('echo', 1, 'ok'), call('write', 2, 'approved')].join('\n'));
+    await lab.page.getByRole('button', { name: /MCP Settings -/ }).click();
+    await lab.page.getByText('Command Guardrail', { exact: true }).click();
+    await expect(lab.page.locator('#command-guardrail-toggle')).toBeChecked();
+    await lab.page.locator('.mcp-close-button').click();
+    const cards = await turn(lab.page, [call('echo', 1, 'ok'), call('write', 2, 'approved')]);
     await expect(panel.locator('summary').last()).toContainText('Manual approval required');
+    await cards.first().getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(panel.locator('summary').filter({ hasText: /^Call 1 · Attempt 2 · Execution/ })).toContainText(
+      'Execution succeeded',
+    );
+    await expect(
+      panel
+        .locator('summary')
+        .filter({ hasText: /^Call 2 · / })
+        .last(),
+    ).toContainText('Manual approval required');
     await panel.screenshot({ path: info.outputPath('mixed.png') });
-    await expect(panel.locator('aside')).toContainText('Call 1 succeeded. Call 2 requires manual approval.');
+    await expect(panel.locator('aside')).toContainText('Call 2 requires manual approval.');
+    await expect(panel.locator('aside')).toContainText('Call 1 · Attempt 2 succeeded.');
     expect(
       lab
         .calls()
@@ -146,7 +161,12 @@ test.describe('execution guidance', () => {
         .map(c => c.name),
     ).toEqual(['echo']);
     await cards.last().getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(panel.locator('summary').last()).toContainText('Execution succeeded');
+    await expect(
+      panel
+        .locator('summary')
+        .filter({ hasText: /^Call 2 · / })
+        .last(),
+    ).toContainText('Execution succeeded');
     await expect(panel.locator('aside')).not.toContainText('requires manual approval');
     expect(
       lab
@@ -174,7 +194,7 @@ test('disconnect after proxy dispatch never reports success', async ({ lab }) =>
 
 test.describe('ambiguous catalog', () => {
   test.use({ automation: { autoExecute: true, ambiguous: true } });
-  test('AI Studio keeps ambiguous short names local', async ({ lab }) => {
+  test('AI Studio rejects unqualified ambiguous short names without dispatching upstream', async ({ lab }) => {
     const { page } = lab;
     await lab.connect();
     await page.route('https://aistudio.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -183,11 +203,13 @@ test.describe('ambiguous catalog', () => {
     const panel = await openTrace(lab);
     await turnAndRun(
       page,
-      call('start_process', 3, 'pwd')
-        .replace('sample.start_process', 'start_process')
-        .replace('"message"', '"command"'),
+      [
+        '// @dw:run BRVTST #3',
+        "return await mcp.call('start_process', { command: 'pwd' });",
+        '// @dw:end BRVTST #3',
+      ].join('\n'),
     );
-    await expect(panel.locator('summary')).toContainText('Ambiguous name');
+    await expect(panel.locator('summary')).toContainText('Execution failed');
     expect(lab.calls()).toHaveLength(0);
   });
 });

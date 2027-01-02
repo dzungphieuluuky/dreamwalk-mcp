@@ -323,10 +323,18 @@ function observeAnswers(
         getExecutedFunctionsForCurrentUrl().some(call => call.callId === trailing.id)
       )
         return;
-      const warning = renderedFunctionBlocks.get(pre.dataset.blockId!)?.querySelector('.literal-error');
-      if (!warning) return;
+      const cardEl = renderedFunctionBlocks.get(pre.dataset.blockId!);
+      if (!cardEl) return;
+      let warning = cardEl.querySelector<HTMLElement>('.literal-error');
+      if (!warning) {
+        warning = document.createElement('div');
+        warning.className = 'literal-error';
+        cardEl.appendChild(warning);
+      }
       warning.setAttribute('role', 'status');
       warning.textContent = 'Command not run. The block contains extra text or another call. Send one clean call.';
+      cardEl.querySelector('.execute-button')?.remove();
+      cardEl.querySelector('.spinner')?.remove();
       request.reviewed.add(turn);
       if (!trailing.repeated || batch.interrupted || !isAutomationArmed()) return;
       void request

@@ -17,6 +17,21 @@ export const isPositiveInt = value => Number.isSafeInteger(value) && value >= 1;
 
 export const isPlainObject = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 
+export function unwrapMcpResultValue(val) {
+  if (!isPlainObject(val) || !Array.isArray(val.content)) {
+    return { isMcpResult: false, isError: false, text: '' };
+  }
+  const allEntriesValid = val.content.every(item => isPlainObject(item) && typeof item.type === 'string');
+  if (!allEntriesValid) {
+    return { isMcpResult: false, isError: false, text: '' };
+  }
+  const text = val.content
+    .filter(item => item.type === 'text' && typeof item.text === 'string')
+    .map(item => item.text)
+    .join('\n');
+  return { isMcpResult: true, isError: val.isError === true, text };
+}
+
 export const errMsg = err => err?.message ?? String(err);
 
 export const jsonRpcError = (id, code, message, data = undefined) => ({

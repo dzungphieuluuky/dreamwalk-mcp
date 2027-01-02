@@ -9,11 +9,8 @@ const V1_BUILTIN_HASHES = {
   'dreamwalk.search': 'bd611ac48779403d',
 };
 
-function envelope(header: Record<string, unknown>, body?: string) {
-  const lines = [`@@DW_CALL ${TOKEN} ${JSON.stringify(header)}`];
-  if (body !== undefined) lines.push(body);
-  lines.push(`@@DW_END ${TOKEN} ${header.id}`);
-  return ['~~~text', ...lines, '~~~'].join('\n');
+function runBlock(id: number, body: string) {
+  return ['```js', `// @dw:run ${TOKEN} #${id}`, body, `// @dw:end ${TOKEN} #${id}`, '```'].join('\n');
 }
 
 test.describe('Step 4: builtin v1 -> v2 upgrade migration', () => {
@@ -63,34 +60,29 @@ test.describe('Step 4: builtin v1 -> v2 upgrade migration', () => {
 
     const schemaCard = await turnAndRun(
       page,
-      envelope({ id: 1, tool: 'get_tool_schema', names: ['dreamwalk.read', 'dreamwalk.search'] }),
+      runBlock(1, `return await mcp.schema(['dreamwalk.read', 'dreamwalk.search']);`),
     );
-    await expect(schemaCard.getByRole('status')).toHaveText('get_tool_schema finished');
+    await expect(schemaCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     await schemaCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const schemaPre = schemaCard.locator('.result-pre');
-    await expect(schemaPre).not.toContainText('Example:');
-    await expect(schemaPre).not.toContainText('outputSchema');
-    await expect(schemaPre).toContainText('Returns');
     await expect(schemaPre).toContainText('"default": 65536');
     await expect(schemaPre).toContainText('"default": 50');
     expect(lab.calls()).toEqual([]);
 
-    const invalidSearch = [
-      '~~~text',
-      '@@DW_CALL UPGRAD {"id":2,"tool":"dreamwalk.search","query":"foo","max_results":"not-a-number"}',
-      '@@DW_END UPGRAD 2',
-      '~~~',
-    ].join('\n');
-    const searchCard = await turn(page, invalidSearch);
+    const searchCard = await turn(
+      page,
+      runBlock(2, `return await mcp.fs.search({ query: 'foo', max_results: 'not-a-number' });`),
+    );
+    await searchCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(searchCard.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(searchCard).toContainText(/max_results/i);
-    await expect(searchCard.locator('.execute-button')).toHaveCount(0);
     expect(lab.calls()).toEqual([]);
 
-    const shCard = await turn(page, envelope({ id: 3, tool: 'dreamwalk.sh', timeout_ms: 30000 }, 'echo hi'));
+    const shCard = await turn(page, runBlock(3, `return await mcp.sh({ command: 'echo hi', timeout_ms: 30000 });`));
     await shCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(shCard.getByRole('status')).toHaveText('dreamwalk.sh failed');
+    await expect(shCard.getByRole('status')).toHaveText('dreamwalk.run failed');
     await shCard.getByRole('button', { name: 'Show details', exact: true }).click();
-    await expect(shCard.locator('.function-result-error')).toContainText('Tool "dreamwalk.sh" is disabled');
+    await expect(shCard.locator('.function-result-error')).toContainText(/disabled/i);
     expect(lab.calls()).toEqual([]);
 
     await page.screenshot({ path: info.outputPath('builtin-upgrade-migration.png') });

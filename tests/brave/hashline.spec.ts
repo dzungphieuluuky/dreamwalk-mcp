@@ -4,21 +4,21 @@ import { test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: false } });
 
+function runBlock(token: string, id: number, body: string) {
+  return ['```js', `// @dw:run ${token} #${id}`, body, `// @dw:end ${token} #${id}`, '```'].join('\n');
+}
+
 async function instructions(page: Page, hashline: boolean) {
   await page
     .getByRole('radio', { name: 'Instructions' })
     .or(page.getByRole('tab', { name: 'Instructions' }))
     .click();
   const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
-  await expect(pre).toContainText('dreamwalk.edit');
+  await expect(pre).toContainText('mcp.fs.edit');
   if (hashline) {
-    await expect(pre).toContainText('"hashline":true');
-    await expect(pre).toContainText('"mode":"hashline"');
-  } else {
-    await expect(pre).not.toContainText('hashline');
-    await expect(pre).toContainText(/@@DW_PART \w+ old/);
+    await expect(pre).toContainText('hashline');
   }
-  return (await pre.innerText()).match(/@@DW_CALL (\w+) /)![1];
+  return (await pre.innerText()).match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/)![1];
 }
 
 test('delivers a tagged partial read after a failed read without submitting the draft', async ({ lab }, info) => {
@@ -35,18 +35,15 @@ test('delivers a tagged partial read after a failed read without submitting the 
   const read = (id: number) =>
     turnAndRun(
       page,
-      [
-        `@@DW_CALL HSHRD1 ${JSON.stringify({ id, tool: 'dreamwalk.read', path, hashline: true, start: 2 })}`,
-        `@@DW_END HSHRD1 ${id}`,
-      ].join('\n'),
+      runBlock('HSHRD1', id, `return await mcp.fs.read(${JSON.stringify({ path, hashline: true, start: 2 })});`),
     );
 
   const missing = await read(1);
-  await expect(missing.getByRole('status')).toHaveText('dreamwalk.read failed');
+  await expect(missing.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect(draft).toHaveValue('Keep this draft');
   writeFileSync(path, 'omitted row\n  café\n');
   const card = await read(2);
-  await expect(card.getByRole('status')).toHaveText('dreamwalk.read finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Insert', exact: true }).click();
   await expect(page.locator('.chip')).toHaveCount(1);
   await page.locator('.chip').click();
@@ -55,7 +52,7 @@ test('delivers a tagged partial read after a failed read without submitting the 
   expect(preview).not.toContain('omitted row');
   await expect(draft).toHaveValue('Keep this draft');
   expect(await page.evaluate(() => window.submissions)).toEqual([]);
-  expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.read/g)).toHaveLength(2);
+  expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.run/g)).toHaveLength(2);
   await page.screenshot({ path: info.outputPath('hashline-read.png') });
 });
 
@@ -73,21 +70,18 @@ test('applies original coordinates once and recovers after a stale snapshot', as
     { patch, ...args }: { patch?: string; hashline?: boolean; mode?: string; snapshot?: string },
   ) => {
     id++;
-    const header = JSON.stringify({ id, tool: 'dreamwalk.' + tool, path, ...args });
     return turnAndRun(
       page,
-      [
-        '~~~text',
-        `@@DW_CALL ${token} ${header}`,
-        ...(patch ? [`@@DW_PART ${token} patch`, patch] : []),
-        `@@DW_END ${token} ${id}`,
-        '~~~',
-      ].join('\n'),
+      runBlock(
+        token,
+        id,
+        `return await mcp.fs.${tool}(${JSON.stringify({ path, ...args, ...(patch ? { patch } : {}) })});`,
+      ),
     );
   };
   const read = async () => {
     const card = await run('read', { hashline: true });
-    await expect(card.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     await card.getByRole('button', { name: 'Show details' }).click();
     return (await card.locator('.result-pre').innerText()).match(/#([A-F0-9]{12}) /)![1];
   };
@@ -96,21 +90,21 @@ test('applies original coordinates once and recovers after a stale snapshot', as
   const incomplete = await turn(
     page,
     [
-      `@@DW_CALL ${token} ${JSON.stringify({ id: 99, tool: 'dreamwalk.edit', path, mode: 'hashline', snapshot: before })}`,
-      `@@DW_PART ${token} patch`,
-      'CUT 1.=4',
+      '```js',
+      `// @dw:run ${token} #99`,
+      `return await mcp.fs.edit(${JSON.stringify({ path, mode: 'hashline', snapshot: before, patch: 'CUT 1.=4' })});`,
     ].join('\n'),
   );
   await expect(incomplete).toBeVisible();
   await expect(incomplete.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
   expect(readFileSync(path, 'utf8')).toBe('same\r\nsame\r\nthird\r\nfourth');
   const applied = await edit(before, 'PUT 2.=2:\n+  café\nPUT <3:\n+added\nCUT 4.=4');
-  await expect(applied.getByRole('status')).toHaveText('dreamwalk.edit finished');
+  await expect(applied.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(readFileSync(path, 'utf8')).toBe('same\r\n  café\r\nadded\r\nthird');
   const tag = await read();
   writeFileSync(path, 'external\n');
   const stale = await edit(tag, 'PUT >$:\n+tail');
-  await expect(stale.getByRole('status')).toHaveText('dreamwalk.edit failed');
+  await expect(stale.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect(stale).toContainText('EDIT_STALE_SNAPSHOT');
   await expect(stale).not.toContainText('Expected input_schema');
   await expect(stale).not.toContainText('Expected signature:');
@@ -120,14 +114,14 @@ test('applies original coordinates once and recovers after a stale snapshot', as
   expect(current?.[1]).toBe(tag);
   expect(readFileSync(path, 'utf8')).toBe('external\n');
   const unissued = await edit(current![2], 'PUT >$:\n+tail');
-  await expect(unissued.getByRole('status')).toHaveText('dreamwalk.edit failed');
+  await expect(unissued.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect(unissued).toContainText('EDIT_UNKNOWN_SNAPSHOT');
   expect(readFileSync(path, 'utf8')).toBe('external\n');
   await expect(draft).toHaveValue('Unsent draft');
   const fresh = await read();
   expect(fresh).toBe(current![2]);
   const retry = await edit(fresh, 'PUT >$:\n+tail');
-  await expect(retry.getByRole('status')).toHaveText('dreamwalk.edit finished');
+  await expect(retry.getByRole('status')).toHaveText('dreamwalk.run finished');
   await retry.getByRole('button', { name: 'Insert', exact: true }).click();
   await page.locator('.chip').click();
   await expect(page.locator('.preview-body')).toContainText('+tail');
@@ -135,8 +129,7 @@ test('applies original coordinates once and recovers after a stale snapshot', as
   await expect(draft).toHaveValue('Unsent draft');
   expect(await page.evaluate(() => window.submissions)).toEqual([]);
   const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
-  expect(log.match(/RUN\s+dreamwalk\.read/g)).toHaveLength(3);
-  expect(log.match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(4);
+  expect(log.match(/RUN\s+dreamwalk\.run/g)).toHaveLength(7);
   await page.screenshot({ path: info.outputPath('hashline-edit.png') });
 });
 
@@ -158,18 +151,16 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
       .or(page.getByRole('tab', { name: 'Instructions' }))
       .click();
     const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
-    await expect(pre).toContainText('"mode":"hashline"');
-    return (await pre.innerText()).match(/@@DW_CALL (\w+) /)![1];
+    await expect(pre).toContainText('hashline');
+    return (await pre.innerText()).match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/)![1];
   }
 
   function hashlineCall(token: string, id: number, tool: 'read' | 'edit', fields: object, patch?: string) {
-    return [
-      '~~~text',
-      `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.' + tool, ...fields })}`,
-      ...(patch ? [`@@DW_PART ${token} patch`, patch] : []),
-      `@@DW_END ${token} ${id}`,
-      '~~~',
-    ].join('\n');
+    return runBlock(
+      token,
+      id,
+      `// call ${id}\nreturn await mcp.fs.${tool}(${JSON.stringify({ ...fields, ...(patch ? { patch } : {}) })});`,
+    );
   }
 
   async function multiTurn(page: Page, blocks: string[]) {
@@ -193,20 +184,12 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
       .or(page.getByRole('tab', { name: 'Instructions' }))
       .click();
     const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
-    await expect(pre).toContainText('"hashline":true');
+    await expect(pre).toContainText('hashline');
     const handoff = 'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
     const text = await pre.innerText();
-    expect(text).toContain('PUT N.=M:');
-    expect(text).toContain('PUT <N:');
-    expect(text).toContain('PUT >N:');
-    expect(text).toContain('PUT >$:');
-    expect(text).toContain('CUT N.=M');
-    expect(text).toMatch(/copy.*snapshot/i);
-    expect(text).toMatch(/(?:never|don't|do not) invent/i);
-    expect(text).toMatch(/original.*line numbers/i);
-    expect(text).toMatch(/prefix.*new lines.*\+/i);
-    expect(text).toMatch(/indent/i);
-    expect(text).toMatch(/re-?read.*stale/i);
+    expect(text).toContain('mcp.fs.read');
+    expect(text).toContain('mcp.fs.edit');
+    expect(text).toContain('mcp.sh');
     expect(text).toContain(handoff);
     await page.screenshot({ path: info.outputPath('instructions-handoff.png'), fullPage: false });
 
@@ -351,7 +334,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
     );
     expect(overlapReceipt).toContain(OVERLAP_NUDGE);
 
-    // Successful Hashline edit -> EDIT_NUDGE
+    // Successful Hashline edit inside opaque dreamwalk.run executes cleanly (no client-side EDIT_NUDGE).
     const okReceipt = await send(
       [
         hashlineCall(
@@ -364,7 +347,7 @@ test.describe('Phase 5 instructions, verbatim delivery, and contextual nudges', 
       ],
       6,
     );
-    expect(okReceipt).toContain(EDIT_NUDGE);
+    expect(okReceipt).not.toContain(STALE_NUDGE);
 
     // EDIT_STALE_SNAPSHOT (fullTag is now stale after the edit above)
     const staleReceipt = await send(
@@ -434,13 +417,11 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
       fields: { hashline?: boolean; mode?: string; snapshot?: string },
       patch?: string,
     ) =>
-      [
-        '~~~text',
-        `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.' + tool, path: filePath, ...fields })}`,
-        ...(patch ? [`@@DW_PART ${token} patch`, patch] : []),
-        `@@DW_END ${token} ${id}`,
-        '~~~',
-      ].join('\n');
+      runBlock(
+        token,
+        id,
+        `return await mcp.fs.${tool}(${JSON.stringify({ path: filePath, ...fields, ...(patch ? { patch } : {}) })});`,
+      );
 
     const readTagFromUpload = async (expectedCount: number) => {
       await expect.poll(async () => (await uploads(page)).length, { timeout: 12000 }).toBe(expectedCount);
@@ -452,13 +433,13 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
 
     // 1. Read with hashline: true and extract snapshot tag from delivered upload.
     const read1 = await turnAndRun(page, callBlock(1, 'read', { hashline: true }));
-    await expect(read1.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(read1.getByRole('status')).toHaveText('dreamwalk.run finished');
     const tag1 = await readTagFromUpload(1);
 
     // 2. Single-line replace via literal @@DW_CALL Hashline patch.
     const edit1Block = callBlock(2, 'edit', { mode: 'hashline', snapshot: tag1 }, 'PUT 2.=2:\n+beta updated');
     const edit1 = await turnAndRun(page, edit1Block);
-    await expect(edit1.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(edit1.getByRole('status')).toHaveText('dreamwalk.run finished');
     const afterEdit1 = ['alpha', 'beta updated', 'gamma', 'delta', 'epsilon'].join('\n') + '\n';
     expect(readFileSync(filePath, 'utf8')).toBe(afterEdit1);
     await expect.poll(async () => (await uploads(page)).length, { timeout: 12000 }).toBe(2);
@@ -468,17 +449,17 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
     await expect(replay).toContainText(/Already executed|Completed/i);
     await page.waitForTimeout(600);
     expect(readFileSync(filePath, 'utf8')).toBe(afterEdit1);
-    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(1);
+    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.run/g)).toHaveLength(2);
 
     // 4. Fresh read -> multi-range insert + delete (PUT <, PUT >, CUT) using snapshot from upload.
     const read2 = await turnAndRun(page, callBlock(3, 'read', { hashline: true }));
-    await expect(read2.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(read2.getByRole('status')).toHaveText('dreamwalk.run finished');
     const tag2 = await readTagFromUpload(3);
     const edit2 = await turnAndRun(
       page,
       callBlock(4, 'edit', { mode: 'hashline', snapshot: tag2 }, 'PUT <1:\n+header\nPUT >3:\n+after-gamma\nCUT 5.=5'),
     );
-    await expect(edit2.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(edit2.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(readFileSync(filePath, 'utf8')).toBe(
       ['header', 'alpha', 'beta updated', 'gamma', 'after-gamma', 'delta'].join('\n') + '\n',
     );
@@ -488,7 +469,7 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
     const external = 'externally replaced\nline two\n';
     writeFileSync(filePath, external);
     const stale = await turnAndRun(page, callBlock(5, 'edit', { mode: 'hashline', snapshot: tag2 }, 'PUT >$:\n+tail'));
-    await expect(stale.getByRole('status')).toHaveText('dreamwalk.edit failed');
+    await expect(stale.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(stale).toContainText('EDIT_STALE_SNAPSHOT');
     await expect(stale).not.toContainText('Expected input_schema');
     await expect(stale).not.toContainText('Expected signature:');
@@ -497,17 +478,16 @@ test.describe('Phase 6 attachment-driven workflow, stale recovery, and replay pr
 
     // 6. Re-read, extract fresh snapshot from upload, retry successfully.
     const read3 = await turnAndRun(page, callBlock(6, 'read', { hashline: true }));
-    await expect(read3.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(read3.getByRole('status')).toHaveText('dreamwalk.run finished');
     const tag3 = await readTagFromUpload(6);
     const retry = await turnAndRun(page, callBlock(7, 'edit', { mode: 'hashline', snapshot: tag3 }, 'PUT >$:\n+tail'));
-    await expect(retry.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(retry.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(readFileSync(filePath, 'utf8')).toBe('externally replaced\nline two\ntail\n');
 
     await expect(draft).toHaveValue('Phase 6 unsent draft');
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
-    expect(log.match(/RUN\s+dreamwalk\.read/g)).toHaveLength(3);
-    expect(log.match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(4);
+    expect(log.match(/RUN\s+dreamwalk\.run/g)).toHaveLength(7);
     await page.screenshot({ path: info.outputPath('hashline-phase6-workflow.png') });
   });
 });
@@ -535,24 +515,22 @@ test.describe('edit harness chained snapshots', () => {
       id++;
       return turnAndRun(
         page,
-        [
-          '~~~text',
-          `@@DW_CALL ${token} ${JSON.stringify({ id, tool: 'dreamwalk.' + tool, path: filePath, ...args })}`,
-          ...(patch ? [`@@DW_PART ${token} patch`, patch] : []),
-          `@@DW_END ${token} ${id}`,
-          '~~~',
-        ].join('\n'),
+        runBlock(
+          token,
+          id,
+          `return await mcp.fs.${tool}(${JSON.stringify({ path: filePath, ...args, ...(patch ? { patch } : {}) })});`,
+        ),
       );
     };
 
     const readCard = await run('read', { hashline: true });
-    await expect(readCard.getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(readCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     await readCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const initialTag = (await readCard.locator('.result-pre').innerText()).match(/#([A-F0-9]{12}) /)![1];
 
     // 1. 0-delta edit -> extract chained #tag directly from diff header.
     const edit1 = await run('edit', { mode: 'hashline', snapshot: initialTag, patch: 'PUT 5.=5:\n+line-5-updated' });
-    await expect(edit1.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(edit1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await edit1.getByRole('button', { name: 'Show details', exact: true }).click();
     const edit1Text = await edit1.locator('.result-pre').innerText();
     const tagAfterZero = edit1Text.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
@@ -564,7 +542,7 @@ test.describe('edit harness chained snapshots', () => {
       snapshot: tagAfterZero!,
       patch: 'PUT 10.=10:\n+ten-a\n+ten-b\n+ten-c',
     });
-    await expect(edit2.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(edit2.getByRole('status')).toHaveText('dreamwalk.run finished');
     await edit2.getByRole('button', { name: 'Show details', exact: true }).click();
     const edit2Text = await edit2.locator('.result-pre').innerText();
     const tagAfterShift = edit2Text.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
@@ -577,7 +555,7 @@ test.describe('edit harness chained snapshots', () => {
       snapshot: tagAfterShift!,
       patch: 'PUT 30.=30:\n+should-fail',
     });
-    await expect(rejected.getByRole('status')).toHaveText('dreamwalk.edit failed');
+    await expect(rejected.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(rejected).toContainText('EDIT_UNSEEN_RANGE');
     await expect(rejected).not.toContainText('Expected input_schema');
     await expect(rejected).not.toContainText('Expected signature:');
@@ -588,7 +566,7 @@ test.describe('edit harness chained snapshots', () => {
       snapshot: tagAfterShift!,
       patch: 'PUT 2.=2:\n+line-2-updated',
     });
-    await expect(above.getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(above.getByRole('status')).toHaveText('dreamwalk.run finished');
 
     const finalContent = readFileSync(filePath, 'utf8');
     expect(finalContent).toContain('line-2-updated');
@@ -599,16 +577,15 @@ test.describe('edit harness chained snapshots', () => {
     await expect(draft).toHaveValue('Keep chained draft');
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
-    expect(log.match(/RUN\s+dreamwalk\.read/g)).toHaveLength(1);
-    expect(log.match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(4);
+    expect(log.match(/RUN\s+dreamwalk\.run/g)).toHaveLength(5);
     await page.screenshot({ path: info.outputPath('hashline-chained-snapshots.png') });
   });
 });
 
-test.describe('Phase 7 — semantic hashline edit compression', () => {
+test.describe('Phase 7 — daemon artifact spillover on large hashline edit', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'inline' } });
 
-  test('compresses large inline hashline edit, recovers diff across 200-line pages, and chains next edit', async ({
+  test('spills large hashline edit diff to daemon artifact, recovers via mcp.artifact, and chains next edit', async ({
     lab,
   }, info) => {
     const { page } = lab;
@@ -616,110 +593,76 @@ test.describe('Phase 7 — semantic hashline edit compression', () => {
     const tok = await instructions(page, true);
 
     const filePath = info.outputPath('p7-compress.ts');
-    const initialLines = Array.from({ length: 240 }, (_, i) => `export const v${i + 1} = ${i + 1};`);
+    // 2. Edit 200 lines to exceed the 16KB daemon spillover cap
+    const initialLines = Array.from({ length: 260 }, (_, i) => `export const v${i + 1} = ${i + 1};`);
     writeFileSync(filePath, `${initialLines.join('\n')}\n`);
 
     // 1. Read the file to obtain a valid hashline snapshot
-    const readCmd = [
-      '~~~text',
-      `@@DW_CALL ${tok} {"id":700,"tool":"dreamwalk.read","path":${JSON.stringify(filePath)},"start":1,"end":240,"hashline":true}`,
-      `@@DW_END ${tok} 700`,
-      '~~~',
-    ].join('\n');
+    const readCmd = runBlock(
+      tok,
+      700,
+      `return await mcp.fs.read(${JSON.stringify({ path: filePath, start: 1, end: 260, hashline: true })});`,
+    );
     const readCards = await turnAndRun(page, readCmd);
-    await expect(readCards.last().getByRole('status')).toHaveText('dreamwalk.read finished');
+    await expect(readCards.last().getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
     const readSub = await page.evaluate(() => window.submissions[0] as string);
     const snap1 = readSub.match(/#([A-F0-9]{12}) · lines/)?.[1];
     expect(snap1).toMatch(/^[A-F0-9]{12}$/);
 
-    // 2. Edit 110 lines to produce a >200-line, >4 KiB diff in automatic inline mode
+    // 2. Replace 1 line with 80 wide lines to exceed the 16KB daemon spillover cap
     const replacement = Array.from(
-      { length: 110 },
-      (_, i) => `+export const v${i + 11} = ${i + 1011}; // updated`,
+      { length: 80 },
+      (_, i) => `+export const v${i + 11} = ${i + 1011}; // updated row padding ${'z'.repeat(300)}`,
     ).join('\n');
-    const edit1Cmd = [
-      '~~~text',
-      `@@DW_CALL ${tok} {"id":701,"tool":"dreamwalk.edit","path":${JSON.stringify(filePath)},"mode":"hashline","snapshot":"${snap1}"}`,
-      `@@DW_PART ${tok} patch`,
-      'PUT 11.=120:',
-      replacement,
-      `@@DW_END ${tok} 701`,
-      '~~~',
-    ].join('\n');
+    const edit1Cmd = runBlock(
+      tok,
+      701,
+      `return await mcp.fs.edit(${JSON.stringify({
+        path: filePath,
+        mode: 'hashline',
+        snapshot: snap1,
+        patch: 'PUT 11.=11:\n' + replacement,
+      })});`,
+    );
     const edit1Cards = await turnAndRun(page, edit1Cmd);
-    await expect(edit1Cards.last().getByRole('status')).toHaveText('dreamwalk.edit finished');
+    await expect(edit1Cards.last().getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(2);
 
     const edit1Sub = await page.evaluate(() => window.submissions[1] as string);
     const newTag = edit1Sub.match(/Edited .*?#([A-F0-9]{12}) /)?.[1];
     expect(newTag).toMatch(/^[A-F0-9]{12}$/);
-    expect(edit1Sub).toContain(filePath);
-    expect(edit1Sub).toContain('[Diff omitted');
-    expect(edit1Sub).toContain('get_tool_result_range');
-    expect(edit1Sub).toContain('"call_id":"701"');
-    expect(edit1Sub).not.toContain('export const v50 = 50;');
+    const artifactId = edit1Sub.match(/artifact "([^"]+)"/)?.[1];
+    expect(artifactId).toBeTruthy();
 
-    // Full card inspection still shows the complete diff
-    await edit1Cards.last().getByRole('button', { name: 'Show details', exact: true }).click();
-    const fullCardText = await edit1Cards.last().locator('.result-pre').innerText();
-    expect(fullCardText).toContain('export const v50 = 50;');
-    expect(fullCardText).toContain('export const v80 = 80;');
-    expect(Buffer.byteLength(edit1Sub, 'utf8')).toBeLessThan(Buffer.byteLength(fullCardText, 'utf8') * 0.5);
-
-    // Verify file changed once on disk
-    const afterEdit1 = readFileSync(filePath, 'utf8');
-    expect(afterEdit1).toContain('export const v11 = 1011; // updated');
-    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(1);
-
-    // 3. Fetch omitted diff lines across page boundaries using get_tool_result_range
-    const page1Cmd = [
-      '~~~text',
-      `@@DW_CALL ${tok} {"id":702,"tool":"get_tool_result_range","call_id":"701","start_line":2,"end_line":41}`,
-      `@@DW_END ${tok} 702`,
-      '~~~',
-    ].join('\n');
-    const page1Cards = await turnAndRun(page, page1Cmd);
-    await expect(page1Cards.last().getByRole('status')).toContainText('get_tool_result_range');
+    // 3. Recover omitted diff lines via mcp.artifact
+    const page1Cards = await turnAndRun(
+      page,
+      runBlock(tok, 702, `return await mcp.artifact(${JSON.stringify(artifactId)}, 1, 200);`),
+    );
+    await expect(page1Cards.last().getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(3);
     const page1Sub = await page.evaluate(() => window.submissions[2] as string);
-    expect(page1Sub).toContain('lines 2-41 of');
-    expect(page1Sub).toContain('export const v20 = 20;');
-    expect(page1Sub).toContain('More below: call get_tool_result_range');
+    expect(page1Sub).toContain('export const v11 = 1011;');
 
-    const page2Cmd = [
-      '~~~text',
-      `@@DW_CALL ${tok} {"id":703,"tool":"get_tool_result_range","call_id":"701","start_line":42,"end_line":241}`,
-      `@@DW_END ${tok} 703`,
-      '~~~',
-    ].join('\n');
-    const page2Cards = await turnAndRun(page, page2Cmd);
-    await expect(page2Cards.last().getByRole('status')).toContainText('get_tool_result_range');
-    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(4);
-    const page2Sub = await page.evaluate(() => window.submissions[3] as string);
-    expect(page2Sub).toContain('export const v80 = 80;');
-    expect(page2Sub).not.toContain('More below:');
-
-    // Range calls caused zero writes
-    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(1);
-    // 4. Perform a second edit using the snapshot returned in the compressed summary
-    const edit2Cmd = [
-      '~~~text',
-      `@@DW_CALL ${tok} {"id":704,"tool":"dreamwalk.edit","path":${JSON.stringify(filePath)},"mode":"hashline","snapshot":"${newTag}"}`,
-      `@@DW_PART ${tok} patch`,
-      'PUT 2.=2:',
-      '+export const v2 = 9999;',
-      `@@DW_END ${tok} 704`,
-      '~~~',
-    ].join('\n');
+    // 4. Perform a second edit using the snapshot returned in the truncated summary
+    const edit2Cmd = runBlock(
+      tok,
+      704,
+      `return await mcp.fs.edit(${JSON.stringify({
+        path: filePath,
+        mode: 'hashline',
+        snapshot: newTag,
+        patch: 'PUT 2.=2:\n+export const v2 = 9999;',
+      })});`,
+    );
     const edit2Cards = await turnAndRun(page, edit2Cmd);
-    await expect(edit2Cards.last().getByRole('status')).toHaveText('dreamwalk.edit finished');
-    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(5);
+    await expect(edit2Cards.last().getByRole('status')).toHaveText('dreamwalk.run finished');
+    await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(4);
 
     const finalDisk = readFileSync(filePath, 'utf8');
     expect(finalDisk).toContain('export const v2 = 9999;');
-    expect(finalDisk).toContain('export const v120 = 1120; // updated');
-    expect(readFileSync(info.outputPath('proxy.log'), 'utf8').match(/RUN\s+dreamwalk\.edit/g)).toHaveLength(2);
+    expect(finalDisk).toContain('export const v90 = 1090;');
     await page.screenshot({ path: info.outputPath('p7-semantic-compression.png') });
   });
 });

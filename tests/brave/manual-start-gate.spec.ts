@@ -40,14 +40,14 @@ test.describe('manual-start gate for automation chain', () => {
 
     // Genuine user click on card 2 runs it, auto-attaches & auto-submits it, and arms the conversation
     await card2.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card2.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card2.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
     // Card 1 above must NOT retroactively execute
     expect(calls().map(c => c.args.message)).toEqual(['old-turn-2']);
 
     // Turn 3 arriving after arming auto-executes, auto-attaches, and auto-submits without clicking Run
     const card3 = await turn(page, call('echo', 3, 'armed-turn-3'));
-    await expect(card3.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card3.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(2);
     expect(calls().map(c => c.args.message)).toEqual(['old-turn-2', 'armed-turn-3']);
     // Card 1 above must still show Paused · Click Run (never misleadingly inherit Completed)
@@ -64,7 +64,7 @@ test.describe('manual-start gate for automation chain', () => {
 
     const card1 = await turn(page, call('echo', 1, 'before-reload'));
     await card1.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card1.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     await page.reload();
@@ -87,7 +87,7 @@ test.describe('manual-start gate for automation chain', () => {
 
     const card1 = await turn(page, call('echo', 1, 'chat-a-first'));
     await card1.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card1.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     // Switch to another concrete conversation
@@ -124,7 +124,7 @@ test.describe('manual-start gate for automation chain', () => {
     const card1 = await turn(page, call('echo', 1, 'new-chat-turn-1'));
     await expect(card1.locator('.dw-lifecycle-pill')).toContainText('Paused · Click Run');
     await card1.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card1.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     // Promote /new -> /c/promoted-chat
@@ -134,7 +134,7 @@ test.describe('manual-start gate for automation chain', () => {
     });
 
     const card2 = await turn(page, call('echo', 2, 'promoted-turn-2'));
-    await expect(card2.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card2.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(2);
     expect(calls().map(c => c.args.message)).toEqual(['new-chat-turn-1', 'promoted-turn-2']);
   });
@@ -160,7 +160,7 @@ test.describe('manual-start gate for automation chain', () => {
     expect(calls()).toEqual([]);
 
     await card3.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card3.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card3.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     // Simulate both real-world DOM mutations in an old chat session:
@@ -211,7 +211,7 @@ test.describe('manual-start gate for automation chain', () => {
 
     const card1 = await turn(page, call('echo', 310, 'NEW_CHAT_ARM'));
     await card1.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card1.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     // Simulate SPA navigation from armed /new to an old chat whose DOM replaces the arming card.
@@ -264,7 +264,7 @@ test.describe('manual-start gate for automation chain', () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
 
-    await expect(card1.getByRole('status')).toHaveText('sample.slow finished');
+    await expect(card1.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page)).toHaveLength(1);
 
     await expect

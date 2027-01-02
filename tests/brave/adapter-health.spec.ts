@@ -225,7 +225,7 @@ test.describe('Phase 4 adapter health and recovery', () => {
 
       const cards = await turn(page, call('echo', 1, 'manual-run-ok'));
       await cards.first().getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(cards.first().getByRole('status')).toContainText('sample.echo finished');
+      await expect(cards.first().getByRole('status')).toContainText('dreamwalk.run finished');
       expect(lab.calls()).toHaveLength(1);
       expect(await submissions(page)).toEqual([]);
 

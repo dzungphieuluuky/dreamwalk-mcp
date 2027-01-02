@@ -29,6 +29,24 @@ async function openHoverItem(page: Page, name: string | RegExp) {
   return item;
 }
 
+async function clickHoverItem(page: Page, name: string | RegExp) {
+  const trigger = page.getByRole('button', { name: /MCP Settings -/ });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const item = page.getByRole('button', { name, exact: typeof name === 'string' });
+    if (!(await item.isVisible())) {
+      await expect(trigger).toBeVisible({ timeout: 5_000 });
+      await trigger.hover({ timeout: 5_000 });
+      await expect(item).toBeVisible({ timeout: 5_000 });
+    }
+    try {
+      await item.click({ timeout: 3_000 });
+      return;
+    } catch (err) {
+      if (attempt === 2) throw err;
+    }
+  }
+}
+
 async function mountedSidebarCount(page: Page): Promise<number> {
   return page.evaluate(() => {
     const host = document.getElementById('mcp-sidebar-shadow-host');
@@ -134,14 +152,13 @@ baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async
 
     const hiddenCard = await turn(page, call('echo', 1, 'hidden-sidebar-call'));
     await hiddenCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(hiddenCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(hiddenCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(readCalls()).toHaveLength(1);
     expect(readCalls()[0]!.args.message).toBe('hidden-sidebar-call');
     expect(await mountedSidebarCount(page)).toBe(0);
 
     // Open Sidebar -> mounts React root and flips popover label to Hide Sidebar immediately.
-    const openBtn = await openHoverItem(page, 'Show Sidebar');
-    await openBtn.click({ timeout: 8_000 });
+    await clickHoverItem(page, 'Show Sidebar');
     await expect.poll(async () => mountedSidebarCount(page), { timeout: 8_000 }).toBeGreaterThan(0);
     await expect(
       page
@@ -149,23 +166,23 @@ baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async
         .or(page.getByTitle('Expand sidebar', { exact: true }))
         .filter({ visible: true }),
     ).toBeVisible({ timeout: 5_000 });
-    const hideSidebarBtn = await openHoverItem(page, 'Hide Sidebar');
+    await openHoverItem(page, 'Hide Sidebar');
     await page.screenshot({ path: info.outputPath('step3-sidebar-open.png'), animations: 'disabled' });
 
     // Hide Sidebar -> wait >300ms -> React root unmounted and label flips back to Show Sidebar.
-    await hideSidebarBtn.click({ timeout: 8_000 });
+    await clickHoverItem(page, 'Hide Sidebar');
     await page.waitForTimeout(350);
     expect(await mountedSidebarCount(page)).toBe(0);
     await expect(page.locator('#mcp-sidebar-shadow-host')).not.toBeVisible();
-    const reopenedShowBtn = await openHoverItem(page, 'Show Sidebar');
+    await openHoverItem(page, 'Show Sidebar');
     await page.screenshot({ path: info.outputPath('step3-sidebar-hidden.png'), animations: 'disabled' });
 
     // Rapid Show -> Hide -> Show within 100ms must end visible and populated (no blank unmount race).
-    await reopenedShowBtn.click({ timeout: 8_000 });
+    await clickHoverItem(page, 'Show Sidebar');
     await page.waitForTimeout(20);
-    await (await openHoverItem(page, 'Hide Sidebar')).click({ timeout: 8_000 });
+    await clickHoverItem(page, 'Hide Sidebar');
     await page.waitForTimeout(20);
-    await (await openHoverItem(page, 'Show Sidebar')).click({ timeout: 8_000 });
+    await clickHoverItem(page, 'Show Sidebar');
     await page.waitForTimeout(400);
 
     expect(await mountedSidebarCount(page)).toBeGreaterThan(0);

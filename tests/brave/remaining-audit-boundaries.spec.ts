@@ -7,7 +7,7 @@ test('banner text in echo output does not fabricate Summary or Tests markdown', 
 
   const banner = '==== RELEASE NOTES ====\nLine 1\nLine 2\n';
   const cards = await turnAndRun(page, call('echo', 924, banner));
-  await expect(cards.first().getByRole('status')).toHaveText('sample.echo finished');
+  await expect(cards.first().getByRole('status')).toHaveText('dreamwalk.run finished');
 
   const insertBtn = cards.first().getByRole('button', { name: 'Insert', exact: true });
   if (await insertBtn.isVisible().catch(() => false)) {

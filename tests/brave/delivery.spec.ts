@@ -11,15 +11,18 @@ declare global {
 const uploads = (page: Page) => page.evaluate(() => Promise.all(window.uploads.map(file => file.text())));
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
 
-test('missing local results display a failure without dispatching to the proxy', async ({ lab }, info) => {
+test('missing daemon artifacts return null without dispatching upstream tool calls', async ({ lab }, info) => {
   await lab.connect();
   const { page } = lab;
-  const request = call('echo', 811, 'Already executed: missing')
-    .replace('sample.echo', 'get_tool_result_range')
-    .replace('"message"', '"call_id"');
+  const request = [
+    '// @dw:run BRVTST #811',
+    'return await mcp.artifact("missing-artifact-id");',
+    '// @dw:end BRVTST #811',
+  ].join('\n');
   const card = await turnAndRun(page, request);
-  await expect(card.getByRole('status')).toHaveText('get_tool_result_range failed');
-  await expect(card).toContainText('No stored result');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
+  await card.getByRole('button', { name: 'Show details', exact: true }).click();
+  await expect(card.locator('.result-pre')).toHaveText('null');
   await page.screenshot({ path: info.outputPath('missing.png') });
   expect(lab.calls()).toEqual([]);
 });
@@ -32,7 +35,7 @@ test.describe('attachment without host receipt', () => {
     const rows = Array.from({ length: 100 }, (_, i) => `unseen row ${i} ${'z'.repeat(50)}`).join('\n');
     await turnAndRun(page, call('echo', 801, rows));
     await expect.poll(() => uploads(page)).toHaveLength(1);
-    await expect(page.locator('.function-block').last().getByRole('status')).toHaveText('sample.echo finished');
+    await expect(page.locator('.function-block').last().getByRole('status')).toHaveText('dreamwalk.run finished');
     await page.locator('form').evaluate(form => (form as HTMLFormElement).reset());
     await turnAndRun(page, call('echo', 802, rows));
     await expect.poll(() => uploads(page)).toHaveLength(2);
@@ -61,12 +64,12 @@ for (const autoExecute of [false, true]) {
           await page.waitForTimeout(900);
           expect(calls()).toEqual([]);
           await run.click();
-          await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+          await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
           if (autoInsert) await expect.poll(() => uploads(page)).toEqual([expect.stringContaining('unique result')]);
           if (sends)
             await expect
               .poll(() => submissions(page))
-              .toEqual([expect.stringContaining('dw-result-001-sample-echo.txt')]);
+              .toEqual([expect.stringContaining('dw-result-001-dreamwalk-run.txt')]);
           // Include the submit timer and edit grace period even when no submit is expected.
           await page.waitForTimeout(2600);
           expect(calls()).toHaveLength(1);
@@ -95,10 +98,10 @@ test.describe('automatic conversation', () => {
     );
     const sent = await submissions(page);
     expect(sent).toHaveLength(2);
-    expect(sent[0].match(/dw-result-[\w-]+\.txt/g)).toEqual(['dw-result-001-sample-echo.txt']);
+    expect(sent[0].match(/dw-result-[\w-]+\.txt/g)).toEqual(['dw-result-001-dreamwalk-run.txt']);
     expect(sent[1].match(/dw-result-[\w-]+\.txt/g)).toEqual([
-      'dw-result-002-sample-slow.txt',
-      'dw-result-003-sample-echo.txt',
+      'dw-result-002-dreamwalk-run.txt',
+      'dw-result-003-dreamwalk-run.txt',
     ]);
     expect(attachmentPrompt(sent[1])).not.toBe(attachmentPrompt(sent[0]));
   });
@@ -163,14 +166,14 @@ test.describe('coding conversation', () => {
     for (const [i, [name, message, expected]] of steps.entries()) {
       const card = await turn(lab.page, call(name, i + 1, message));
       await card.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(card.getByRole('status')).toHaveText('sample.' + name + (i === 2 ? ' failed' : ' finished'));
+      await expect(card.getByRole('status')).toHaveText('dreamwalk.run ' + (i === 2 ? 'failed' : 'finished'));
       await expect.poll(() => submissions(lab.page)).toHaveLength(i + 1);
       const receipt = (await submissions(lab.page))[i];
-      const filename = `dw-result-00${i + 1}-${i === 2 ? 'FAILED-' : ''}sample-${name.replaceAll('_', '-')}.txt`;
+      const filename = `dw-result-00${i + 1}-${i === 2 ? 'FAILED-' : ''}dreamwalk-run.txt`;
       expect(await lab.page.evaluate(index => window.uploads[index].name, i)).toBe(filename);
       expect(receipt).toContain(filename);
       const nudges = Object.values(NUDGES).filter(text => receipt.includes(text));
-      expect(nudges).toEqual(i === 2 ? [NUDGES.failure] : i === 6 ? [NUDGES.verification] : []);
+      expect(nudges).toEqual(i === 2 ? [NUDGES.failure] : []);
       const prompt = attachmentPrompt(receipt);
       expect(prompt).not.toBe(previousPrompt);
       previousPrompt = prompt;

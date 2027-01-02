@@ -39,6 +39,9 @@ export function codingNudge(
   failed = false,
   errorCode?: string,
 ): Nudge | undefined {
+  if (failed && tool === 'dreamwalk.run') {
+    return errorCode && Object.hasOwn(HASHLINE_ERROR_NUDGES, errorCode) ? HASHLINE_ERROR_NUDGES[errorCode] : 'failure';
+  }
   const capability = toolCapability(tool);
   if (capability === 'edit' || /(?:^|\.)edit_file$/.test(tool)) {
     if (failed && errorCode && Object.hasOwn(HASHLINE_ERROR_NUDGES, errorCode)) {

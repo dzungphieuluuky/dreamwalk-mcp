@@ -39,7 +39,7 @@ test('staged chips persist across reload and chat switches and clear after submi
   await page.locator('[data-testid="send-button"]').click();
   await expect
     .poll(() => page.evaluate(() => window.submissions))
-    .toEqual([expect.stringMatching(/continue[\s\S]*dw-result-001-sample-echo\.txt/)]);
+    .toEqual([expect.stringMatching(/continue[\s\S]*dw-result-001-dreamwalk-run\.txt/)]);
 
   // Reload Chat A again -> no stale chips remain
   await page.reload();

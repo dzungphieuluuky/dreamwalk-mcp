@@ -18,7 +18,7 @@ async function armGoogle(page: Page, settleSubmit = false, keepTurn = false) {
   await response(page, call('echo', 999, 'arm-session'));
   const card = page.locator('main .function-block:visible').last();
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   if (settleSubmit) {
     const progress = page.getByRole('progressbar', { name: 'Uploading file' });
     await expect(progress).toBeVisible();
@@ -126,11 +126,11 @@ test('manual AI Mode result preserves a draft and reaches the local file picker'
   await response(page, call('echo', 7, 'Hello Dreamwalk'));
   const card = page.locator('main .function-block:visible');
   await card.getByRole('button', { name: 'Run', exact: true }).click({ timeout: 8000 });
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect(page.getByRole('progressbar', { name: 'Uploading file' })).toBeVisible();
   await page.locator('[role=progressbar]').evaluate(node => node.remove());
-  expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-007-sample-echo.txt']);
+  expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-007-dreamwalk-run.txt']);
   expect(await page.evaluate(() => window.uploads[0].text())).toBe('Hello Dreamwalk');
   await expect(card.getByRole('button', { name: 'Attached!' })).toBeVisible();
   await expect(draft).toHaveValue('Keep this draft 🦀');
@@ -146,7 +146,7 @@ test('manual AI Mode result preserves a draft and reaches the local file picker'
   expect(await page.evaluate(() => window.uploads.length)).toBe(1);
 });
 
-test('manual insertion reports overflow without changing the composer', async ({ lab }) => {
+test('manual insertion inserts spilled large output hint without auto-submitting', async ({ lab }) => {
   await lab.connect();
   const { page } = lab;
   await openGoogle(page);
@@ -155,10 +155,10 @@ test('manual insertion reports overflow without changing the composer', async ({
   await response(page, call('large', 5, 'end'));
   const card = page.locator('main .function-block:visible');
   await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Insert', exact: true }).click();
-  await expect(card.getByText('Check length or attach file')).toBeVisible();
-  await expect(draft).toHaveValue('preserved');
-  expect(await page.evaluate(() => [window.uploads.length, window.submissions.length])).toEqual([0, 0]);
+  await expect(card.getByText('Inserted!')).toBeVisible();
+  expect(await page.evaluate(() => window.submissions)).toEqual([]);
 });
 
 test('keyboard settings, composer replacement and re-entry keep one control and saved preferences', async ({
@@ -267,7 +267,7 @@ test('external Send starts a fresh turn after a delayed prompt clear on reload',
     .evaluate(node => node.remove(), undefined, { timeout: 8000 });
   await expect
     .poll(() => page.evaluate(() => window.submissions))
-    .toEqual(['new question', expect.stringContaining('053-sample-echo.txt')]);
+    .toEqual(['new question', expect.stringContaining('053-dreamwalk-run.txt')]);
   expect(
     lab
       .calls()
@@ -276,7 +276,7 @@ test('external Send starts a fresh turn after a delayed prompt clear on reload',
   ).toEqual(['fresh answer']);
 });
 
-test('unfenced @@DW_CALL rendered in <p> elements mounts a runnable card and executes when clicked', async ({
+test('unfenced // @dw:run rendered in <p> elements mounts a runnable card and executes when clicked', async ({
   lab,
 }, info) => {
   await lab.connect();
@@ -289,9 +289,9 @@ test('unfenced @@DW_CALL rendered in <p> elements mounts a runnable card and exe
     const turn = document.createElement('div');
     turn.dataset.containerId = 'main-col';
     turn.innerHTML = [
-      `<p>@@DW_CALL ${token} {"id":41,"tool":"sample.start_process","timeout_ms":30000}\u200B<sup data-turn-source-index="1">1</sup></p>`,
-      `<p>echo "unfenced-ok"</p>`,
-      `<p>@@DW_END ${token} 41</p>`,
+      `<p>// @dw:run ${token} #41 {"timeout_ms":30000}\u200B<sup data-turn-source-index="1">1</sup></p>`,
+      `<p>return await mcp.sample.start_process({ command: 'echo "unfenced-ok"', timeout_ms: 30000 });</p>`,
+      `<p>// @dw:end ${token} #41</p>`,
     ].join('');
     main.append(turn);
   }, token);
@@ -299,7 +299,7 @@ test('unfenced @@DW_CALL rendered in <p> elements mounts a runnable card and exe
   const card = page.locator('main .function-block:visible').last();
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await expect.poll(() => lab.calls().length).toBe(1);
   expect(lab.calls()[0]).toMatchObject({
     name: 'start_process',
@@ -333,7 +333,7 @@ test.describe('automatic AI Mode delivery', () => {
     await response(page, call('echo', 54, 'first'));
     const progress = page.getByRole('progressbar', { name: 'Uploading file' });
     await progress.evaluate(node => node.remove());
-    await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/054-sample-echo/);
+    await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/054-dreamwalk-run/);
     const delivered = async () => (await (await page.request.get(metrics)).json()).totals.deliveredTokensEst;
     await expect.poll(delivered).toBeGreaterThan(0);
     const previous = await delivered();
@@ -343,7 +343,7 @@ test.describe('automatic AI Mode delivery', () => {
       .locator('body > button[data-xid="input-plate-send-button"]')
       .evaluate(node => node.setAttribute('hidden', ''));
     const submissions = () => page.evaluate(() => window.submissions);
-    await expect.poll(submissions).toEqual([expect.stringContaining('054-sample-echo.txt')]);
+    await expect.poll(submissions).toEqual([expect.stringContaining('054-dreamwalk-run.txt')]);
     const prompt = (await submissions())[0];
     const file = await page.evaluate(() => window.uploads[0].text());
     await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.removeAttribute('hidden'));
@@ -359,7 +359,7 @@ test.describe('automatic AI Mode delivery', () => {
     await page.screenshot({ path: info.outputPath('external-send.png') });
     await expect
       .poll(submissions)
-      .toEqual([expect.stringContaining('054-sample-echo.txt'), expect.stringContaining('055-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('054-dreamwalk-run.txt'), expect.stringContaining('055-dreamwalk-run.txt')]);
     expect(lab.calls().map(c => c.args.message)).toEqual(['arm-session', 'first', 'second']);
   });
 
@@ -394,6 +394,9 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(settings(page)).toBeVisible();
     await page.waitForTimeout(600);
     await response(page, literal.replace('bash script.sh', 'pwd'));
+    const corrected = page.locator('.function-block:visible').last();
+    await expect(corrected).toContainText('requires manual approval');
+    await corrected.getByRole('button', { name: 'Run', exact: true }).click();
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
@@ -450,7 +453,7 @@ test.describe('automatic AI Mode delivery', () => {
         .calls()
         .filter(c => c.args.message !== 'arm-session')
         .map(c => c.args),
-    ).toEqual([{ command: 'bash script.sh', timeout_ms: 5000 }]);
+    ).toEqual([{ command: 'bash script.sh' }]);
   });
 
   for (const change of [
@@ -497,9 +500,9 @@ test.describe('automatic AI Mode delivery', () => {
           change === 'second malformed'
             ? incident()
             : change === 'wrong ID'
-              ? literal.replaceAll('"id":5', '"id":6').replace('GGLTST 5', 'GGLTST 6').replace('bash script.sh', 'pwd')
+              ? literal.replaceAll('#5', '#6').replace('bash script.sh', 'pwd')
               : change === 'wrong tool'
-                ? call('echo', 5, 'wrong')
+                ? literal.replaceAll('#5', '#7').replace('bash script.sh', 'wrong')
                 : literal.replace('bash script.sh', 'pwd'),
         );
       }
@@ -565,7 +568,7 @@ test.describe('automatic AI Mode delivery', () => {
       await progress.evaluate(node => node.remove());
       await expect
         .poll(() => page.evaluate(() => window.submissions))
-        .toEqual([expect.stringContaining('012-sample-echo.txt')]);
+        .toEqual([expect.stringContaining('012-dreamwalk-run.txt')]);
       expect(
         lab
           .calls()
@@ -597,7 +600,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions), { timeout: 10000 })
-      .toEqual([expect.stringContaining('rejected-fallback'), expect.stringContaining('022-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('rejected-fallback'), expect.stringContaining('022-dreamwalk-run.txt')]);
     expect(
       lab
         .calls()
@@ -617,12 +620,12 @@ test.describe('automatic AI Mode delivery', () => {
     await expect(progress).toBeVisible();
     await page.locator('.iLxK4c').evaluate(node => {
       node.querySelector('.zrI2ad')!.textContent = 'dw-result-011-sample…';
-      node.querySelector('[role=button]')!.setAttribute('aria-label', 'Xóa dw-result-011-sample-echo.txt');
+      node.querySelector('[role=button]')!.setAttribute('aria-label', 'Xóa dw-result-011-dreamwalk-run.txt');
     });
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions), { timeout: 10000 })
-      .toEqual([expect.stringContaining('dw-result-011-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('dw-result-011-dreamwalk-run.txt')]);
     await expect(page.locator('.function-block:visible').getByText(/Attachment unconfirmed/)).toHaveCount(0);
   });
 
@@ -710,7 +713,7 @@ test.describe('automatic AI Mode delivery', () => {
     expect(lab.calls().map(c => c.args.message)).toEqual(['new result']);
   });
 
-  test('ignores malformed @@DW_CALL and runs a corrected @@DW_CALL follow-up without sending a user draft', async ({
+  test('ignores malformed // @dw:run and runs a corrected // @dw:run follow-up without sending a user draft', async ({
     lab,
   }) => {
     const { page } = lab;
@@ -720,7 +723,7 @@ test.describe('automatic AI Mode delivery', () => {
     await armGoogle(page, true);
     const input = page.getByPlaceholder('Ask anything');
     await input.pressSequentially('leave me here');
-    await response(page, call('echo', 33, 'bad').replace('"message":"bad"', '"message":'));
+    await response(page, call('echo', 33, 'bad').replace('#33', '#33 {"bogus":1}'));
     await page.waitForTimeout(1600);
     expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
     await response(page, call('echo', 34, 'hi 🦀'));
@@ -752,7 +755,7 @@ test.describe('automatic AI Mode delivery', () => {
     }
     const send = page.locator('[data-xid="input-plate-send-button"]');
     const draft = page.getByPlaceholder('Ask anything');
-    await expect(draft).toHaveValue(/004-FAILED-sample-fail/);
+    await expect(draft).toHaveValue(/004-FAILED-dreamwalk-run/);
     const staged = await draft.inputValue();
     attachmentPrompt(staged);
     expect(staged.replace('004-FAILED-', '')).toMatch(/error|failed/i);
@@ -766,7 +769,7 @@ test.describe('automatic AI Mode delivery', () => {
     expect(await page.evaluate(() => window.submissions)).toEqual([]);
     await page.locator('[data-xid="ljhwxf"]').evaluate(node => node.setAttribute('hidden', ''));
     await expect.poll(() => page.evaluate(() => window.submissions)).toEqual([staged]);
-    expect(staged).toMatch(/003-sample-echo[\s\S]*004-FAILED-sample-fail/);
+    expect(staged).toMatch(/003-dreamwalk-run[\s\S]*004-FAILED-dreamwalk-run/);
     expect(
       lab
         .calls()
@@ -787,7 +790,7 @@ test.describe('automatic AI Mode delivery', () => {
     await armGoogle(page, true);
     await response(page, call('echo', 19, 'expected'));
     await page.getByRole('progressbar', { name: 'Uploading file' }).evaluate(node => node.remove());
-    await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/019-sample-echo/);
+    await expect(page.getByPlaceholder('Ask anything')).toHaveValue(/019-dreamwalk-run/);
     await page.locator('.iLxK4c').evaluate(node => {
       const other = node.cloneNode() as HTMLElement;
       other.textContent = 'user-draft.txt';
@@ -843,7 +846,7 @@ test.describe('automatic AI Mode delivery', () => {
     await page.locator('[role=progressbar]').evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions), { timeout: 12000 })
-      .toEqual([expect.stringContaining('dw-result-009-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('dw-result-009-dreamwalk-run.txt')]);
     await response(page, text);
     await page.waitForTimeout(2000);
     expect(
@@ -852,7 +855,9 @@ test.describe('automatic AI Mode delivery', () => {
         .filter(c => c.args.message !== 'arm-session')
         .map(c => c.args.message),
     ).toEqual(['Xin chào 🦀']);
-    expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual(['dw-result-009-sample-echo.txt']);
+    expect(await page.evaluate(() => window.uploads.map(file => file.name))).toEqual([
+      'dw-result-009-dreamwalk-run.txt',
+    ]);
     expect(await page.evaluate(() => window.submissions)).toHaveLength(1);
   });
 
@@ -873,7 +878,7 @@ test.describe('automatic AI Mode delivery', () => {
     await page.screenshot({ path: info.outputPath('paused-click-run.png') });
 
     await card.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     const progress = page.getByRole('progressbar', { name: 'Uploading file' });
     await expect(progress).toBeVisible();
     await progress.evaluate(node => node.remove());
@@ -894,7 +899,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('102-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('102-dreamwalk-run.txt')]);
   });
 
   test('armed AI Mode stays armed across ephemeral promotion, query param updates, and trusted follow-up q changes', async ({
@@ -926,7 +931,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('102-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('102-dreamwalk-run.txt')]);
     await clearComposer();
 
     await page.evaluate(() => history.replaceState({}, '', '/search?q=first&udm=50&mstk=tok2&csuir=1&ved=abc'));
@@ -935,7 +940,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('103-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('103-dreamwalk-run.txt')]);
     await clearComposer();
 
     await page.locator('[data-xid="input-plate-send-button"]').evaluate((button: HTMLButtonElement) => {
@@ -955,7 +960,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('104-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('104-dreamwalk-run.txt')]);
     await page.screenshot({ path: info.outputPath('armed-followup-auto-executed.png') });
     await clearComposer();
 
@@ -982,7 +987,7 @@ test.describe('automatic AI Mode delivery', () => {
     expect(lab.calls()).toEqual([]);
 
     await card.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     const progress = page.getByRole('progressbar', { name: 'Uploading file' });
     await expect(progress).toBeVisible();
     await progress.evaluate(node => node.remove());
@@ -1003,7 +1008,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('202-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('202-dreamwalk-run.txt')]);
     expect(lab.calls().map(c => c.args.message)).toEqual(['after-reload-manual', 'after-reload-auto']);
   });
 
@@ -1022,7 +1027,7 @@ test.describe('automatic AI Mode delivery', () => {
     await progress.evaluate(node => node.remove());
     await expect
       .poll(() => page.evaluate(() => window.submissions))
-      .toEqual([expect.stringContaining('301-sample-echo.txt')]);
+      .toEqual([expect.stringContaining('301-dreamwalk-run.txt')]);
     expect(lab.calls().filter(c => c.args.message === 'remount-before-debounce')).toHaveLength(1);
   });
 });

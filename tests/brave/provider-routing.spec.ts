@@ -9,10 +9,24 @@ test('a dotted, browser-prefixed provider stays remote from discovery through de
   await expect(page.getByText('browser_lab.team', { exact: true })).toBeVisible();
   const draft = page.getByPlaceholder('Message');
   await draft.fill('Keep this draft');
-  const failed = await turnAndRun(page, call('fail', 2, 'rejected').replace('sample.fail', 'fail'));
+  const failed = await turnAndRun(
+    page,
+    [
+      '// @dw:run BRVTST #2',
+      `return await mcp.call('browser_lab.team.fail', { message: 'rejected' });`,
+      '// @dw:end BRVTST #2',
+    ].join('\n'),
+  );
   await expect(failed).toContainText('Fixture rejected');
-  const card = await turnAndRun(page, call('echo', 1, 'routed once').replace('sample.echo', 'browser_lab.team.echo'));
-  await expect(card.getByRole('status')).toHaveText('browser_lab.team.echo finished');
+  const card = await turnAndRun(
+    page,
+    [
+      '// @dw:run BRVTST #1',
+      `return await mcp.call('browser_lab.team.echo', { message: 'routed once' });`,
+      '// @dw:end BRVTST #1',
+    ].join('\n'),
+  );
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect.poll(() => page.evaluate(() => window.uploads[0]?.text())).toBe('routed once');
   await expect(draft).toHaveValue('Keep this draft');

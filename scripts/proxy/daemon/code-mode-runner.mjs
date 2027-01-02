@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { errMsg, safeTerminate } from '../tool-utils.mjs';
+import { errMsg, safeTerminate, unwrapMcpResultValue } from '../tool-utils.mjs';
 import { createCheckpointRecorder } from './checkpoints.mjs';
 import { createCodeModeIpc } from './code-mode-ipc.mjs';
 import { buildSandboxSpawn } from './sandbox.mjs';
@@ -254,7 +254,13 @@ export async function runCodeMode({
   const durationMs = Math.max(0, Date.now() - startMs);
   const guest = ipc.getResult();
   const value = guest?.ok ? guest.value : undefined;
-  const serializedValue = value === undefined ? '' : JSON.stringify(value, null, 2);
+  const unwrappedValue = unwrapMcpResultValue(value);
+  const serializedValue =
+    value === undefined
+      ? ''
+      : unwrappedValue.isMcpResult
+        ? unwrappedValue.text
+        : JSON.stringify(value, null, 2);
   const combinedRaw = [stdout, stderr ? `[stderr]\n${stderr}` : '', serializedValue ? `[value]\n${serializedValue}` : '']
     .filter(Boolean)
     .join('\n');
@@ -265,7 +271,8 @@ export async function runCodeMode({
   let outStderr = stderr;
   let outValue = value;
   let valuePreview = undefined;
-  if (Buffer.byteLength(combinedRaw, 'utf8') > maxOutputBytes) {
+  const rawBytes = Buffer.byteLength(combinedRaw, 'utf8');
+  if (rawBytes > maxOutputBytes) {
     truncated = true;
     const saved = store.putArtifact({
       conversationId,
@@ -282,12 +289,13 @@ export async function runCodeMode({
     }
   }
 
-  let ok = Boolean(guest?.ok) && !timedOut && !spawnErr;
+  let ok = Boolean(guest?.ok) && !unwrappedValue.isError && !timedOut && !spawnErr;
   let error = undefined;
   if (spawnErr) error = errMsg(spawnErr);
   else if (timedOut) error = `Code Mode execution timed out after ${effectiveTimeout}ms.`;
   else if (!guest) error = stderr.trim() || `Code Mode guest exited unexpectedly (code ${exitCode}).`;
   else if (!guest.ok) error = guest.error || 'Code Mode execution failed.';
+  else if (unwrappedValue.isError) error = unwrappedValue.text || 'Tool call failed.';
 
   const savedCheckpoint =
     ipc.editedFiles.size > 0 ? checkpointRecorder.commit(runId, ipc.editedFiles) : null;
@@ -298,6 +306,10 @@ export async function runCodeMode({
       ? await runPostEditDiagnostics(ipc.editedFiles, conversationId, store)
       : [];
 
+  const errorCode =
+    unwrappedValue.isError && typeof value?.structuredContent?.code === 'string'
+      ? value.structuredContent.code
+      : undefined;
   const tainted = Boolean(store.getSession(conversationId)?.tainted);
   const summary = {
     ok,
@@ -307,6 +319,7 @@ export async function runCodeMode({
     stdout: outStdout,
     stderr: outStderr,
     truncated,
+    ...(truncated ? { rawBytes } : {}),
     artifactId,
     checkpointId,
     durationMs,
@@ -315,6 +328,7 @@ export async function runCodeMode({
     tainted,
     ...(diagnostics.length > 0 ? { diagnostics } : {}),
     ...(error ? { error } : {}),
+    ...(errorCode ? { code: errorCode } : {}),
   };
   eventHub.emit('run_end', { runId, ok, durationMs, callCount: ipc.calls.length, truncated, artifactId, tainted }, conversationId);
   return summary;

@@ -88,14 +88,14 @@ test.describe('Gemini adaptive shell delivery', () => {
         );
       });
       const block = [
-        '~~~text',
-        '@@DW_CALL BRVTST {"id":421,"tool":"dreamwalk.sh","timeout_ms":30000}',
-        'printf successful-shell-probe',
-        '@@DW_END BRVTST 421',
-        '~~~',
+        '```js',
+        '// @dw:run BRVTST #421 {"timeout_ms":30000}',
+        'return await mcp.sh({ command: "printf successful-shell-probe" });',
+        '// @dw:end BRVTST #421',
+        '```',
       ].join('\n');
       const card = await turnAndRun(page, block);
-      await expect(card.getByRole('status')).toHaveText('dreamwalk.sh finished');
+      await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
       const editor = page.locator('.ql-editor');
       await expect(editor).toContainText('successful-shell-probe');
       const draft = await editor.innerText();
@@ -146,14 +146,14 @@ test.describe('Gemini adaptive shell delivery', () => {
       form.before(outside);
     });
     const block = [
-      '~~~text',
-      '@@DW_CALL BRVTST {"id":1,"tool":"dreamwalk.sh","timeout_ms":5000}',
-      'printf shell-error-probe >&2; exit 7',
-      '@@DW_END BRVTST 1',
-      '~~~',
+      '```js',
+      '// @dw:run BRVTST #1 {"timeout_ms":5000}',
+      'return await mcp.sh({ command: "printf shell-error-probe >&2; exit 7" });',
+      '// @dw:end BRVTST #1',
+      '```',
     ].join('\n');
     const card = await turnAndRun(page, block);
-    await expect(card.getByRole('status')).toHaveText('dreamwalk.sh failed');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(page.locator('.ql-editor')).toContainText('shell-error-probe');
     await page.screenshot({ path: info.outputPath('composer.png') });
     await enable(page);
@@ -222,7 +222,7 @@ test('Gemini delivers an MCP failure and a successful follow-up once each', asyn
     expect.stringContaining('Fixture rejected'),
     expect.stringContaining('recovered'),
   ]);
-  expect(await sent(page)).toEqual([expect.stringContaining('FAILED'), expect.stringContaining('sample-echo')]);
+  expect(await sent(page)).toEqual([expect.stringContaining('FAILED'), expect.stringContaining('dreamwalk-run')]);
 });
 
 for (const scenario of [
@@ -270,7 +270,7 @@ for (const scenario of [
     }
     const editor = page.locator('[contenteditable=true]');
     if (scenario === 'late Send' || scenario === 'navigation') {
-      await expect(editor).toContainText('dw-result-042-sample-echo.txt');
+      await expect(editor).toContainText('dw-result-042-dreamwalk-run.txt');
       await page.waitForTimeout(600);
       if (scenario === 'navigation') await page.evaluate(() => history.pushState({}, '', '/app/other'));
       await enable(page);
@@ -280,7 +280,7 @@ for (const scenario of [
       expect(await sent(page)).toEqual([]);
       if (scenario === 'draft') await expect(editor).toHaveText('my draft');
     } else {
-      await expect.poll(() => sent(page)).toEqual([expect.stringContaining('dw-result-042-sample-echo.txt')]);
+      await expect.poll(() => sent(page)).toEqual([expect.stringContaining('dw-result-042-dreamwalk-run.txt')]);
       await page.waitForTimeout(700);
       expect(await sent(page)).toHaveLength(1);
       attachmentPrompt((await sent(page))[0]);
@@ -388,14 +388,14 @@ test('Gemini capped failed tool call inline fallback auto-submits despite fetch-
     .click();
   const instructionsPre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
   await expect(instructionsPre).toBeVisible();
-  const token = ((await instructionsPre.textContent()) ?? '').match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1]!;
+  const token = ((await instructionsPre.textContent()) ?? '').match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/)![1]!;
 
   const block = [
-    '~~~text',
-    `@@DW_CALL ${token} ${JSON.stringify({ id: 1, tool: 'dreamwalk.sh', timeout_ms: 15000 })}`,
-    `node -e "for(let i=1;i<=1200;i++)console.error('err-line-'+i+' '+'x'.repeat(40));process.exit(1)"`,
-    `@@DW_END ${token} 1`,
-    '~~~',
+    '```js',
+    `// @dw:run ${token} #1 {"timeout_ms":15000}`,
+    `return await mcp.sh({ command: ${JSON.stringify(`i=1; while [ $i -le 1200 ]; do echo "err-line-$i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2; i=$((i+1)); done; exit 1`)} });`,
+    `// @dw:end ${token} #1`,
+    '```',
   ].join('\n');
 
   const card = await turn(page, block);
@@ -404,9 +404,7 @@ test('Gemini capped failed tool call inline fallback auto-submits despite fetch-
   await expect.poll(() => sent(page), { timeout: 20000 }).toHaveLength(1);
   const [submitted] = await sent(page);
   expect(submitted).toContain('err-line-1');
-  expect(submitted).toContain('chars removed');
-  expect(submitted).toContain('get_tool_result_range');
-  expect(submitted).toContain('File: dw-result-');
+  expect(submitted).toContain('mcp.artifact(');
   await page.screenshot({ path: info.outputPath('capped-failed-inline-fallback.png') });
 });
 
@@ -436,7 +434,7 @@ test('Gemini Run again failure auto-inserts and auto-submits', async ({ lab }, i
   await expect.poll(() => sent(page), { timeout: 15000 }).toHaveLength(2);
   const submissions = await sent(page);
   expect(submissions[1]).toContain('FAILED');
-  expect(submissions[1]).toContain('sample-echo');
+  expect(submissions[1]).toContain('dreamwalk-run');
 
   const uploads = await page.evaluate(() => Promise.all(window.uploads.map(f => f.text())));
   expect(uploads).toHaveLength(2);

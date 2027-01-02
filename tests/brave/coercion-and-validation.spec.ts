@@ -11,54 +11,37 @@ async function readSessionToken(page: Page): Promise<string> {
     .click();
   const pre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
   await expect(pre).toBeVisible();
-  await expect(pre).toContainText(/@@DW_CALL [A-HJ-NP-Z2-9]{6} /);
+  await expect(pre).toContainText(/\/\/ @dw:run [A-HJ-NP-Z2-9]{6} #1/);
   const text = (await pre.textContent()) ?? '';
-  const match = text.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /);
+  const match = text.match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/);
   expect(match?.[1]).toBeTruthy();
   return match![1]!;
 }
 
-function jsonlCall(name: string, callId: number, params: Record<string, unknown>): string {
-  return [
-    '~~~text',
-    `@@DW_CALL COERCE ${JSON.stringify({ id: callId, tool: name, ...params })}`,
-    `@@DW_END COERCE ${callId}`,
-    '~~~',
-  ].join('\n');
+function runCall(token: string, callId: number, body: string): string {
+  return ['```js', `// @dw:run ${token} #${callId}`, body, `// @dw:end ${token} #${callId}`, '```'].join('\n');
 }
 
-test.describe('local argument coercion and shallow validation', () => {
+test.describe('argument coercion and shallow validation in Code Mode', () => {
   test.use({ automation: { autoExecute: false, autoInsert: false, autoSubmit: false } });
 
-  test('coerces manual tool calls before approval token minting and proxy execution', async ({ lab }) => {
+  test('coerces subcall arguments cleanly for builtin dreamwalk.read and upstream tools', async ({ lab }) => {
     const { page } = lab;
     await lab.connect();
     const token = await readSessionToken(page);
 
     const echoCard = await turn(
       page,
-      [
-        '~~~text',
-        `@@DW_CALL ${token} ${JSON.stringify({
-          id: 1,
-          tool: 'sample.echo',
-          message: 42,
-          timeout_ms: '1500',
-          command: null,
-        })}`,
-        `@@DW_END ${token} 1`,
-        '~~~',
-      ].join('\n'),
+      runCall(token, 1, `return await mcp.sample.echo({ message: '42', timeout_ms: 1500 });`),
     );
     await expect(echoCard).toBeVisible();
     await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(echoCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect(echoCard).not.toContainText('invalid_manual_approval');
 
     const calls = lab.calls();
     expect(calls).toHaveLength(1);
     expect(calls[0]!.args).toEqual({ message: '42', timeout_ms: 1500 });
-    expect('command' in calls[0]!.args).toBe(false);
 
     const dir = mkdtempSync(join(tmpdir(), 'dreamwalk-e2e-coerce-'));
     const tmpFile = join(dir, 'three-lines.txt');
@@ -67,17 +50,21 @@ test.describe('local argument coercion and shallow validation', () => {
 
       const readCard = await turn(
         page,
-        jsonlCall('dreamwalk.read', 2, {
-          path: tmpFile,
-          start: '1',
-          end: '2',
-          hashline: 'false',
-          max_bytes: null,
-        }),
+        runCall(
+          token,
+          2,
+          `return await mcp.fs.read(${JSON.stringify({
+            path: tmpFile,
+            start: '1',
+            end: '2',
+            hashline: 'false',
+            max_bytes: null,
+          })});`,
+        ),
       );
       await expect(readCard).toBeVisible();
       await readCard.getByRole('button', { name: 'Run', exact: true }).click();
-      await expect(readCard.getByRole('status')).toHaveText('dreamwalk.read finished');
+      await expect(readCard.getByRole('status')).toHaveText('dreamwalk.run finished');
       await readCard.getByRole('button', { name: 'Show details', exact: true }).click();
       const resultPre = readCard.locator('.result-pre');
       await expect(resultPre).toContainText('LINE_ONE_ALPHA');
@@ -88,15 +75,21 @@ test.describe('local argument coercion and shallow validation', () => {
     }
   });
 
-  test('rejects invalid arguments locally before proxy without echoing raw values', async ({ lab }, info) => {
+  test('rejects invalid arguments in daemon before upstream dispatch without echoing raw values', async ({
+    lab,
+  }, info) => {
     const { page } = lab;
     await lab.connect();
 
     const badEnumCard = await turnAndRun(
       page,
-      jsonlCall('sample.validated_action', 1, { path: '/tmp/dw-val.txt', mode: 'SECRET_BAD_MODE_999' }),
+      runCall(
+        'COERCE',
+        1,
+        `return await mcp.sample.validated_action({ path: '/tmp/dw-val.txt', mode: 'SECRET_BAD_MODE_999' });`,
+      ),
     );
-    await expect(badEnumCard.getByRole('status')).toHaveText('sample.validated_action failed');
+    await expect(badEnumCard.getByRole('status')).toHaveText('dreamwalk.run failed');
     await badEnumCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const badEnumPre = badEnumCard.locator('.function-result-error');
     await expect(badEnumPre).toContainText('Set "mode" to one of:');
@@ -104,8 +97,11 @@ test.describe('local argument coercion and shallow validation', () => {
     await expect(badEnumPre).not.toContainText('SECRET_BAD_MODE_999');
     await expect(badEnumPre).not.toContainText('"properties": {');
 
-    const missingPathCard = await turnAndRun(page, jsonlCall('sample.validated_action', 2, { mode: 'hashline' }));
-    await expect(missingPathCard.getByRole('status')).toHaveText('sample.validated_action failed');
+    const missingPathCard = await turnAndRun(
+      page,
+      runCall('COERCE', 2, `return await mcp.sample.validated_action({ mode: 'hashline' });`),
+    );
+    await expect(missingPathCard.getByRole('status')).toHaveText('dreamwalk.run failed');
     await missingPathCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const missingPathPre = missingPathCard.locator('.function-result-error');
     await expect(missingPathPre).toContainText('Provide required parameter "path".');
@@ -113,9 +109,9 @@ test.describe('local argument coercion and shallow validation', () => {
 
     const wrongTypeCard = await turnAndRun(
       page,
-      jsonlCall('sample.validated_action', 3, { path: { secret: 'SECRET_OBJ_999' } }),
+      runCall('COERCE', 3, `return await mcp.sample.validated_action({ path: { secret: 'SECRET_OBJ_999' } });`),
     );
-    await expect(wrongTypeCard.getByRole('status')).toHaveText('sample.validated_action failed');
+    await expect(wrongTypeCard.getByRole('status')).toHaveText('dreamwalk.run failed');
     await wrongTypeCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const wrongTypePre = wrongTypeCard.locator('.function-result-error');
     await expect(wrongTypePre).toContainText('Pass "path" as string (received object).');

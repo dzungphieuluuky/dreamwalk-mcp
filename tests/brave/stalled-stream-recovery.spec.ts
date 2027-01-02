@@ -1,9 +1,13 @@
 import { expect } from '@playwright/test';
 import { test, turn } from './fixture';
 
-const INCOMPLETE_ECHO = ['@@DW_CALL STLREC {"id":1,"tool":"sample.echo"}', '{"message":"hello-stream"}'].join('\n');
+const INCOMPLETE_ECHO = [
+  '```js',
+  '// @dw:run STLREC #1',
+  'return await mcp.sample.echo({ message: "hello-stream" });',
+].join('\n');
 
-const END_ECHO = '@@DW_END STLREC 1';
+const END_ECHO = '// @dw:end STLREC #1\n```';
 
 test.describe('stalled stream recovery', () => {
   test.use({ automation: { autoExecute: false } });
@@ -36,7 +40,7 @@ test.describe('stalled stream recovery', () => {
     await expect(runButton).toBeVisible();
     await runButton.click();
 
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect(card.locator('.stalled-indicator')).toHaveCount(0);
   });
 
@@ -72,7 +76,7 @@ test.describe('stalled stream recovery', () => {
     await expect(runButton).toBeVisible();
     await runButton.click();
 
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect(card.locator('.result-header')).toBeVisible();
     await expect(card.locator('.result-pre')).toHaveText('hello-stream');
     await expect(card.locator('.stalled-indicator')).toHaveCount(0);

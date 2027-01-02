@@ -23,7 +23,7 @@ test('adaptive is the default and explicit delivery modes persist across reload'
   await expect(await deliverySetting(page)).toHaveValue('attachment');
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
   await turnAndRun(page, call('echo', 1, 'legacy result'));
-  await expect.poll(() => submissions(page)).toEqual([expect.stringContaining('dw-result-001-sample-echo.txt')]);
+  await expect.poll(() => submissions(page)).toEqual([expect.stringContaining('dw-result-001-dreamwalk-run.txt')]);
   expect(await uploads(page)).toEqual([expect.stringContaining('legacy result')]);
 
   await select.selectOption('adaptive');
@@ -39,7 +39,7 @@ test('adaptive is the default and explicit delivery modes persist across reload'
   await turnAndRun(page, call('echo', 3, larger));
   await expect.poll(() => submissions(page)).toHaveLength(2);
   expect(await uploads(page)).toEqual([expect.stringContaining(larger)]);
-  expect((await submissions(page))[1]).toMatch(/dw-result-\d+-sample-echo\.txt/);
+  expect((await submissions(page))[1]).toMatch(/dw-result-\d+-dreamwalk-run\.txt/);
   expect(lab.calls().map(c => c.args.message)).toEqual(['legacy result', boundary, larger]);
 });
 
@@ -49,7 +49,7 @@ test('adaptive sends a failure and recovery inline and inline mode skips large u
   const select = await deliverySetting(page);
   await expect(select).toHaveValue('adaptive');
   const failed = await turnAndRun(page, call('fail', 1, 'fail once'));
-  await expect(failed.getByRole('status')).toHaveText('sample.fail failed');
+  await expect(failed.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect.poll(() => submissions(page)).toEqual([expect.stringContaining('Fixture rejected')]);
   await turnAndRun(page, call('echo', 2, 'recovered'));
   await expect.poll(() => submissions(page)).toHaveLength(2);
@@ -77,7 +77,7 @@ for (const mode of ['adaptive', 'inline']) {
     await draft.pressSequentially('Private ');
     await page.keyboard.insertText('draft');
     const first = await turnAndRun(page, call('echo', 1, 'draft protected'));
-    await expect(first.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
     await page.waitForTimeout(2600);
     await expect(draft).toHaveValue('Private draft');
     expect(await submissions(page)).toEqual([]);
@@ -90,7 +90,7 @@ for (const mode of ['adaptive', 'inline']) {
     await page.keyboard.press('Escape');
     await draft.fill('');
     const second = await turnAndRun(page, call('echo', 2, 'should stay on card'));
-    await expect(second.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(second.getByRole('status')).toHaveText('dreamwalk.run finished');
     await page.waitForTimeout(2600);
     await expect(draft).toHaveValue('');
     expect(await submissions(page)).toEqual([]);

@@ -51,6 +51,8 @@ describe('daemon-ledger background helper (clean cutover, no chrome.storage ledg
   it('classifies unknown failure reasons and resolves scoped enablement', () => {
     expect(classifyUnknownReason(new Error('Request timed out'))).toBe('timeout');
     expect(classifyUnknownReason(new Error('fetch failed'))).toBe('transport_lost');
+    expect(classifyUnknownReason(new Error('Failed to fetch'))).toBe('transport_lost');
+    expect(classifyUnknownReason(new Error('socket terminated'))).toBe('transport_lost');
     expect(classifyUnknownReason(new Error('boom'))).toBe('other');
 
     expect(

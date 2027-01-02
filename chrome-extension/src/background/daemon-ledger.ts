@@ -69,7 +69,11 @@ export function resolveScopedEnablement(storage: Record<string, unknown>, scopeK
 export function classifyUnknownReason(error: unknown): UnknownReason {
   const msg = error instanceof Error ? error.message : '';
   if (/timed? ?out/i.test(msg)) return 'timeout';
-  return /connect|closed|network|fetch failed|transport|unavailable|lost/i.test(msg) ? 'transport_lost' : 'other';
+  return /connect|closed|network|fetch failed|failed to fetch|econnreset|socket|terminated|transport|unavailable|lost/i.test(
+    msg,
+  )
+    ? 'transport_lost'
+    : 'other';
 }
 
 const DAEMON_DUP_CODE_MAP: Record<number, { code: CallErrorCode; deny: GatedDenyReason }> = {

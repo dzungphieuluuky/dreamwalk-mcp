@@ -35,7 +35,7 @@ test('card risk badges, lifecycle pill, and single role=status', async ({ lab },
   const pill = card.locator('.dw-lifecycle-pill');
 
   await expect(badge).toBeVisible();
-  await expect(badge).toContainText('Read-only');
+  await expect(badge).toContainText('Modifies state');
   await expect(pill).toBeVisible();
   await expect(pill).toContainText('Ready');
   await expect(card.getByRole('status')).toHaveCount(1);
@@ -43,7 +43,7 @@ test('card risk badges, lifecycle pill, and single role=status', async ({ lab },
   await card.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(pill).toContainText(/Completed\s*\(\d+(?:\.\d+)?s\)/);
   await expect(card.getByRole('status')).toHaveCount(1);
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   await page.screenshot({ path: info.outputPath('step4a-card-light.png'), animations: 'disabled' });
 
@@ -94,7 +94,7 @@ test.describe('auto-execute countdown bar & cancel', () => {
     // Arm the session via a real manual Run click so the next turn triggers auto-execute countdown.
     const armCard = await turn(page, call('echo', 999, 'arm-session'));
     await armCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(armCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(armCard.getByRole('status')).toHaveText('dreamwalk.run finished');
 
     const card = await turn(page, call('echo', 1, 'should-be-cancelled'));
     const bar = card.locator('.dw-countdown-bar');

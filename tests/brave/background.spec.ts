@@ -31,7 +31,7 @@ test('AI Studio delivers a streamed call once without animation frames', async (
   await expect(page.getByTitle('Expand sidebar').or(page.getByTitle('Server settings')).first()).toBeVisible();
   // Arm the session with a real manual Run click before suspending animation frames.
   const bootstrap = await turnAndRun(page, call('echo', 999, 'arm-session'));
-  await expect(bootstrap.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(bootstrap.getByRole('status')).toHaveText('dreamwalk.run finished');
   await expect.poll(() => page.evaluate(() => window.submissions.length), { timeout: 12000 }).toBe(1);
   await page.evaluate(() => {
     window.uploads.length = 0;
@@ -70,7 +70,7 @@ test('AI Studio delivers a streamed call once without animation frames', async (
     .toHaveLength(1);
   await expect.poll(() => page.evaluate(() => window.submissions), { timeout: 12000 }).toHaveLength(1);
   expect(await unfocused()).toBe(true);
-  expect(await page.locator('main .param-value').allTextContents()).toContain('background');
+  expect((await page.locator('main .param-value').allTextContents()).some(t => t.includes('background'))).toBe(true);
   await session.send('Runtime.evaluate', { contextId, expression: 'delete window.requestAnimationFrame' });
   await page.bringToFront();
   await page.waitForTimeout(2500);
@@ -81,7 +81,7 @@ test('AI Studio delivers a streamed call once without animation frames', async (
       .map(c => c.args.message),
   ).toEqual(['background']);
   expect(await page.evaluate(() => window.submissions)).toEqual([
-    expect.stringContaining('dw-result-001-sample-echo.txt'),
+    expect.stringContaining('dw-result-001-dreamwalk-run.txt'),
   ]);
   await page.screenshot({ path: info.outputPath('after.png') });
   expect(await page.evaluate(() => Promise.all(window.uploads.map(file => file.text())))).toEqual([

@@ -174,7 +174,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     await expect(page1.getByRole('checkbox', { name: 'Enable echo' }).first()).toBeChecked();
 
     const firstCard = await turnAndRun(page1, call('echo', 1, 'persisted-before-restart'));
-    await expect(firstCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(firstCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(readCalls()).toHaveLength(1);
 
     await context1.close();
@@ -200,7 +200,7 @@ baseTest('1. full browser restart on persistent userDataDir blocks replay and ex
     expect(readCalls()).toHaveLength(1);
 
     const fresh = await turnAndRun(page2, call('echo', 2, 'fresh-after-restart'));
-    await expect(fresh.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(fresh.getByRole('status')).toHaveText('dreamwalk.run finished');
     await page2.screenshot({ path: info.outputPath('browser-restart.png') });
     expect(readCalls()).toHaveLength(2);
     expect(readCalls().map(c => c.args.message)).toEqual(['persisted-before-restart', 'fresh-after-restart']);
@@ -236,7 +236,7 @@ test.describe('Phase 5 reliability and stress', () => {
     // Reconnecting closes the old SSE transport, rejecting the hanging mid-flight call
     // with one FAILED connection-lost report to the model.
     await expect.poll(() => submissions(page), { timeout: 10_000 }).toHaveLength(1);
-    expect((await submissions(page))[0]).toContain('dw-result-001-FAILED-sample-slow.txt');
+    expect((await submissions(page))[0]).toContain('dw-result-001-FAILED-dreamwalk-run.txt');
     await page.waitForTimeout(1200);
     expect(lab.calls()).toHaveLength(1);
 
@@ -244,7 +244,7 @@ test.describe('Phase 5 reliability and stress', () => {
     await expect(replayed).toContainText(/Outcome unknown/i);
     // Replay is blocked from re-executing and emits a duplicate_unknown recovery report.
     await expect.poll(() => submissions(page), { timeout: 10_000 }).toHaveLength(2);
-    expect((await submissions(page))[1]).toContain('dw-result-001-FAILED-sample-slow.txt');
+    expect((await submissions(page))[1]).toContain('dw-result-001-FAILED-dreamwalk-run.txt');
     expect((await uploads(page))[1]).toContain('Execution outcome unknown');
     expect(lab.calls()).toHaveLength(1);
 

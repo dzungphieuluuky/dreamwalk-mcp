@@ -140,7 +140,7 @@ test.describe('Phase 3 automation state machine', () => {
     const { readSnapshot } = await getContentContext(page);
 
     const armCard = await turnAndRun(page, call('echo', 999, 'arm-session'));
-    await expect(armCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(armCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page), { timeout: 12000 }).toHaveLength(1);
     await page.evaluate(() => {
       window.uploads.length = 0;

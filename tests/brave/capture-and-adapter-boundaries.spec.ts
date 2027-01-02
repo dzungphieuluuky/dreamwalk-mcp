@@ -105,7 +105,7 @@ test('normal tool-call delivery smoke test after dead-stack removal', async ({ l
   await lab.connect('streamable-http');
 
   const cards = await turnAndRun(page, call('echo', 901, 'post-cleanup smoke'));
-  await expect(cards.first().getByRole('status')).toHaveText('sample.echo finished');
+  await expect(cards.first().getByRole('status')).toHaveText('dreamwalk.run finished');
 
   const insertBtn = cards.first().getByRole('button', { name: 'Insert', exact: true });
   if (await insertBtn.isVisible().catch(() => false)) {

@@ -45,11 +45,11 @@ async function composer(page: Page) {
 }
 
 const BLOCK = [
-  '~~~text',
-  '@@DW_CALL BRVPP1 {"id":11,"tool":"dreamwalk.sh","timeout_ms":30000}',
-  "printf 'Process started with PID 4242 (shell: /bin/bash)\\nInitial output:\\n=== Results ===\\nprobe-line\\ndone-output\\n'",
-  '@@DW_END BRVPP1 11',
-  '~~~',
+  '```js',
+  '// @dw:run BRVPP1 #11 {"timeout_ms":30000}',
+  'return await mcp.sh({ command: "printf \'Process started with PID 4242 (shell: /bin/bash)\\\\nInitial output:\\\\n=== Results ===\\\\nprobe-line\\\\ndone-output\\\\n\'" });',
+  '// @dw:end BRVPP1 #11',
+  '```',
 ].join('\n');
 
 function expectProcessed(text: string) {
@@ -68,7 +68,7 @@ test.describe('Gemini inline post-processing', () => {
     await lab.connect();
     await composer(page);
     const card = await turnAndRun(page, BLOCK);
-    await expect(card.getByRole('status')).toHaveText('dreamwalk.sh finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect
       .poll(() => page.evaluate(() => window.submissions), { timeout: 12000 })
       .toEqual([expect.stringContaining('probe-line')]);
@@ -86,7 +86,7 @@ test.describe('Gemini attachment post-processing (control)', () => {
     await lab.connect();
     await composer(page);
     const card = await turnAndRun(page, BLOCK);
-    await expect(card.getByRole('status')).toHaveText('dreamwalk.sh finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => page.evaluate(() => window.uploads.length), { timeout: 12000 }).toBe(1);
     await page.locator('.file-preview').evaluate(el => el.removeAttribute('aria-busy'));
     const text = await page.evaluate(async () => await window.uploads[0].text());

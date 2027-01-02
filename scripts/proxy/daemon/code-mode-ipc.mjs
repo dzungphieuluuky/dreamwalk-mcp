@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isLocalBrowserTool } from '../tool-args-gate.mjs';
 import { errMsg } from '../tool-utils.mjs';
 
 const UNTRUSTED_BROWSER_READ_TOOLS = new Set([
@@ -71,7 +72,7 @@ function isToolMutating(toolName, args, toolMap) {
   if (toolName === 'dreamwalk.job') return args?.action !== 'read';
   if (toolName === 'dreamwalk.edit' || toolName === 'dreamwalk.sh') return true;
   if (READONLY_BROWSER_TOOLS.has(toolName)) return false;
-  if (toolName.startsWith('browser_')) return true;
+  if (isLocalBrowserTool(toolName)) return true;
   const info = toolMap.get(toolName);
   if (info?.annotations?.readOnlyHint === true && info?.annotations?.destructiveHint !== true) return false;
   return true;
@@ -131,7 +132,7 @@ export async function createCodeModeIpc({
       throw Object.assign(new Error(`Tool "${tool}" is disabled by policy.`), { code: 'tool_disabled' });
     }
 
-    const isBrowser = tool.startsWith('browser_');
+    const isBrowser = isLocalBrowserTool(tool);
     const mutating = isToolMutating(tool, args, toolMap);
     if (sandboxMode === 'readonly' && mutating) {
       throw Object.assign(new Error(`Tool "${tool}" is blocked in readonly sandbox mode.`), {
@@ -236,7 +237,9 @@ export async function createCodeModeIpc({
       if (typeof params?.id !== 'string' || !params.id) {
         throw Object.assign(new Error('artifact id is required'), { code: 'invalid_params' });
       }
-      return store.getArtifactRange(params.id, params.startLine ?? 1, params.endLine);
+      const art = store.getArtifactRange(params.id, params.startLine ?? 1, params.endLine);
+      if (!art || art.conversationId !== conversationId) return null;
+      return art;
     }
     if (method === 'call') {
       return handleCall(params);

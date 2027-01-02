@@ -4,11 +4,20 @@ import { call, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
+const runBlock = (token: string, id: number, body: string, opts?: Record<string, unknown>) =>
+  [
+    '```js',
+    `// @dw:run ${token} #${id}${opts ? ' ' + JSON.stringify(opts) : ''}`,
+    body,
+    `// @dw:end ${token} #${id}`,
+    '```',
+  ].join('\n');
+
 test('only a real approval writes the file, and the next write needs its own approval', async ({ lab }, info) => {
   const { page, calls, note } = lab;
   await lab.connect();
   const arm = await turnAndRun(page, call('echo', 990, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page
     .locator('main > div')
     .first()
@@ -30,13 +39,14 @@ test('only a real approval writes the file, and the next write needs its own app
       await page.screenshot({ path: info.outputPath('approval.png') });
       await run.click();
     } else await run.press('Enter');
-    await expect(card.getByRole('status')).toHaveText('sample.write finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(note()).toBe(text);
   }
-  const read = await turn(
-    page,
-    ['@@DW_CALL BRVTST {"id":3,"tool":"sample.read","path":"note.txt"}', '@@DW_END BRVTST 3'].join('\n'),
-  );
+  const read = await turn(page, runBlock('BRVTST', 3, `return await mcp.sample.read({ path: 'note.txt' });`));
+  await expect(read).toContainText('requires manual approval');
+  await read.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(read.getByRole('status')).toHaveText('dreamwalk.run finished');
+  await read.getByRole('button', { name: 'Show details', exact: true }).click();
   await expect(read.locator('.result-pre')).toHaveText('second draft');
   expect(nonArmCalls().map(c => c.name)).toEqual(['write', 'write', 'read']);
 });
@@ -45,16 +55,13 @@ test('a manual read recovers after two automated failures and a blocked retry', 
   const { page } = lab;
   await lab.connect();
   const arm = await turnAndRun(page, call('echo', 990, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   const path = info.outputPath('recovery.txt');
   const read = (id: number) =>
-    turn(
-      page,
-      [`@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'dreamwalk.read', path })}`, `@@DW_END BRVTST ${id}`].join('\n'),
-    );
+    turn(page, runBlock('BRVTST', id, `return await mcp.fs.read({ path: ${JSON.stringify(path)} });`));
   for (const id of [1, 2, 3]) {
     const card = await read(id);
-    await expect(card.getByRole('status')).toHaveText('dreamwalk.read failed');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(card).toContainText(id === 3 ? 'Loop broken' : 'Cannot read');
   }
   await page.getByRole('button', { name: /MCP Settings -/ }).click();
@@ -63,7 +70,8 @@ test('a manual read recovers after two automated failures and a blocked retry', 
   await writeFile(path, 'repaired');
   const manual = await read(4);
   await manual.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(manual.getByRole('status')).toHaveText('dreamwalk.read finished');
+  await expect(manual.getByRole('status')).toHaveText('dreamwalk.run finished');
+  await manual.getByRole('button', { name: 'Show details', exact: true }).click();
   await expect(manual.locator('.result-pre')).toContainText('repaired');
   expect(await page.evaluate(() => window.submissions)).toEqual([]);
 });
@@ -71,7 +79,7 @@ test('a manual read recovers after two automated failures and a blocked retry', 
 test('serial calls survive a slow tool and replay of the same assistant block', async ({ lab }) => {
   await lab.connect();
   const arm = await turnAndRun(lab.page, call('echo', 991, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await lab.page
     .locator('main > div')
     .first()
@@ -80,8 +88,8 @@ test('serial calls survive a slow tool and replay of the same assistant block', 
   const cards = await turn(lab.page, callsList);
   await expect(cards).toHaveCount(2);
   await expect(cards.first().locator('.execute-button')).toBeDisabled();
-  await expect(cards.first().getByRole('status')).toHaveText('sample.slow finished');
-  await expect(cards.last().getByRole('status')).toHaveText('sample.echo finished');
+  await expect(cards.first().getByRole('status')).toHaveText('dreamwalk.run finished');
+  await expect(cards.last().getByRole('status')).toHaveText('dreamwalk.run finished');
   await lab.page
     .locator('main > div')
     .last()
@@ -92,7 +100,6 @@ test('serial calls survive a slow tool and replay of the same assistant block', 
         div.append(pre);
       }
     }, callsList);
-  // Allow the 500 ms auto-run delay to elapse on the replayed block.
   await lab.page.waitForTimeout(1500);
   const calls = lab.calls().filter(c => c.args.message !== 'arm-session');
   expect(calls.map(c => c.args.message)).toEqual(['one', 'two']);
@@ -103,7 +110,7 @@ test('fragmented Unicode JSON waits for completion and preserves the exact argum
   const { page, calls } = lab;
   await lab.connect();
   const arm = await turnAndRun(page, call('echo', 999, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page
     .locator('main > div')
     .first()
@@ -127,7 +134,7 @@ test('fragmented Unicode JSON waits for completion and preserves the exact argum
   await source.evaluate((pre, tail) => {
     pre.textContent += tail;
   }, text.slice(end));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(
     calls()
       .filter(c => c.args.message !== 'arm-session')
@@ -138,7 +145,7 @@ test('fragmented Unicode JSON waits for completion and preserves the exact argum
 test('literal command remains data, embedded calls and incomplete syntax never execute', async ({ lab }) => {
   await lab.connect();
   const arm = await turnAndRun(lab.page, call('echo', 992, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await lab.page
     .locator('main > div')
     .first()
@@ -148,7 +155,11 @@ test('literal command remains data, embedded calls and incomplete syntax never e
   await expect(lab.page.locator('#command-guardrail-toggle')).toBeChecked();
   await lab.page.locator('.mcp-close-button').click();
   const command = ['printf "%s\\n" "$HOME"', call('write', 9, 'never'), '  echo 🦀'].join('\n');
-  const partial = ['@@DW_CALL AUTOT1 {"id":1,"tool":"sample.start_process","timeout_ms":5000}', command].join('\n');
+  const partial = [
+    '```js',
+    '// @dw:run AUTOT1 #1 {"timeout_ms":5000}',
+    `return await mcp.sample.start_process({ command: ${JSON.stringify(command)}, timeout_ms: 5000 });`,
+  ].join('\n');
   const card = await turn(lab.page, partial);
   await lab.page.waitForTimeout(1400);
   expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
@@ -156,12 +167,12 @@ test('literal command remains data, embedded calls and incomplete syntax never e
     .locator('main > div > pre')
     .first()
     .evaluate(pre => {
-      pre.textContent += '\n@@DW_END AUTOT1 1';
+      pre.textContent += '\n// @dw:end AUTOT1 #1\n```';
     });
   await expect(card).toContainText('requires manual approval');
   expect(lab.calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(
     lab
       .calls()
@@ -171,17 +182,22 @@ test('literal command remains data, embedded calls and incomplete syntax never e
   expect(lab.note()).toBeUndefined();
 });
 
-test('streaming @@DW_CALL waits for @@DW_END and delivers Unicode exactly once', async ({ lab }, info) => {
+test('streaming // @dw:run waits for // @dw:end and delivers Unicode exactly once', async ({ lab }, info) => {
   const { page, calls } = lab;
   await lab.connect();
   const arm = await turnAndRun(page, call('echo', 998, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page
     .locator('main > div')
     .first()
     .evaluate(el => el.remove());
   const message = 'Xin chào 🦀  two words';
-  const card = await turn(page, `@@DW_CALL AUTOX1 {"id":9,"tool":"sample.echo","message":${JSON.stringify(message)}}`);
+  const card = await turn(
+    page,
+    ['```js', '// @dw:run AUTOX1 #9', `return await mcp.sample.echo({ message: ${JSON.stringify(message)} });`].join(
+      '\n',
+    ),
+  );
   await expect(card).toBeVisible();
   await page.waitForTimeout(1200);
   expect(calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
@@ -189,9 +205,9 @@ test('streaming @@DW_CALL waits for @@DW_END and delivers Unicode exactly once',
     .locator('main > div > pre')
     .first()
     .evaluate(pre => {
-      pre.textContent += '\n@@DW_END AUTOX1 9';
+      pre.textContent += '\n// @dw:end AUTOX1 #9\n```';
     });
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page.screenshot({ path: info.outputPath('xml.png') });
   expect(
     calls()
@@ -200,11 +216,11 @@ test('streaming @@DW_CALL waits for @@DW_END and delivers Unicode exactly once',
   ).toEqual([message]);
 });
 
-test('@@DW_CALL preserves text and a disabled tool stays blocked', async ({ lab }) => {
+test('// @dw:run preserves text and a disabled tool stays blocked', async ({ lab }) => {
   await lab.connect();
   const { page, calls } = lab;
   const arm = await turnAndRun(page, call('echo', 993, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page
     .locator('main > div')
     .first()
@@ -213,12 +229,13 @@ test('@@DW_CALL preserves text and a disabled tool stays blocked', async ({ lab 
   await box.click();
   await expect(box).not.toBeChecked();
   const blocked = await turn(page, call('echo', 7, 'two words 🦀'));
-  await expect(blocked).toContainText('disabled');
+  await expect(blocked.getByRole('status')).toHaveText('dreamwalk.run failed');
+  await expect(blocked).toContainText(/disabled/i);
   expect(calls().filter(c => c.args.message !== 'arm-session')).toEqual([]);
   await box.click();
   await expect(box).toBeChecked();
   const allowed = await turn(page, call('echo', 8, 'two words 🦀'));
-  await expect(allowed.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(allowed.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(
     calls()
       .filter(c => c.args.message !== 'arm-session')
@@ -226,24 +243,26 @@ test('@@DW_CALL preserves text and a disabled tool stays blocked', async ({ lab 
   ).toEqual(['two words 🦀']);
 });
 
-test('a mismatched literal end ID stays inert, then a new turn executes', async ({ lab }) => {
+test('a mismatched // @dw:end ID stays inert, then a new turn executes', async ({ lab }) => {
   await lab.connect();
   await turn(
     lab.page,
     [
-      '@@DW_CALL AUTOBD {"id":5,"tool":"sample.start_process","timeout_ms":5000}',
-      'not a command',
-      '@@DW_END AUTOBD 6',
+      '```js',
+      '// @dw:run AUTOBD #5 {"timeout_ms":5000}',
+      'return await mcp.sample.start_process({ command: "not a command", timeout_ms: 5000 });',
+      '// @dw:end AUTOBD #6',
+      '```',
     ].join('\n'),
   );
   await expect(lab.page.locator('.literal-error:visible')).toBeVisible();
   await expect(lab.page.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0);
   const valid = await turnAndRun(lab.page, call('echo', 7, 'fresh call'));
-  await expect(valid.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(valid.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls().map(c => c.name)).toEqual(['echo']);
 });
 
-test('AI Studio resolves short tool names before checking permissions and manual approval', async ({ lab }, info) => {
+test('AI Studio enforces tool enablement and Command Guardrail on Code Mode blocks', async ({ lab }, info) => {
   const { page, calls } = lab;
   await lab.connect();
   await page.route('https://aistudio.google.com/**', route =>
@@ -255,51 +274,62 @@ test('AI Studio resolves short tool names before checking permissions and manual
   await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
   await page.locator('.mcp-close-button').click();
   const command = (id: number, text: string) =>
-    [
-      `@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'start_process', timeout_ms: 5000 })}`,
-      text,
-      `@@DW_END BRVTST ${id}`,
-    ].join('\n');
+    runBlock(
+      'BRVTST',
+      id,
+      `return await mcp.sample.start_process({ command: ${JSON.stringify(text)}, timeout_ms: 5000 });`,
+      {
+        timeout_ms: 5000,
+      },
+    );
   await page.getByPlaceholder('Search tools...').fill('start_process');
   const toggle = page.getByRole('checkbox', { name: 'Enable start_process' });
   await expect(toggle).toBeChecked();
-  await expect((await turnAndRun(page, command(1, 'pwd'))).getByRole('status')).toHaveText('start_process finished');
+  const first = await turnAndRun(page, command(1, 'pwd'));
+  await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
   await toggle.click();
   await expect(toggle).not.toBeChecked();
-  await expect(await turn(page, command(2, 'pwd'))).toContainText('Tool "sample.start_process" is disabled');
+  const disabledCard = await turn(page, command(2, 'pwd'));
+  await expect(disabledCard).toContainText('requires manual approval');
+  await disabledCard.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(disabledCard.getByRole('status')).toHaveText('dreamwalk.run failed');
+  await expect(disabledCard).toContainText(/disabled/i);
   await toggle.click();
   await expect(toggle).toBeChecked();
   const risky = await turn(page, command(3, 'bash script.sh'));
   await expect(risky).toContainText('requires manual approval');
   expect(calls().map(c => c.args.command)).toEqual(['pwd']);
   await risky.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(risky.getByRole('status')).toHaveText('start_process finished');
+  await expect(risky.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page.screenshot({ path: info.outputPath('short-name.png') });
   expect(calls().map(c => c.args.command)).toEqual(['pwd', 'bash script.sh']);
 });
 
-test('start_process checks every command, even after a manual approval', async ({ lab }, info) => {
+test('start_process checks every Code Mode command under Command Guardrail', async ({ lab }, info) => {
   await lab.connect();
   await lab.page.getByRole('button', { name: /MCP Settings -/ }).click();
   await lab.page.getByText('Command Guardrail', { exact: true }).click();
   await expect(lab.page.locator('#command-guardrail-toggle')).toBeChecked();
   await lab.page.locator('.mcp-close-button').click();
   const block = (id: number, command: string) =>
-    [
-      `@@DW_CALL AUTOS2 ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 5000 })}`,
-      command,
-      `@@DW_END AUTOS2 ${id}`,
-    ].join('\n');
+    runBlock(
+      'AUTOS2',
+      id,
+      `return await mcp.sample.start_process({ command: ${JSON.stringify(command)}, timeout_ms: 5000 });`,
+      {
+        timeout_ms: 5000,
+      },
+    );
   const safe = "echo 'rm -rf is text'\ngit status --short && pwd";
   const first = await turnAndRun(lab.page, block(1, safe));
-  await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
   const risky = 'pwd && ls\nrm -rf example-dir';
   const second = await turn(lab.page, block(2, risky));
   await expect(second).toContainText('requires manual approval');
   await lab.page.screenshot({ path: info.outputPath('command-approval.png') });
   expect(lab.calls().map(c => c.args.command)).toEqual([safe]);
   await second.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(second.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(second.getByRole('status')).toHaveText('dreamwalk.run finished');
   const third = await turn(lab.page, block(3, 'bash script.sh'));
   await expect(third).toContainText('requires manual approval');
   const lastCommand = 'cd /tmp/evil && make';
@@ -307,7 +337,7 @@ test('start_process checks every command, even after a manual approval', async (
   await expect(last).toContainText('requires manual approval');
   expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky]);
   await last.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(last.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(last.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls().map(c => c.args.command)).toEqual([safe, risky, lastCommand]);
 });
 
@@ -357,13 +387,11 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await draft.press('Control+v');
   await expect(draft).toHaveValue('DraftDraft');
   const command = (id: number) =>
-    [
-      `@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 5000 })}`,
-      'rm example',
-      `@@DW_END BRVTST ${id}`,
-    ].join('\n');
+    runBlock('BRVTST', id, `return await mcp.sample.start_process({ command: 'rm example', timeout_ms: 5000 });`, {
+      timeout_ms: 5000,
+    });
   const arm = await turnAndRun(page, call('echo', 994, 'arm-session'));
-  await expect(arm.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(arm.getByRole('status')).toHaveText('dreamwalk.run finished');
   await page
     .locator('main > div')
     .first()
@@ -376,7 +404,7 @@ test('Command Guardrail is off by default, requires confirmation to turn off, an
   await expect(toggle).not.toBeChecked();
   await page.locator('.mcp-close-button').click();
   const manual = await turn(page, command(3));
-  await expect(manual.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(manual.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(
     calls()
       .filter(c => c.args.message !== 'arm-session')

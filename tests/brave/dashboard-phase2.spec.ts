@@ -103,6 +103,7 @@ test('manual attachment counts the draft and file after Send', async ({ lab }) =
   const { page } = lab;
   await lab.connect();
   const metrics = new URL('/metrics', lab.origin).href;
+  await page.request.post(metrics + '/reset');
   await page.locator('#prompt-textarea').fill('My draft');
   const card = await turn(page, call('echo', 1, '手動テスト'.repeat(12)));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -163,7 +164,7 @@ test.describe('delivery savings metrics with autoInsert', () => {
     await page.bringToFront();
     const echoCard = await turn(page, call('echo', 1, 'x'.repeat(40_000)));
     await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(echoCard.getByRole('status')).toHaveText('dreamwalk.run finished');
 
     await expect
       .poll(async () => page.evaluate(() => (window as unknown as { uploads: unknown[] }).uploads.length), {

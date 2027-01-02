@@ -22,7 +22,7 @@ test('setup, failure and recovery preserve the draft and expose accurate status'
   ] as const) {
     const card = await turn(page, call(tool, id, '你好 🦀'));
     await card.getByRole('button', { name: 'Run', exact: true }).press('Enter');
-    await expect(card.getByRole('status')).toHaveText('sample.' + tool + ' ' + status);
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run ' + status);
     await expect(draft).toHaveValue('Unsent 你好 🦀');
     await capture(status);
   }

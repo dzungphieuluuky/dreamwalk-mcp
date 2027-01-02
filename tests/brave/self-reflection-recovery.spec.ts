@@ -67,7 +67,7 @@ test.describe('self-reflection failure recovery loop', () => {
       '<p>[SELF-REFLECTION]: the tool call must use the echo tool for verified output.</p>',
       call('echo', 3, 'recovered-ok'),
     );
-    await expect(thirdCards.first().getByRole('status')).toHaveText('sample.echo finished');
+    await expect(thirdCards.first().getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page), { timeout: 10_000 }).toHaveLength(3);
 
     // Open Instructions tab and inspect Self-Reflections (2/6)
@@ -109,7 +109,7 @@ test.describe('self-reflection failure recovery loop', () => {
       '<p>[SELF-REFLECTION]: the tool call must be wrapped in a fenced block.</p>',
       call('echo', 3, 'after-plain-text'),
     );
-    await expect(cards.first().getByRole('status')).toHaveText('sample.echo finished');
+    await expect(cards.first().getByRole('status')).toHaveText('dreamwalk.run finished');
     await expect.poll(() => submissions(page), { timeout: 10_000 }).toHaveLength(3);
   });
 

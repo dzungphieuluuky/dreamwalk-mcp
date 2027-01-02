@@ -25,7 +25,7 @@ test('provider-scoped enablement isolates disabled state across two local proxie
 
   const blocked = await turn(page, call('echo', 1, 'blocked-on-proxy1'));
   await blocked.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(blocked.getByRole('status')).toHaveText('sample.echo failed');
+  await expect(blocked.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect(blocked).toContainText(/disabled/i);
   expect(calls()).toHaveLength(0);
 
@@ -71,7 +71,7 @@ test('provider-scoped enablement isolates disabled state across two local proxie
 
     const okOnProxy2 = await turn(page, call('echo', 2, 'allowed-on-proxy2'));
     await okOnProxy2.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(okOnProxy2.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(okOnProxy2.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(readJsonl(record2).map(c => c.name)).toEqual(['echo']);
     expect(calls()).toHaveLength(0);
 

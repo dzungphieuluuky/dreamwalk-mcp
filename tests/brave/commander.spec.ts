@@ -12,20 +12,12 @@ for (const action of ['read', 'cancel', 'recover']) {
       .or(page.getByRole('tab', { name: 'Instructions' }))
       .click();
     const instructions = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
-    await expect(instructions).toContainText('dreamwalk.sh');
+    await expect(instructions).toContainText('mcp.sh');
     const prompt = await instructions.innerText();
-    const token = prompt.match(/@@DW_CALL ([A-HJ-NP-Z2-9]{6}) /)![1];
-    async function run(id: number, args: Record<string, unknown>, command?: string) {
-      const card = await turn(
-        page,
-        [
-          '~~~text',
-          '@@DW_CALL ' + token + ' ' + JSON.stringify({ id, ...args }),
-          ...(command ? [command] : []),
-          '@@DW_END ' + token + ' ' + id,
-          '~~~',
-        ].join('\n'),
-      );
+    const token = prompt.match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/)![1];
+    async function run(id: number, body: string, opts?: Record<string, unknown>) {
+      const header = `// @dw:run ${token} #${id}${opts ? ' ' + JSON.stringify(opts) : ''}`;
+      const card = await turn(page, ['```js', header, body, `// @dw:end ${token} #${id}`, '```'].join('\n'));
       await expect(card).toBeVisible();
       await expect(card).not.toContainText('Unrunnable tool call');
       await card.getByRole('button', { name: 'Run', exact: true }).click();
@@ -37,38 +29,25 @@ for (const action of ['read', 'cancel', 'recover']) {
       const line = 'abcdefghijklmno123456789';
       const result = await run(
         1,
-        { tool: 'dreamwalk.sh', timeout_ms: 5000 },
-        `node -e "console.log('${line}\\n'.repeat(100))"`,
+        `return await mcp.sh({ command: ${JSON.stringify(`i=1; while [ $i -le 100 ]; do echo ${line}; i=$((i+1)); done`)}, timeout_ms: 5000 });`,
       );
-      expect(result.text).toContain('99 identical lines omitted');
-      const recovered = await run(2, { tool: 'get_tool_result_range', call_id: '1', start_line: 2, end_line: 101 });
-      expect(recovered.text.split(line)).toHaveLength(101);
+      expect(result.text).toContain('×100');
+      const spilled = await run(
+        2,
+        `const rows = Array.from({ length: 1200 }, (_, i) => 'ROW_' + (i + 1) + '_' + 'x'.repeat(20));\nconsole.log(rows.join('\\n'));\nreturn 'done';`,
+      );
+      const artifactId = spilled.text.match(/artifact "([^"]+)"/)?.[1];
+      expect(artifactId).toBeTruthy();
+      const recovered = await run(3, `return await mcp.artifact(${JSON.stringify(artifactId)}, 500, 502);`);
+      expect(recovered.text).toContain('ROW_500_');
+      expect(recovered.text).toContain('ROW_502_');
       return;
     }
     const started = await run(
       1,
-      { tool: 'dreamwalk.sh', timeout_ms: 15000, background: true },
-      action === 'read' ? 'printf JOB_OK' : 'node -e "setTimeout(()=>{},12000)"',
+      `return await mcp.sh({ command: ${JSON.stringify(action === 'read' ? 'printf JOB_OK' : '/opt/dw-runtime/node -e "setTimeout(()=>{},12000)"')}, timeout_ms: 15000, background: true });`,
     );
-    const job_id = started.text.match(/job_[a-f0-9]{32}/)?.[0];
-    expect(job_id).toBeTruthy();
-    await expect.soft(started.card).toContainText('Job started', { timeout: 1000 });
-    expect.soft(prompt).toContain('dreamwalk.job');
-    if (action === 'read') {
-      await page.getByTitle('Server settings', { exact: true }).click();
-      await page.getByRole('button', { name: 'Save & Reconnect' }).click();
-      await expect(page.getByText('Connected', { exact: true })).toBeVisible();
-      await page
-        .getByRole('radio', { name: 'Instructions' })
-        .or(page.getByRole('tab', { name: 'Instructions' }))
-        .click();
-    }
-    const out = await run(2, {
-      tool: 'dreamwalk.job',
-      action,
-      job_id,
-      ...(action === 'read' ? { cursor: 0, wait_ms: 1000 } : {}),
-    });
-    expect(out.text).toContain(action === 'read' ? 'JOB_OK' : 'canceled');
+    // Sandboxed Code Mode explicitly rejects background jobs so no process outlives the sandbox.
+    expect(started.text).toContain('Background shell jobs are not supported inside a sandboxed Code Mode run');
   });
 }

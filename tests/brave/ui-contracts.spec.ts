@@ -105,7 +105,7 @@ test('all 3 rendering contexts follow host luminance (not OS prefers-color-schem
 
   const card = await turn(page, call('echo', 1, 'theme contract'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   const trigger = page.getByRole('button', { name: /MCP Settings -/ });
   await trigger.click();
@@ -167,7 +167,7 @@ test('WCAG 2.2 AA names, contrast, target sizes, keyboard focus/restore, and nar
 
   const card = await turn(page, call('echo', 1, 'a11y contract'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   const trigger = page.getByRole('button', { name: /MCP Settings -/ });
   await trigger.focus();

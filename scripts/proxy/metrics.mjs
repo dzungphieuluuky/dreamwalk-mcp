@@ -419,6 +419,19 @@ export function createMetricsCollector({
     };
 
     recordRequest(event, safeDuration, provider !== null);
+    const rawBytes = finiteNonNegative(response?.result?.structuredContent?.rawBytes);
+    if (
+      isTool &&
+      response?.result?.structuredContent?.truncated === true &&
+      rawBytes !== null &&
+      rawBytes > outputChars
+    ) {
+      const saved = Math.max(0, Math.round(estimateTokens(rawBytes) - outputTokensEst));
+      if (saved > 0) {
+        totals.tokensSavedEst += saved;
+        getBucket(ts).tokensSavedEst += saved;
+      }
+    }
     return event;
   }
 

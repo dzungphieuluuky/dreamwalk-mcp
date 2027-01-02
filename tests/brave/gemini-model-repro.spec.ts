@@ -94,14 +94,14 @@ const sent = (page: Page) => page.evaluate(() => window.submissions);
 
 async function run(page: Page) {
   const block = [
-    '~~~text',
-    '@@DW_CALL BRVMOD {"id":7,"tool":"dreamwalk.sh","timeout_ms":30000}',
-    'printf model-probe',
-    '@@DW_END BRVMOD 7',
-    '~~~',
+    '```js',
+    '// @dw:run BRVMOD #7 {"timeout_ms":30000}',
+    'return await mcp.sh({ command: "printf model-probe" });',
+    '// @dw:end BRVMOD #7',
+    '```',
   ].join('\n');
   const card = await turnAndRun(page, block);
-  await expect(card.getByRole('status')).toHaveText('dreamwalk.sh finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await expect
     .poll(
       async () =>

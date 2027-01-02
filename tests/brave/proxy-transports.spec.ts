@@ -32,7 +32,7 @@ for (const transport of TRANSPORTS) {
     await expect(page.getByText('Connected', { exact: true })).toBeVisible();
     const card = await turn(page, call('echo', 1, 'paired'));
     await card.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(lab.calls().map(c => c.name)).toEqual(['echo']);
     expect(readFileSync(info.outputPath('proxy.log'), 'utf8')).not.toContain(token);
     await field.clear();
@@ -56,25 +56,24 @@ for (const transport of TRANSPORTS) {
 
     const first = await turn(page, call('echo', 1, echoSecret));
     await first.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(first.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
 
     const failed = await turn(page, call('fail', 2, failSecret));
     await failed.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(failed.getByRole('status')).toHaveText('sample.fail failed');
+    await expect(failed.getByRole('status')).toHaveText('dreamwalk.run failed');
     await expect(failed).toContainText('Fixture rejected');
 
     const recovery = await turn(page, call('echo', 3, recoverySecret));
     await recovery.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(recovery.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(recovery.getByRole('status')).toHaveText('dreamwalk.run finished');
 
     expect(calls().map(c => c.name)).toEqual(['echo', 'fail', 'echo']);
 
     const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
     expect(log).toContain('DREAMWALK MCP');
-    expect(log).toMatch(/RUN +sample\.echo/);
-    expect(log).toMatch(/RUN +sample\.fail/);
-    expect(log).toMatch(/OK +sample\.echo +[\d.]+m?s/);
-    expect(log).toMatch(/ERROR +sample\.fail/);
+    expect(log).toMatch(/RUN +dreamwalk\.run/);
+    expect(log).toMatch(/OK +dreamwalk\.run +[\d.]+m?s/);
+    expect(log).toMatch(/ERROR +dreamwalk\.run/);
     expect(log).not.toMatch(/jsonrpc|mcp-superassistant-proxy|Fixture rejected|\x1b/);
     expect(log).not.toContain(echoSecret);
     expect(log).not.toContain(failSecret);

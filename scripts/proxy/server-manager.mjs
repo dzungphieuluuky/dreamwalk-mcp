@@ -16,6 +16,7 @@ import {
   safeTerminate,
   spawnManaged,
   textResult,
+  unwrapMcpResultValue,
 } from './tool-utils.mjs';
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
@@ -156,24 +157,31 @@ export class DreamwalkServerManager {
       const issues = validateToolArgs(builtinTool, coercedArgs);
       if (issues.length > 0) throw new Error(formatValidationError(builtinTool, issues));
       return entry.handler(item.name, coercedArgs, {
+        loopScope: ctx.conversationId,
+        manual: ctx.manual === true,
         jobRegistry: this.jobRegistry,
         jobScope: { clientId: 'code-mode:' + (ctx.runId ?? 'anon'), conversationScope: ctx.conversationId },
         assertPathAllowed: ctx.assertPathAllowed,
         sandbox: ctx.sandbox,
       });
     }
-    return this._send(entry, 'tools/call', { name: item.name, arguments: args ?? {} });
+    const upstreamTool = { name: `${provider}.${item.name}`, inputSchema: item.inputSchema };
+    const coercedArgs = coerceToolArgs(upstreamTool, args ?? {});
+    const issues = validateToolArgs(upstreamTool, coercedArgs);
+    if (issues.length > 0) throw new Error(formatValidationError(upstreamTool, issues));
+    return this._send(entry, 'tools/call', { name: item.name, arguments: coercedArgs });
   }
 
   runCodeMode(options) {
-    return executeCodeMode({
-      ...options,
-      store: this.store,
-      eventHub: this.eventHub,
-      tools: this.getCodeModeToolCatalog(),
-      executeTool: (tool, args, ctx) => this.executeCodeModeSubcall(tool, args, ctx),
-      sandboxBinary: options.sandboxBinary ?? this.sandboxBinary,
-    });
+      return executeCodeMode({
+        ...options,
+        store: this.store,
+        eventHub: this.eventHub,
+        tools: this.getCodeModeToolCatalog(),
+        executeTool: (tool, args, ctx) =>
+          this.executeCodeModeSubcall(tool, args, { ...ctx, manual: options.manual === true }),
+        sandboxBinary: options.sandboxBinary ?? this.sandboxBinary,
+      });
   }
 
   async loadConfig(configPath) {
@@ -708,18 +716,23 @@ export class DreamwalkServerManager {
               code: coercedArgs.code,
               timeoutMs: coercedArgs.timeout_ms,
               cwd: coercedArgs.cwd,
+              manual: metaObj['dreamwalk/manual'] === true,
             });
             let baseSummary;
             if (runRes.ok) {
               const parts = [];
               if (runRes.stdout) parts.push(runRes.stdout.trimEnd());
               if (runRes.stderr) parts.push(`[stderr]\n${runRes.stderr.trimEnd()}`);
+              const unwrappedValue =
+                runRes.valuePreview === undefined ? unwrapMcpResultValue(runRes.value) : { isMcpResult: false, text: '' };
               const valueText =
                 runRes.valuePreview !== undefined
                   ? runRes.valuePreview
-                  : runRes.value !== undefined
-                    ? JSON.stringify(runRes.value, null, 2)
-                    : '';
+                  : unwrappedValue.isMcpResult
+                    ? unwrappedValue.text
+                    : runRes.value !== undefined
+                      ? JSON.stringify(runRes.value, null, 2)
+                      : '';
               if (valueText) parts.push(parts.length > 0 ? `[value]\n${valueText}` : valueText);
               baseSummary = parts.length > 0 ? parts.join('\n') : 'null';
               if (runRes.truncated && runRes.artifactId) {

@@ -34,7 +34,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
 
   const echoCard = await turn(page, call('echo', 1, secret));
   await echoCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(echoCard.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(echoCard.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   const discovery = await dashboard.request.post(new URL('/mcp', lab.origin).href, {
     data: { jsonrpc: '2.0', id: 900, method: 'unknown/list' },
@@ -44,7 +44,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
 
   const failCard = await turn(page, call('fail', 2, 'expected failure'));
   await failCard.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(failCard.getByRole('status')).toHaveText('sample.fail failed');
+  await expect(failCard.getByRole('status')).toHaveText('dreamwalk.run failed');
 
   await expect(dashboard.locator('#model-call-rate')).toHaveText('0%');
   await expect(dashboard.locator('#model-call-count')).toHaveText('0 of 2 invalid');
@@ -73,12 +73,10 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
 
   await expect(dashboard.locator('#footer-streams')).toHaveText(/^\d+ HTTP · [1-9]\d* dashboard$/);
   const table = dashboard.getByRole('table');
-  await expect(table).toContainText('sample.echo');
-  await expect(table).toContainText('sample.fail');
+  await expect(table).toContainText('dreamwalk.run');
 
   const activity = dashboard.getByRole('region', { name: /activity/i });
-  await expect(activity).toContainText('sample.echo');
-  await expect(activity).toContainText('sample.fail');
+  await expect(activity).toContainText('dreamwalk.run');
 
   // Secret must never appear in visible text or HTML source.
   expect(await dashboard.evaluate(() => document.body.innerText)).not.toContain(secret);
@@ -86,10 +84,10 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
 
   // Filter activity feed to Errors, then back to All.
   await dashboard.getByRole('button', { name: 'Errors', exact: true }).click();
-  await expect(activity).toContainText('sample.fail');
-  await expect(activity).not.toContainText('sample.echo');
+  await expect(activity).toContainText('dreamwalk.run');
+  await expect(activity.locator('.activity-row').filter({ hasText: 'dreamwalk.run' })).toHaveCount(1);
   await dashboard.getByRole('button', { name: 'All', exact: true }).click();
-  await expect(activity).toContainText('sample.echo');
+  await expect(activity).toContainText('dreamwalk.run');
 
   for (const id of [901, 902]) {
     const response = await dashboard.request.post(new URL('/mcp', lab.origin).href, {
@@ -101,7 +99,7 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   await other.click();
   await expect(activity).toContainText('missing.901');
   await expect(activity).toContainText('missing.902');
-  await expect(activity).not.toContainText('sample.echo');
+  await expect(activity).not.toContainText('dreamwalk.run');
   await other.click();
 
   // Pause and resume stream.
@@ -135,38 +133,56 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   expect(consoleErrors).toEqual([]);
 });
 
-test('model call error rate tracks schema rejection and recovery across both views', async ({ lab }, info) => {
-  await lab.connect('streamable-http');
-  const { page } = lab;
-  const panel = await page.context().newPage();
-  await panel.setViewportSize({ width: 360, height: 780 });
-  await panel.request.post(new URL('/metrics/reset', lab.origin).href);
-  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
-  await panel.getByRole('tab', { name: 'Metrics' }).click();
-  const model = panel.locator('.mp-kpi').filter({ hasText: 'Model call error rate' });
-  await expect(model.locator('.mp-kpi-value')).toHaveText('—');
-  await page.bringToFront();
-  const invalid = await turn(page, call('validated_action', 71, 'private'));
-  await invalid.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(model).toContainText('1 of 1 invalid');
-  expect(lab.calls()).toHaveLength(0);
-  const fixed = await turn(page, call('echo', 72, 'recovered'));
-  await fixed.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(fixed.getByRole('status')).toHaveText('sample.echo finished');
-  await expect(model).toContainText('1 of 2 invalid');
-  expect(lab.calls()).toHaveLength(1);
-  await panel.reload();
-  await panel.getByRole('tab', { name: 'Metrics' }).click();
-  await expect(model).toContainText('50.0%');
-  await panel.screenshot({ path: info.outputPath('model-panel.png') });
-  await panel.goto(new URL('/dashboard', lab.origin).href);
-  for (const range of ['1m', '5m', 'session']) {
-    await panel.locator('[data-range="' + range + '"]').click();
-    await expect(panel.locator('#model-call-count')).toHaveText('1 of 2 invalid');
-  }
-  await panel.screenshot({ path: info.outputPath('model-dashboard.png') });
-  await panel.request.post(new URL('/metrics/reset', lab.origin).href);
-  await expect(panel.locator('#model-call-rate')).toHaveText('—');
+test.describe('model call error rate', () => {
+  test.use({ automation: { autoExecute: true, autoInsert: true } });
+
+  test('model call error rate tracks schema rejection and recovery across both views', async ({ lab }, info) => {
+    await lab.connect('streamable-http');
+    const { page } = lab;
+    const panel = await page.context().newPage();
+    await panel.setViewportSize({ width: 360, height: 780 });
+    await panel.request.post(new URL('/metrics/reset', lab.origin).href);
+    await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
+    await panel.getByRole('tab', { name: 'Metrics' }).click();
+    const model = panel.locator('.mp-kpi').filter({ hasText: 'Model call error rate' });
+    await expect(model.locator('.mp-kpi-value')).toHaveText('—');
+    await page.bringToFront();
+    await page
+      .getByRole('radio', { name: 'Instructions' })
+      .or(page.getByRole('tab', { name: 'Instructions' }))
+      .click();
+    const instPre = page.getByRole('tabpanel', { name: 'Instructions' }).locator('pre');
+    await expect(instPre).toContainText(/\/\/ @dw:run [A-HJ-NP-Z2-9]{6} #1/);
+    const token = ((await instPre.textContent()) ?? '').match(/\/\/ @dw:run ([A-HJ-NP-Z2-9]{6}) #1/)![1]!;
+    const invalid = await turn(
+      page,
+      [
+        `// @dw:run ${token} #71 {"timeout_ms":5000,"bogus":1}`,
+        'return await mcp.sample.validated_action({ message: "private" });',
+        `// @dw:end ${token} #71`,
+      ].join('\n'),
+    );
+    await expect(invalid).toContainText('disallowed option');
+    await expect(model).toContainText('1 of 1 invalid');
+    expect(lab.calls()).toHaveLength(0);
+    const fixed = await turn(page, call('echo', 72, 'recovered'));
+    await fixed.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(fixed.getByRole('status')).toHaveText('dreamwalk.run finished');
+    await expect(model).toContainText('1 of 2 invalid');
+    expect(lab.calls()).toHaveLength(1);
+    await panel.reload();
+    await panel.getByRole('tab', { name: 'Metrics' }).click();
+    await expect(model).toContainText('50.0%');
+    await panel.screenshot({ path: info.outputPath('model-panel.png') });
+    await panel.goto(new URL('/dashboard', lab.origin).href);
+    for (const range of ['1m', '5m', 'session']) {
+      await panel.locator('[data-range="' + range + '"]').click();
+      await expect(panel.locator('#model-call-count')).toHaveText('1 of 2 invalid');
+    }
+    await panel.screenshot({ path: info.outputPath('model-dashboard.png') });
+    await panel.request.post(new URL('/metrics/reset', lab.origin).href);
+    await expect(panel.locator('#model-call-rate')).toHaveText('—');
+  });
 });
 
 test('tool error rate survives ping traffic, range changes, reload and reset', async ({ lab }, info) => {

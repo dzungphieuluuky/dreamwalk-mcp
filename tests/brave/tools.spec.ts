@@ -34,7 +34,7 @@ test('setup, copy, connect, manual execution, attachment and persisted disableme
   await card.getByRole('button', { name: 'Run', exact: true }).click();
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect.poll(() => page.evaluate(() => window.uploads[0]?.text())).toBe('Xin chào 🦀');
-  expect(await page.evaluate(() => window.uploads[0].name)).toBe('dw-result-001-sample-echo.txt');
+  expect(await page.evaluate(() => window.uploads[0].name)).toBe('dw-result-001-dreamwalk-run.txt');
   await expect(draft).toHaveValue('My unsent draft');
   await page.screenshot({ path: info.outputPath('attached.png') });
   const toggle = page.getByRole('checkbox', { name: 'Enable echo' });
@@ -51,30 +51,34 @@ test('a resolved MCP error shows a failure and a later call recovers', async ({ 
   await lab.connect();
   const card = await turn(lab.page, call('fail', 1, 'invalid'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.fail failed');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run failed');
   await expect(card).toContainText('Fixture rejected');
   const next = await turn(lab.page, call('echo', 2, 'back online'));
   await next.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(next.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(next.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls().map(c => c.name)).toEqual(['fail', 'echo']);
   const log = readFileSync(info.outputPath('proxy.log'), 'utf8');
   expect(log).toContain('DREAMWALK MCP');
-  expect(log).toMatch(/RUN +sample.fail/);
-  expect(log).toMatch(/ERROR +sample.fail/);
-  expect(log).toMatch(/OK +sample.echo +[\d.]+m?s/);
+  expect(log).toMatch(/RUN +dreamwalk\.run/);
+  expect(log).toMatch(/ERROR +dreamwalk\.run/);
+  expect(log).toMatch(/OK +dreamwalk\.run +[\d.]+m?s/);
   expect(log).not.toMatch(/jsonrpc|back online|Fixture rejected|mcp-superassistant-proxy|\x1b/);
 });
 
-test('a large result is expandable and the manual attachment contains the entire response', async ({ lab }) => {
+test('a large result spills to a daemon artifact and the manual attachment preserves the truncation hint', async ({
+  lab,
+}) => {
   await lab.connect();
   const card = await turn(lab.page, call('large', 1, 'END_MARKER'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Show details', exact: true }).click();
-  await expect(card.locator('.result-pre')).not.toContainText('END_MARKER');
-  await card.getByRole('button', { name: /Show all/ }).click();
-  await expect(card.locator('.result-pre')).toContainText('END_MARKER');
+  const resultPre = card.locator('.result-pre');
+  await expect(resultPre).not.toContainText('END_MARKER');
+  await expect(resultPre).toContainText('truncated — full output stored in artifact');
+  await expect(resultPre).toContainText('mcp.artifact(');
   await card.getByRole('button', { name: 'Attach File' }).click();
-  await expect.poll(() => lab.page.evaluate(() => window.uploads[0]?.text())).toBe('x'.repeat(32000) + 'END_MARKER');
+  await expect.poll(() => lab.page.evaluate(() => window.uploads[0]?.text())).toContain('mcp.artifact(');
   expect(lab.calls()).toHaveLength(1);
 });
 
@@ -221,10 +225,14 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
   await lab.connect();
 
   const card = await turnAndRun(page, call('echo', 1, 'sse-still-works'));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls().map(c => c.name)).toEqual(['echo']);
 
-  // Ambiguous legacy restriction (trustedBridges: []) stays active on SSE and surfaces in Options.
+  // Ambiguous legacy restriction (trustedBridges: []) stays active on SSE when Command Guardrail is enabled.
+  await page.getByRole('button', { name: /MCP Settings -/ }).click();
+  await page.getByText('Command Guardrail', { exact: true }).click();
+  await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
+  await page.locator('.mcp-close-button').click();
   await worker.evaluate(async () => {
     await chrome.storage.local.set({ mcpTrustedBridges: [] });
   });
@@ -246,7 +254,10 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
     loopback: { trusted: true, allowedTools: ['sample.echo'] },
   });
   const recoveredCard = await turn(page, call('echo', 3, 'recovered-after-clear'));
-  await expect(recoveredCard.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(recoveredCard).not.toContainText('blocked by approval policy');
+  await expect(recoveredCard).toContainText('requires manual approval');
+  await recoveredCard.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(recoveredCard.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls().map(c => c.name)).toEqual(['echo', 'echo']);
   await optionsPage.close();
 });
@@ -301,7 +312,7 @@ test('unambiguous local-only legacy keys migrate automatically without restricti
   await lab.connect();
 
   const card = await turnAndRun(page, call('echo', 1, 'migrated-ok'));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls().map(c => c.name)).toEqual(['echo']);
 });
 
@@ -311,14 +322,14 @@ test('proxy drop and manual reconnect during backoff recovers cleanly without du
 
   const first = await turn(page, call('echo', 1, 'before-drop'));
   await first.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(first.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls()).toHaveLength(1);
 
   // Drop the proxy and trigger a failed call so disconnect + backoff start.
   await lab.stopProxy();
   const dropped = await turn(page, call('echo', 2, 'while-down'));
   await dropped.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(dropped.getByRole('status')).toHaveText('sample.echo failed');
+  await expect(dropped.getByRole('status')).toHaveText('dreamwalk.run failed');
 
   // Restart the proxy on the same endpoint and manually reconnect while backoff is active.
   await lab.startProxy('streamable-http');
@@ -328,7 +339,7 @@ test('proxy drop and manual reconnect during backoff recovers cleanly without du
 
   const recovered = await turn(page, call('echo', 3, 'after-recovery'));
   await recovered.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(recovered.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(recovered.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls().map(c => c.args.message)).toEqual(['before-drop', 'after-recovery']);
 });
 
@@ -337,7 +348,7 @@ test('connects and executes tools over Streamable HTTP', async ({ lab }) => {
   await lab.connect('streamable-http');
   const card = await turn(page, call('echo', 1, 'streamable-ok'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   await card.getByRole('button', { name: 'Attach File' }).click();
   await expect.poll(() => page.evaluate(() => window.uploads[0]?.text())).toBe('streamable-ok');
   expect(calls().map(c => c.name)).toEqual(['echo']);
@@ -351,7 +362,7 @@ test('manual attach failure shows Failed and does not insert a fake receipt', as
 
   const card = await turn(page, call('echo', 1, 'attach-will-fail'));
   await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   // Remove upload input and drop-zone wrapper while keeping the draft textarea so attachFile returns false.
   await page.evaluate(() => {

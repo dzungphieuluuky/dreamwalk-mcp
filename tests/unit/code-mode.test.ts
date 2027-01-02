@@ -721,4 +721,141 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     expect(res.value.schemas).toEqual([]);
     expect(res.value.blockedErr).toMatch(/disabled/i);
   });
+
+  it('unwraps returned MCP result objects and propagates isError: true from dreamwalk.run', async () => {
+    const { store, eventHub, manager } = await setupManager({ enableCodeMode: true });
+    manager.servers.set('sample', {
+      connected: true,
+      builtin: false,
+      pending: new Map(),
+      tools: [
+        {
+          name: 'echo',
+          description: 'Echo helper tool',
+          inputSchema: { type: 'object', properties: { message: { type: 'string' } } },
+        },
+        {
+          name: 'fail',
+          description: 'Fail helper tool',
+          inputSchema: { type: 'object', properties: { message: { type: 'string' } } },
+        },
+        {
+          name: 'fail_empty',
+          description: 'Fail with empty content',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+    });
+    // Override manager.sendRequest-like behavior via executeCodeModeSubcall / callUpstreamTool
+    const origExec = manager.executeCodeModeSubcall.bind(manager);
+    manager.executeCodeModeSubcall = async (tool: string, args: Record<string, unknown>, ctx: any) => {
+      if (tool === 'sample.echo') {
+        return {
+          content: [{ type: 'text', text: String(args.message ?? '') }],
+          structuredContent: { echoed: args.message, extra: 'padding' },
+        };
+      }
+      if (tool === 'sample.fail') {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: String(args.message ?? 'boom') }],
+        };
+      }
+      if (tool === 'sample.fail_empty') {
+        return { isError: true, content: [] };
+      }
+      return origExec(tool, args, ctx);
+    };
+
+    // 1. Successful MCP result returned directly is unwrapped cleanly (no JSON envelope bloat)
+    const echoCall = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: { code: 'return await mcp.sample.echo({ message: "Xin chào 🦀" });' },
+      },
+    });
+    expect(echoCall?.result?.isError).toBeFalsy();
+    expect(echoCall?.result?.content?.[0]?.text).toBe('Xin chào 🦀');
+    expect(echoCall?.result?.structuredContent?.ok).toBe(true);
+    expect(echoCall?.result?.structuredContent?.value?.structuredContent).toEqual({
+      echoed: 'Xin chào 🦀',
+      extra: 'padding',
+    });
+
+    // 2. Failed MCP result returned directly sets ok: false, isError: true, and preserves metadata
+    const failRun = await runCodeMode({
+      conversationId: 'conv-unwrap-err',
+      code: 'return await mcp.sample.fail({ message: "boom" });',
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+    expect(failRun.ok).toBe(false);
+    expect(failRun.error).toBe('boom');
+    expect(failRun.value).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'boom' }],
+    });
+    expect(failRun.calls).toHaveLength(1);
+    expect(failRun.sandbox).toBeTruthy();
+
+    const failCall = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: { code: 'return await mcp.sample.fail({ message: "boom" });' },
+      },
+    });
+    expect(failCall?.result?.isError).toBe(true);
+    expect(failCall?.result?.content?.[0]?.text).toBe('boom');
+
+    // 3. Empty error content falls back to 'Tool call failed.'
+    const emptyErrRun = await runCodeMode({
+      conversationId: 'conv-unwrap-empty',
+      code: 'return await mcp.sample.fail_empty({});',
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+    expect(emptyErrRun.ok).toBe(false);
+    expect(emptyErrRun.error).toBe('Tool call failed.');
+
+    // 4. Plain object return values still JSON-stringify normally
+    const plainCall = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: { code: 'return { a: 1, b: "two" };' },
+      },
+    });
+    expect(plainCall?.result?.isError).toBeFalsy();
+    expect(JSON.parse(plainCall?.result?.content?.[0]?.text)).toEqual({ a: 1, b: 'two' });
+
+    // 5. Truncation threshold uses unwrapped text length rather than JSON wrapper overhead
+    const justUnder = 'x'.repeat(1800);
+    const notTruncRun = await runCodeMode({
+      conversationId: 'conv-unwrap-size',
+      maxOutputBytes: 2048,
+      code: `return { content: [{ type: 'text', text: ${JSON.stringify(justUnder)} }], structuredContent: { duplicate: ${JSON.stringify(justUnder)} } };`,
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+    expect(notTruncRun.ok, notTruncRun.error).toBe(true);
+    expect(notTruncRun.truncated).toBe(false);
+    expect(notTruncRun.artifactId).toBeNull();
+  });
 });

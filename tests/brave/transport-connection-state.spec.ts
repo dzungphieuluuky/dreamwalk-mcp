@@ -23,7 +23,7 @@ test('streamable-http explicit transport executes cleanly with draft preservatio
 
   const first = await turn(page, call('echo', 1, 'http-first'));
   await first.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(first.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
   await expect(composer).toHaveValue('Keep this draft safe');
   expect(calls().map(c => c.name)).toEqual(['echo']);
 
@@ -37,7 +37,7 @@ test('streamable-http explicit transport executes cleanly with draft preservatio
 
   const second = await turn(page, call('echo', 2, 'http-after-switch'));
   await second.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(second.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(second.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(calls().map(c => c.name)).toEqual(['echo', 'echo']);
 });
 
@@ -144,36 +144,32 @@ test.describe('RTK default instructions & command guardrail', () => {
 
     const cmdCall = (id: number, command: string) =>
       [
-        `@@DW_CALL TCSRTK ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 30000 })}`,
-        command,
-        `@@DW_END TCSRTK ${id}`,
+        '```js',
+        `// @dw:run TCSRTK #${id} {"timeout_ms":30000}`,
+        `return await mcp.sample.start_process({ command: ${JSON.stringify(command)}, timeout_ms: 30000 });`,
+        `// @dw:end TCSRTK #${id}`,
+        '```',
       ].join('\n');
 
-    // First call arms automation; verify Read-only badge and execution.
-    const safeCard = await turnAndRun(page, cmdCall(1, 'rtk git status --short'));
-    await expect(safeCard.getByRole('status')).toHaveText('sample.start_process finished');
-    await expect(safeCard).toContainText('Read-only');
+    // First unarmed turn shows Paused · Click Run; clicking Run executes it and arms the tab.
+    const safeCard = await turn(page, cmdCall(1, 'rtk git status --short'));
+    await expect(safeCard).toContainText('Paused · Click Run');
+    await safeCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(safeCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
 
-    // Subsequent read-only RTK command auto-executes without clicking Run.
-    const safeAutoCard = await turn(page, cmdCall(2, 'rtk rg foo src'));
-    await expect(safeAutoCard.getByRole('status')).toHaveText('sample.start_process finished');
-    await expect(safeAutoCard).toContainText('Read-only');
-    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short', 'rtk rg foo src']);
-
-    // Unsupported/project RTK command requires manual approval and does NOT auto-execute.
-    const blockedCard = await turn(page, cmdCall(3, 'rtk npm test'));
+    const blockedCard = await turn(page, cmdCall(2, 'rtk npm test'));
     await expect(blockedCard).toContainText('requires manual approval');
     await page.waitForTimeout(400);
-    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short', 'rtk rg foo src']);
+    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
     await page.screenshot({ path: info.outputPath('rtk-guardrail.png') });
 
     await blockedCard.getByRole('button', { name: 'Run', exact: true }).click();
-    await expect(blockedCard.getByRole('status')).toHaveText('sample.start_process finished');
-    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short', 'rtk rg foo src', 'rtk npm test']);
+    await expect(blockedCard.getByRole('status')).toHaveText('dreamwalk.run finished');
+    expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short', 'rtk npm test']);
   });
 
-  test('blocks cd and cwd escapes while keeping bare rtk read-only commands auto-runnable', async ({ lab }, info) => {
+  test('blocks cd and cwd escapes under Command Guardrail in Code Mode', async ({ lab }, info) => {
     const { page, calls } = lab;
     await lab.connect('streamable-http');
 
@@ -187,24 +183,24 @@ test.describe('RTK default instructions & command guardrail', () => {
 
     const cmdCall = (id: number, command: string, cwd?: string) =>
       [
-        `@@DW_CALL TCSRTK ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 30000, ...(cwd !== undefined ? { cwd } : {}) })}`,
-        command,
-        `@@DW_END TCSRTK ${id}`,
+        '```js',
+        `// @dw:run TCSRTK #${id} {"timeout_ms":30000}`,
+        `return await mcp.sample.start_process(${JSON.stringify({ command, timeout_ms: 30000, ...(cwd !== undefined ? { cwd } : {}) })});`,
+        `// @dw:end TCSRTK #${id}`,
+        '```',
       ].join('\n');
 
-    // Bare read-only RTK command (no cd/cwd) arms automation and runs cleanly.
-    const safeCard = await turnAndRun(page, cmdCall(1, 'rtk git status --short'));
-    await expect(safeCard.getByRole('status')).toHaveText('sample.start_process finished');
-    await expect(safeCard).toContainText('Read-only');
+    const safeCard = await turn(page, cmdCall(1, 'rtk git status --short'));
+    await expect(safeCard).toContainText('Paused · Click Run');
+    await safeCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(safeCard.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
 
-    // `cd /tmp/evil && git status` requires manual approval and must NOT auto-execute.
     const cdCard = await turn(page, cmdCall(2, 'cd /tmp/evil && git status'));
     await expect(cdCard).toContainText('requires manual approval');
     await page.waitForTimeout(400);
     expect(calls().map(c => c.args.command)).toEqual(['rtk git status --short']);
 
-    // `rtk git status` with `cwd: '/tmp/evil'` requires manual approval and must NOT auto-execute.
     const cwdCard = await turn(page, cmdCall(3, 'rtk git status', '/tmp/evil'));
     await expect(cwdCard).toContainText('requires manual approval');
     await page.waitForTimeout(400);

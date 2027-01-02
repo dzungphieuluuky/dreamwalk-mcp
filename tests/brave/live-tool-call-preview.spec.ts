@@ -12,12 +12,12 @@ test.describe('live tool call source preview', () => {
     const { page } = lab;
     await lab.connect();
 
-    const header = `@@DW_CALL ${TOKEN} {"id":1,"tool":"sample.echo"}`;
+    const header = `// @dw:run ${TOKEN} #1`;
     const firstChunk = [
       header,
-      '{',
-      '  "message": "hello-500",',
-      '  "lines": [',
+      'return await mcp.sample.echo({',
+      '  message: "hello-500",',
+      '  lines: [',
       '    "line-001",',
       '    "line-002",',
       '    "line-003",',
@@ -85,7 +85,7 @@ test.describe('live tool call source preview', () => {
     await page.locator('main').evaluate((_, endChunk) => {
       const src = document.querySelector('main > div:last-of-type > pre');
       if (src) src.textContent = `${src.textContent}\n${endChunk}`;
-    }, `    "line-500"\n  ]\n}\n@@DW_END ${TOKEN} 1`);
+    }, `    "line-500"\n  ]\n});\n// @dw:end ${TOKEN} #1`);
 
     await expect(pre).toContainText('line-500');
     await page.waitForTimeout(1_700);
@@ -104,7 +104,7 @@ test.describe('live tool call source preview', () => {
     const runBtn = card.getByRole('button', { name: 'Run', exact: true });
     await expect(runBtn).toBeVisible();
     await runBtn.click();
-    await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
     expect(lab.calls()).toHaveLength(1);
     await page.screenshot({ path: info.outputPath('live-completed.png') });
   });
@@ -115,7 +115,7 @@ test.describe('live tool call source preview', () => {
     const { page } = lab;
     await lab.connect();
 
-    await turn(page, [`@@DW_CALL ${TOKEN} {"id":10,"tool":"sample.echo"}`, '{"message":"card1-init'].join('\n'));
+    await turn(page, [`// @dw:run ${TOKEN} #10`, 'return await mcp.sample.echo({ message: "card1-init'].join('\n'));
     const card1 = page.locator('main > div').nth(0).locator('.function-block:visible');
     await expect(card1.locator('.dw-preview-viewport')).toBeVisible();
 
@@ -158,7 +158,7 @@ test.describe('live tool call source preview', () => {
     });
     await expect(card1.locator('.dw-preview-follow-btn')).toBeVisible();
 
-    await turn(page, [`@@DW_CALL ${TOKEN} {"id":11,"tool":"sample.echo"}`, '{"message":"card2-line-1'].join('\n'));
+    await turn(page, [`// @dw:run ${TOKEN} #11`, 'return await mcp.sample.echo({ message: "card2-line-1'].join('\n'));
     const card2 = page.locator('main > div').nth(1).locator('.function-block:visible');
     await expect(card2.locator('.dw-preview-viewport')).toBeVisible();
     await expect(card2.locator('.dw-preview-follow-btn')).toBeHidden();
@@ -172,18 +172,20 @@ test.describe('live tool call source preview', () => {
 
     const card = await turn(
       page,
-      [`@@DW_CALL ${TOKEN} {"id":20,"tool":"dreamwalk.sh","timeout_ms":5000}`, 'echo code-default'].join('\n'),
+      [`// @dw:run ${TOKEN} #20 {"timeout_ms":5000}`, 'return await mcp.sh({ command: "echo code-default" });'].join(
+        '\n',
+      ),
     );
     const pre = card.locator('.xml-results-panel pre');
     await expect(card.locator('.dw-preview-viewport')).toBeVisible();
-    await expect(pre).toHaveText('echo code-default');
+    await expect(pre).toHaveText('return await mcp.sh({ command: "echo code-default" });');
     await expect(card.locator('.dw-preview-tab[data-preview-view="code"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(card.locator('.dw-preview-tab[data-preview-view="raw"]')).toHaveAttribute('aria-pressed', 'false');
     expect(lab.calls()).toHaveLength(0);
     await page.screenshot({ path: info.outputPath('live-code-default.png') });
 
     await card.locator('.dw-preview-tab[data-preview-view="raw"]').click();
-    await expect(pre).toContainText('@@DW_CALL');
+    await expect(pre).toContainText('// @dw:run');
     expect(lab.calls()).toHaveLength(0);
   });
 });

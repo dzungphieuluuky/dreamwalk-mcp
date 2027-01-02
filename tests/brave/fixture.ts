@@ -496,7 +496,9 @@ export const test = base.extend<
       if (isDefaultConfig) {
         await workerLab.ensureWarmProxy();
         resetWorkspaceFiles(activeRoot);
+        workerLab.openWarmGate();
         await fetch(workerLab.origin + '/v1/ledger', { method: 'DELETE' }).catch(() => {});
+        workerLab.closeWarmGate();
         activeRouting.allowedPorts.add(workerLab.port);
       } else {
         dedicatedRoot = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-'));
