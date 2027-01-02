@@ -1,11 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 const TRANSPORTS = ['streamable-http'] as const;
 
 for (const transport of TRANSPORTS) {
   test(`Options pairs a session token with the local ${transport} proxy`, async ({ lab }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     const token = 'fixture-only-token-123';
     const endpoint = await lab.startProxy(transport, token);
@@ -82,6 +86,7 @@ for (const transport of TRANSPORTS) {
 }
 
 test('content-script world cannot change proxyToken via mcp:update-server-config', async ({ lab }) => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   const { page, worker } = lab;
   const endpoint = await lab.startProxy('streamable-http');
   const session = await page.context().newCDPSession(page);
@@ -115,6 +120,10 @@ test('content-script world cannot change proxyToken via mcp:update-server-config
 test('Options preserves saved proxy token during same-origin URL edits and clears it on cross-origin save', async ({
   lab,
 }, info) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   const { page, worker } = lab;
   const token = 'fixture-only-token-123';
   const endpoint = await lab.startProxy('streamable-http', token);

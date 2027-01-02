@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 function readJsonl(filePath: string) {
   if (!existsSync(filePath)) return [];
@@ -97,11 +97,14 @@ test('provider-scoped enablement isolates disabled state across two local proxie
 });
 
 test('options local bridge surfaces legacy restrictions and explicit policy state', async ({ lab }, info) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   const { page, worker } = lab;
-  const extensionId = new URL(worker.url()).host;
 
   const optionsPage = await page.context().newPage();
-  await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await optionsPage.goto(new URL('/options/index.html', worker.url()).href);
 
   await worker.evaluate(async () => {
     await chrome.storage.local.set({ mcpTrustedBridges: ['sse'] });

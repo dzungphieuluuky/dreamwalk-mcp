@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 async function settleGlass(page: Page) {
   await page.evaluate(
@@ -14,6 +14,10 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
   test('Options renders light/dark themes, reduced motion, single GlassActionButton, keyboard flow, and overflow safety', async ({
     lab,
   }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     const options = await page.context().newPage();
     await options.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
@@ -130,6 +134,10 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
   });
 
   test('LocalBridge GlassTabs switches modes with arrow keys and persists to storage', async ({ lab }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     const options = await page.context().newPage();
     await options.emulateMedia({ colorScheme: 'light' });
@@ -193,6 +201,10 @@ test.describe('Liquid Glass Phase 1: Options, LocalBridge, Grant, Consent & Trac
   test('Grant and Consent popups render GlassActionButton/GlassButton in light & dark with error state on decline', async ({
     lab,
   }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     const popup = await page.context().newPage();
     await popup.setViewportSize({ width: 460, height: 320 });

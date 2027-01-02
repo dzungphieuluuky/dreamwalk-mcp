@@ -43,11 +43,26 @@ for (const action of ['read', 'cancel', 'recover']) {
       expect(recovered.text).toContain('ROW_502_');
       return;
     }
-    const started = await run(
-      1,
-      `return await mcp.sh({ command: ${JSON.stringify(action === 'read' ? 'printf JOB_OK' : '/opt/dw-runtime/node -e "setTimeout(()=>{},12000)"')}, timeout_ms: 15000, background: true });`,
-    );
-    // Sandboxed Code Mode explicitly rejects background jobs so no process outlives the sandbox.
-    expect(started.text).toContain('Background shell jobs are not supported inside a sandboxed Code Mode run');
+    const scopeUrl = page.url();
+    const policyRes = await fetch(`${lab.origin}/v1/policies/${encodeURIComponent(scopeUrl)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sandboxMode: 'strict' }),
+    });
+    expect(policyRes.status).toBe(200);
+    try {
+      const started = await run(
+        1,
+        `return await mcp.sh({ command: ${JSON.stringify(action === 'read' ? 'printf JOB_OK' : '/opt/dw-runtime/node -e "setTimeout(()=>{},12000)"')}, timeout_ms: 15000, background: true });`,
+      );
+      // Sandboxed Code Mode explicitly rejects background jobs so no process outlives the sandbox.
+      expect(started.text).toContain('Background shell jobs are not supported inside a sandboxed Code Mode run');
+    } finally {
+      await fetch(`${lab.origin}/v1/policies/${encodeURIComponent(scopeUrl)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sandboxMode: null }),
+      }).catch(() => {});
+    }
   });
 }

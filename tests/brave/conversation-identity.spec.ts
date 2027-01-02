@@ -1,4 +1,4 @@
-import { test, turn, restartWorker, turnAndRun, call } from './fixture';
+import { isFirefox, test, turn, restartWorker, turnAndRun, call } from './fixture';
 import { expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -79,6 +79,10 @@ test.describe('Phase 4 conversation, call, and attempt identity', () => {
   });
 
   test('promotes exact execution status after worker restart without replaying the call', async ({ lab }) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     await page.route('https://chatgpt.com/new', route => route.fulfill({ path: resolve('tests/brave/chat.html') }));
     await page.goto('https://chatgpt.com/new');

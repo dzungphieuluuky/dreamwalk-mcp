@@ -2,7 +2,7 @@ import { ensureUiDeps, loadPopoverChunk } from '../../components/ui-deps';
 import { BaseAdapterPlugin, type AdapterCapability, type ChipAnchors, type PluginContext } from '../adapter-controller';
 import { subscribeDomHub } from '../../core/dom-hub';
 import { clickWhenReady } from '../../services/automation-batch';
-import { inputChips } from '../../services/input-chips';
+import { inputChips, withProgrammaticInput } from '../../services/input-chips';
 import { useAppState } from '../../stores/appState';
 import { previews } from '../../services/diagnostics';
 import { canPromoteConversation } from '../../../../../packages/core-automation/src/conversation-scope';
@@ -448,7 +448,9 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
       let mutated = false;
       if (typeof document.execCommand === 'function') {
         try {
-          mutated = document.execCommand('insertText', false, text) && (target.textContent ?? '') !== before;
+          mutated =
+            withProgrammaticInput(() => document.execCommand('insertText', false, text)) &&
+            (target.textContent ?? '') !== before;
         } catch {
           mutated = false;
         }
@@ -540,7 +542,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     let usedInput = false;
     let dispatched = false;
     if (mode === 'drop-then-file-input') {
-      dispatched = this.tryDropAttachment(file);
+      dispatched = await this.tryDropAttachment(file);
       if (!dispatched) {
         dispatched = this.tryFileInputAttachment(file, options?.inputElement);
         usedInput = dispatched;
@@ -548,7 +550,7 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     } else {
       dispatched = this.tryFileInputAttachment(file, options?.inputElement);
       usedInput = dispatched;
-      if (!dispatched) dispatched = this.tryDropAttachment(file);
+      if (!dispatched) dispatched = await this.tryDropAttachment(file);
     }
 
     if (!dispatched) {
@@ -676,13 +678,33 @@ export class DeclarativeHostAdapter extends BaseAdapterPlugin {
     }
   }
 
-  private tryDropAttachment(file: File): boolean {
+  private async tryDropAttachment(file: File): Promise<boolean> {
     const zone = safeQueryFirst<HTMLElement>(
       document,
       this.profile.selectors.dropZone ?? this.profile.selectors.chatInput,
     );
     if (!zone) return false;
     try {
+      const pageWindow = (window as unknown as { wrappedJSObject?: Window & typeof globalThis }).wrappedJSObject;
+      const clone = (globalThis as unknown as { cloneInto?: <T>(value: T, target: object) => T }).cloneInto;
+      if (pageWindow?.DataTransfer && pageWindow?.DragEvent && pageWindow?.File && typeof clone === 'function') {
+        // Firefox empties synthetic DataTransfer.files across the content-script Xray boundary.
+        const dt = new pageWindow.DataTransfer();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const pageFile = new pageWindow.File(
+          clone([bytes], pageWindow),
+          file.name,
+          clone({ type: file.type }, pageWindow),
+        );
+        dt.items.add(pageFile);
+        const target = (zone as HTMLElement & { wrappedJSObject?: HTMLElement }).wrappedJSObject ?? zone;
+        for (const type of ['dragenter', 'dragover', 'drop'] as const) {
+          const init = clone({ bubbles: true, cancelable: true }, pageWindow) as DragEventInit;
+          (init as { dataTransfer: DataTransfer }).dataTransfer = dt;
+          target.dispatchEvent(new pageWindow.DragEvent(type, init));
+        }
+        return true;
+      }
       const dt = new DataTransfer();
       dt.items.add(file);
       zone.dispatchEvent(makeDragEvent('dragenter', dt));

@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { attachmentPrompt, call, test, turnAndRun } from './fixture';
+import { attachmentPrompt, call, isFirefox, test, turnAndRun } from './fixture';
 
 type AdapterHealthReport = {
   overall: 'healthy' | 'degraded' | 'broken' | 'restricted';
@@ -155,6 +155,7 @@ const HOST_FIXTURES: HostFixture[] = [
 ];
 
 test.describe('DeclarativeHostAdapter Brave smoke tests', () => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 
   for (const host of HOST_FIXTURES) {

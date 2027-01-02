@@ -366,6 +366,8 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     buttonRef.current?.focus({ preventScroll: true });
   };
 
+  const openedByKeyboardRef = useRef(false);
+
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -382,9 +384,14 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     if (isPopoverOpen) {
       clearTimer(hoverTimeoutRef);
       setIsHoverOverlayVisible(false);
-      if (buttonRef.current?.matches(':focus-visible'))
+      // Firefox does not always apply :focus-visible when a button is activated via Enter/Space after programmatic focus.
+      const shouldFocusClose = buttonRef.current?.matches(':focus-visible') || openedByKeyboardRef.current;
+      openedByKeyboardRef.current = false;
+      if (shouldFocusClose)
         popoverRef.current?.querySelector<HTMLButtonElement>('.mcp-close-button')?.focus({ preventScroll: true });
       listenerTimer = setTimeout(() => document.addEventListener('mousedown', onOutside), 10);
+    } else {
+      openedByKeyboardRef.current = false;
     }
     return () => {
       clearTimeout(listenerTimer);
@@ -488,7 +495,12 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
           type="button"
           aria-expanded={isPopoverOpen}
           ref={buttonRef}
-          onKeyDown={handlePopoverKeyDown}
+          onKeyDown={event => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              openedByKeyboardRef.current = true;
+            }
+            handlePopoverKeyDown(event);
+          }}
           onClick={() => {
             clearTimer(hoverTimeoutRef);
             setIsHoverOverlayVisible(false);

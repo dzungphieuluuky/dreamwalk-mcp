@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 test('delay preferences sync between tabs and survive stale legacy settings and reload', async ({ lab }, info) => {
   const { page, worker } = lab;
@@ -169,8 +169,11 @@ test('host-page localStorage cannot seed extension settings or auto-execute', as
 });
 
 test('local bridge policy stays scoped and preserves ambiguous legacy restrictions', async ({ lab }, info) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   const { page, worker, calls } = lab;
-  const extensionId = new URL(worker.url()).host;
 
   // Enable auto-execute on standard SSE proxy and seed loopback mode so Options renders local bridge controls.
   await worker.evaluate(async () => {
@@ -194,7 +197,7 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
   });
 
   const optionsPage = await page.context().newPage();
-  await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await optionsPage.goto(new URL('/options/index.html', worker.url()).href);
   const trustCheckbox = optionsPage.getByLabel('Trust this bridge for automatic read-only tool calls');
   await expect(trustCheckbox).toBeVisible();
   await trustCheckbox.check();
@@ -263,8 +266,11 @@ test('local bridge policy stays scoped and preserves ambiguous legacy restrictio
 });
 
 test('unambiguous local-only legacy keys migrate automatically without restricting SSE', async ({ lab }) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   const { page, worker, calls } = lab;
-  const extensionId = new URL(worker.url()).host;
 
   await worker.evaluate(async () => {
     await chrome.storage.local.set({
@@ -289,7 +295,7 @@ test('unambiguous local-only legacy keys migrate automatically without restricti
   });
 
   const optionsPage = await page.context().newPage();
-  await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await optionsPage.goto(new URL('/options/index.html', worker.url()).href);
   await expect(optionsPage.getByLabel('Trust this bridge for automatic read-only tool calls')).toBeChecked();
   await expect(optionsPage.getByLabel(/Always approve these tools on this bridge/)).toHaveValue('sample.echo');
   await expect(optionsPage.getByRole('note')).toHaveCount(0);
@@ -385,8 +391,11 @@ test('manual attach failure shows Failed and does not insert a fake receipt', as
 });
 
 test('server config derives default URL from resolved streamable-http transport', async ({ lab }) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   const { page, worker } = lab;
-  const extensionId = new URL(worker.url()).host;
 
   await worker.evaluate(async () => {
     await chrome.storage.local.remove('mcpServerUrl');
@@ -394,7 +403,7 @@ test('server config derives default URL from resolved streamable-http transport'
   });
 
   const optionsPage = await page.context().newPage();
-  await optionsPage.goto(`chrome-extension://${extensionId}/options/index.html`);
+  await optionsPage.goto(new URL('/options/index.html', worker.url()).href);
   const serverCard = optionsPage.locator('section', { hasText: 'MCP server' });
   await expect(serverCard.getByPlaceholder('http://localhost:3006/mcp')).toHaveValue('http://localhost:3006/mcp');
   await expect(serverCard).toContainText('Streamable HTTP');

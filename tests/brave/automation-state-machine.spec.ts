@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -46,6 +46,7 @@ const uploads = (page: Page) => page.evaluate(() => Promise.all(window.uploads.m
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
 
 test.describe('Phase 3 automation state machine', () => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   for (const mode of ['cleared', 'removed', 'delayed'] as const) {

@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect } from '@playwright/test';
-import { test, turn } from './fixture';
+import { isFirefox, test, turn } from './fixture';
 
 function runBlock(token: string, id: number, body: string, opts?: Record<string, unknown>) {
   return [
@@ -199,6 +199,10 @@ test.describe('built-in Code Mode workflow (read / edit / sh)', () => {
   test('mcp.fs.read defaults to 250 lines with continuation hint and mcp.sh scrubs proxy secrets', async ({
     lab,
   }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page, worker } = lab;
     const secret = 'brave-secret-token-999';
     const endpoint = await lab.startProxy('streamable-http', secret);

@@ -14,6 +14,25 @@ import { telemetry } from '../utils/telemetry';
 import { loadChromeJson, saveChromeJsonImmediate } from '../stores/chromeStateStorage';
 
 const logger = createLogger('InputChips');
+let programmaticInputDepth = 0;
+
+/**
+ * Suppresses user-edit cancellation during synchronous extension-initiated DOM edits.
+ * Firefox WebExtension content scripts fire `beforeinput` with `isTrusted: true` for
+ * `document.execCommand('insertText')`, unlike Chromium.
+ */
+export function withProgrammaticInput<T>(fn: () => T): T {
+  programmaticInputDepth += 1;
+  try {
+    return fn();
+  } finally {
+    programmaticInputDepth -= 1;
+  }
+}
+
+export function isProgrammaticInputActive(): boolean {
+  return programmaticInputDepth > 0;
+}
 const STAGED_CHIPS_STORAGE_KEY = 'dreamwalk.stagedChips.v1';
 const MAX_PERSISTED_CONVERSATIONS = 20;
 const MAX_CHIPS_PER_CONVERSATION = 50;

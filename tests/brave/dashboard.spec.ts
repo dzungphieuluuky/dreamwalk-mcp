@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 test('live proxy dashboard streams metrics, redacts secrets, supports controls, and renders light/dark cleanly', async ({
   lab,
@@ -137,6 +137,10 @@ test.describe('model call error rate', () => {
   test.use({ automation: { autoExecute: true, autoInsert: true } });
 
   test('model call error rate tracks schema rejection and recovery across both views', async ({ lab }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     await lab.connect('streamable-http');
     const { page } = lab;
     const panel = await page.context().newPage();
@@ -186,6 +190,10 @@ test.describe('model call error rate', () => {
 });
 
 test('tool error rate survives ping traffic, range changes, reload and reset', async ({ lab }, info) => {
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   await lab.connect('streamable-http');
   const dashboard = await lab.page.context().newPage();
   const panel = await lab.page.context().newPage();

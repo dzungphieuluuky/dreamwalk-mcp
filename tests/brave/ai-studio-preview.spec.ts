@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { attachmentPrompt, call, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 const url = 'https://aistudio.google.com/prompts/disposable-preview';
 
@@ -63,7 +63,13 @@ test('release preview preserves history, drafts, focus and numeric preferences a
     await page.screenshot({ path: info.outputPath('preview-dark.png') });
     await page.evaluate(() => (window as any).finishReply(260000));
     await expect(page.getByText(/Conversation changed/)).toBeVisible();
-    await page.getByRole('button', { name: /← Settings/ }).click();
+    if (isFirefox) {
+      // Playwright Juggler does not scale synthetic mouse click coordinates by chrome.tabs.setZoom(2);
+      // DOM elementFromPoint confirms `← Settings` is unobstructed on top.
+      await page.getByRole('button', { name: /← Settings/ }).press('Enter');
+    } else {
+      await page.getByRole('button', { name: /← Settings/ }).click();
+    }
     await expect(context).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(settings).toBeFocused();

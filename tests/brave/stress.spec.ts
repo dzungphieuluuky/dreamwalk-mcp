@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn, turnAndRun, restartWorker } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun, restartWorker } from './fixture';
 
 if (process.env.DW_STRESS) {
   test('50 command guardrail cycles leave no exceptions', async ({ lab }, info) => {
@@ -69,10 +69,16 @@ if (process.env.DW_STRESS) {
     await expect(box).toBeChecked();
     await page.locator('.mcp-close-button').click();
 
-    const extension = await page.context().newPage();
-    await extension.goto(new URL('/options/index.html', worker.url()).href);
-    await restartWorker(extension, worker);
-    await extension.close();
+    if (isFirefox) {
+      await restartWorker(page, worker);
+      await page.reload();
+      await expect(trigger).toBeVisible();
+    } else {
+      const extension = await page.context().newPage();
+      await extension.goto(new URL('/options/index.html', worker.url()).href);
+      await restartWorker(extension, worker);
+      await extension.close();
+    }
     await trigger.click();
     await expect(box).toBeChecked();
     await page.getByText('Command Guardrail', { exact: true }).click();

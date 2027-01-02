@@ -1,8 +1,10 @@
 import { chromium, expect, test } from '@playwright/test';
+import { isFirefox } from './fixture';
 import { resolve } from 'node:path';
 
 // No routes, saved identities, prompts, file uploads or Delete actions on Google's site.
 test('live AI Studio lets a signed-out visitor open Dreamwalk settings', async ({}) => {
+  test.skip(isFirefox, 'Standalone chromium.launchPersistentContext + Chromium-only APIs');
   test.skip(process.env.DW_LIVE_STUDIO !== '1', 'Opt in to a network request to Google AI Studio');
   const dist = resolve('dist');
   const context = await chromium.launchPersistentContext('', {

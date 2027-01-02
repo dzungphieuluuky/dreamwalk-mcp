@@ -1,7 +1,7 @@
 import { chromium, expect, test as baseTest } from '@playwright/test';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 test('streamable-http explicit transport executes cleanly with draft preservation and reconnects cleanly', async ({
   lab,
@@ -46,6 +46,10 @@ test('monotonic connection state stays synchronized across sidebar and Options t
 }, info) => {
   const { page, worker } = lab;
   const optionsPage = await page.context().newPage();
+  test.skip(
+    isFirefox,
+    'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+  );
   await optionsPage.goto(new URL('/options/index.html', worker.url()).href);
 
   await lab.connect('streamable-http');
@@ -295,6 +299,7 @@ baseTest('connects over real unrouted loopback CORS preflight without context.ro
 
   const { endpoint } = await proxy.start();
   const dist = resolve('dist');
+  baseTest.skip(isFirefox, 'Standalone chromium.launchPersistentContext + Chromium-only APIs');
   const context = await chromium.launchPersistentContext('', {
     executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
     headless: true,
@@ -309,9 +314,12 @@ baseTest('connects over real unrouted loopback CORS preflight without context.ro
         predicate: w => w.url().endsWith('/background.js'),
         timeout: 10_000,
       }));
-    const extensionId = new URL(worker.url()).host;
+    const extensionOrigin = (() => {
+      const parsed = new URL(worker.url());
+      return `${parsed.protocol}//${parsed.host}`;
+    })();
     const options = await context.newPage();
-    await options.goto(`chrome-extension://${extensionId}/options/index.html`, { waitUntil: 'domcontentloaded' });
+    await options.goto(`${extensionOrigin}/options/index.html`, { waitUntil: 'domcontentloaded' });
     await options.getByPlaceholder('http://localhost:3006/mcp').fill(endpoint);
     await options.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(options.getByText('Connected', { exact: true })).toBeVisible({ timeout: 10_000 });
@@ -353,7 +361,7 @@ baseTest('connects over real unrouted loopback CORS preflight without context.ro
         r =>
           r.method === 'OPTIONS' &&
           r.url === '/mcp' &&
-          r.origin === `chrome-extension://${extensionId}` &&
+          r.origin === extensionOrigin &&
           (r.acrh ?? '').toLowerCase().includes('mcp-protocol-version'),
       ),
     ).toBe(true);

@@ -40,6 +40,7 @@
     "typecheck": "tsc -p tsconfig.base.json && pnpm type-check",
     "test": "vitest run && playwright test",
     "test:brave": "pnpm build:chrome && playwright test --config tests/brave/playwright.config.ts",
+    "test:firefox": "pnpm build:firefox && playwright test --config tests/firefox/playwright.config.ts",
     "test:stress": "pnpm build:chrome && DW_STRESS=1 playwright test --config tests/brave/playwright.config.ts tests/brave/stress.spec.ts tests/brave/reliability-stress.spec.ts",
     "verify:release": "node scripts/verify-release.mjs",
     "base-build": "rimraf dist && turbo build",

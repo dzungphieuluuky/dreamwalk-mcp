@@ -1,9 +1,10 @@
 import { expect } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
 test('AI Studio delivers a streamed call once without animation frames', async ({ lab }, info) => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   await lab.connect();
   const page = await lab.page.context().newPage();
   const url = 'https://aistudio.google.com/prompts/new_chat';

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 type LifecycleSnapshot = {
   turnId: string;
@@ -72,6 +72,7 @@ async function stopChild(child: ReturnType<typeof spawn> | undefined) {
 
 baseTest('1. full browser restart on persistent userDataDir blocks replay and executes new call', async ({}, info) => {
   baseTest.setTimeout(90_000);
+  baseTest.skip(isFirefox, 'Standalone chromium.launchPersistentContext + Chromium-only APIs');
   const dist = resolve('dist');
   const homeRoot = mkdtempSync(join(tmpdir(), 'dreamwalk-restart-home-'));
   const userDataDir = mkdtempSync(join(tmpdir(), 'dreamwalk-restart-profile-'));
@@ -258,6 +259,10 @@ test.describe('Phase 5 reliability and stress', () => {
   });
 
   test('3. background tab focus toggling and alternating conversation routes isolate turns', async ({ lab }) => {
+    test.skip(
+      isFirefox,
+      'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics',
+    );
     await lab.connect();
     const { page } = lab;
     const { session, readSnapshot } = await getContentContext(page);
@@ -310,6 +315,10 @@ test.describe('Phase 5 reliability and stress', () => {
       ? '4. long-running 105-turn conversation keeps heap, listeners, and storage bounded'
       : '4. long-running 15-turn conversation keeps heap, listeners, and storage bounded',
     async ({ lab }, info) => {
+      test.skip(
+        isFirefox,
+        'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics',
+      );
       test.setTimeout(STRESS_MODE ? 600_000 : 120_000);
       await lab.connect();
       const { page, worker } = lab;

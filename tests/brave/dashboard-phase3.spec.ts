@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 function trackErrors(page: Page) {
   const pageErrors: string[] = [];
@@ -38,6 +38,8 @@ test('Sidebar and Options expose one-click Dashboard links', async ({ lab }) => 
   expect(sidebarErrors.pageErrors).toEqual([]);
   expect(sidebarErrors.consoleErrors).toEqual([]);
   await sidebarDashboard.close();
+
+  if (isFirefox) return;
 
   // Options one-click button.
   const options = await context.newPage();

@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { writeFileSync, readFileSync } from 'node:fs';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 if (process.env.DW_AUDIT) {
   test('shared sidebar loads on each simulated adapter origin', async ({ lab }, info) => {
@@ -78,6 +78,7 @@ if (process.env.DW_AUDIT) {
     await expect(page.locator('#command-guardrail-toggle')).toBeChecked();
     await page.emulateMedia({ colorScheme: 'light' });
     await inspect(page, 'popover', '.mcp-popover');
+    if (isFirefox) return;
     const options = await page.context().newPage();
     await options.goto(new URL('/options/index.html', worker.url()).href);
     await expect(options.getByRole('combobox', { name: 'Transport' })).toBeVisible();

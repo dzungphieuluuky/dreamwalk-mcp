@@ -1,5 +1,5 @@
 import { DeclarativeHostAdapter, type ButtonInsertionPoint, type HostAdapterProfile } from './declarative.adapter';
-import { inputChips } from '../../services/input-chips';
+import { inputChips, withProgrammaticInput } from '../../services/input-chips';
 import { previews } from '../../services/diagnostics';
 import { clickWhenReady } from '../../services/automation-batch';
 import { useAppState } from '../../stores/appState';
@@ -1228,7 +1228,8 @@ export const SITE_PROFILES = {
         }
         const prefix = original.trim() ? '\n' : '';
         const inserted =
-          typeof document.execCommand === 'function' && document.execCommand('insertText', false, prefix + text);
+          typeof document.execCommand === 'function' &&
+          withProgrammaticInput(() => document.execCommand('insertText', false, prefix + text));
         if (!inserted) {
           const p = document.createElement('p');
           p.textContent = text;

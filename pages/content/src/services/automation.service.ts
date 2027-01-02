@@ -18,6 +18,7 @@ import type { ResultUsage } from '../types/plugins';
 import { resultUsage, tokenLedger } from './token-ledger';
 import { metricsObserver } from './metrics-observer';
 import { attachmentReceipt, markNudged, turnNudge, withResultTrailer } from './result-trailer';
+import { isProgrammaticInputActive } from './input-chips';
 import {
   activeAutomationBatch,
   automationMachine,
@@ -442,6 +443,7 @@ export class AutomationService {
     this.userEditListener = (e: Event) => {
       if (
         e.isTrusted &&
+        !isProgrammaticInputActive() &&
         e.target instanceof Element &&
         e.target.closest('textarea, [contenteditable="true"], [role="textbox"]') &&
         (this.pendingSubmitTimer !== null || this.pendingSubmitAbort !== null || this.submitInFlight)

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 const tempDirs: string[] = [];
 
@@ -147,18 +147,34 @@ test('Code Mode daemon: reverse browser_* RPC, multi-root bwrap sandbox, and tai
     }
     expect(existsBefore).toBe(false);
 
-    // Approve via the Brave extension's mcp:resolve-daemon-approval route
-    const ext = await page.context().newPage();
-    await ext.goto(new URL('/options/index.html', worker.url()).href);
-    const approveRes = await ext.evaluate(async id => {
-      return chrome.runtime.sendMessage({
-        type: 'mcp:resolve-daemon-approval',
-        payload: { id, approved: true },
-        origin: 'options',
-        timestamp: Date.now(),
-      });
-    }, approvalId);
-    await ext.close();
+    // Approve via the Brave extension's mcp:resolve-daemon-approval route (or directly from the
+    // Firefox background context since Playwright cannot drive moz-extension:// pages).
+    let approveRes: unknown;
+    if (isFirefox) {
+      approveRes = await worker.evaluate(
+        async ({ baseOrigin, id }) => {
+          const res = await fetch(`${baseOrigin}/v1/approvals/${encodeURIComponent(id)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ approved: true }),
+          });
+          return { success: res.ok, status: res.status, data: await res.json().catch(() => null) };
+        },
+        { baseOrigin: origin, id: approvalId },
+      );
+    } else {
+      const ext = await page.context().newPage();
+      await ext.goto(new URL('/options/index.html', worker.url()).href);
+      approveRes = await ext.evaluate(async id => {
+        return chrome.runtime.sendMessage({
+          type: 'mcp:resolve-daemon-approval',
+          payload: { id, approved: true },
+          origin: 'options',
+          timestamp: Date.now(),
+        });
+      }, approvalId);
+      await ext.close();
+    }
     expect(approveRes).toMatchObject({ success: true });
 
     const runResult = (await runPromise) as {
@@ -385,6 +401,11 @@ test('Sidebar Settings → Mounted Roots shows default cwd root in unsandboxed m
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sandboxMode: null }),
+    }).catch(() => {});
+    await fetch(`${origin}/v1/sessions/${encodeURIComponent(scopeUrl)}/roots`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roots: [] }),
     }).catch(() => {});
   }
 });

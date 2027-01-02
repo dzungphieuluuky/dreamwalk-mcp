@@ -76,8 +76,9 @@ export function startPass(initial: Preview, limits: Limits, automatic: boolean, 
         !batch?.timer &&
         !AutomationService.getInstance().deliveryPending &&
         !hostBusy() &&
+        ![...document.querySelectorAll('dialog[open], [role=dialog]')].some(el => !el.closest('#mcp-popover-portal')) &&
         !document.querySelector(
-          'dialog[open], [role=dialog], .prompt-box-container :is(ms-file-chunk, [aria-busy=true], .attachment-preview), .function-block, [role=alert]',
+          '.prompt-box-container :is(ms-file-chunk, [aria-busy=true], .attachment-preview), .function-block, [role=alert]',
         ),
     );
   }
@@ -212,12 +213,45 @@ export function startPass(initial: Preview, limits: Limits, automatic: boolean, 
   function acquire() {
     if (!navigator.locks || signal.aborted || location.href !== url) return pause();
     show('Checking conversation');
-    void navigator.locks
-      .request('dreamwalk-studio:' + location.pathname, { ifAvailable: true }, async lock => {
-        requireSafe(lock);
-        await run();
-      })
-      .catch(pause);
+    const pageWindow = (window as unknown as { wrappedJSObject?: Window & typeof globalThis }).wrappedJSObject;
+    const exportFn = (
+      globalThis as unknown as {
+        exportFunction?: <T extends (...args: never[]) => unknown>(fn: T, target: object) => T;
+      }
+    ).exportFunction;
+    const clone = (globalThis as unknown as { cloneInto?: <T>(value: T, target: object) => T }).cloneInto;
+    // Firefox content scripts run in a separate Xray compartment; Gecko's LockManager
+    // throws `Permission denied to access property "then"` unless the lock request,
+    // options, callback, and returned Promise all live in the page compartment.
+    const lockPromise =
+      pageWindow?.navigator?.locks &&
+      pageWindow.Promise &&
+      typeof exportFn === 'function' &&
+      typeof clone === 'function'
+        ? pageWindow.navigator.locks.request(
+            'dreamwalk-studio:' + location.pathname,
+            clone({ ifAvailable: true }, pageWindow),
+            exportFn(
+              (lock: Lock | null) =>
+                new pageWindow.Promise<void>(
+                  exportFn((resolve: () => void, reject: (err: unknown) => void) => {
+                    try {
+                      requireSafe(lock);
+                    } catch (err) {
+                      reject(err instanceof Error ? err.message : String(err));
+                      return;
+                    }
+                    run().then(resolve, err => reject(err instanceof Error ? err.message : String(err)));
+                  }, pageWindow),
+                ),
+              pageWindow,
+            ),
+          )
+        : navigator.locks.request('dreamwalk-studio:' + location.pathname, { ifAvailable: true }, async lock => {
+            requireSafe(lock);
+            await run();
+          });
+    void Promise.resolve(lockPromise).catch(pause);
   }
   try {
     if (!sameHistory(initial.snapshot) || usage() !== initial.count) return pause();

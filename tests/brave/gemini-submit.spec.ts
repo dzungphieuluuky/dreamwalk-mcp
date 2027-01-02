@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
-import { attachmentPrompt, call, openTrace, test, turn, turnAndRun } from './fixture';
+import { attachmentPrompt, call, isFirefox, openTrace, test, turn, turnAndRun } from './fixture';
 
 async function composer(page: Page, modern = false) {
   await page.route('https://gemini.google.com/**', route => route.fulfill({ path: 'tests/brave/chat.html' }));
@@ -114,9 +114,11 @@ test.describe('Gemini adaptive shell delivery', () => {
         expect(await sent(page)).toEqual([]);
         expect(await editor.innerText()).toBe(draft);
         await page.screenshot({ path: info.outputPath('blocked.png') });
-        const trace = await openTrace(lab);
-        await expect(trace.locator('li').filter({ hasText: 'Page control not found' })).toContainText('control=send');
-        await page.bringToFront();
+        if (!isFirefox) {
+          const trace = await openTrace(lab);
+          await expect(trace.locator('li').filter({ hasText: 'Page control not found' })).toContainText('control=send');
+          await page.bringToFront();
+        }
         await mountArrow();
         await page.locator('gem-icon-button button').click();
       }

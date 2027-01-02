@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
@@ -54,6 +54,7 @@ test('shows Modifies state badge on Code Mode dreamwalk.run blocks', async ({ la
 });
 
 test('manual approval is single-use and scoped to canonical arguments', async ({ lab }) => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   await lab.connect();
   const session = await lab.page.context().newCDPSession(lab.page);
   let contextId = 0;

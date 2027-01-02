@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { call, restartWorker, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, restartWorker, test, turn, turnAndRun } from './fixture';
 
 const CHAT_URL = 'https://chatgpt.com/c/dreamwalk-local';
 const submissions = (page: Page) => page.evaluate(() => window.submissions);
@@ -58,6 +58,7 @@ async function mountedSidebarCount(page: Page): Promise<number> {
 }
 
 baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async ({}, info) => {
+  baseTest.skip(isFirefox, 'Standalone chromium.launchPersistentContext + Chromium-only APIs');
   baseTest.setTimeout(90_000);
   const dist = resolve('dist');
   const homeRoot = mkdtempSync(join(tmpdir(), 'dreamwalk-step3-home-'));
@@ -202,6 +203,7 @@ baseTest('1. lazy sidebar mount/unmount and hidden-sidebar MCP execution', async
 });
 
 baseTest('1b. insert and attach MCP instructions work before sidebar is ever shown', async ({}, info) => {
+  baseTest.skip(isFirefox, 'Standalone chromium.launchPersistentContext + Chromium-only APIs');
   baseTest.setTimeout(90_000);
   const dist = resolve('dist');
   const homeRoot = mkdtempSync(join(tmpdir(), 'dreamwalk-instr-home-'));
@@ -339,6 +341,7 @@ baseTest('1b. insert and attach MCP instructions work before sidebar is ever sho
 });
 
 test.describe('Step 3 delegated listener growth', () => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true } });
 
   test('2. 15-turn CDP JSEventListeners growth stays <= 6/turn with interactive cards', async ({ lab }, info) => {

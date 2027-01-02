@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { call, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, test, turn, turnAndRun } from './fixture';
 
 type CapabilityStatus = 'healthy' | 'degraded_fallback' | 'broken' | 'unsupported';
 type HealthCapability = 'composer' | 'attachment' | 'submit';
@@ -73,6 +73,7 @@ async function openPopoverAndRecheck(page: Page) {
 }
 
 test.describe('Phase 4 adapter health and recovery', () => {
+  test.skip(isFirefox, 'Chromium CDP-only: Playwright Firefox does not expose Runtime.enable / Performance.getMetrics');
   test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 
   test('1. healthy baseline shows no warning and fallback selectors recover with Trace event', async ({ lab }) => {

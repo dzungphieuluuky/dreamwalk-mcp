@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { estimateTextTokens } from '../../pages/content/src/services/token-ledger';
-import { call, openTrace, test, turn } from './fixture';
+import { call, isFirefox, openTrace, test, turn } from './fixture';
 
 interface MetricsApiSnapshot {
   totals: {
@@ -122,6 +122,10 @@ test.describe('confirmed token totals', () => {
   test.use({ automation: { autoInsert: true, autoSubmit: true, resultDelivery: 'inline' } });
 
   test('counts the submitted recovery prompt once and agrees with the side panel', async ({ lab }, info) => {
+    test.skip(
+      isFirefox,
+      'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+    );
     const { page } = lab;
     await lab.connect();
     const panel = await openTrace(lab);

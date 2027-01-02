@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { expect } from '@playwright/test';
-import { call, restartWorker, test, turn, turnAndRun } from './fixture';
+import { call, isFirefox, restartWorker, test, turn, turnAndRun } from './fixture';
 
 test.use({ automation: { autoExecute: true } });
 
@@ -11,10 +11,14 @@ test('1. worker restart + page reload does not re-execute a completed call', asy
   await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(1);
 
-  const ext = await page.context().newPage();
-  await ext.goto(new URL('/options/index.html', worker.url()).href);
-  await restartWorker(ext, worker);
-  await ext.close();
+  if (isFirefox) {
+    await restartWorker(page, worker);
+  } else {
+    const ext = await page.context().newPage();
+    await ext.goto(new URL('/options/index.html', worker.url()).href);
+    await restartWorker(ext, worker);
+    await ext.close();
+  }
 
   await page.reload();
   await expect(
@@ -133,10 +137,14 @@ test('5. worker killed mid-call sweeps record to unknown and never auto-re-execu
   await turnAndRun(page, block);
   await expect.poll(lab.calls).toHaveLength(1);
 
-  const ext = await page.context().newPage();
-  await ext.goto(new URL('/options/index.html', worker.url()).href);
-  await restartWorker(ext, worker);
-  await ext.close();
+  if (isFirefox) {
+    await restartWorker(page, worker);
+  } else {
+    const ext = await page.context().newPage();
+    await ext.goto(new URL('/options/index.html', worker.url()).href);
+    await restartWorker(ext, worker);
+    await ext.close();
+  }
 
   await page.reload();
   await expect(

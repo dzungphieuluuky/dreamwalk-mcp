@@ -16,6 +16,11 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 
 import * as trailer from '../../pages/content/src/services/result-trailer';
+import { launchFirefoxExtensionContext, type FirefoxExtensionSession } from './firefox-rdp';
+
+export const isFirefox = process.env.DW_BROWSER === 'firefox';
+
+const firefoxSessions = new Map<string, FirefoxExtensionSession>();
 
 export function attachmentPrompt(receipt: string) {
   const matches = trailer.ATTACHMENT_PROMPTS.filter(prompt => receipt.includes(prompt));
@@ -57,6 +62,7 @@ type RouteEntry = {
 };
 type WorkerLab = {
   context: BrowserContext;
+  firefoxSession?: FirefoxExtensionSession;
   parked: Page;
   extensionId: string;
   workerUrl: string;
@@ -239,6 +245,13 @@ async function clearExtensionState(worker: ExtensionWorker, preserveLedgerSessio
     const manifest = chrome.runtime.getManifest();
     const requiredPermissions = new Set(manifest.permissions ?? []);
     const requiredOrigins = new Set(manifest.host_permissions ?? []);
+    // Firefox's permissions.getAll() normalizes path-scoped host_permissions (e.g.
+    // "https://www.google.com/search*") to origin-only ("https://www.google.com/*").
+    const normalizeOrigin = (pattern: string) => {
+      const match = pattern.match(/^(\*|https?|file|ftp):\/\/([^/]+)(\/.*)?$/);
+      return match ? `${match[1]}://${match[2]}/*` : pattern;
+    };
+    const requiredNormalizedOrigins = new Set([...requiredOrigins].map(item => normalizeOrigin(String(item))));
     const granted = await chrome.permissions.getAll();
     for (const p of (granted.permissions ?? []).filter(item => !requiredPermissions.has(item))) {
       try {
@@ -247,7 +260,9 @@ async function clearExtensionState(worker: ExtensionWorker, preserveLedgerSessio
         // Ignore non-removable permissions
       }
     }
-    for (const o of (granted.origins ?? []).filter(item => !requiredOrigins.has(item))) {
+    for (const o of (granted.origins ?? []).filter(
+      item => !requiredOrigins.has(item) && !requiredNormalizedOrigins.has(normalizeOrigin(item)),
+    )) {
       try {
         await chrome.permissions.remove({ origins: [o] });
       } catch {
@@ -369,21 +384,37 @@ export const test = base.extend<
       try {
         await workerState.ensureWarmProxy();
 
-        context = await chromium.launchPersistentContext('', {
-          executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
-          headless: true,
-          viewport: { width: 1440, height: 950 },
-          ...(process.env.DW_DEMO_DIR
-            ? { recordVideo: { dir: process.env.DW_DEMO_DIR, size: { width: 1440, height: 950 } } }
-            : {}),
-          args: [
-            '--disable-extensions-except=' + dist,
-            '--load-extension=' + dist,
-            '--disable-brave-update',
-            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-          ],
-        });
-        workerState.context = context;
+        if (isFirefox) {
+          const ffSession = await launchFirefoxExtensionContext({
+            extensionDir: dist,
+            viewport: { width: 1440, height: 950 },
+            ...(process.env.DW_DEMO_DIR
+              ? { recordVideo: { dir: process.env.DW_DEMO_DIR, size: { width: 1440, height: 950 } } }
+              : {}),
+          });
+          workerState.firefoxSession = ffSession;
+          workerState.context = ffSession.context;
+          context = ffSession.context;
+          workerState.workerUrl = ffSession.worker.url();
+          workerState.extensionId = ffSession.extensionId;
+          firefoxSessions.set(workerState.workerUrl, ffSession);
+        } else {
+          context = await chromium.launchPersistentContext('', {
+            executablePath: process.env.BRAVE_PATH || '/usr/bin/brave-browser',
+            headless: true,
+            viewport: { width: 1440, height: 950 },
+            ...(process.env.DW_DEMO_DIR
+              ? { recordVideo: { dir: process.env.DW_DEMO_DIR, size: { width: 1440, height: 950 } } }
+              : {}),
+            args: [
+              '--disable-extensions-except=' + dist,
+              '--load-extension=' + dist,
+              '--disable-brave-update',
+              '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+            ],
+          });
+          workerState.context = context;
+        }
         workerState.origRoute = context.route.bind(context);
         workerState.origUnroute = context.unroute.bind(context);
 
@@ -396,21 +427,24 @@ export const test = base.extend<
           if (target.href === url) return route.fulfill({ path: resolve('tests/brave/chat.html') });
           if (
             (target.hostname === '127.0.0.1' && activeRouting.allowedPorts.has(Number(target.port))) ||
-            target.protocol === 'chrome-extension:'
+            target.protocol === 'chrome-extension:' ||
+            target.protocol === 'moz-extension:'
           ) {
             return route.continue();
           }
           return route.abort();
         });
 
-        const initialWorker =
-          getLiveWorker(context) ??
-          ((await context.waitForEvent('serviceworker', {
-            predicate: w => w.url().endsWith('/background.js'),
-            timeout: 10000,
-          })) as ExtensionWorker);
-        workerState.workerUrl = initialWorker.url();
-        workerState.extensionId = new URL(initialWorker.url()).host;
+        if (!isFirefox) {
+          const initialWorker =
+            getLiveWorker(context) ??
+            ((await context.waitForEvent('serviceworker', {
+              predicate: w => w.url().endsWith('/background.js'),
+              timeout: 10000,
+            })) as ExtensionWorker);
+          workerState.workerUrl = initialWorker.url();
+          workerState.extensionId = new URL(initialWorker.url()).host;
+        }
 
         const parked = context.pages()[0] ?? (await context.newPage());
         if (parked.url() !== 'about:blank') await parked.goto('about:blank');
@@ -421,7 +455,12 @@ export const test = base.extend<
         workerState.closeWarmGate();
         gateServer.close();
         await stopProcess(warmProxy);
-        await context?.close();
+        if (workerState.firefoxSession) {
+          firefoxSessions.delete(workerState.workerUrl);
+          await workerState.firefoxSession.close();
+        } else {
+          await context?.close();
+        }
         rmSync(root, { recursive: true, force: true });
       }
     },
@@ -473,20 +512,27 @@ export const test = base.extend<
 
       // Clear cookies and all origin storage before waking the clean worker.
       await context.clearCookies();
-      const cdp = await context.newCDPSession(parked);
-      try {
-        await Promise.all(
-          [...visitedOrigins].map(origin =>
-            cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' }).catch(() => {}),
-          ),
-        );
-      } finally {
-        await cdp.detach().catch(() => {});
-      }
+      if (isFirefox) {
+        const ffSession = workerLab.firefoxSession!;
+        worker = (workerLab.hasRunTest
+          ? await ffSession.reloadBackground()
+          : ffSession.worker) as unknown as ExtensionWorker;
+      } else {
+        const cdp = await context.newCDPSession(parked);
+        try {
+          await Promise.all(
+            [...visitedOrigins].map(origin =>
+              cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' }).catch(() => {}),
+            ),
+          );
+        } finally {
+          await cdp.detach().catch(() => {});
+        }
 
-      // Always navigate options/index.html to wake the stopped worker after the first test
-      // (Playwright keeps the cached Worker handle in context.serviceWorkers()).
-      worker = await wakeExtensionWorker(context, parked, extensionId, workerLab.hasRunTest);
+        // Always navigate options/index.html to wake the stopped worker after the first test
+        // (Playwright keeps the cached Worker handle in context.serviceWorkers()).
+        worker = await wakeExtensionWorker(context, parked, extensionId, workerLab.hasRunTest);
+      }
       workerLab.hasRunTest = true;
 
       // Double-check clean storage & permissions right before seeding.
@@ -696,7 +742,28 @@ export const test = base.extend<
         context
           .pages()
           .filter(p => p !== parked)
-          .map(p => p.close().catch(() => {})),
+          .map(async p => {
+            if (isFirefox) {
+              const pUrl = p.url();
+              if (pUrl.startsWith('http://') || pUrl.startsWith('https://')) {
+                await p
+                  .evaluate(async () => {
+                    try {
+                      localStorage.clear();
+                      sessionStorage.clear();
+                      if (typeof indexedDB?.databases === 'function') {
+                        const dbs = await indexedDB.databases();
+                        await Promise.all(dbs.map(db => (db.name ? indexedDB.deleteDatabase(db.name) : undefined)));
+                      }
+                    } catch {
+                      // Best-effort cleanup
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
+            await p.close().catch(() => {});
+          }),
       );
       if (parked.url() !== 'about:blank') await parked.goto('about:blank').catch(() => {});
 
@@ -708,19 +775,25 @@ export const test = base.extend<
       // fresh background.js boots with 100% empty local/session storage at module load.
       try {
         if (!worker) {
-          worker = await wakeExtensionWorker(context, parked, extensionId, true);
+          worker = isFirefox
+            ? (workerLab.firefoxSession!.worker as unknown as ExtensionWorker)
+            : await wakeExtensionWorker(context, parked, extensionId, true);
         }
         await Promise.race([
           clearExtensionState(worker),
           new Promise((_, reject) => setTimeout(() => reject(new Error('SW_CLEAR_TIMEOUT')), 2000)),
         ]).catch(async () => {
-          const woken = await wakeExtensionWorker(context, parked, extensionId, true);
+          const woken = isFirefox
+            ? ((await workerLab.firefoxSession!.reloadBackground()) as unknown as ExtensionWorker)
+            : await wakeExtensionWorker(context, parked, extensionId, true);
           await clearExtensionState(woken);
         });
       } catch {
         // Best-effort cleanup if worker context is closing.
       }
-      await stopExtensionWorker(parked, workerUrl);
+      if (!isFirefox) {
+        await stopExtensionWorker(parked, workerUrl);
+      }
     }
   },
 });
@@ -769,6 +842,12 @@ export async function turnAndRun(page: Page, text: string) {
 }
 
 export async function restartWorker(extension: Page, worker: Lab['worker']) {
+  if (isFirefox) {
+    const session = firefoxSessions.get(worker.url());
+    if (!session) throw new Error(`No Firefox RDP session registered for ${worker.url()}`);
+    await session.reloadBackground();
+    return;
+  }
   const cdp = await extension.context().newCDPSession(extension);
   const registration = new Promise<string>(resolve => {
     cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {

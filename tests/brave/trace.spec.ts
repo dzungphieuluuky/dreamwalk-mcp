@@ -1,4 +1,9 @@
-import { test, turn, turnAndRun, call, openTrace, restartWorker } from './fixture';
+import { isFirefox, test, turn, turnAndRun, call, openTrace, restartWorker } from './fixture';
+
+test.skip(
+  isFirefox,
+  'Playwright Firefox cannot drive moz-extension:// pages (Juggler skips them; BiDi stalls and crashes on close)',
+);
 import { expect } from '@playwright/test';
 test.use({ automation: { autoExecute: true, autoInsert: true, autoSubmit: true, resultDelivery: 'attachment' } });
 test('Trace records a shared delivery without exposing content', async ({ lab }, info) => {

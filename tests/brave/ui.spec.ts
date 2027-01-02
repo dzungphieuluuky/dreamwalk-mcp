@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
-import { call, test, turn } from './fixture';
+import { call, isFirefox, test, turn } from './fixture';
 
 test('setup, failure and recovery preserve the draft and expose accurate status', async ({ lab }, info) => {
   const { page } = lab;
@@ -131,23 +131,25 @@ test.describe('fresh install defaults', () => {
     await expect(page.getByText(/Manual approval is off/)).toBeVisible();
     await page.screenshot({ path: info.outputPath('fresh-defaults-popover.png'), animations: 'disabled' });
 
-    const cdp = await page.context().newCDPSession(page);
-    const contextIds: number[] = [];
-    cdp.on('Runtime.executionContextCreated', ({ context }) => {
-      if (context.origin.startsWith('chrome-extension://')) contextIds.push(context.id);
-    });
-    await cdp.send('Runtime.enable');
-    let autoDiscovery: unknown;
-    for (const contextId of contextIds) {
-      const res = await cdp.send('Runtime.evaluate', {
-        contextId,
-        expression: 'window.__mcpAutomationState?.autoDiscovery',
-        returnByValue: true,
+    if (!isFirefox) {
+      const cdp = await page.context().newCDPSession(page);
+      const contextIds: number[] = [];
+      cdp.on('Runtime.executionContextCreated', ({ context }) => {
+        if (context.origin.startsWith('chrome-extension://')) contextIds.push(context.id);
       });
-      if (typeof res.result.value === 'boolean') autoDiscovery = res.result.value;
+      await cdp.send('Runtime.enable');
+      let autoDiscovery: unknown;
+      for (const contextId of contextIds) {
+        const res = await cdp.send('Runtime.evaluate', {
+          contextId,
+          expression: 'window.__mcpAutomationState?.autoDiscovery',
+          returnByValue: true,
+        });
+        if (typeof res.result.value === 'boolean') autoDiscovery = res.result.value;
+      }
+      await cdp.detach();
+      expect(autoDiscovery).toBe(false);
     }
-    await cdp.detach();
-    expect(autoDiscovery).toBe(false);
 
     await page.locator('.mcp-close-button').click();
     await trigger.hover();
