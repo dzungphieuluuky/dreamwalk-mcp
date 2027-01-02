@@ -2,10 +2,10 @@
 /**
  * Bundle size budget gate — fails (exit 1) when dist bundles exceed their
  * budgets, so regressions surface in CI instead of in host tabs.
- * Budgets are uncompressed bytes, set ~6-8% above current measured
- * post-Phase-4 split baseline (content 481,677 B / sidebar.js 47,239 B /
- * popover.js 86,095 B / ui-shared.js 47,407 B / sidebar.css 62,113 B /
- * background 139,446 B / google-bootstrap.js 3,635 B).
+ * Budgets are uncompressed bytes, set ~6-10% above current measured
+ * v0.11.0 baseline (content 497,627 B / sidebar.js 56,298 B /
+ * popover.js 86,401 B / ui-shared.js 47,239 B / sidebar.css 63,071 B /
+ * background 144,176 B / google-bootstrap.js 3,635 B).
  */
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,7 +15,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const BUDGETS = [
   { file: 'dist/content/index.iife.js', maxBytes: 550_000 },
-  { file: 'dist/content/sidebar.js', maxBytes: 52_000 },
+  { file: 'dist/content/sidebar.js', maxBytes: 62_000 },
   { file: 'dist/content/popover.js', maxBytes: 93_000 },
   { file: 'dist/content/ui-shared.js', maxBytes: 52_000 },
   { file: 'dist/content/sidebar.css', maxBytes: 67_000 },

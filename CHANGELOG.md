@@ -1,8 +1,32 @@
 # Dreamwalk MCP changelog
 
-## Unreleased
+## v0.11.0 (2027-01-02)
 
-- **Pi-style instructions preamble and rules.** Inserted MCP instructions now open with a coding-assistant preamble and a `# Rules:` block adapted from the pi coding agent (be concise, show file paths, conditional shell/read-search guidance). Catalog hash versioned so existing conversations refresh instead of reusing the delta stub.
+- **Code Mode daemon (`// @dw:run`) & SQLite WAL state (breaking wire-format upgrade).** Replaced legacy `@@DW_CALL` envelopes and client-side orchestration (`executionLedger`, `metaTools`, `call-coalescer`, `result-artifacts`, `result-delta`) with a zero-dependency Node ESM daemon (`scripts/proxy/daemon/`) backed by SQLite WAL (`~/.dreamwalk/state.db`), durable execution ledger, `/v1/*` HTTP + `dreamwalk/daemon` JSON-RPC APIs, copy-on-write multi-file checkpoints (`checkpoint.list`/`diff`/`rollback`), and `dreamwalk.run` programmatic tool execution (`mcp.fs.*`, `mcp.sh`, `mcp.browser.*`, `mcp.find`, `mcp.schema`, `mcp.artifact`).
+- **OS sandbox, mounted roots & Sidebar management.** Added Linux `bwrap` / macOS Seatbelt / Windows IPC-jail sandbox support with strictness-monotonic `sandboxMode` (`readonly > strict > unsandboxed`), taint-triggered mid-script human approvals over SSE `/v1/events`, repeatable `--root <dir>` and `--sandbox-mode` CLI flags (`config.json` `mountedRoots` / `sandboxMode`), a live **Sidebar → Settings → Mounted Roots** UI, and developer-friendly CLI defaults (`unsandboxed` mode + `process.cwd()` default root) while keeping explicit `strict`/`readonly` isolation intact.
+- **Modular prompt plugins & slimmer Code Mode instructions.** Added Pi-style instructions preamble and rules plus 4 toggleable **Prompt Sections** (`10-principles`, `20-anti-slop`, `30-performance`, `40-questions`) in the Sidebar Instructions tab, shrinking the prompt so all sections fit even with 160+ tools.
+- **Single-panel live tool preview.** Live tool-call preview cards now hide the raw/source panel by default so only one panel is visible at a time (above parameters/code panel by default; `View raw` / `Hide raw` swaps cleanly to the `Code | Arguments | Raw` panel).
+- **Full real-Firefox MV3 E2E parity & 6 Firefox bug fixes.** Added a real Firefox 159 RDP E2E suite (`pnpm test:firefox`) alongside Brave and fixed 6 Firefox WebExtension bugs across Gemini auto-submit, AI Studio `navigator.locks` and `DataTransfer` drag-drop Xray wrappers, keyboard popover focus, and 200% zoom layout.
+
+### Fixes
+
+- [x] Proxy upgrade clarity: distinguish `tool_unavailable` from `tool_disabled` when an older proxy omits `dreamwalk.run` (no misleading sidebar toggle prompt or `[SELF-REFLECTION]` loop).
+- [x] Code Mode results: unwrap MCP `content` text, propagate `isError` and Hashline error codes, classify Chromium `Failed to fetch` correctly, isolate cross-conversation artifacts, and run inline `.json`/`.js`/`.mjs` post-edit syntax diagnostics.
+- [x] Sandbox & roots: prefer `normalizedScopeUrl` for session root lookup, inherit `defaultMountedRoots` in `mcp.sh` `cwd` and direct built-in tools, emit actionable notices when zero roots are mounted in sandboxed mode, and keep CLI/config `defaultSandboxMode` in memory without poisoning persistent SQLite policies.
+- [x] Firefox: suppress false `beforeinput.isTrusted` user-edit cancellation during `execCommand('insertText')` on Gemini adaptive auto-submit.
+- [x] Firefox: bridge `navigator.locks.request()` and `DataTransfer`/`DragEvent` file drops across `window.wrappedJSObject` Xray boundaries on AI Studio, and exclude `#mcp-popover-portal` from host dialog checks.
+- [x] Firefox UI: restore keyboard close-button focus after `Enter`/`Space` on the popover trigger and add `box-sizing: border-box` to `.dw-studio` to prevent 200% zoom clipping.
+- [x] Inline delivery: format inline results with the same post-processed markdown pipeline as attachments.
+
+### Enhancements
+
+- [x] Zero-dep Node ESM daemon with SQLite WAL ledger, multi-root symlink-safe path confinement, SSE reverse `browser_*` RPC bridge, pausable mid-script approval timers, and copy-on-write multi-file checkpoints.
+- [x] Clean cutover to `// @dw:run <TOKEN> #<ID>` … `// @dw:end <TOKEN> #<ID>` programmatic Code Mode (`--no-code-mode` opt-out) with Sidebar → Daemon policy sync and net −2,226 LOC across the repo.
+- [x] Sidebar **Settings → Mounted Roots** manager with live mount/remove, inline error alerts, persistence across reloads, and CLI `--root` / `--sandbox-mode` defaults (`unsandboxed` + current working directory).
+- [x] Toggleable **Prompt Sections** plugins in the Sidebar Instructions tab plus Pi-style coding-assistant rules.
+- [x] Single-panel live tool-call preview (raw hidden by default; `View raw` / `Hide raw` swaps panels cleanly in light and dark themes).
+- [x] Real Firefox MV3 E2E test runner (`pnpm test:firefox`) plus shared dashboard/sidepanel metrics model and separate model-call validation error tracking.
+- [x] Formal verification: added BFS proof that auto-submit never clicks the model selector and mirrored guardrail-off semantics in CallGate Z3 proofs.
 
 ## v0.10.6 (2027-01-01)
 
