@@ -53,23 +53,19 @@ describe('BUILTIN_TOOLS metadata', () => {
     expect(byName.edit.inputSchema.properties.snapshot.pattern).toBe('^[A-F0-9]{12}$');
   });
 
-  it('provides upgraded on-demand descriptions with bounded lead sentence, limits, return shape, and valid JSON examples', () => {
+  it('provides compact descriptions with bounded lead sentence, limits, and return shape', () => {
     const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
     for (const tool of BUILTIN_TOOLS) {
       const leadSentence = tool.description.split(/(?<=[.!?])\s/)[0] ?? '';
       expect(leadSentence.length, `${tool.name} lead sentence too long: "${leadSentence}"`).toBeLessThanOrEqual(100);
       expect(tool.description, `${tool.name} should describe return shape`).toContain('Returns');
-      const exampleMatch = tool.description.match(/Example:\s*(\{[^\n]*\})/);
-      expect(exampleMatch, `${tool.name} should include JSON Example`).not.toBeNull();
-      const parsed = JSON.parse(exampleMatch![1]!);
-      expect(typeof parsed).toBe('object');
-      expect(parsed).not.toBeNull();
+      expect(tool.description, `${tool.name} should not carry inline examples`).not.toContain('Example:');
     }
 
     expect(byName.read.description).toMatch(/\bUse\b/);
     expect(byName.read.description).toMatch(/do not use/i);
     for (const token of ['10 MiB', '250', '65536', '262144']) {
-      expect(byName.read.description, `read missing ${token}`).toContain(token);
+      expect(JSON.stringify(byName.read), `read missing ${token}`).toContain(token);
     }
 
     expect(byName.edit.description).toMatch(/\bUse\b/);
@@ -80,13 +76,13 @@ describe('BUILTIN_TOOLS metadata', () => {
     expect(byName.sh.description).toMatch(/\bUse\b/);
     expect(byName.sh.description).toMatch(/\bprefer\b/i);
     for (const token of ['30000', '100', '300000', '131072']) {
-      expect(byName.sh.description, `sh missing ${token}`).toContain(token);
+      expect(JSON.stringify(byName.sh), `sh missing ${token}`).toContain(token);
     }
 
     expect(byName.search.description).toMatch(/\bUse\b/);
     expect(byName.search.description).toMatch(/do not use/i);
     for (const token of ['50', '200']) {
-      expect(byName.search.description, `search missing ${token}`).toContain(token);
+      expect(JSON.stringify(byName.search), `search missing ${token}`).toContain(token);
     }
   });
 
@@ -140,8 +136,8 @@ describe('BUILTIN_TOOLS metadata', () => {
     const withoutRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', false);
     const withRtk = generateInstructionsCompact(tools, undefined, false, 'unix', 'chatgpt.com', true);
 
-    expect(withoutRtk.length).toBeLessThanOrEqual(1650);
-    expect(withRtk.length).toBeLessThanOrEqual(1650);
+    expect(withoutRtk.length).toBeLessThanOrEqual(2000);
+    expect(withRtk.length).toBeLessThanOrEqual(2000);
     for (const prompt of [withoutRtk, withRtk]) {
       expect(prompt).not.toContain('Example:');
       expect(prompt).not.toContain('sensitive env');

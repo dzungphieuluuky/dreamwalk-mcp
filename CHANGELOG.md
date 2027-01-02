@@ -1,5 +1,9 @@
 # Dreamwalk MCP changelog
 
+## Unreleased
+
+- **Pi-style instructions preamble and rules.** Inserted MCP instructions now open with a coding-assistant preamble and a `# Rules:` block adapted from the pi coding agent (be concise, show file paths, conditional shell/read-search guidance). Catalog hash versioned so existing conversations refresh instead of reusing the delta stub.
+
 ## v0.10.6 (2027-01-01)
 
 - **Manual approval is now opt-in (breaking behavior change).** Command Guardrail starts off and no manual approval is required by default; turn it on per tab to auto-run only checked `start_process`/`sh` commands and send risky or unrecognized blocks to manual review. Tool enablement and duplicate-execution protection still apply.

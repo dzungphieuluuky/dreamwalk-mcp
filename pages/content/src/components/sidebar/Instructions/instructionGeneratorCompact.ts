@@ -84,6 +84,15 @@ const RTK_INSTRUCTION_LINE = '* RTK: use `rtk` by default.';
 const SESSION_HANDOFF_LINE =
   'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
 
+// Adapted from the pi coding agent system prompt structure (MIT, Earendil Inc.).
+const PI_PREAMBLE_LINE =
+  'You are a coding assistant. Help the user inspect files, run commands, and modify code through the Dreamwalk tools below.';
+const ALWAYS_PROMPT_RULES = [
+  'Be concise in your responses.',
+  'Show file paths clearly when working with files.',
+] as const;
+const PROMPT_RULES_HASH_VERSION = '|pi-rules-v1';
+
 export const coreSuiteFormat = (
   suite: { read: string; edit: string; sh: string; search?: string; hashline?: boolean; rtkAvailable?: boolean },
   delimiter: string = getSessionDelimiter(),
@@ -302,7 +311,7 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Include Hashline and RTK support so capability changes refresh inserted instructions. */
+/** Include Hashline, RTK, and prompt-rules version so capability/text changes refresh inserted instructions. */
 export function catalogHash(
   tools: Array<{ name: string; description: string }>,
   rtkAvailable = false,
@@ -314,7 +323,8 @@ export function catalogHash(
       .map(tool => `${tool.name}|${oneLiner(tool.description)}${supportsHashline(tool) ? '|hashline' : ''}`)
       .join('\n') +
       (rtkAvailable ? '|rtk' : '') +
-      (deferred ? '|discovery' : ''),
+      (deferred ? '|discovery' : '') +
+      PROMPT_RULES_HASH_VERSION,
   );
 }
 
@@ -335,6 +345,11 @@ export function insertionTextFor(
     };
   }
   return { text, hash, isDelta: false };
+}
+
+function formatPromptRules(rules: readonly string[]): string {
+  const unique = [...new Set(rules.map(r => r.trim()).filter(Boolean))];
+  return unique.length ? `\n# Rules:\n\n${unique.map(r => `- ${r}`).join('\n')}\n\n` : '';
 }
 
 function formatCustomInstructions(customInstructions?: string, customInstructionsEnabled?: boolean): string {
@@ -444,17 +459,44 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
   const otherTools = tools.filter(t => !primaryNames.has(t.name));
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
-  const assemble = (otherBlock: string, activeReflections: readonly string[] = reflections) =>
-    `${header}\n\n${mechanics}${jobs ? '\n' + jobs : ''}\n${otherBlock}\n# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
+  const conditionalRules: string[] = [];
+  if (suite?.search) {
+    conditionalRules.push(
+      `Use ${suite.read.name} and ${suite.search.name} to examine files instead of cat, sed, or grep via sh.`,
+    );
+  } else if (
+    !suite &&
+    primaryName &&
+    !kept.some(t => {
+      const role = promptRole(t);
+      return role === 'read' || role === 'search';
+    })
+  ) {
+    conditionalRules.push(`Use ${primaryName} for file operations like ls, rg, find.`);
+  }
+  const promptRulesForLevel = (level: 0 | 1 | 2): string =>
+    formatPromptRules(
+      level === 0 ? [] : level === 1 ? [...ALWAYS_PROMPT_RULES] : [...conditionalRules, ...ALWAYS_PROMPT_RULES],
+    );
+  const assemble = (
+    otherBlock: string,
+    activeReflections: readonly string[] = reflections,
+    rulesLevel: 0 | 1 | 2 = 2,
+  ) =>
+    `${header}\n\n${PI_PREAMBLE_LINE}\n\n${mechanics}${jobs ? '\n' + jobs : ''}\n${otherBlock}${promptRulesForLevel(rulesLevel)}# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
 
   const fitWithReflectionTrim = (otherBlock: string): string => {
     const full = assemble(otherBlock, reflections);
-    if (reflections.length === 0 || estimatePromptTokens(full) <= HARD_PROMPT_TOKEN_BUDGET) return full;
+    if (estimatePromptTokens(full) <= HARD_PROMPT_TOKEN_BUDGET) return full;
     for (let drop = 1; drop <= reflections.length; drop++) {
       const candidate = assemble(otherBlock, reflections.slice(drop));
       if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
     }
-    return assemble(otherBlock, []);
+    const noReflections = assemble(otherBlock, []);
+    if (estimatePromptTokens(noReflections) <= HARD_PROMPT_TOKEN_BUDGET) return noReflections;
+    const alwaysOnly = assemble(otherBlock, [], 1);
+    if (estimatePromptTokens(alwaysOnly) <= HARD_PROMPT_TOKEN_BUDGET) return alwaysOnly;
+    return assemble(otherBlock, [], 0);
   };
 
   if (managed) {
