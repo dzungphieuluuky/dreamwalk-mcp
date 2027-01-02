@@ -1246,7 +1246,16 @@ describe('live tool call source preview', () => {
       expect(panel.style.display).toBe('flex');
       expect(rawToggle.getAttribute('aria-expanded')).toBe('true');
       expect(rawToggle.textContent).toContain('Hide raw');
-      expect(previewPre.textContent).toBe(chunk1);
+      // Default view is Code, not Raw, once a code body is available.
+      expect(previewPre.textContent).toBe('const x = 1;');
+      expect(
+        card
+          .querySelector<HTMLButtonElement>('.dw-preview-tab[data-preview-view="code"]')!
+          .getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(
+        card.querySelector<HTMLButtonElement>('.dw-preview-tab[data-preview-view="raw"]')!.getAttribute('aria-pressed'),
+      ).toBe('false');
       expect(card.querySelector('.dw-preview-path')?.textContent).toBe('src/app.ts');
 
       const persistentTextNode = previewPre.firstChild;
@@ -1258,7 +1267,7 @@ describe('live tool call source preview', () => {
       renderFunctionCall(pre, { current: false }, false);
       vi.runAllTimers();
       expect(previewPre.firstChild).toBe(persistentTextNode);
-      expect(previewPre.textContent).toBe(chunk2);
+      expect(previewPre.textContent).toBe('const x = 1;\nconst y = "<script>alert(1)</script> — café";');
       expect(previewPre.querySelector('script')).toBeNull();
       expect(card.querySelector('.execute-button')).toBeNull();
 
@@ -1268,27 +1277,31 @@ describe('live tool call source preview', () => {
       renderFunctionCall(pre, { current: false }, false);
       vi.runAllTimers();
       expect(previewPre.firstChild).toBe(persistentTextNode);
-      expect(previewPre.textContent).toBe(edited);
+      expect(previewPre.textContent).toBe('const x = 9;\nconst y = "<script>alert(1)</script> — café";');
 
       // Complete synchronously and ensure open live preview does NOT auto-collapse after 1500ms.
       const finalText = `${edited}\n${endLine(1)}`;
       pre.textContent = finalText;
       renderFunctionCall(pre, { current: false }, false);
-      expect(previewPre.textContent).toBe(finalText);
+      expect(previewPre.textContent).toBe('const x = 9;\nconst y = "<script>alert(1)</script> — café";');
       expect(card.querySelector('.execute-button')).not.toBeNull();
 
       vi.advanceTimersByTime(2000);
       expect(card.classList.contains('expanded')).toBe(true);
       expect(panel.style.display).toBe('flex');
 
-      // Line numbers stay outside <pre> and Code tab shows write body without @@DW_END.
-      expect(card.querySelector('.dw-preview-gutter')?.textContent).toContain('5');
+      // Line numbers stay outside <pre>; default Code view shows write body without @@DW_END.
+      expect(card.querySelector('.dw-preview-gutter')?.textContent).toContain('2');
       const codeTab = card.querySelector<HTMLButtonElement>('.dw-preview-tab[data-preview-view="code"]')!;
       expect(codeTab.hidden).toBe(false);
-      expect(codeTab.getAttribute('aria-pressed')).toBe('false');
-      codeTab.click();
       expect(codeTab.getAttribute('aria-pressed')).toBe('true');
       expect(previewPre.textContent).toBe('const x = 9;\nconst y = "<script>alert(1)</script> — café";');
+
+      // Explicit Raw choice sticks.
+      const rawTab = card.querySelector<HTMLButtonElement>('.dw-preview-tab[data-preview-view="raw"]')!;
+      rawTab.click();
+      expect(rawTab.getAttribute('aria-pressed')).toBe('true');
+      expect(previewPre.textContent).toBe(finalText);
     } finally {
       vi.useRealTimers();
     }

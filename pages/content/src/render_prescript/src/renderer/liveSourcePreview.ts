@@ -44,6 +44,7 @@ interface LivePreviewState {
   lastProgrammaticTop: number;
   lastProgrammaticAt: number;
   selectedView: PreviewView;
+  userSelectedView: boolean;
   rawContent: string;
   displayedText: string;
   lastLineCount: number;
@@ -338,6 +339,7 @@ const syncViewsAndText = (state: LivePreviewState, allowAutoScroll: boolean): vo
   state.metaBar.hidden = !views.filePath && !showTabs;
 
   let activeView: PreviewView = state.selectedView;
+  if (!state.userSelectedView) activeView = hasCode ? 'code' : hasArgs ? 'args' : 'raw';
   if (activeView === 'code' && !hasCode) activeView = 'raw';
   if (activeView === 'args' && !hasArgs) activeView = 'raw';
 
@@ -518,6 +520,7 @@ export const syncLiveSourcePreview = (
       lastProgrammaticTop: 0,
       lastProgrammaticAt: 0,
       selectedView: 'raw',
+      userSelectedView: false,
       rawContent: '',
       displayedText: '',
       lastLineCount: 0,
@@ -546,6 +549,7 @@ export const syncLiveSourcePreview = (
         e.stopPropagation();
         e.preventDefault();
         state!.selectedView = view;
+        state!.userSelectedView = true;
         syncViewsAndText(state!, false);
       });
     }

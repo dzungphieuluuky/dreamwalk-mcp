@@ -165,4 +165,25 @@ test.describe('live tool call source preview', () => {
     await expect(card1.locator('.dw-preview-follow-btn')).toBeVisible();
     expect(lab.calls()).toHaveLength(0);
   });
+
+  test('defaults live preview to Code view, not Raw, for dreamwalk.sh', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+
+    const card = await turn(
+      page,
+      [`@@DW_CALL ${TOKEN} {"id":20,"tool":"dreamwalk.sh","timeout_ms":5000}`, 'echo code-default'].join('\n'),
+    );
+    const pre = card.locator('.xml-results-panel pre');
+    await expect(card.locator('.dw-preview-viewport')).toBeVisible();
+    await expect(pre).toHaveText('echo code-default');
+    await expect(card.locator('.dw-preview-tab[data-preview-view="code"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(card.locator('.dw-preview-tab[data-preview-view="raw"]')).toHaveAttribute('aria-pressed', 'false');
+    expect(lab.calls()).toHaveLength(0);
+    await page.screenshot({ path: info.outputPath('live-code-default.png') });
+
+    await card.locator('.dw-preview-tab[data-preview-view="raw"]').click();
+    await expect(pre).toContainText('@@DW_CALL');
+    expect(lab.calls()).toHaveLength(0);
+  });
 });
