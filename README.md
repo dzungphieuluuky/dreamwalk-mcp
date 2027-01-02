@@ -279,6 +279,8 @@ Each tool card shows progress through parsing, permissions, dispatch, execution,
 
 Use **Options → Open Dashboard** for live proxy activity. The proxy `/dashboard` logs sanitized event summaries without chat text, commands, arguments, or raw results.
 
+**Model call error rate** shows the fraction of checked model calls with malformed blocks, unknown tool names, or invalid arguments after automatic corrections. It includes automatic calls, the first Run on a generated card, and each checked batch item. Reruns and direct sidebar calls are excluded. A valid call still counts as valid if a command fails, a dependency is missing, or tests fail. The separate **Error rate** tracks tool and RPC failures. Model counts start when the updated extension and proxy are connected.
+
 **Estimated tokens** adds confirmed prompt text, Dreamwalk tool-result text files, and observed assistant replies. Raw tool traffic is tracked separately. Repeated history, hidden reasoning, and other uploads are outside the estimate.
 
 ## Known limitations

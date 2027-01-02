@@ -1,3 +1,4 @@
+import { sendToBackground } from './client-metric';
 import { ASSISTANT_TURN_SELECTOR, stripInjectedNoise } from '../render_prescript/src/parser/literalCommand';
 import { estimateTextTokens, tokenLedger } from './token-ledger';
 import type { ResultUsage } from '../types/plugins';
@@ -54,17 +55,6 @@ const SEND_BUTTON_SELECTOR =
 const FILE_CHIP_SELECTOR = '[data-testid*="file" i], [data-testid*="attachment" i], .file-chip, ms-file-chunk';
 
 const currentSite = () => (typeof location !== 'undefined' ? location.hostname : '');
-
-function sendToBackground(event: Record<string, unknown>): void {
-  try {
-    const rt = (globalThis as { chrome?: typeof chrome }).chrome?.runtime;
-    if (typeof rt?.sendMessage === 'function') {
-      void Promise.resolve(rt.sendMessage({ type: 'mcp:metrics', event })).catch(() => {});
-    }
-  } catch {
-    // Best-effort telemetry must never interrupt host page flows.
-  }
-}
 
 function defaultReadContextTokens(): number | undefined {
   try {

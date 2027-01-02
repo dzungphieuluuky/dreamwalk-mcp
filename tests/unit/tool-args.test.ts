@@ -547,6 +547,43 @@ describe('runtimeBridge and invokeToolCall coercion/validation integration', () 
     });
   });
 
+  it('reports model validation consistently for manually started and automatic batches', async () => {
+    await withRuntimeBridge(async ({ runtimeBridge }) => {
+      const metrics = vi.spyOn(chrome.runtime, 'sendMessage');
+      const batch = { calls: [{ name: 'dreamwalk.edit', arguments: {} }] };
+      for (const options of [{ executionMode: 'manual' }, { automated: true }]) {
+        await runtimeBridge.callTool('batch_call', batch, crypto.randomUUID(), options).catch(() => {});
+      }
+      expect(metrics.mock.calls.map(([msg]) => msg)).toEqual(
+        ['valid', 'invalid_args', 'valid', 'invalid_args'].map(outcome => ({
+          type: 'mcp:metrics',
+          event: { kind: 'model_call', outcome },
+        })),
+      );
+    });
+  });
+
+  it('reports model validation once before execution, excluding reruns and sidebar calls', async () => {
+    await withRuntimeBridge(async ({ runtimeBridge, sendSpy }) => {
+      const metrics = vi.spyOn(chrome.runtime, 'sendMessage');
+      const auto = { automated: true };
+      await expect(runtimeBridge.callTool('dreamwalk.edit', {}, '1', auto)).rejects.toMatchObject({
+        code: 'validation_error',
+      });
+      await expect(runtimeBridge.callTool('missing.tool', {}, '2', auto)).rejects.toThrow();
+      sendSpy.mockRejectedValue(new Error('missing venv'));
+      for (const options of [auto, { executionMode: 'manual' }, { executionMode: 'rerun' }, {}]) {
+        await expect(runtimeBridge.callTool('sample.echo', {}, '3', options)).rejects.toThrow();
+      }
+      expect(metrics.mock.calls.map(([msg]) => msg)).toEqual(
+        ['invalid_args', 'unknown_tool', 'valid', 'valid'].map(outcome => ({
+          type: 'mcp:metrics',
+          event: { kind: 'model_call', outcome },
+        })),
+      );
+    });
+  });
+
   it('runtimeBridge.callTool coerces arguments before startToolExecution and sendMessage', async () => {
     await withRuntimeBridge(async ({ runtimeBridge, sendSpy, startExecSpy }) => {
       sendSpy.mockResolvedValueOnce({ content: [{ type: 'text', text: '42' }] });

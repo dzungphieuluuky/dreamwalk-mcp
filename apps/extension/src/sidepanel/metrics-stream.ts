@@ -17,6 +17,9 @@ export interface StoredProxyAuth {
 }
 
 export interface MetricsTotals {
+  modelCalls?: number;
+  modelCallErrors?: number;
+  modelCallErrorRate?: number | null;
   requests: number;
   toolCalls: number;
   errors: number;

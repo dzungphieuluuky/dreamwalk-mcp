@@ -531,7 +531,7 @@ const mapToolErrorCode = (text: string): DiagMeta['errorCode'] =>
         ? 'EDIT_UNSEEN_RANGE'
         : 'TOOL_ERROR';
 
-const METRIC_KINDS = new Set(['llm_turn', 'delivery', 'local_tool', 'policy_block']);
+const METRIC_KINDS = new Set(['model_call', 'llm_turn', 'delivery', 'local_tool', 'policy_block']);
 const measureMetricChars = (v: unknown): number => {
   if (v == null) return 0;
   if (typeof v === 'string') return v.length;

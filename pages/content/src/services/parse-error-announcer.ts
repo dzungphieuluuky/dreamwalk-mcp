@@ -2,6 +2,7 @@ import {
   MAX_CONSECUTIVE_RECOVERY_LOOPS,
   formatRecoveryPrompt,
 } from '../../../../packages/core-parser/src/self-reflection';
+import { reportModelCall } from './client-metric';
 import { hostBusy, isAutomationArmed } from './automation-batch';
 import { buildCompactInstructions } from '../components/sidebar/Instructions/instructionsService';
 import {
@@ -25,6 +26,8 @@ export type ParseErrorAnnouncementStatus = 'dispatched' | 'capped' | 'duplicate'
 const HEADER_SKELETON = 'Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}';
 
 const announcedCards = new Set<string>();
+// Delivery retries may clear announcedCards without a new model response.
+const measuredCards = new Set<string>();
 // Only the exact event created for a fresh header may pass the manual-start gate once.
 export const headerRecoveryEvents = new WeakSet<Event>();
 let resetHookRegistered = false;
@@ -32,7 +35,10 @@ let resetHookRegistered = false;
 function ensureResetHookRegistered(): void {
   if (resetHookRegistered) return;
   resetHookRegistered = true;
-  registerRecoveryResetHook(() => announcedCards.clear());
+  registerRecoveryResetHook(() => {
+    announcedCards.clear();
+    measuredCards.clear();
+  });
 }
 
 export function resetParseErrorStreak(): void {
@@ -134,6 +140,14 @@ export function announceUnrunnableBlock(params: AnnounceUnrunnableBlockParams): 
     if (announcedCards.has(params.cardId)) return { status: 'duplicate' };
   }
 
+  if (
+    !params.force &&
+    !measuredCards.has(params.cardId) &&
+    ['invalid_header', 'invalid_jsonl', 'split_fence'].includes(params.reason)
+  ) {
+    measuredCards.add(params.cardId);
+    reportModelCall('malformed');
+  }
   flushPendingSelfReflectionsFromLatestTurn();
 
   const attempt = params.force ? 1 : getRecoveryStreak() + 1;

@@ -1,4 +1,8 @@
-import { formatKpiTooltip, toolErrorStats } from '../../../../scripts/proxy/dashboard/dashboard-model.mjs';
+import {
+  formatKpiTooltip,
+  modelCallStats,
+  toolErrorStats,
+} from '../../../../scripts/proxy/dashboard/dashboard-model.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { dashboardUrlFor, metricsOriginFor } from '../../../../packages/shared/lib/dashboard-url';
@@ -334,6 +338,7 @@ export function MetricsPanel() {
   }, [snapshot, toolFilter, kindFilter]);
 
   const inFlightCount = snapshot?.inFlight?.length ?? 0;
+  const model = modelCallStats(totals);
   const errInfo = toolErrorStats(totals);
   const llmOut = totals?.llmOutputTokensEst ?? 0;
   const inputTokens = totals?.deliveredTokensEst ?? 0;
@@ -509,7 +514,14 @@ export function MetricsPanel() {
           </span>
         </button>
 
-        <div className="mp-kpi mp-kpi-wide">
+        <div className="mp-kpi" title={model.title}>
+          <span className="mp-kpi-label">Model call error rate</span>
+          <strong className="mp-kpi-value" data-tone={model.tone}>
+            {isLoading ? <span className="mp-skel mp-skel-val" aria-hidden="true" /> : model.text}
+          </strong>
+          <span className="mp-kpi-sub">{isLoading ? null : model.count}</span>
+        </div>
+        <div className="mp-kpi">
           <span className="mp-kpi-label">Tokens</span>
           <strong className="mp-kpi-value">
             {isLoading ? (

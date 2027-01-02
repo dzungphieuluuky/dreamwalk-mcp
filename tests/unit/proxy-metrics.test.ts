@@ -10,6 +10,39 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+it('counts model validation independently of tool results, transport failures and discovery', () => {
+  let now = 100000;
+  const collector = collect({ now: () => now });
+  const report = (outcome: string) => collector.onClientMetrics({ kind: 'model_call', outcome });
+  for (const errorClass of ['not_found', 'nonzero_exit', 'timeout']) {
+    report('valid');
+    collector.onRpcEnd({
+      method: 'tools/call',
+      name: 'shell',
+      response: { result: { isError: true, structuredContent: { errorClass } } },
+    });
+  }
+  collector.onRpcEnd({ method: 'tools/list', response: { error: { code: -32602 } } });
+  report('invalid_args');
+  report('unknown_tool');
+  report('malformed');
+  report('garbage');
+  expect(collector.snapshot().totals).toMatchObject({
+    modelCalls: 6,
+    modelCallErrors: 3,
+    modelCallErrorRate: 0.5,
+    toolCalls: 3,
+    toolErrors: 3,
+  });
+  expect(selectWindow(collector.snapshot()).current).toMatchObject({ modelCalls: 6, modelCallErrors: 3 });
+  now += 61000;
+  report('valid');
+  expect(selectWindow(collector.snapshot(), '1m').current).toMatchObject({ modelCalls: 1, modelCallErrors: 0 });
+  collector.reset();
+  expect(collector.snapshot().totals).toMatchObject({ modelCalls: 0, modelCallErrors: 0, modelCallErrorRate: null });
+  collector.close();
+});
+
 it('keeps tool failure rates independent of discovery errors and counts each HTTP rejection once', async () => {
   await fc.assert(
     fc.property(fc.integer({ min: 1, max: 20 }), fc.integer({ min: 0, max: 12 }), (rpc, http) => {

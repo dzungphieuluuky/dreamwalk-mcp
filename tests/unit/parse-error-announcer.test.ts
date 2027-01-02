@@ -30,6 +30,24 @@ describe('parse-error-announcer', () => {
     vi.restoreAllMocks();
   });
 
+  it('reports malformed model blocks once without sending raw text', () => {
+    const sendMessage = vi.fn();
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    try {
+      const block = { cardId: 'bad', reason: 'invalid_header' as const, message: 'secret', hostIsBusy: false };
+      announceUnrunnableBlock(block);
+      announceUnrunnableBlock(block);
+      received[0].detail.onDeliveryResult(false);
+      announceUnrunnableBlock(block);
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith({
+        type: 'mcp:metrics',
+        event: { kind: 'model_call', outcome: 'malformed' },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('dispatches mcp:tool-execution-complete with formatRecoveryPrompt header, hint, and golden skeleton on invalid_header', () => {
     const res = announceUnrunnableBlock({
       cardId: 'card-header-1',

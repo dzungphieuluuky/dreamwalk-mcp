@@ -14,6 +14,7 @@ import {
   formatKpiTooltip,
   formatTruncatedCompact,
   selectWindow,
+  modelCallStats,
   toolErrorStats,
 } from './dashboard-model.mjs';
 
@@ -417,6 +418,12 @@ function renderKpis(snap, windowed) {
   } else {
     deltaEl.hidden = true;
   }
+
+  const model = modelCallStats(current);
+  el('model-call-rate').textContent = model.text;
+  el('model-call-rate').dataset.tone = model.tone;
+  el('model-call-count').textContent = model.count;
+  el('card-model-call-rate').title = model.title;
 
   const errInfo = toolErrorStats(current);
   const errRateEl = el('kpi-error-rate');

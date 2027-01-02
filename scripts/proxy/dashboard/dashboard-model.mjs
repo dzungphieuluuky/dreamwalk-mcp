@@ -71,6 +71,18 @@ export function formatHonestPercent(errors, total) {
   return { text, compact: text, rate, tone, smallBase: false };
 }
 
+export function modelCallStats(totals) {
+  const calls = totals?.modelCalls ?? 0;
+  const invalid = totals?.modelCallErrors ?? 0;
+  const { rate, tone, text, smallBase } = formatHonestPercent(invalid, calls);
+  return {
+    tone,
+    text: smallBase ? (rate * 100).toFixed(1) + '%' : text,
+    count: calls ? `${invalid} of ${calls} invalid` : 'No model calls',
+    title: 'Malformed blocks, unknown tools and invalid arguments among checked model calls. Execution failures and reruns are excluded.',
+  };
+}
+
 export function toolErrorStats(totals) {
   const calls = totals?.toolCalls ?? 0;
   const failed = (totals?.toolErrors ?? 0) + (totals?.toolRpcErrors ?? 0);
@@ -117,6 +129,8 @@ export function formatDelta(current, previous, opts = {}) {
 function sumBuckets(buckets) {
   let requests = 0;
   let errors = 0;
+  let modelCalls = 0;
+  let modelCallErrors = 0;
   let toolCalls = 0;
   let toolErrors = 0;
   let toolRpcErrors = 0;
@@ -131,6 +145,8 @@ function sumBuckets(buckets) {
   for (const b of buckets) {
     requests += b.requests ?? 0;
     errors += b.errors ?? 0;
+    modelCalls += b.modelCalls ?? 0;
+    modelCallErrors += b.modelCallErrors ?? 0;
     toolCalls += b.toolCalls ?? 0;
     toolErrors += b.toolErrors ?? 0;
     toolRpcErrors += b.toolRpcErrors ?? 0;
@@ -153,6 +169,8 @@ function sumBuckets(buckets) {
   return {
     requests,
     errors,
+    modelCalls,
+    modelCallErrors,
     toolCalls,
     toolErrors,
     toolRpcErrors,
@@ -208,6 +226,8 @@ export function selectWindow(snapshot, range = 'session') {
     current: {
       requests: totals.requests ?? 0,
       errors: totals.errors ?? 0,
+      modelCalls: totals.modelCalls ?? 0,
+      modelCallErrors: totals.modelCallErrors ?? 0,
       toolCalls: totals.toolCalls ?? 0,
       toolErrors: totals.toolErrors ?? 0,
       toolRpcErrors: totals.toolRpcErrors ?? 0,

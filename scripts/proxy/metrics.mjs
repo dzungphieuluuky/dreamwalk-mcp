@@ -96,6 +96,8 @@ function providerFromName(name) {
 function createEmptyTotals() {
   return {
     requests: 0,
+    modelCalls: 0,
+    modelCallErrors: 0,
     toolCalls: 0,
     errors: 0,
     toolErrors: 0,
@@ -119,6 +121,8 @@ function createEmptyBucket(ts) {
   return {
     ts,
     requests: 0,
+    modelCalls: 0,
+    modelCallErrors: 0,
     toolCalls: 0,
     errors: 0,
     toolErrors: 0,
@@ -492,6 +496,19 @@ export function createMetricsCollector({
     const site = extractSite({ 'dreamwalk/site': payload.site }) ?? null;
     const adapter = extractAdapter({ 'dreamwalk/adapter': payload.adapter }) ?? null;
 
+    // Validation happens before dispatch. Never infer model mistakes from RPC or shell results.
+    if (kind === 'model_call') {
+      if (!['valid', 'invalid_args', 'unknown_tool', 'malformed'].includes(payload.outcome)) return;
+      const bucket = getBucket(safeNow());
+      totals.modelCalls++;
+      bucket.modelCalls++;
+      if (payload.outcome !== 'valid') {
+        totals.modelCallErrors++;
+        bucket.modelCallErrors++;
+      }
+      return;
+    }
+
     if (kind === 'delivery') {
       const rawChars = finiteNonNegative(payload.rawChars) ?? 0;
       const deliveredChars = finiteNonNegative(payload.deliveredChars) ?? 0;
@@ -712,6 +729,7 @@ export function createMetricsCollector({
         errorClasses: { ...totals.errorClasses },
         totalTokensEst: totals.deliveredTokensEst + totals.llmOutputTokensEst,
         errorRate: totals.requests > 0 ? Math.min(1, totals.errors / totals.requests) : 0,
+        modelCallErrorRate: totals.modelCalls ? totals.modelCallErrors / totals.modelCalls : null,
         toolErrorRate: totals.toolCalls > 0 ? Math.min(1, (totals.toolErrors + totals.toolRpcErrors) / totals.toolCalls) : 0,
       },
       latency: {

@@ -15,6 +15,7 @@ import { useAppState, type ConnectionSnapshot } from '../stores/appState';
 import { resolveToolName as resolveStoredToolName } from '../stores/toolEnablement';
 import type { ConnectionStatus, ServerConfig } from '../types/stores';
 import { ToolResultError } from '../types/mcp';
+import { reportModelCall } from '../services/client-metric';
 import { formatToolSignature, getMetaToolSchema, META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 import { logMessage } from '../utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -35,6 +36,7 @@ export interface ContextMessage {
 export interface CallToolMeta {
   signal?: AbortSignal;
   automated?: boolean;
+  modelBatchItem?: boolean;
   manualApprovalToken?: string;
   trace?: Context;
   executionMode?: 'automatic' | 'manual' | 'rerun';
@@ -545,6 +547,9 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     if (!toolName || typeof toolName !== 'string') throw new Error('Tool name is required and must be a string');
     const trace = options?.trace;
     const automated = options?.automated === true;
+    const modelCall =
+      options?.modelBatchItem ??
+      (options?.executionMode === 'manual' || (automated && options?.executionMode !== 'rerun'));
     const manualApprovalToken = !automated ? options?.manualApprovalToken : undefined;
 
     if (META_TOOLS.has(toolName)) {
@@ -556,10 +561,12 @@ export class RuntimeBridge implements RuntimeBridgeContract {
         if (metaTool) {
           const issues = validateToolArgs(metaTool, coercedMetaArgs);
           if (issues.length > 0) {
+            if (modelCall) reportModelCall('invalid_args');
             record(trace, 'invalid');
             throw new McpCallError('validation_error', formatValidationError(metaTool, issues));
           }
         }
+        if (modelCall) reportModelCall('valid');
         const result = await runMetaTool(
           toolName,
           coercedMetaArgs,
@@ -570,7 +577,7 @@ export class RuntimeBridge implements RuntimeBridgeContract {
               record(child, 'candidate');
               record(child, 'parsed');
             }
-            return this.callTool(name, subArgs, subCallId, { automated, trace: child });
+            return this.callTool(name, subArgs, subCallId, { automated, trace: child, modelBatchItem: modelCall });
           },
           { parentCallId: callId, signal: options?.signal },
         );
@@ -585,6 +592,11 @@ export class RuntimeBridge implements RuntimeBridgeContract {
 
     toolName = this.resolveToolName(toolName, automated || !manualApprovalToken ? trace : undefined);
     const state = useAppState.getState();
+    const tool = state.availableTools.find(t => t.name === toolName);
+    const unknown = !tool && !isLocalBrowserTool(toolName);
+    if (modelCall && unknown && state.status === 'connected' && state.availableTools.length) {
+      reportModelCall('unknown_tool');
+    }
     if (!state.isLoadingEnablement && state.availableTools.length > 0 && !state.isToolEnabled(toolName)) {
       record(trace, 'disabled');
       throw new Error(`Tool "${toolName}" is disabled. Enable it in the Dreamwalk sidebar before calling.`);
@@ -595,7 +607,6 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       throw new Error(`Not connected to MCP server. Current status: ${state.status}. Please check your connection.`);
     }
 
-    const tool = state.availableTools.find(t => t.name === toolName);
     const coercedArgs = tool ? coerceToolArgs(tool, args) : (args ?? {});
     const role = toolCapability(toolName, tool?.providerId);
     if (
@@ -603,6 +614,7 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       (role === 'edit' && coercedArgs?.mode === 'hashline')
     ) {
       if (!tool || !supportsHashline(tool)) {
+        if (modelCall && !unknown) reportModelCall('invalid_args');
         record(trace, 'invalid');
         throw new Error(`Tool "${toolName}" does not advertise Hashline support. Use the current tool instructions.`);
       }
@@ -611,11 +623,13 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     if (tool) {
       const issues = validateToolArgs(tool, coercedArgs);
       if (issues.length > 0) {
+        if (modelCall) reportModelCall('invalid_args');
         record(trace, 'invalid');
         throw new McpCallError('validation_error', formatValidationError(tool, issues));
       }
     }
 
+    if (modelCall && !unknown) reportModelCall('valid');
     const adapterName = state.activeAdapterName || 'unknown';
     const executionId = state.startToolExecution(toolName, coercedArgs);
     if (state.status === 'connected') record(trace, 'ready');

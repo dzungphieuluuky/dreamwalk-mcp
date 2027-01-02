@@ -46,6 +46,9 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   await failCard.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(failCard.getByRole('status')).toHaveText('sample.fail failed');
 
+  await expect(dashboard.locator('#model-call-rate')).toHaveText('0%');
+  await expect(dashboard.locator('#model-call-count')).toHaveText('0 of 2 invalid');
+
   // Switch back WITHOUT reloading and verify live updates.
   await dashboard.bringToFront();
 
@@ -130,6 +133,40 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test('model call error rate tracks schema rejection and recovery across both views', async ({ lab }, info) => {
+  await lab.connect('streamable-http');
+  const { page } = lab;
+  const panel = await page.context().newPage();
+  await panel.setViewportSize({ width: 360, height: 780 });
+  await panel.request.post(new URL('/metrics/reset', lab.origin).href);
+  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
+  await panel.getByRole('tab', { name: 'Metrics' }).click();
+  const model = panel.locator('.mp-kpi').filter({ hasText: 'Model call error rate' });
+  await expect(model.locator('.mp-kpi-value')).toHaveText('—');
+  await page.bringToFront();
+  const invalid = await turn(page, call('validated_action', 71, 'private'));
+  await invalid.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(model).toContainText('1 of 1 invalid');
+  expect(lab.calls()).toHaveLength(0);
+  const fixed = await turn(page, call('echo', 72, 'recovered'));
+  await fixed.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(fixed.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(model).toContainText('1 of 2 invalid');
+  expect(lab.calls()).toHaveLength(1);
+  await panel.reload();
+  await panel.getByRole('tab', { name: 'Metrics' }).click();
+  await expect(model).toContainText('50.0%');
+  await panel.screenshot({ path: info.outputPath('model-panel.png') });
+  await panel.goto(new URL('/dashboard', lab.origin).href);
+  for (const range of ['1m', '5m', 'session']) {
+    await panel.locator('[data-range="' + range + '"]').click();
+    await expect(panel.locator('#model-call-count')).toHaveText('1 of 2 invalid');
+  }
+  await panel.screenshot({ path: info.outputPath('model-dashboard.png') });
+  await panel.request.post(new URL('/metrics/reset', lab.origin).href);
+  await expect(panel.locator('#model-call-rate')).toHaveText('—');
 });
 
 test('tool error rate survives ping traffic, range changes, reload and reset', async ({ lab }, info) => {
