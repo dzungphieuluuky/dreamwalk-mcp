@@ -81,7 +81,13 @@ describe('Daemon HTTP /v1/* API', () => {
       headers: { Authorization: `Bearer ${token}`, Origin: 'chrome-extension://abcdef' },
     });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toMatchObject({ ok: true, version: '2.0.0-test', schemaVersion: 1 });
+    expect(await ok.json()).toMatchObject({
+      ok: true,
+      version: '2.0.0-test',
+      schemaVersion: 1,
+      defaultMountedRoots: [],
+      defaultSandboxMode: null,
+    });
   });
 
   it('supports CRUD for sessions/roots, policies, ledger, and artifacts over /v1/*', async () => {
@@ -95,7 +101,13 @@ describe('Daemon HTTP /v1/* API', () => {
     // Session defaults
     const emptySess = await fetch(`${baseUrl}/v1/sessions/conv-http`);
     expect(emptySess.status).toBe(200);
-    expect(await emptySess.json()).toMatchObject({ conversationId: 'conv-http', mountedRoots: [], tainted: false });
+    expect(await emptySess.json()).toMatchObject({
+      conversationId: 'conv-http',
+      mountedRoots: [],
+      defaultMountedRoots: [],
+      effectiveRoots: [],
+      tainted: false,
+    });
 
     // PUT / POST / DELETE roots
     const putRoots = await fetch(`${baseUrl}/v1/sessions/conv-http/roots`, {

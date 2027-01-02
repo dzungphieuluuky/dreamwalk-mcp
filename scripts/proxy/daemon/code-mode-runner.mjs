@@ -80,6 +80,7 @@ function truncateBytes(str, maxBytes) {
  *   tools?: Array<{ name: string; description?: string; inputSchema?: any; annotations?: any }>;
  *   executeTool: (tool: string, args: Record<string, unknown>, ctx: { conversationId: string; runId: string; assertPathAllowed: (p: string, opts?: any) => string; sandbox?: { mode: string; mountedRoots: string[]; binary?: string } }) => Promise<any>;
  *   sandboxMode?: 'strict' | 'readonly' | 'unsandboxed';
+ *   defaultSandboxMode?: 'strict' | 'readonly' | 'unsandboxed';
  *   sandboxBinary?: string;
  *   timeoutMs?: number;
  *   maxOutputBytes?: number;
@@ -96,7 +97,10 @@ export async function runCodeMode({
   tools = [],
   executeTool,
   sandboxMode = undefined,
+  defaultSandboxMode = undefined,
   sandboxBinary = undefined,
+  defaultMountedRoots = [],
+  extraMountedRoots = [],
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
   maxSubcalls = 100,
@@ -111,21 +115,29 @@ export async function runCodeMode({
   const session = store.getSession(conversationId);
   const policy = store.getPolicy(conversationId) ?? store.getPolicy('global');
   const policySandboxMode = policy?.sandboxMode ?? null;
-  if (sandboxMode !== undefined && policySandboxMode !== null) {
+  const floorSandboxMode = policySandboxMode ?? defaultSandboxMode ?? null;
+  if (sandboxMode !== undefined && floorSandboxMode !== null) {
     const reqRank = SANDBOX_RANK[sandboxMode];
-    const polRank = SANDBOX_RANK[policySandboxMode];
-    if (reqRank !== undefined && polRank !== undefined && reqRank < polRank) {
+    const floorRank = SANDBOX_RANK[floorSandboxMode];
+    if (reqRank !== undefined && floorRank !== undefined && reqRank < floorRank) {
       throw Object.assign(
         new Error(
-          `Cannot weaken sandboxMode from policy "${policySandboxMode}" to "${sandboxMode}".`,
+          `Cannot weaken sandboxMode from ${policySandboxMode !== null ? 'policy' : 'default'} "${floorSandboxMode}" to "${sandboxMode}".`,
         ),
         { code: 'policy_denied' },
       );
     }
   }
-  const effectiveSandboxMode = sandboxMode ?? policySandboxMode ?? 'strict';
+  const effectiveSandboxMode = sandboxMode ?? floorSandboxMode ?? 'strict';
   const enabledTools = policy?.enabledTools ?? null;
-  const mountedRoots = session?.mountedRoots ?? [];
+  const sessionRoots = session?.mountedRoots ?? [];
+  const extraRoots = Array.isArray(extraMountedRoots) ? extraMountedRoots : [];
+  const fallbackRoots = Array.isArray(defaultMountedRoots) ? defaultMountedRoots : [];
+  const mountedRoots =
+    sessionRoots.length > 0 || extraRoots.length > 0
+      ? [...new Set([...sessionRoots, ...extraRoots])]
+      : [...new Set(fallbackRoots)];
+  const noMountedRoots = effectiveSandboxMode !== 'unsandboxed' && mountedRoots.length === 0;
   const effectiveTimeout = clampTimeout(timeoutMs);
   const abortController = new AbortController();
 
@@ -325,6 +337,7 @@ export async function runCodeMode({
     durationMs,
     calls: ipc.calls,
     sandbox: sandboxInfo,
+    noMountedRoots,
     tainted,
     ...(diagnostics.length > 0 ? { diagnostics } : {}),
     ...(error ? { error } : {}),

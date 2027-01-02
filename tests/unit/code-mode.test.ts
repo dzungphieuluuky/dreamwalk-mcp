@@ -858,4 +858,215 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     expect(notTruncRun.truncated).toBe(false);
     expect(notTruncRun.artifactId).toBeNull();
   });
+
+  it('inherits defaultMountedRoots, prefers normalizedScopeUrl over jobConversationScope, and warns when zero roots are mounted', async () => {
+    const defaultRoot = makeTempDir('dw-cm-default-');
+    const sessionRoot = makeTempDir('dw-cm-session-');
+    writeFileSync(join(defaultRoot, 'from-default.txt'), 'default-content');
+    writeFileSync(join(sessionRoot, 'from-session.txt'), 'session-content');
+
+    const { store, eventHub, manager } = await setupManager({ enableCodeMode: true });
+    (manager as any).setDefaultMountedRoots([defaultRoot]);
+
+    // 1. Session with no per-session roots inherits defaultMountedRoots for both mcp.fs.* and bwrap mcp.sh.
+    const inherited = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: {
+          code: `
+            const f = await mcp.fs.read({ path: ${JSON.stringify(join(defaultRoot, 'from-default.txt'))} });
+            const sh = await mcp.sh({ command: 'pwd && ls' });
+            return { file: f.content[0].text, sh: sh.content[0].text };
+          `,
+        },
+        _meta: {
+          'dreamwalk/scopeUrl': 'https://chatgpt.com/c/inherit-1',
+          'dreamwalk/conversationScope': 'hashed-tab-scope-1',
+        },
+      },
+    });
+    expect(inherited?.result?.isError).toBeFalsy();
+    expect(inherited?.result?.structuredContent?.noMountedRoots).toBe(false);
+    expect(inherited?.result?.structuredContent?.value?.file).toContain('default-content');
+    expect(inherited?.result?.structuredContent?.value?.sh).toContain(defaultRoot);
+    expect(inherited?.result?.structuredContent?.value?.sh).toContain('from-default.txt');
+
+    // 2. Roots mounted by normalizedScopeUrl are found even when jobConversationScope is a hash.
+    store.setMountedRoots('https://chatgpt.com/c/url-keyed', [sessionRoot]);
+    const urlScoped = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: {
+          code: `
+            const sh = await mcp.sh({ command: 'pwd && ls' });
+            return sh;
+          `,
+        },
+        _meta: {
+          'dreamwalk/scopeUrl': 'https://chatgpt.com/c/url-keyed',
+          'dreamwalk/conversationScope': 'deadbeef-hash-scope',
+        },
+      },
+    });
+    expect(urlScoped?.result?.isError).toBeFalsy();
+    expect(urlScoped?.result?.content?.[0]?.text).toContain(sessionRoot);
+    expect(urlScoped?.result?.content?.[0]?.text).toContain('from-session.txt');
+
+    // 3. Zero mounted roots in strict mode reports noMountedRoots: true and appends actionable notice on mcp.sh.
+    const emptyMgrSetup = await setupManager({ enableCodeMode: true });
+    const noRootsRes = await emptyMgrSetup.manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: { code: `return await mcp.sh({ command: 'pwd' });` },
+        _meta: { 'dreamwalk/scopeUrl': 'https://chatgpt.com/c/no-roots' },
+      },
+    });
+    expect(noRootsRes?.result?.structuredContent?.noMountedRoots).toBe(true);
+    expect(noRootsRes?.result?.content?.[0]?.text).toContain('[sandbox: no workspace roots are mounted (cwd is /tmp).');
+    expect(noRootsRes?.result?.content?.[0]?.text).toContain('Sidebar → Settings → Mounted Roots');
+
+    // 4. Direct runCodeMode with zero roots sets noMountedRoots: true in strict mode and false in unsandboxed mode.
+    const directNoRoots = await runCodeMode({
+      conversationId: 'conv-zero-roots',
+      code: 'return 1;',
+      store,
+      eventHub,
+      tools: emptyMgrSetup.manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => emptyMgrSetup.manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+    expect(directNoRoots.noMountedRoots).toBe(linuxProbe.available);
+  });
+
+  it('keeps defaultSandboxMode in memory without poisoning SQLite policies and enforces it as a floor', async () => {
+    const dbPath = join(makeTempDir('dw-cm-sbx-mem-'), 'state.db');
+    const sharedStore = new DaemonStore(dbPath);
+    const mgrReadonly = new DreamwalkServerManager({
+      builtinTools: true,
+      metrics: false,
+      store: sharedStore,
+      defaultSandboxMode: 'readonly',
+    });
+
+    try {
+      // Must NOT persist into SQLite global policy.
+      expect(sharedStore.getPolicy('global')).toBeNull();
+
+      // Health RPC exposes the in-memory defaultSandboxMode.
+      const health = await mgrReadonly.handleRequest({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'dreamwalk/daemon',
+        params: { op: 'health' },
+      });
+      expect(health?.result?.defaultSandboxMode).toBe('readonly');
+
+      // Enforces readonly when caller omits sandboxMode.
+      const root = makeTempDir('dw-cm-ro-floor-');
+      const file = join(root, 'note.txt');
+      writeFileSync(file, 'unchanged');
+      sharedStore.setMountedRoots('conv-default-ro', [root]);
+
+      const roRes = await mgrReadonly.runCodeMode({
+        conversationId: 'conv-default-ro',
+        code: `
+          let err = null;
+          try {
+            await mcp.fs.edit({ mode: 'write', path: ${JSON.stringify(file)}, content: 'mutated' });
+          } catch (e) {
+            err = e.message;
+          }
+          return { err };
+        `,
+      });
+      expect(roRes.ok, roRes.error).toBe(true);
+      expect(roRes.sandbox.mode).toBe('readonly');
+      expect(roRes.value.err).toMatch(/readonly/i);
+      expect(readFileSync(file, 'utf8')).toBe('unchanged');
+
+      // Rejects weakening below defaultSandboxMode.
+      await expect(
+        mgrReadonly.runCodeMode({
+          conversationId: 'conv-default-ro',
+          sandboxMode: 'unsandboxed',
+          code: 'return 1;',
+        }),
+      ).rejects.toMatchObject({ code: 'policy_denied' });
+    } finally {
+      await mgrReadonly.close();
+    }
+
+    // Subsequent manager sharing the same SQLite DB without defaultSandboxMode defaults back to strict.
+    const reopenedStore = new DaemonStore(dbPath);
+    const mgrDefault = new DreamwalkServerManager({
+      builtinTools: true,
+      metrics: false,
+      store: reopenedStore,
+    });
+    cleanups.push(() => mgrDefault.close());
+
+    expect(reopenedStore.getPolicy('global')).toBeNull();
+    const healthAfter = await mgrDefault.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'dreamwalk/daemon',
+      params: { op: 'health' },
+    });
+    expect(healthAfter?.result?.defaultSandboxMode).toBeNull();
+
+    const strictRes = await mgrDefault.runCodeMode({
+      conversationId: 'conv-after-restart',
+      code: 'return 42;',
+    });
+    expect(strictRes.ok, strictRes.error).toBe(true);
+    expect(strictRes.sandbox.mode).toBe('strict');
+  });
+
+  it('applies defaultMountedRoots fallback to direct non-Code-Mode built-in tools', async () => {
+    const allowedRoot = makeTempDir('dw-direct-allowed-');
+    const outsideDir = makeTempDir('dw-direct-outside-');
+    const allowedFile = join(allowedRoot, 'inside.txt');
+    const outsideFile = join(outsideDir, 'secret.txt');
+    writeFileSync(allowedFile, 'visible-from-default-root');
+    writeFileSync(outsideFile, 'must-be-blocked');
+
+    const { manager } = await setupManager({ enableCodeMode: true });
+    (manager as any).setDefaultMountedRoots([allowedRoot]);
+
+    // Session has NO session-scoped roots mounted; direct dreamwalk.read must still obey defaultMountedRoots.
+    const denied = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.read',
+        arguments: { path: outsideFile },
+        _meta: { 'dreamwalk/conversationScope': 'conv-no-session-roots' },
+      },
+    });
+    expect(denied?.result?.isError).toBe(true);
+    expect(denied?.result?.structuredContent?.errorClass).toBe('root_denied');
+
+    const allowed = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.read',
+        arguments: { path: allowedFile },
+        _meta: { 'dreamwalk/conversationScope': 'conv-no-session-roots' },
+      },
+    });
+    expect(allowed?.result?.isError).toBeFalsy();
+    expect(allowed?.result?.content?.[0]?.text).toContain('visible-from-default-root');
+  });
 });

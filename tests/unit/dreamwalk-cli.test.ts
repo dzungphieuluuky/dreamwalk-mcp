@@ -115,6 +115,78 @@ it('summarizes list requests once each in verbose mode without exposing session 
   expect(result.stderr).not.toMatch(/jsonrpc|secret|private|mcp-superassistant-proxy/);
 });
 
+it('supports repeatable --root flags and config.json mountedRoots / sandboxMode', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'dreamwalk-roots-cli-'));
+  const rootA = join(base, 'root-a');
+  const rootB = join(base, 'root-b');
+  const rootC = join(base, 'root-c');
+  const config = join(base, 'config.json');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(rootA);
+  mkdirSync(rootB);
+  mkdirSync(rootC);
+  writeFileSync(
+    config,
+    JSON.stringify({
+      builtinTools: true,
+      mountedRoots: [rootA],
+      sandboxMode: 'readonly',
+      mcpServers: {},
+    }),
+  );
+
+  const child = spawn(
+    process.execPath,
+    [
+      'scripts/dreamwalk.mjs',
+      '--config',
+      config,
+      '--state-db',
+      join(base, 'state.db'),
+      '--root',
+      rootB,
+      `--root=${rootC}`,
+      '--no-rtk',
+      '--port',
+      '0',
+    ],
+    { env: { ...process.env, DREAMWALK_TOKEN: '', NO_COLOR: '1' } },
+  );
+  const closed = once(child, 'close');
+  let logs = '';
+  child.stderr.on('data', chunk => {
+    logs += chunk;
+  });
+  try {
+    await vi.waitFor(() => expect(logs).toContain('Listening on'), { timeout: 5000 });
+    const origin = logs.match(/Listening on (http:\/\/127\.0\.0\.1:\d+)/)![1];
+    expect(logs).toContain('mountedRoots:');
+    const health = (await (await fetch(`${origin}/v1/health`)).json()) as {
+      defaultMountedRoots: string[];
+      defaultSandboxMode: string | null;
+    };
+    expect(health.defaultMountedRoots).toEqual([rootA, rootB, rootC]);
+    expect(health.defaultSandboxMode).toBe('readonly');
+
+    const sess = (await (await fetch(`${origin}/v1/sessions/cli-check`)).json()) as {
+      mountedRoots: string[];
+      defaultMountedRoots: string[];
+      effectiveRoots: string[];
+    };
+    expect(sess.mountedRoots).toEqual([]);
+    expect(sess.defaultMountedRoots).toEqual([rootA, rootB, rootC]);
+    expect(sess.effectiveRoots).toEqual([rootA, rootB, rootC]);
+
+    // CLI / config sandboxMode must remain in-memory only and must not poison SQLite policies.
+    const policy = (await (await fetch(`${origin}/v1/policies/global`)).json()) as { sandboxMode: string | null };
+    expect(policy.sandboxMode).toBeNull();
+  } finally {
+    child.kill();
+    await closed;
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 12000);
+
 it('keeps terminal modes separate and hides malformed config content', () => {
   const home = mkdtempSync(join(tmpdir(), 'dreamwalk-logs-'));
   const config = join(home, 'config.json');

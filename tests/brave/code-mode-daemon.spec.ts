@@ -269,3 +269,78 @@ test('shows tool_unavailable proxy upgrade guidance (not tool_disabled or self-r
     }
   }
 });
+
+test('Sidebar Settings → Mounted Roots mounts a folder, persists across reload, and exposes it to bwrap mcp.sh', async ({
+  lab,
+}, info) => {
+  const { page, origin } = lab;
+  const baseDir = mkdtempSync(join(tmpdir(), 'dw-brave-root-ui-'));
+  tempDirs.push(baseDir);
+  const projectDir = join(baseDir, 'workspaces', 'dreamwalk-mounted-roots-demo-project');
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(join(projectDir, 'workspace-marker.txt'), 'mounted-via-sidebar');
+
+  // Verify disconnected state notice before connecting.
+  await page.getByRole('radio', { name: 'Settings', exact: true }).click();
+  await expect(page.getByText('Connect to Dreamwalk daemon to manage roots')).toBeVisible();
+
+  // Switch back to Tools so lab.connect() can observe the Tools tab search input, then connect.
+  await page.getByRole('radio', { name: /^Tools/ }).click();
+  await lab.connect();
+  const health = (await (await fetch(`${origin}/v1/health`)).json()) as {
+    sandbox: { available: boolean; kind: string };
+  };
+
+  await page.getByRole('radio', { name: 'Settings', exact: true }).click();
+  const rootInput = page.getByRole('textbox', { name: 'Workspace root path' });
+  const mountBtn = page.getByRole('button', { name: 'Mount', exact: true });
+  await expect(rootInput).toBeVisible();
+
+  // Invalid path shows an inline accessible error.
+  await rootInput.fill('/nonexistent/dreamwalk-missing-dir-xyz');
+  await mountBtn.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+
+  // Mount a realistic long project directory path and verify truncation/no clipping at 320px sidebar width.
+  await rootInput.fill(projectDir);
+  await mountBtn.click();
+  const mountedList = page.getByRole('list', { name: 'Mounted workspace roots' });
+  await expect(mountedList).toContainText(projectDir);
+  await expect(page.getByRole('button', { name: `Remove root ${projectDir}` })).toBeVisible();
+  const hasHorizontalOverflow = await mountedList.evaluate(el => el.scrollWidth > el.clientWidth + 1);
+  expect(hasHorizontalOverflow).toBe(false);
+  await page.screenshot({ path: info.outputPath('mounted-roots-sidebar.png') });
+
+  // Reload the page and confirm persistence from the daemon SQLite store.
+  await page.reload();
+  const expand = page.getByTitle('Expand sidebar', { exact: true });
+  if (await expand.isVisible().catch(() => false)) await expand.click();
+  await page.getByRole('radio', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('list', { name: 'Mounted workspace roots' })).toContainText(projectDir);
+
+  // Execute // @dw:run calling mcp.sh: pwd must match mounted dir, workspace-marker.txt must be visible,
+  // and /etc/passwd must still be blocked by bwrap on Linux.
+  const card = await turn(
+    page,
+    [
+      '```js',
+      '// @dw:run BRVRT1 #1',
+      `const ok = await mcp.sh({ command: 'pwd && ls' });`,
+      `const blocked = await mcp.sh({ command: 'cat /etc/passwd' });`,
+      `return { okText: ok.content[0].text, passwdIsError: Boolean(blocked.isError), passwdText: blocked.content[0].text };`,
+      '// @dw:end BRVRT1 #1',
+      '```',
+    ].join('\n'),
+  );
+  await card.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
+  await card.getByRole('button', { name: 'Show details', exact: true }).click();
+  const resultText = (await card.locator('.result-pre').textContent()) ?? '';
+  expect(resultText).toContain(projectDir);
+  expect(resultText).toContain('workspace-marker.txt');
+  if (health.sandbox.available && process.platform === 'linux') {
+    expect(resultText).toContain('"passwdIsError": true');
+    expect(resultText).not.toContain('root:x:0:0');
+  }
+  await page.screenshot({ path: info.outputPath('mounted-roots-executed.png') });
+});

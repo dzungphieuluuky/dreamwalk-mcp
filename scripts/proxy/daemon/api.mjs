@@ -46,8 +46,19 @@ function asBadRequest(fn) {
   }
 }
 
-export function handleDaemonOp(store, params = {}, { version = '0.0.0', eventHub = null, runCodeMode = null } = {}) {
+export function handleDaemonOp(
+  store,
+  params = {},
+  {
+    version = '0.0.0',
+    eventHub = null,
+    runCodeMode = null,
+    defaultMountedRoots = [],
+    defaultSandboxMode = undefined,
+  } = {},
+) {
   if (!store) throw new DaemonApiError(503, -32603, 'Daemon store is unavailable');
+  const defaults = Array.isArray(defaultMountedRoots) ? defaultMountedRoots : [];
   const op = typeof params?.op === 'string' ? params.op : '';
   switch (op) {
     case 'health':
@@ -59,11 +70,17 @@ export function handleDaemonOp(store, params = {}, { version = '0.0.0', eventHub
         recoveryStats: store.recoveryStats,
         sandbox: probeSandbox(),
         bridgeConnected: Boolean(eventHub?.hasBridgeClient?.()),
+        defaultMountedRoots: defaults,
+        defaultSandboxMode: defaultSandboxMode ?? null,
       };
     case 'sandbox.probe':
       return probeSandbox();
     case 'session.get':
-      return asBadRequest(() => store.getSession(params.conversationId) ?? emptySession(params.conversationId));
+      return asBadRequest(() => {
+        const session = store.getSession(params.conversationId) ?? emptySession(params.conversationId);
+        const effectiveRoots = session.mountedRoots.length > 0 ? session.mountedRoots : [...defaults];
+        return { ...session, defaultMountedRoots: defaults, effectiveRoots };
+      });
     case 'session.setRoots':
       return asBadRequest(() => store.setMountedRoots(params.conversationId, params.roots));
     case 'session.addRoot':
@@ -213,12 +230,14 @@ export async function handleDaemonHttpRequest({
   store,
   eventHub = null,
   runCodeMode = null,
+  defaultMountedRoots = [],
+  defaultSandboxMode = undefined,
   version,
   readJsonBody,
   sendJson,
   sendError,
 }) {
-  const ctx = { version, eventHub, runCodeMode };
+  const ctx = { version, eventHub, runCodeMode, defaultMountedRoots, defaultSandboxMode };
   const { pathname, searchParams } = url;
   if (!pathname.startsWith('/v1/')) return false;
 
@@ -374,7 +393,7 @@ export async function handleDaemonHttpRequest({
         sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
         return true;
       }
-      sendJson(res, 200, handleDaemonOp(store, { op: 'session.get', conversationId }, { version }));
+      sendJson(res, 200, handleDaemonOp(store, { op: 'session.get', conversationId }, ctx));
       return true;
     }
 

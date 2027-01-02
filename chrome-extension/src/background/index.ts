@@ -780,6 +780,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
+const withSessionRoots = async (
+  payload: unknown,
+  sender: chrome.runtime.MessageSender,
+  mutate?: { op: 'session.addRoot' | 'session.removeRoot'; root: string },
+) => {
+  if (sender.id !== chrome.runtime.id) {
+    throw new Error(mutate ? 'Unauthorized session roots update' : 'Unauthorized session roots request');
+  }
+  const { scopeUrl } = (payload ?? {}) as { scopeUrl?: string };
+  const effectiveScopeUrl = normalizeExecutionScope(
+    typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.tab?.url ?? sender.url ?? 'extension://internal'),
+  );
+  const serverUrl = getServerUrl();
+  const session = getMcpSession();
+  if (!isMcpServerConnected()) {
+    await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, getConnectionType()) });
+  }
+  if (mutate) {
+    await session.daemon(mutate.op, { conversationId: effectiveScopeUrl, root: mutate.root });
+  }
+  const res = await session.daemon('session.get', { conversationId: effectiveScopeUrl });
+  const mountedRoots = Array.isArray(res?.mountedRoots) ? (res.mountedRoots as string[]) : [];
+  const defaultMountedRoots = Array.isArray(res?.defaultMountedRoots) ? (res.defaultMountedRoots as string[]) : [];
+  const effectiveRoots = Array.isArray(res?.effectiveRoots)
+    ? (res.effectiveRoots as string[])
+    : mountedRoots.length > 0
+      ? mountedRoots
+      : defaultMountedRoots;
+  return { conversationId: effectiveScopeUrl, mountedRoots, defaultMountedRoots, effectiveRoots };
+};
+
 const loopSession = crypto.randomUUID();
 const MCP_ROUTES: Record<string, McpRouteHandler> = {
   'mcp:call-tool': async (payload, sender) => {
@@ -1091,6 +1122,20 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     const { id, approved, reason } = payload as { id?: string; approved?: boolean; reason?: string };
     if (typeof id !== 'string' || !id) throw new Error('Approval id is required');
     return daemonEvents.resolveApproval(id, { approved: Boolean(approved), reason });
+  },
+
+  'mcp:session-roots-get': async (payload, sender) => withSessionRoots(payload, sender),
+
+  'mcp:session-roots-add': async (payload, sender) => {
+    const { root } = (payload ?? {}) as { root?: string };
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Workspace root path is required');
+    return withSessionRoots(payload, sender, { op: 'session.addRoot', root: root.trim() });
+  },
+
+  'mcp:session-roots-remove': async (payload, sender) => {
+    const { root } = (payload ?? {}) as { root?: string };
+    if (typeof root !== 'string' || !root.trim()) throw new Error('Workspace root path is required');
+    return withSessionRoots(payload, sender, { op: 'session.removeRoot', root: root.trim() });
   },
 
   'mcp:get-connection-status': async () => buildConnectionSnapshot(await getFreshConnectionStatus(), undefined, false),

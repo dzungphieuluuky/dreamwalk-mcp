@@ -33,6 +33,8 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --outputTransport <type>   streamableHttp (default: streamableHttp; sse/ws retired)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
+      '  --root <dir>               Default sandbox mounted root (repeatable)\n' +
+      '  --sandbox-mode <mode>      Default sandbox mode: strict, readonly, or unsandboxed\n' +
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
       '  --no-dashboard             Disable the local observability dashboard and metrics endpoints\n' +
@@ -83,6 +85,30 @@ function getOptionalFlagPath(argv, name, fallback) {
   return undefined;
 }
 
+function getFlagValues(argv, name) {
+  const values = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === `--${name}`) {
+      if (i + 1 >= argv.length) {
+        console.error(`Missing value for Argument: ${name}`);
+        process.exit(1);
+      }
+      values.push(argv[i + 1]);
+      i += 1;
+    } else if (arg.startsWith(`--${name}=`)) {
+      values.push(arg.slice(name.length + 3));
+    }
+  }
+  return values;
+}
+
+const cliRoots = getFlagValues(args, 'root');
+const cliSandboxMode = getFlagValue(args, 'sandbox-mode');
+if (cliSandboxMode !== undefined && !['strict', 'readonly', 'unsandboxed'].includes(cliSandboxMode)) {
+  console.error(`Invalid Argument: sandbox-mode (${cliSandboxMode}). Expected strict, readonly, or unsandboxed.`);
+  process.exit(1);
+}
 const logCallsPath = getOptionalFlagPath(args, 'log-calls', DEFAULT_LOG_CALLS_DIR);
 const rawMaxLogChars = getFlagValue(args, 'log-calls-max-chars');
 const maxLogChars = rawMaxLogChars === undefined ? DEFAULT_MAX_OUTPUT_CHARS : Number(rawMaxLogChars);
@@ -162,9 +188,26 @@ const manager = new DreamwalkServerManager({
 
 try {
   await manager.loadConfig(configPath);
+  const configuredRoots = [...(manager.config.mountedRoots ?? []), ...cliRoots];
+  if (configuredRoots.length > 0) {
+    manager.setDefaultMountedRoots(configuredRoots);
+  }
+  const configuredSandboxMode = cliSandboxMode ?? manager.config.sandboxMode;
+  if (configuredSandboxMode !== undefined) {
+    manager.setDefaultSandboxMode(configuredSandboxMode);
+  }
 } catch (error) {
   logger.error(`Failed to load config: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
+}
+
+logger.info(
+  manager.defaultMountedRoots.length > 0
+    ? `  - mountedRoots: ${manager.defaultMountedRoots.join(', ')}`
+    : '  - mountedRoots: none (mount via --root <dir>, config.json, or Sidebar → Settings → Mounted Roots)',
+);
+if (manager.defaultSandboxMode !== undefined) {
+  logger.info(`  - sandboxMode: ${manager.defaultSandboxMode}`);
 }
 
 manager.builtinTools = !noBuiltin && manager.config.builtinTools !== false;

@@ -4,7 +4,7 @@ import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { DaemonApiError, handleDaemonOp } from './daemon/api.mjs';
 import { runCodeMode as executeCodeMode } from './daemon/code-mode-runner.mjs';
 import { DaemonEventHub } from './daemon/events.mjs';
-import { DaemonStore, normalizeConversationKey } from './daemon/store.mjs';
+import { DaemonStore, canonicalizeRootDir, normalizeConversationKey } from './daemon/store.mjs';
 import { createJobRegistry } from './job-registry.mjs';
 import { createMetricsCollector } from './metrics.mjs';
 import { coerceToolArgs, formatValidationError, validateToolArgs } from './tool-args-gate.mjs';
@@ -44,7 +44,7 @@ export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platfor
 }
 
 export class DreamwalkServerManager {
-  /** @param {{ logger?: any; version?: string; hostOs?: string; rtkAvailable?: boolean; requestTimeoutMs?: number; reconnectDelayMs?: number; maxReconnectAttempts?: number; builtinTools?: boolean; enableCodeMode?: boolean; metrics?: any; store?: DaemonStore; eventHub?: DaemonEventHub; sandboxBinary?: string }} [options] */
+  /** @param {{ logger?: any; version?: string; hostOs?: string; rtkAvailable?: boolean; requestTimeoutMs?: number; reconnectDelayMs?: number; maxReconnectAttempts?: number; builtinTools?: boolean; enableCodeMode?: boolean; metrics?: any; store?: DaemonStore; eventHub?: DaemonEventHub; sandboxBinary?: string; defaultMountedRoots?: string[]; defaultSandboxMode?: 'strict' | 'readonly' | 'unsandboxed' }} [options] */
   constructor({
     logger = undefined,
     version = '0.9.4',
@@ -59,6 +59,8 @@ export class DreamwalkServerManager {
     store = undefined,
     eventHub = undefined,
     sandboxBinary = undefined,
+    defaultMountedRoots = [],
+    defaultSandboxMode = undefined,
   } = {}) {
     Object.assign(this, {
       logger,
@@ -76,6 +78,14 @@ export class DreamwalkServerManager {
       metrics === false ? null : metrics && typeof metrics === 'object' ? metrics : createMetricsCollector();
     this.store = store instanceof DaemonStore ? store : new DaemonStore(':memory:');
     this.eventHub = eventHub instanceof DaemonEventHub ? eventHub : new DaemonEventHub();
+    this.defaultMountedRoots = [];
+    this.defaultSandboxMode = undefined;
+    if (Array.isArray(defaultMountedRoots) && defaultMountedRoots.length > 0) {
+      this.setDefaultMountedRoots(defaultMountedRoots);
+    }
+    if (defaultSandboxMode !== undefined) {
+      this.setDefaultSandboxMode(defaultSandboxMode);
+    }
     this.servers = new Map();
     this.config = null;
     this._closed = false;
@@ -172,16 +182,41 @@ export class DreamwalkServerManager {
     return this._send(entry, 'tools/call', { name: item.name, arguments: coercedArgs });
   }
 
+  setDefaultMountedRoots(paths = []) {
+    if (!Array.isArray(paths)) throw new Error('mountedRoots must be an array of directory paths');
+    const canonical = [];
+    const seen = new Set();
+    for (const raw of paths) {
+      const real = canonicalizeRootDir(raw);
+      if (!seen.has(real)) {
+        seen.add(real);
+        canonical.push(real);
+      }
+    }
+    this.defaultMountedRoots = canonical;
+    return this.defaultMountedRoots;
+  }
+
+  setDefaultSandboxMode(mode) {
+    if (!['strict', 'readonly', 'unsandboxed'].includes(mode)) {
+      throw new Error(`Invalid sandboxMode "${String(mode)}". Expected strict, readonly, or unsandboxed.`);
+    }
+    this.defaultSandboxMode = mode;
+    return this.defaultSandboxMode;
+  }
+
   runCodeMode(options) {
-      return executeCodeMode({
-        ...options,
-        store: this.store,
-        eventHub: this.eventHub,
-        tools: this.getCodeModeToolCatalog(),
-        executeTool: (tool, args, ctx) =>
-          this.executeCodeModeSubcall(tool, args, { ...ctx, manual: options.manual === true }),
-        sandboxBinary: options.sandboxBinary ?? this.sandboxBinary,
-      });
+    return executeCodeMode({
+      ...options,
+      store: this.store,
+      eventHub: this.eventHub,
+      tools: this.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) =>
+        this.executeCodeModeSubcall(tool, args, { ...ctx, manual: options.manual === true }),
+      sandboxBinary: options.sandboxBinary ?? this.sandboxBinary,
+      defaultSandboxMode: options.defaultSandboxMode ?? this.defaultSandboxMode,
+      defaultMountedRoots: options.defaultMountedRoots ?? this.defaultMountedRoots,
+    });
   }
 
   async loadConfig(configPath) {
@@ -199,6 +234,19 @@ export class DreamwalkServerManager {
       (!Array.isArray(parsed.eagerTools) || parsed.eagerTools.some(name => typeof name !== 'string' || !name.trim()))
     ) {
       throw new Error('Invalid proxy configuration: eagerTools must be an array of non-empty tool names');
+    }
+    if (
+      parsed.mountedRoots !== undefined &&
+      (!Array.isArray(parsed.mountedRoots) ||
+        parsed.mountedRoots.some(dir => typeof dir !== 'string' || !dir.trim()))
+    ) {
+      throw new Error('Invalid proxy configuration: mountedRoots must be an array of directory paths');
+    }
+    if (
+      parsed.sandboxMode !== undefined &&
+      !['strict', 'readonly', 'unsandboxed'].includes(parsed.sandboxMode)
+    ) {
+      throw new Error('Invalid proxy configuration: sandboxMode must be strict, readonly, or unsandboxed');
     }
     this.config = parsed;
     this.logger?.info?.(`Loaded config ${configPath}`);
@@ -532,6 +580,8 @@ export class DreamwalkServerManager {
           version: this.version,
           eventHub: this.eventHub,
           runCodeMode: opts => this.runCodeMode(opts),
+          defaultMountedRoots: this.defaultMountedRoots,
+          defaultSandboxMode: this.defaultSandboxMode,
         });
         return { jsonrpc: '2.0', id, result };
       } catch (err) {
@@ -710,9 +760,14 @@ export class DreamwalkServerManager {
               : undefined;
           const rootScopeKeys = [...new Set([jobConversationScope, normalizedScopeUrl].filter(Boolean))];
           if (item.name === 'run') {
-            const convId = jobConversationScope ?? normalizedScopeUrl ?? 'default';
+            const convId = normalizedScopeUrl ?? jobConversationScope ?? 'default';
+            const extraMountedRoots =
+              jobConversationScope && jobConversationScope !== convId
+                ? (this.store.getSession(jobConversationScope)?.mountedRoots ?? [])
+                : [];
             const runRes = await this.runCodeMode({
               conversationId: convId,
+              extraMountedRoots,
               code: coercedArgs.code,
               timeoutMs: coercedArgs.timeout_ms,
               cwd: coercedArgs.cwd,
@@ -741,6 +796,19 @@ export class DreamwalkServerManager {
             } else {
               baseSummary = runRes.error || 'Code Mode failed';
             }
+            const usedFsOrShell =
+              coercedArgs.cwd !== undefined ||
+              (runRes.calls ?? []).some(
+                c =>
+                  c.tool === 'dreamwalk.sh' ||
+                  c.tool === 'dreamwalk.read' ||
+                  c.tool === 'dreamwalk.edit' ||
+                  c.tool === 'dreamwalk.search',
+              );
+            if (runRes.noMountedRoots && (usedFsOrShell || /no such file|enoent/i.test(runRes.stderr || ''))) {
+              baseSummary +=
+                '\n[sandbox: no workspace roots are mounted (cwd is /tmp). Mount a folder in Dreamwalk Sidebar → Settings → Mounted Roots, pass --root <dir> to dreamwalk, or set "mountedRoots" in ~/.dreamwalk/config.json.]';
+            }
             const failedDiags = (runRes.diagnostics ?? []).filter(d => !d.ok);
             const summary =
               failedDiags.length > 0
@@ -748,6 +816,9 @@ export class DreamwalkServerManager {
                 : baseSummary;
             result = textResult(summary, !runRes.ok, runRes);
           } else {
+            const hasSessionRoots = rootScopeKeys.some(
+              scopeKey => (this.store.getSession(scopeKey)?.mountedRoots?.length ?? 0) > 0,
+            );
             result = await entry.handler(item.name, coercedArgs, {
               loopScope: metaObj['dreamwalk/loopScope'],
               manual: metaObj['dreamwalk/manual'] === true,
@@ -758,12 +829,18 @@ export class DreamwalkServerManager {
               },
               executionKey:
                 typeof metaObj['dreamwalk/executionKey'] === 'string' ? metaObj['dreamwalk/executionKey'] : undefined,
-              assertPathAllowed:
-                rootScopeKeys.length > 0
+              assertPathAllowed: hasSessionRoots
+                ? (targetPath, opts) => {
+                    for (const scopeKey of rootScopeKeys) {
+                      this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
+                    }
+                  }
+                : this.defaultMountedRoots.length > 0
                   ? (targetPath, opts) => {
-                      for (const scopeKey of rootScopeKeys) {
-                        this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
-                      }
+                      this.store.assertPathInMountedRoots(null, targetPath, {
+                        ...opts,
+                        roots: this.defaultMountedRoots,
+                      });
                     }
                   : undefined,
               onFirstOutput: () => {

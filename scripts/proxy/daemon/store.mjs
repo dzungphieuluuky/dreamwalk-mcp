@@ -85,7 +85,7 @@ function assertValidPathString(rawPath, ErrCtor = Error) {
   return resolve(rawPath);
 }
 
-function canonicalizeRootDir(dirPath) {
+export function canonicalizeRootDir(dirPath) {
   const abs = assertValidPathString(dirPath);
   const real = realpathSync(abs);
   if (!statSync(real).isDirectory()) {
@@ -432,10 +432,13 @@ export class DaemonStore {
     return this.getSession(id);
   }
 
-  assertPathInMountedRoots(convId, targetPath, _opts = {}) {
-    if (!convId) return assertValidPathString(targetPath, RootAccessError);
-    const session = this.getSession(convId);
-    const roots = session?.mountedRoots ?? [];
+  assertPathInMountedRoots(convId, targetPath, opts = {}) {
+    if (!convId && !Array.isArray(opts?.roots)) return assertValidPathString(targetPath, RootAccessError);
+    const roots = Array.isArray(opts?.roots)
+      ? opts.roots
+      : convId
+        ? (this.getSession(convId)?.mountedRoots ?? [])
+        : [];
     const abs = assertValidPathString(targetPath, RootAccessError);
     if (roots.length === 0) return abs;
 

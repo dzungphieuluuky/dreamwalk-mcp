@@ -514,10 +514,12 @@ async function runSh(args = {}, options = {}) {
     return textResult('stall_timeout_ms must be a non-negative integer.', true);
   }
   const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd : undefined;
-  const rootErr = checkRootAllowed(cwd ?? process.cwd(), options, false);
+  const sbx = options?.sandbox;
+  const defaultCwd =
+    Array.isArray(sbx?.mountedRoots) && sbx.mountedRoots.length > 0 ? sbx.mountedRoots[0] : process.cwd();
+  const rootErr = checkRootAllowed(cwd ?? defaultCwd, options, false);
   if (rootErr) return rootErr;
   const [shellCmd, shellArgs] = chooseShell(args.command, args.shell);
-  const sbx = options?.sandbox;
   const useSandbox = Boolean(sbx && (sbx.mode === 'strict' || sbx.mode === 'readonly'));
   if (useSandbox && args.background === true) {
     return textResult('Background shell jobs are not supported inside a sandboxed Code Mode run.', true, {

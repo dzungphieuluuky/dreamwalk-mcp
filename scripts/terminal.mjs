@@ -35,6 +35,8 @@ export function createTerminal({ quiet = false, verbose = false, callLog } = {})
       );
     }
     if (line.startsWith('  - config: ')) return field('Config', line.slice(12));
+    if (line.startsWith('  - mountedRoots: ')) return field('Roots', `mountedRoots: ${line.slice(18)}`);
+    if (line.startsWith('  - sandboxMode: ')) return field('Sandbox', line.slice(17));
     const server = /^Server (.+) has (\d+) tools$/.exec(line);
     if (server) return field('Server', `${server[1]}  ·  ${server[2]} tools`);
     if (line.startsWith('Listening on ')) return field('Status', line);
