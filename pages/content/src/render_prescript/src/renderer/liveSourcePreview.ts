@@ -37,8 +37,7 @@ interface LivePreviewState {
   copyBtn: HTMLButtonElement;
   liveStatus: HTMLDivElement;
   isVisible: boolean;
-  userToggledRaw: boolean;
-  openedForLive: boolean;
+  isStreaming: boolean;
   following: boolean;
   lastScrollTop: number;
   lastProgrammaticTop: number;
@@ -189,9 +188,13 @@ const setFollowing = (state: LivePreviewState, follow: boolean): void => {
 
 const setPanelVisible = (state: LivePreviewState, visible: boolean): void => {
   state.isVisible = visible;
+  state.card.classList.toggle('raw-open', visible);
   state.panel.style.display = visible ? 'flex' : 'none';
   state.toggleBtn.setAttribute('aria-expanded', String(visible));
   state.toggleLabel.textContent = visible ? 'Hide raw' : 'View raw';
+  if (visible && state.following && state.isStreaming && !hasSelectionInside(state.viewport)) {
+    scrollViewportToBottom(state);
+  }
 };
 
 const scrollViewportToBottom = (state: LivePreviewState): void => {
@@ -469,8 +472,7 @@ export const syncLiveSourcePreview = (
       copyBtn,
       liveStatus,
       isVisible: false,
-      userToggledRaw: false,
-      openedForLive: false,
+      isStreaming: Boolean(options.isStreaming),
       following: true,
       lastScrollTop: 0,
       lastProgrammaticTop: 0,
@@ -496,7 +498,6 @@ export const syncLiveSourcePreview = (
 
     onDelegatedClick(toggleBtn, e => {
       e.stopPropagation();
-      state!.userToggledRaw = true;
       setPanelVisible(state!, !state!.isVisible);
     });
 
@@ -560,22 +561,19 @@ export const syncLiveSourcePreview = (
     previewByCard.set(card, state);
   }
 
+  const wasStreaming = state.isStreaming;
+  state.isStreaming = Boolean(options.isStreaming);
   state.rawContent = rawContent;
   if (options.isComplete !== undefined) state.isComplete = options.isComplete;
   if (options.validatedArgs !== undefined) state.validatedArgs = options.validatedArgs;
 
-  if (options.isStreaming && !options.isPreExistingIncomplete && !state.openedForLive && !state.userToggledRaw) {
-    state.openedForLive = true;
-    setPanelVisible(state, true);
-  }
-
-  syncViewsAndText(state, Boolean(options.isStreaming || state.openedForLive));
+  syncViewsAndText(state, Boolean(options.isStreaming || (wasStreaming && state.isVisible)));
   return state;
 };
 
 export const isLivePreviewOpen = (card: HTMLDivElement): boolean => {
   const state = previewByCard.get(card);
-  return Boolean(state && state.openedForLive && state.isVisible);
+  return Boolean(state && state.isVisible);
 };
 
 export const cleanupLiveSourcePreview = (card: HTMLDivElement): void => {

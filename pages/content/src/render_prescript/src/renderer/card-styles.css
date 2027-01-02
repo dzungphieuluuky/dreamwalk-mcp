@@ -70,6 +70,8 @@
   .function-block.auto-expanded .expandable-content { animation: smoothExpand 0.35s ease forwards; }
   @keyframes smoothExpand { from { max-height: 0; opacity: 0; padding: 0 12px; } to { max-height: 2000px; opacity: 1; padding: 12px; } }
   .function-block .expandable-content > .raw-toggle { margin-top: 10px; }
+  .function-block.raw-open .expandable-content > .function-params { display: none !important; }
+  .function-block.raw-open .expandable-content > .raw-toggle { margin-top: 0; }
 
   /* Parameters & raw call view */
   .function-block .param-name { margin: 10px 0 4px; padding: 0; font-size: 12px; font-weight: 500; opacity: 0.6; color: inherit !important; }
