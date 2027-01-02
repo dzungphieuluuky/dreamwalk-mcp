@@ -168,11 +168,14 @@ export function waitForCondition(opts: WaitForConditionOptions): Promise<'met' |
     let observer: MutationObserver | undefined;
     let offVisibility: (() => void) | undefined;
 
+    let mutationQueued = false;
+
     const cleanup = () => {
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
       }
+      mutationQueued = false;
       observer?.disconnect();
       observer = undefined;
       offVisibility?.();
@@ -195,6 +198,7 @@ export function waitForCondition(opts: WaitForConditionOptions): Promise<'met' |
         clearTimeout(timer);
         timer = undefined;
       }
+      mutationQueued = false;
       const current = now();
       const dt = Math.max(0, current - lastTick);
       lastTick = current;
@@ -210,6 +214,16 @@ export function waitForCondition(opts: WaitForConditionOptions): Promise<'met' |
       timer = setTimeout(evaluate, delay);
     };
 
+    const scheduleMutationEvaluate = () => {
+      if (settled || mutationQueued) return;
+      mutationQueued = true;
+      queueMicrotask(() => {
+        if (!mutationQueued || settled) return;
+        mutationQueued = false;
+        evaluate();
+      });
+    };
+
     signal?.addEventListener('abort', onAbort, { once: true });
 
     if (typeof MutationObserver !== 'undefined') {
@@ -217,12 +231,27 @@ export function waitForCondition(opts: WaitForConditionOptions): Promise<'met' |
         observeTarget ?? (typeof document !== 'undefined' ? (document.body ?? document.documentElement) : null);
       if (target) {
         try {
-          observer = new MutationObserver(() => evaluate());
+          observer = new MutationObserver(() => scheduleMutationEvaluate());
+          const isDocRoot =
+            typeof document !== 'undefined' && (target === document.body || target === document.documentElement);
           observer.observe(target, {
             childList: true,
             subtree: true,
             attributes: true,
-            characterData: true,
+            ...(isDocRoot
+              ? {
+                  attributeFilter: [
+                    'class',
+                    'disabled',
+                    'aria-disabled',
+                    'aria-busy',
+                    'hidden',
+                    'data-state',
+                    'data-is-streaming',
+                    'data-ledger-status',
+                  ],
+                }
+              : { characterData: true }),
           });
         } catch {
           observer = undefined;

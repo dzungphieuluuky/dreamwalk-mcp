@@ -191,12 +191,16 @@ function startChat() {
     stopScopeFallback();
   });
 
+  // Improved initialization strategy for the function call renderer
+  let rendererInitialized = false;
+
   // Initialize the renderer at the earliest possible moment (styles are injected automatically)
   // This ensures function call blocks are hidden before they can be seen by the user
   (function instantInitialize() {
     try {
       // This will set up early observers to hide function blocks before they render
       initializeRenderer();
+      rendererInitialized = true;
       logMessage('Function call renderer initialized immediately at script load');
     } catch (error) {
       logger.error('Error in immediate renderer initialization:', error);
@@ -305,9 +309,6 @@ function startChat() {
       }
     },
   );
-
-  // Improved initialization strategy for the function call renderer
-  let rendererInitialized = false;
 
   // More robust initialization with retries if immediate initialization failed
   const initRendererWithRetry = (retries = 3, delay = 300) => {
@@ -480,8 +481,9 @@ function startChat() {
       return true; // Async response
     }
 
-    // Always return true if you want to use sendResponse asynchronously
-    return true;
+    // Do not return true for unhandled messages; returning true without calling
+    // sendResponse leaves the MV3 message port open until timeout.
+    return false;
   });
 
   // Handle page unload to clean up resources (Session 10)

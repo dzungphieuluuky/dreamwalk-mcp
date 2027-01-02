@@ -12,12 +12,8 @@ import {
   streamingLastUpdated,
   startProgressiveUpdates,
 } from './streamObserver';
-import {
-  clearStalledIndicator,
-  preExistingIncompleteBlocks,
-  startStalledStreamDetection,
-  stopStalledStreamDetection,
-} from './stalledStreamHandler';
+import { clearStalledIndicator, startStalledStreamDetection, stopStalledStreamDetection } from './stalledStreamHandler';
+import { registerQueueProcessor, setObserverProcessing } from './observerBus';
 import { createLogger } from '@extension/shared/lib/logger';
 import { subscribeDomHub } from '../../../core/dom-hub';
 import { getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
@@ -37,18 +33,6 @@ export const isDirectMonitoringActive = (): boolean => unsubscribeFunctionCalls 
 setDirectMonitoringActiveCheck(isDirectMonitoringActive);
 
 const logger = createLogger('MutationObserver');
-
-// Extend window type
-declare global {
-  interface Window {
-    _isProcessing?: boolean;
-    _updateQueue?: Map<string, HTMLElement>;
-    _stalledStreams?: Set<string>;
-    _stalledStreamRetryCount?: Map<string, number>;
-    _processUpdateQueue?: () => void;
-    preExistingIncompleteBlocks?: Set<string>;
-  }
-}
 
 const cleanupBlockState = (blockId: string): void => {
   clearStreamTimer(blockId);
@@ -90,7 +74,7 @@ export const processUpdateQueue = (): void => {
   if (validUpdates.size === 0) return;
 
   isProcessing = true;
-  window._isProcessing = true;
+  setObserverProcessing(true);
 
   try {
     validUpdates.forEach((node, blockId) => {
@@ -113,22 +97,14 @@ export const processUpdateQueue = (): void => {
     logger.error('Error processing update queue:', e);
   } finally {
     isProcessing = false;
-    window._isProcessing = false;
+    setObserverProcessing(false);
     if (updateQueue.size > 0) {
       queueMicrotask(processUpdateQueue);
     }
   }
 };
 
-// Expose shared state to window
-if (typeof window !== 'undefined') {
-  window._isProcessing = isProcessing;
-  window._updateQueue = updateQueue;
-  window._stalledStreams = window._stalledStreams || new Set<string>();
-  window._stalledStreamRetryCount = window._stalledStreamRetryCount || new Map<string, number>();
-  window.preExistingIncompleteBlocks = preExistingIncompleteBlocks;
-  window._processUpdateQueue = processUpdateQueue;
-}
+registerQueueProcessor(processUpdateQueue);
 
 /**
  * Process all function calls in the document

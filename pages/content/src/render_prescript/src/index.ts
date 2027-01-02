@@ -116,9 +116,8 @@ const initializeRenderer = () => {
   //     }
   // });
 
-  // Initialize the mutation observer
-  initializeObserver(); // Start the main MutationObserver
-  startDirectMonitoring(); // Start direct monitoring if enabled
+  // Initialize the mutation observer (also starts direct monitoring when enabled)
+  initializeObserver();
 
   // Initialize the function result observer if selectors are configured
   if (CONFIG.function_result_selector && CONFIG.function_result_selector.length > 0) {

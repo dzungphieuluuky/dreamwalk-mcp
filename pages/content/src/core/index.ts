@@ -69,12 +69,6 @@ if (typeof window !== 'undefined') {
   });
 }
 
-if (typeof chrome !== 'undefined' && chrome.runtime?.onSuspend) {
-  chrome.runtime.onSuspend.addListener(() => {
-    void applicationCleanup();
-  });
-}
-
 export { runtimeBridge, RuntimeBridge } from './runtime-bridge';
 export type { ContextMessage, CallToolMeta, RuntimeBridgeContract } from './runtime-bridge';
 

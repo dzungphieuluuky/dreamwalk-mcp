@@ -1,5 +1,6 @@
-import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
+import { toolHints } from '../../../../../../packages/core-protocol/src/tool-effects';
 import { useAppState } from '../../../stores/appState';
+import { preExistingIncompleteBlocks } from '../observer/stalledStreamHandler';
 import { resolveToolName } from '../../../stores/toolEnablement';
 import { coerceToolArgs } from '../../../../../../packages/core-protocol/src/tool-args';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
@@ -119,11 +120,13 @@ const batchStreamingUpdate = (key: string, op: () => void): void => {
 };
 
 const getAutomationState = () => {
-  const s = (window as any).__mcpAutomationState ?? (window as any).toggleState;
+  const prefs = useAppState.getState().preferences;
   return {
-    autoInsert: Boolean(s?.autoInsert),
-    autoSubmit: Boolean(s?.autoSubmit),
-    autoExecute: Boolean(s?.autoExecute),
+    autoInsert: Boolean(prefs?.autoInsert),
+    autoSubmit: Boolean(prefs?.autoSubmit),
+    autoExecute: Boolean(prefs?.autoExecute),
+    autoDiscovery: Boolean(prefs?.autoDiscovery),
+    autoExecuteDelay: Number(prefs?.autoExecuteDelay || 0),
   };
 };
 
@@ -231,7 +234,7 @@ const scheduleAutoExecution = (
   const callKey = opaqueCallKey(callId);
   automationMachine.registerCall(callKey, 'detected');
   automationMachine.advanceCallTo(callKey, 'validated');
-  const due = Date.now() + 500 + ((window as any).__mcpAutomationState?.autoExecuteDelay || 0) * 1000;
+  const due = Date.now() + 500 + getAutomationState().autoExecuteDelay * 1000;
 
   const findCard = (): HTMLElement | undefined => {
     const candidates = new Set<HTMLElement>([
@@ -321,9 +324,7 @@ const scheduleAutoExecution = (
           settleSkip(findCard(), callKey, 'awaiting_manual_start');
           return (stopExecution = true);
         }
-        if (
-          !autoRun(functionName, getAutomationState().autoExecute, (window as any).__mcpAutomationState?.autoDiscovery)
-        ) {
+        if (!autoRun(functionName, getAutomationState().autoExecute, getAutomationState().autoDiscovery)) {
           batch.failed = true;
           automationMachine.settleCall(callKey, 'blocked', 'auto_run_denied');
           setCardOutcome(findCard(), 'blocked', 'auto_run_denied');
@@ -816,11 +817,7 @@ const renderCard = (
       contentSignature !== null &&
       !executionTracker.isFunctionExecuted(callId, contentSignature, functionName) &&
       !isInUserMessage(block) &&
-      autoRun(
-        functionName,
-        getAutomationState().autoExecute,
-        (window as any).__mcpAutomationState?.autoDiscovery === true,
-      ) &&
+      autoRun(functionName, getAutomationState().autoExecute, getAutomationState().autoDiscovery) &&
       !executionTracker.isBlockExecuted(cardId);
     if (wantsAuto && isAutomationArmed()) {
       renderLifecyclePill(blockDiv, formatLifecycleStatus({ stage: 'detected', outcome: 'skipped' }));
@@ -853,7 +850,7 @@ export const renderFunctionCall = (
 
   const blockId =
     block.getAttribute('data-block-id') || `block-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-  const isPreExistingIncomplete = ((window as any).preExistingIncompleteBlocks || new Set<string>()).has(blockId);
+  const isPreExistingIncomplete = preExistingIncompleteBlocks.has(blockId);
 
   if (resolveCard(blockId)?.classList.contains('function-complete') && functionInfo.isComplete) return false;
   processedElements.add(block);

@@ -8,6 +8,8 @@ import { chromeStateStorage, peekPersistedState } from '@src/stores/chromeStateS
 export type SiteType =
   | 'perplexity'
   | 'chatgpt'
+  | 'claude'
+  | 'copilot'
   | 'grok'
   | 'zai'
   | 'google-ai-mode'
@@ -15,6 +17,9 @@ export type SiteType =
   | 'aistudio'
   | 'openrouter'
   | 'deepseek'
+  | 'mistral'
+  | 'kimi'
+  | 'qwen'
   | 't3chat';
 interface SidebarChunk {
   mountSidebar: (container: HTMLElement, deps: Record<string, unknown>, existingRoot?: any) => any;

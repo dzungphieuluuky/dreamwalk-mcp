@@ -1,4 +1,4 @@
-import { callEffect, type ToolHints } from '../../../../../../chrome-extension/src/background/processCommand';
+import { callEffect, type ToolHints } from '../../../../../../packages/core-protocol/src/tool-effects';
 import type {
   CallStage,
   TerminalOutcome,
@@ -91,7 +91,7 @@ const CANCEL_DETAILS: Record<string, string> = {
 const BLOCK_DETAILS: Record<string, string> = {
   guardrail_denied: 'Command Guardrail requires manual approval',
   auto_run_denied: 'Command Guardrail requires manual approval',
-  invalid_jsonl: 'Invalid JSONL block',
+  invalid_jsonl: 'Invalid tool call block',
 };
 const DELIVERY_DISPLAY: Record<string, CardLifecycleDisplay> = {
   attaching: { tone: 'info', label: 'Attaching result…' },

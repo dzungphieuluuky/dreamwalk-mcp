@@ -528,32 +528,30 @@ export const useAppState = create<AppState>()(
               }
             }
             try {
-              if (!reg.instance) {
-                await reg.plugin.initialize({
+              let nextReg = reg;
+              if (!nextReg.instance) {
+                await nextReg.plugin.initialize({
                   stores: { connection: get, tool: get, ui: get, adapter: get },
                   chrome: typeof chrome !== 'undefined' ? chrome : undefined,
                   logger,
                 } as any);
-                reg.instance = reg.plugin;
-                reg.status = 'initialized';
+                nextReg = { ...nextReg, instance: nextReg.plugin, status: 'initialized' };
               }
-              await reg.instance.activate();
-              reg.status = 'active';
-              reg.lastUsedAt = Date.now();
+              await nextReg.instance!.activate();
+              const activeReg = { ...nextReg, status: 'active' as const, lastUsedAt: Date.now() };
               set({
                 activeAdapterName: name,
-                currentCapabilities: reg.plugin.capabilities,
+                currentCapabilities: activeReg.plugin.capabilities,
                 lastAdapterError: null,
-                registeredPlugins: { ...get().registeredPlugins, [name]: reg },
+                registeredPlugins: { ...get().registeredPlugins, [name]: activeReg },
               });
               get().recheckAdapterHealth();
               return true;
             } catch (error: any) {
-              reg.status = 'error';
-              reg.error = error;
+              const failedReg = { ...reg, status: 'error' as const, error };
               set({
                 lastAdapterError: { name, error },
-                registeredPlugins: { ...get().registeredPlugins, [name]: reg },
+                registeredPlugins: { ...get().registeredPlugins, [name]: failedReg },
               });
               return false;
             }
@@ -563,20 +561,19 @@ export const useAppState = create<AppState>()(
             if (!reg || get().activeAdapterName !== name) return;
             try {
               await reg.instance?.deactivate();
-              reg.status = 'inactive';
+              const inactiveReg = { ...reg, status: 'inactive' as const };
               set({
                 activeAdapterName: null,
                 currentCapabilities: [],
                 adapterHealth: null,
-                registeredPlugins: { ...get().registeredPlugins, [name]: reg },
+                registeredPlugins: { ...get().registeredPlugins, [name]: inactiveReg },
               });
               publishAdapterHealth(null);
             } catch (error: any) {
-              reg.status = 'error';
-              reg.error = error;
+              const failedReg = { ...reg, status: 'error' as const, error };
               set({
                 lastAdapterError: { name, error },
-                registeredPlugins: { ...get().registeredPlugins, [name]: reg },
+                registeredPlugins: { ...get().registeredPlugins, [name]: failedReg },
               });
             }
           },

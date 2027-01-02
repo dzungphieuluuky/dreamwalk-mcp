@@ -206,35 +206,45 @@ export const createStalledIndicator = (blockId: string, block: HTMLElement, isAb
   }
 };
 
+let stalledEventListenersAttached = false;
+
+const onRenderFunctionCallEvent = (event: Event): void => {
+  const detail = (event as CustomEvent).detail;
+  if (detail && detail.element) {
+    renderFunctionCall(detail.element, { current: false });
+  }
+};
+
+const onStreamAbruptlyEndedEvent = (event: Event): void => {
+  const detail = (event as CustomEvent).detail;
+  if (detail && detail.element && detail.blockId) {
+    if (CONFIG.debug) {
+      logger.debug('Handling abruptly ended stream', detail);
+    }
+    createStalledIndicator(detail.blockId, detail.element, true);
+  }
+};
+
 export const startStalledStreamDetection = (): void => {
   if (!CONFIG.enableStalledStreamDetection) return;
 
-  if (typeof window !== 'undefined' && !window.hasOwnProperty('customRenderEvent')) {
-    window.customRenderEvent = true;
-
-    document.addEventListener('render-function-call', (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      if (detail && detail.element) {
-        renderFunctionCall(detail.element, { current: false });
-      }
-    });
-
-    document.addEventListener('stream-abruptly-ended', (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      if (detail && detail.element && detail.blockId) {
-        if (CONFIG.debug) {
-          logger.debug('Handling abruptly ended stream', detail);
-        }
-        createStalledIndicator(detail.blockId, detail.element, true);
-      }
-    });
+  if (typeof document !== 'undefined' && !stalledEventListenersAttached) {
+    stalledEventListenersAttached = true;
+    document.addEventListener('render-function-call', onRenderFunctionCallEvent);
+    document.addEventListener('stream-abruptly-ended', onStreamAbruptlyEndedEvent);
   }
 
   addStalledStreamStyles();
   detectPreExistingIncompleteBlocks();
 };
 
-export const stopStalledStreamDetection = (): void => {};
+export const stopStalledStreamDetection = (): void => {
+  if (typeof document !== 'undefined' && stalledEventListenersAttached) {
+    stalledEventListenersAttached = false;
+    document.removeEventListener('render-function-call', onRenderFunctionCallEvent);
+    document.removeEventListener('stream-abruptly-ended', onStreamAbruptlyEndedEvent);
+  }
+};
 
 const addStalledStreamStyles = (): void => {
   if (document.getElementById('stalled-stream-styles')) return;

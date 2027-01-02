@@ -540,6 +540,10 @@ class InputChipManager {
     this.removeUI();
     this.removeListeners();
     this.stopWatchdog();
+    if (colorProbe?.isConnected) {
+      colorProbe.remove();
+    }
+    colorProbe = null;
     this.adapter = null;
     this.flushing = false;
   }

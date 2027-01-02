@@ -1,17 +1,7 @@
-// Declare global window properties for TypeScript
 import { createLogger } from '@extension/shared/lib/logger';
+import { flushObserverQueue, isObserverProcessing, observerQueue } from './observerBus';
 
 const logger = createLogger('streamingObservers');
-
-declare global {
-  interface Window {
-    _isProcessing?: boolean;
-    _stalledStreams?: Set<string>;
-    _stalledStreamRetryCount?: Map<string, number>;
-    _updateQueue?: Map<string, HTMLElement>;
-    _processUpdateQueue?: () => void;
-  }
-}
 
 // Import required functions
 import { CONFIG } from '../core/config';
@@ -25,7 +15,7 @@ import { getCardHost } from '../../../../../../packages/ui-cards/src/card-host';
 export const streamingObservers = new Map<string, MutationObserver>();
 export const streamingTimers = new Map<string, ReturnType<typeof setInterval>>();
 export const streamingLastUpdated = new Map<string, number>(); // blockId -> timestamp
-export const updateQueue = new Map<string, HTMLElement>(); // Store target elements (pre, code, etc.)
+export const updateQueue = observerQueue; // Store target elements (pre, code, etc.)
 
 // Consolidated watchdog state: a single shared 1-second interval checks all active blocks.
 const activeWatchdogs = new Map<string, () => void>();
@@ -146,11 +136,10 @@ const flushPendingRenders = (): void => {
   for (const [blockId, target] of pending) {
     // Only render if not completed
     if (completedStreams.has(blockId)) continue;
-    const targetQueue = window._updateQueue || updateQueue;
-    targetQueue.set(blockId, target);
+    updateQueue.set(blockId, target);
   }
-  if (pending.length && typeof window !== 'undefined' && window._processUpdateQueue) {
-    window._processUpdateQueue();
+  if (pending.length) {
+    flushObserverQueue();
   }
 };
 
@@ -287,8 +276,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
   streamingTimers.set(blockId, timer);
 
   const handleBlockMutation = (mutations?: MutationRecord[]): void => {
-    const isProcessingFlag = window._isProcessing !== undefined ? window._isProcessing : isProcessing;
-    if (isProcessingFlag) return;
+    if (isObserverProcessing()) return;
 
     // Skip if this block is already complete to prevent thrashing
     if (completedStreams.has(blockId)) return;
