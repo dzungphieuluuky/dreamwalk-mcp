@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
 import { DaemonApiError, handleDaemonOp } from './daemon/api.mjs';
+import { runCodeMode as executeCodeMode } from './daemon/code-mode-runner.mjs';
+import { DaemonEventHub } from './daemon/events.mjs';
 import { DaemonStore, normalizeConversationKey } from './daemon/store.mjs';
 import { createJobRegistry } from './job-registry.mjs';
 import { createMetricsCollector } from './metrics.mjs';
@@ -13,7 +15,25 @@ import {
   runChildWithTimeout,
   safeTerminate,
   spawnManaged,
+  textResult,
 } from './tool-utils.mjs';
+
+const CODE_MODE_TOOL = {
+  name: 'run',
+  description:
+    'Execute JavaScript (Node ESM, top-level await) inside an OS sandbox with the `mcp` SDK for chaining tools, discovery, and artifact access.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      code: { type: 'string', description: 'JavaScript body with access to `mcp` and top-level await/return.' },
+      timeout_ms: { type: 'number', minimum: 100, maximum: 300000 },
+      cwd: { type: 'string' },
+    },
+    required: ['code'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true },
+};
 
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
@@ -40,7 +60,7 @@ export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platfor
 }
 
 export class DreamwalkServerManager {
-  /** @param {{ logger?: any; version?: string; hostOs?: string; rtkAvailable?: boolean; requestTimeoutMs?: number; reconnectDelayMs?: number; maxReconnectAttempts?: number; builtinTools?: boolean; metrics?: any; store?: DaemonStore }} [options] */
+  /** @param {{ logger?: any; version?: string; hostOs?: string; rtkAvailable?: boolean; requestTimeoutMs?: number; reconnectDelayMs?: number; maxReconnectAttempts?: number; builtinTools?: boolean; enableCodeMode?: boolean; metrics?: any; store?: DaemonStore; eventHub?: DaemonEventHub; sandboxBinary?: string }} [options] */
   constructor({
     logger = undefined,
     version = '0.9.4',
@@ -50,8 +70,11 @@ export class DreamwalkServerManager {
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
     builtinTools = false,
+    enableCodeMode = false,
     metrics = undefined,
     store = undefined,
+    eventHub = undefined,
+    sandboxBinary = undefined,
   } = {}) {
     Object.assign(this, {
       logger,
@@ -62,10 +85,13 @@ export class DreamwalkServerManager {
       reconnectDelayMs,
       maxReconnectAttempts,
       builtinTools,
+      enableCodeMode: Boolean(enableCodeMode),
+      sandboxBinary,
     });
     this.metrics =
       metrics === false ? null : metrics && typeof metrics === 'object' ? metrics : createMetricsCollector();
     this.store = store instanceof DaemonStore ? store : new DaemonStore(':memory:');
+    this.eventHub = eventHub instanceof DaemonEventHub ? eventHub : new DaemonEventHub();
     this.servers = new Map();
     this.config = null;
     this._closed = false;
@@ -86,11 +112,12 @@ export class DreamwalkServerManager {
 
   _registerBuiltinServer(log = true) {
     if (this.servers.has('dreamwalk')) return;
+    const tools = this.enableCodeMode ? [...BUILTIN_TOOLS, CODE_MODE_TOOL] : BUILTIN_TOOLS;
     const entry = {
       name: 'dreamwalk',
       builtin: true,
       connected: true,
-      tools: BUILTIN_TOOLS,
+      tools,
       resources: [],
       prompts: [],
       handler: executeBuiltinTool,
@@ -102,7 +129,68 @@ export class DreamwalkServerManager {
     };
     this.servers.set('dreamwalk', entry);
     this._reportUpstream(entry, 'connected');
-    if (log) this.logger?.info?.(`Server dreamwalk has ${BUILTIN_TOOLS.length} tools`);
+    if (log) this.logger?.info?.(`Server dreamwalk has ${tools.length} tools`);
+  }
+
+  getCodeModeToolCatalog() {
+    const out = [];
+    for (const [provider, entry] of this.servers) {
+      if (!entry.connected || !Array.isArray(entry.tools)) continue;
+      for (const item of entry.tools) {
+        if (!item?.name) continue;
+        if (entry.builtin && item.name === 'run') continue;
+        out.push({
+          name: `${provider}.${item.name}`,
+          description: item.description ?? '',
+          inputSchema: item.inputSchema ?? { type: 'object', properties: {} },
+          annotations: item.annotations ?? {},
+        });
+      }
+    }
+    return out;
+  }
+
+  async executeCodeModeSubcall(toolName, args = {}, ctx = {}) {
+    const routes = this._routes('tools');
+    let target = routes.get(toolName);
+    if (target === undefined) {
+      for (const route of routes.values()) {
+        if (route?.item.name !== toolName) continue;
+        if (target) {
+          target = null;
+          break;
+        }
+        target = route;
+      }
+    }
+    if (target === null) throw new Error(`Ambiguous tool name: ${toolName}`);
+    if (!target) throw new Error(`Tool not found: ${toolName}`);
+    const { entry, provider, item } = target;
+    if (entry.builtin) {
+      if (item.name === 'run') throw new Error('Recursive dreamwalk.run calls are not allowed.');
+      const builtinTool = { name: `${provider}.${item.name}`, inputSchema: item.inputSchema };
+      const coercedArgs = coerceToolArgs(builtinTool, args ?? {});
+      const issues = validateToolArgs(builtinTool, coercedArgs);
+      if (issues.length > 0) throw new Error(formatValidationError(builtinTool, issues));
+      return entry.handler(item.name, coercedArgs, {
+        jobRegistry: this.jobRegistry,
+        jobScope: { clientId: 'code-mode:' + (ctx.runId ?? 'anon'), conversationScope: ctx.conversationId },
+        assertPathAllowed: ctx.assertPathAllowed,
+        sandbox: ctx.sandbox,
+      });
+    }
+    return this._send(entry, 'tools/call', { name: item.name, arguments: args ?? {} });
+  }
+
+  runCodeMode(options) {
+    return executeCodeMode({
+      ...options,
+      store: this.store,
+      eventHub: this.eventHub,
+      tools: this.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => this.executeCodeModeSubcall(tool, args, ctx),
+      sandboxBinary: options.sandboxBinary ?? this.sandboxBinary,
+    });
   }
 
   async loadConfig(configPath) {
@@ -449,10 +537,21 @@ export class DreamwalkServerManager {
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
     if (method === 'dreamwalk/daemon') {
       try {
-        const result = handleDaemonOp(this.store, params ?? {}, { version: this.version });
+        const result = await handleDaemonOp(this.store, params ?? {}, {
+          version: this.version,
+          eventHub: this.eventHub,
+          runCodeMode: opts => this.runCodeMode(opts),
+        });
         return { jsonrpc: '2.0', id, result };
       } catch (err) {
-        const code = err instanceof DaemonApiError ? err.rpcCode : -32603;
+        const code =
+          err instanceof DaemonApiError
+            ? err.rpcCode
+            : err?.code === 'policy_denied'
+              ? -32003
+              : err?.code === 'sandbox_unavailable'
+                ? -32020
+                : -32603;
         return jsonRpcError(id, code, errMsg(err));
       }
     }
@@ -616,28 +715,42 @@ export class DreamwalkServerManager {
               ? rawConv
               : undefined;
           const rootScopeKeys = [...new Set([jobConversationScope, normalizedScopeUrl].filter(Boolean))];
-          result = await entry.handler(item.name, coercedArgs, {
-            loopScope: metaObj['dreamwalk/loopScope'],
-            manual: metaObj['dreamwalk/manual'] === true,
-            jobRegistry: this.jobRegistry,
-            jobScope: {
-              clientId: jobClientId,
-              conversationScope: jobConversationScope,
-            },
-            executionKey:
-              typeof metaObj['dreamwalk/executionKey'] === 'string' ? metaObj['dreamwalk/executionKey'] : undefined,
-            assertPathAllowed:
-              rootScopeKeys.length > 0
-                ? (targetPath, opts) => {
-                    for (const scopeKey of rootScopeKeys) {
-                      this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
+          if (item.name === 'run') {
+            const convId = jobConversationScope ?? normalizedScopeUrl ?? 'default';
+            const runRes = await this.runCodeMode({
+              conversationId: convId,
+              code: coercedArgs.code,
+              timeoutMs: coercedArgs.timeout_ms,
+              cwd: coercedArgs.cwd,
+            });
+            const summary = runRes.ok
+              ? runRes.stdout || (runRes.valuePreview ?? JSON.stringify(runRes.value ?? null))
+              : runRes.error || 'Code Mode failed';
+            result = textResult(summary, !runRes.ok, runRes);
+          } else {
+            result = await entry.handler(item.name, coercedArgs, {
+              loopScope: metaObj['dreamwalk/loopScope'],
+              manual: metaObj['dreamwalk/manual'] === true,
+              jobRegistry: this.jobRegistry,
+              jobScope: {
+                clientId: jobClientId,
+                conversationScope: jobConversationScope,
+              },
+              executionKey:
+                typeof metaObj['dreamwalk/executionKey'] === 'string' ? metaObj['dreamwalk/executionKey'] : undefined,
+              assertPathAllowed:
+                rootScopeKeys.length > 0
+                  ? (targetPath, opts) => {
+                      for (const scopeKey of rootScopeKeys) {
+                        this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
+                      }
                     }
-                  }
-                : undefined,
-            onFirstOutput: () => {
-              if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
-            },
-          });
+                  : undefined,
+              onFirstOutput: () => {
+                if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
+              },
+            });
+          }
         } else {
           result = await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} });
         }
@@ -692,6 +805,7 @@ export class DreamwalkServerManager {
       );
     }
     await Promise.all(exits);
+    this.eventHub?.close?.();
     this.store?.close?.();
   }
 }

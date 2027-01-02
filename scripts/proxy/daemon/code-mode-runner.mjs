@@ -1,0 +1,270 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { errMsg, safeTerminate } from '../tool-utils.mjs';
+import { createCodeModeIpc } from './code-mode-ipc.mjs';
+import { buildSandboxSpawn } from './sandbox.mjs';
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MIN_TIMEOUT_MS = 100;
+const MAX_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
+const SANDBOX_RANK = { unsandboxed: 0, strict: 1, readonly: 2 };
+
+function resolveGuestScriptPath() {
+  if (import.meta.dirname) return resolve(import.meta.dirname, 'code-mode-guest.mjs');
+  return fileURLToPath(new URL('./code-mode-guest.mjs', import.meta.url));
+}
+
+function clampTimeout(raw) {
+  if (!Number.isFinite(Number(raw))) return DEFAULT_TIMEOUT_MS;
+  return Math.max(MIN_TIMEOUT_MS, Math.min(MAX_TIMEOUT_MS, Math.round(Number(raw))));
+}
+
+function truncateBytes(str, maxBytes) {
+  const buf = Buffer.from(str, 'utf8');
+  if (buf.length <= maxBytes) return { text: str, truncated: false };
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  return { text: buf.subarray(0, end).toString('utf8'), truncated: true };
+}
+
+/**
+ * Execute JavaScript code inside an OS-sandboxed Node ESM guest connected to the
+ * daemon via an authenticated ephemeral IPC channel.
+ *
+ * @param {{
+ *   conversationId: string;
+ *   code: string;
+ *   store: any;
+ *   eventHub: any;
+ *   tools?: Array<{ name: string; description?: string; inputSchema?: any; annotations?: any }>;
+ *   executeTool: (tool: string, args: Record<string, unknown>, ctx: { conversationId: string; runId: string; assertPathAllowed: (p: string, opts?: any) => string; sandbox?: { mode: string; mountedRoots: string[]; binary?: string } }) => Promise<any>;
+ *   sandboxMode?: 'strict' | 'readonly' | 'unsandboxed';
+ *   sandboxBinary?: string;
+ *   timeoutMs?: number;
+ *   maxOutputBytes?: number;
+ *   maxSubcalls?: number;
+ *   requireApprovalForMutations?: boolean;
+ *   cwd?: string;
+ * }} options
+ */
+export async function runCodeMode({
+  conversationId,
+  code,
+  store,
+  eventHub,
+  tools = [],
+  executeTool,
+  sandboxMode = undefined,
+  sandboxBinary = undefined,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES,
+  maxSubcalls = 100,
+  requireApprovalForMutations = false,
+  cwd = undefined,
+}) {
+  if (typeof code !== 'string' || !code.trim()) {
+    throw new Error('code must be a non-empty string');
+  }
+  const runId = randomUUID();
+  const startMs = Date.now();
+  const session = store.getSession(conversationId);
+  const policy = store.getPolicy(conversationId) ?? store.getPolicy('global');
+  const policySandboxMode = policy?.sandboxMode ?? null;
+  if (sandboxMode !== undefined && policySandboxMode !== null) {
+    const reqRank = SANDBOX_RANK[sandboxMode];
+    const polRank = SANDBOX_RANK[policySandboxMode];
+    if (reqRank !== undefined && polRank !== undefined && reqRank < polRank) {
+      throw Object.assign(
+        new Error(
+          `Cannot weaken sandboxMode from policy "${policySandboxMode}" to "${sandboxMode}".`,
+        ),
+        { code: 'policy_denied' },
+      );
+    }
+  }
+  const effectiveSandboxMode = sandboxMode ?? policySandboxMode ?? 'strict';
+  const enabledTools = policy?.enabledTools ?? null;
+  const mountedRoots = session?.mountedRoots ?? [];
+  const effectiveTimeout = clampTimeout(timeoutMs);
+  const abortController = new AbortController();
+
+  // Pausable execution timer so awaiting human approval never consumes the script timeout.
+  let remainingMs = effectiveTimeout;
+  let timerStartedAt = 0;
+  let timer = null;
+  let pauseCount = 0;
+  let onTimeoutFired = null;
+  const armTimer = () => {
+    if (pauseCount > 0 || !onTimeoutFired || timer) return;
+    timerStartedAt = Date.now();
+    timer = setTimeout(() => {
+      timer = null;
+      remainingMs = 0;
+      onTimeoutFired?.();
+    }, Math.max(0, remainingMs));
+    timer.unref?.();
+  };
+  const pauseTimer = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      remainingMs = Math.max(0, remainingMs - (Date.now() - timerStartedAt));
+    }
+  };
+  const handleApprovalPause = paused => {
+    if (paused) {
+      pauseCount += 1;
+      pauseTimer();
+    } else {
+      pauseCount = Math.max(0, pauseCount - 1);
+      if (pauseCount === 0) armTimer();
+    }
+  };
+
+  eventHub.emit('run_start', { runId, sandboxMode: effectiveSandboxMode }, conversationId);
+
+  const ipc = await createCodeModeIpc({
+    runId,
+    conversationId,
+    store,
+    eventHub,
+    tools,
+    executeTool,
+    sandboxMode: effectiveSandboxMode,
+    mountedRoots,
+    sandboxBinary,
+    enabledTools,
+    requireApprovalForMutations,
+    maxSubcalls,
+    onApprovalPause: handleApprovalPause,
+    signal: abortController.signal,
+  });
+
+  let sandboxInfo = { mode: effectiveSandboxMode, kind: 'unknown' };
+  let stdout = '';
+  let stderr = '';
+  let timedOut = false;
+  let exitCode = null;
+  let spawnErr = null;
+
+  try {
+    const guestScriptPath = resolveGuestScriptPath();
+    const spec = buildSandboxSpawn({
+      command: process.execPath,
+      args: [guestScriptPath],
+      mountedRoots,
+      ipcSocketPath: ipc.ipcSocketPath ?? undefined,
+      ipcToken: ipc.ipcToken,
+      runnerScriptPath: guestScriptPath,
+      cwd,
+      env: { DW_IPC_SOCKET: ipc.ipcSocketAddress },
+      sandboxMode: effectiveSandboxMode,
+      binary: sandboxBinary,
+    });
+    sandboxInfo = spec.sandbox;
+
+    await new Promise(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        onTimeoutFired = null;
+        pauseTimer();
+        resolve();
+      };
+      const child = spawn(spec.command, spec.args, {
+        cwd: spec.cwd,
+        env: spec.env,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      onTimeoutFired = () => {
+        timedOut = true;
+        abortController.abort();
+        safeTerminate(child, { force: true });
+      };
+      armTimer();
+
+      const maxCapture = Math.max(maxOutputBytes * 32, 2 * 1024 * 1024);
+      child.stdout.on('data', chunk => {
+        if (stdout.length < maxCapture) stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', chunk => {
+        if (stderr.length < maxCapture) stderr += chunk.toString('utf8');
+      });
+      child.stdin.on('error', () => {});
+      child.stdin.end(code, 'utf8');
+      child.once('error', err => {
+        spawnErr = err;
+        finish();
+      });
+      child.once('close', codeVal => {
+        exitCode = codeVal;
+        finish();
+      });
+    });
+  } finally {
+    abortController.abort();
+    await ipc.close();
+  }
+
+  const durationMs = Math.max(0, Date.now() - startMs);
+  const guest = ipc.getResult();
+  const value = guest?.ok ? guest.value : undefined;
+  const serializedValue = value === undefined ? '' : JSON.stringify(value, null, 2);
+  const combinedRaw = [stdout, stderr ? `[stderr]\n${stderr}` : '', serializedValue ? `[value]\n${serializedValue}` : '']
+    .filter(Boolean)
+    .join('\n');
+
+  let truncated = false;
+  let artifactId = null;
+  let outStdout = stdout;
+  let outStderr = stderr;
+  let outValue = value;
+  let valuePreview = undefined;
+  if (Buffer.byteLength(combinedRaw, 'utf8') > maxOutputBytes) {
+    truncated = true;
+    const saved = store.putArtifact({
+      conversationId,
+      fileName: `code-mode-${runId.slice(0, 8)}.log`,
+      body: combinedRaw,
+    });
+    artifactId = saved.id;
+    const half = Math.max(256, Math.floor(maxOutputBytes / 2));
+    outStdout = truncateBytes(stdout, half).text;
+    outStderr = truncateBytes(stderr, half).text;
+    if (serializedValue && Buffer.byteLength(serializedValue, 'utf8') > half) {
+      outValue = undefined;
+      valuePreview = truncateBytes(serializedValue, half).text;
+    }
+  }
+
+  let ok = Boolean(guest?.ok) && !timedOut && !spawnErr;
+  let error = undefined;
+  if (spawnErr) error = errMsg(spawnErr);
+  else if (timedOut) error = `Code Mode execution timed out after ${effectiveTimeout}ms.`;
+  else if (!guest) error = stderr.trim() || `Code Mode guest exited unexpectedly (code ${exitCode}).`;
+  else if (!guest.ok) error = guest.error || 'Code Mode execution failed.';
+
+  const tainted = Boolean(store.getSession(conversationId)?.tainted);
+  const summary = {
+    ok,
+    runId,
+    value: outValue,
+    ...(valuePreview !== undefined ? { valuePreview } : {}),
+    stdout: outStdout,
+    stderr: outStderr,
+    truncated,
+    artifactId,
+    durationMs,
+    calls: ipc.calls,
+    sandbox: sandboxInfo,
+    tainted,
+    ...(error ? { error } : {}),
+  };
+  eventHub.emit('run_end', { runId, ok, durationMs, callCount: ipc.calls.length, truncated, artifactId, tainted }, conversationId);
+  return summary;
+}

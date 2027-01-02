@@ -430,6 +430,8 @@ export function createProxyServer({
         res,
         url,
         store: manager?.store,
+        eventHub: manager?.eventHub,
+        runCodeMode: manager?.runCodeMode ? opts => manager.runCodeMode(opts) : null,
         version: manager?.version,
         readJsonBody: (r, rs) => readJsonBody(r, rs, bodyTimeoutMs, (s, reason) => recordHttpError(s, url.pathname, reason)),
         sendJson,

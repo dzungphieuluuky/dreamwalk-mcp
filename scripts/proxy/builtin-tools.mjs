@@ -1,9 +1,11 @@
 import { isUtf8 } from 'node:buffer';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { canonicalJson } from './canonical-json.mjs';
+import { buildSandboxSpawn } from './daemon/sandbox.mjs';
 import {
   applyHashline,
   buildContextDiff,
@@ -515,17 +517,53 @@ async function runSh(args = {}, options = {}) {
   const rootErr = checkRootAllowed(cwd ?? process.cwd(), options, false);
   if (rootErr) return rootErr;
   const [shellCmd, shellArgs] = chooseShell(args.command, args.shell);
+  const sbx = options?.sandbox;
+  const useSandbox = Boolean(sbx && (sbx.mode === 'strict' || sbx.mode === 'readonly'));
+  if (useSandbox && args.background === true) {
+    return textResult('Background shell jobs are not supported inside a sandboxed Code Mode run.', true, {
+      errorClass: 'sandbox_background_denied',
+    });
+  }
   const env = sanitizeShellEnv(process.env);
   let launcher;
-  try {
-    launcher = spawnManaged(shellCmd, shellArgs, {
-      env,
-      cwd,
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (err) {
-    return textResult(`Failed to prepare shell command: ${errMsg(err)}`, true);
+  if (useSandbox) {
+    let spec;
+    try {
+      spec = buildSandboxSpawn({
+        command: shellCmd,
+        args: shellArgs,
+        mountedRoots: Array.isArray(sbx.mountedRoots) ? sbx.mountedRoots : [],
+        cwd,
+        env: NONINTERACTIVE_SHELL_ENV,
+        sandboxMode: sbx.mode,
+        binary: sbx.binary,
+      });
+    } catch (err) {
+      return textResult(`Failed to prepare sandboxed shell command: ${errMsg(err)}`, true, {
+        errorClass: err?.code ?? 'sandbox_unavailable',
+      });
+    }
+    launcher = {
+      spawn: () =>
+        spawn(spec.command, spec.args, {
+          env: spec.env,
+          cwd: spec.cwd,
+          detached: process.platform !== 'win32',
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+    };
+  } else {
+    try {
+      launcher = spawnManaged(shellCmd, shellArgs, {
+        env,
+        cwd,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      return textResult(`Failed to prepare shell command: ${errMsg(err)}`, true);
+    }
   }
   if (args.background === true) {
     if (!options.jobRegistry) {

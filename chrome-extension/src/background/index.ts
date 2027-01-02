@@ -23,6 +23,7 @@ import { browserBridgeStorage, platformForUrl, telemetryStorage } from '@extensi
 import { createLogger } from '@extension/shared/lib/logger';
 import { executeBrowserTool, getBrowserTools, listTabsRaw, readTabRaw } from './browser-tools';
 import { handleContentReady, initCaptureFlow } from './browser-tools/capture';
+import { createDaemonEventsClient } from './daemon-events';
 import { updateToolEnablement } from './tool-enablement';
 import { callEffect } from './processCommand';
 import {
@@ -147,8 +148,27 @@ function buildConnectionSnapshot(isConnected: boolean, error?: string, advance =
   };
 }
 
-const broadcastConnectionStatus = (isConnected: boolean, error?: string) =>
+const daemonEvents = createDaemonEventsClient({
+  getServerUrl,
+  getAuthToken: async () => {
+    try {
+      const stored = (await chrome.storage.session.get('mcpProxyAuth'))?.mcpProxyAuth as
+        { uri?: string; token?: string } | undefined;
+      return stored?.uri === getServerUrl() ? stored.token : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  executeBrowserTool,
+  onApprovalNeeded: event => {
+    broadcast('daemon:approval-needed', event);
+  },
+});
+
+const broadcastConnectionStatus = (isConnected: boolean, error?: string) => {
+  daemonEvents.sync(isConnected);
   broadcast('connection:status-changed', buildConnectionSnapshot(isConnected, error, true));
+};
 
 async function broadcastToolsUpdate(mcpTools: any[]) {
   mcpToolCount = mcpTools.length;
@@ -1026,6 +1046,13 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     }
     await session.daemon('ledger.clear');
     return { ok: true };
+  },
+
+  'mcp:resolve-daemon-approval': async (payload, sender) => {
+    if (sender.id !== chrome.runtime.id) throw new Error('Unauthorized approval resolution');
+    const { id, approved, reason } = payload as { id?: string; approved?: boolean; reason?: string };
+    if (typeof id !== 'string' || !id) throw new Error('Approval id is required');
+    return daemonEvents.resolveApproval(id, { approved: Boolean(approved), reason });
   },
 
   'mcp:get-connection-status': async () => buildConnectionSnapshot(await getFreshConnectionStatus(), undefined, false),

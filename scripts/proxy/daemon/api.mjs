@@ -1,4 +1,5 @@
 import { errMsg } from '../tool-utils.mjs';
+import { probeSandbox } from './sandbox.mjs';
 import { SCHEMA_VERSION } from './store.mjs';
 
 export class DaemonApiError extends Error {
@@ -44,7 +45,7 @@ function asBadRequest(fn) {
   }
 }
 
-export function handleDaemonOp(store, params = {}, { version = '0.0.0' } = {}) {
+export function handleDaemonOp(store, params = {}, { version = '0.0.0', eventHub = null, runCodeMode = null } = {}) {
   if (!store) throw new DaemonApiError(503, -32603, 'Daemon store is unavailable');
   const op = typeof params?.op === 'string' ? params.op : '';
   switch (op) {
@@ -55,7 +56,11 @@ export function handleDaemonOp(store, params = {}, { version = '0.0.0' } = {}) {
         schemaVersion: SCHEMA_VERSION,
         dbPath: store.dbPath,
         recoveryStats: store.recoveryStats,
+        sandbox: probeSandbox(),
+        bridgeConnected: Boolean(eventHub?.hasBridgeClient?.()),
       };
+    case 'sandbox.probe':
+      return probeSandbox();
     case 'session.get':
       return asBadRequest(() => store.getSession(params.conversationId) ?? emptySession(params.conversationId));
     case 'session.setRoots':
@@ -126,19 +131,89 @@ export function handleDaemonOp(store, params = {}, { version = '0.0.0' } = {}) {
     case 'artifact.clear':
       asBadRequest(() => store.clearArtifacts(params.conversationId));
       return { ok: true };
+    case 'run': {
+      if (typeof runCodeMode !== 'function') {
+        throw new DaemonApiError(503, -32603, 'Code Mode runner is unavailable');
+      }
+      if (typeof params.conversationId !== 'string' || !params.conversationId.trim()) {
+        throw new DaemonApiError(400, -32602, 'conversationId is required');
+      }
+      if (typeof params.code !== 'string' || !params.code.trim()) {
+        throw new DaemonApiError(400, -32602, 'code must be a non-empty string');
+      }
+      return runCodeMode({
+        conversationId: params.conversationId,
+        code: params.code,
+        sandboxMode: params.sandboxMode,
+        timeoutMs: params.timeoutMs,
+        maxOutputBytes: params.maxOutputBytes,
+        maxSubcalls: params.maxSubcalls,
+        requireApprovalForMutations: Boolean(params.requireApprovalForMutations),
+        cwd: params.cwd,
+      });
+    }
+    case 'approval.list':
+      return { approvals: eventHub ? eventHub.listApprovals(params.conversationId) : [] };
+    case 'approval.resolve': {
+      if (!eventHub) throw new DaemonApiError(503, -32603, 'Event hub is unavailable');
+      if (typeof params.id !== 'string' || !params.id) {
+        throw new DaemonApiError(400, -32602, 'approval id is required');
+      }
+      const resolved = eventHub.resolveApproval(params.id, {
+        approved: Boolean(params.approved),
+        reason: params.reason,
+      });
+      if (!resolved) throw new DaemonApiError(404, -32004, `Approval not found: ${params.id}`);
+      return resolved;
+    }
+    case 'reverse.resolve': {
+      if (!eventHub) throw new DaemonApiError(503, -32603, 'Event hub is unavailable');
+      if (typeof params.id !== 'string' || !params.id) {
+        throw new DaemonApiError(400, -32602, 'reverse call id is required');
+      }
+      const resolved = eventHub.resolveReverseCall(params.id, {
+        result: params.result,
+        error: params.error,
+      });
+      if (!resolved) throw new DaemonApiError(404, -32004, `Reverse call not found: ${params.id}`);
+      return resolved;
+    }
     default:
       throw new DaemonApiError(404, -32601, `Unknown daemon op: ${op}`);
   }
 }
 
-export async function handleDaemonHttpRequest({ req, res, url, store, version, readJsonBody, sendJson, sendError }) {
+export async function handleDaemonHttpRequest({
+  req,
+  res,
+  url,
+  store,
+  eventHub = null,
+  runCodeMode = null,
+  version,
+  readJsonBody,
+  sendJson,
+  sendError,
+}) {
+  const ctx = { version, eventHub, runCodeMode };
   const { pathname, searchParams } = url;
   if (!pathname.startsWith('/v1/')) return false;
 
   const method = req.method || 'GET';
   const sendApiError = err => {
-    const status = err instanceof DaemonApiError ? err.status : 500;
-    sendError(res, status, pathname, { error: errMsg(err) });
+    if (err instanceof DaemonApiError) {
+      sendError(res, err.status, pathname, { error: errMsg(err) });
+      return;
+    }
+    if (err?.code === 'policy_denied') {
+      sendError(res, 403, pathname, { error: errMsg(err), code: 'policy_denied' });
+      return;
+    }
+    if (err?.code === 'sandbox_unavailable') {
+      sendError(res, 503, pathname, { error: errMsg(err), code: 'sandbox_unavailable' });
+      return;
+    }
+    sendError(res, 500, pathname, { error: errMsg(err) });
   };
   const readBody = async () => {
     const hasLength = req.headers['content-length'] !== undefined && Number(req.headers['content-length']) > 0;
@@ -153,7 +228,82 @@ export async function handleDaemonHttpRequest({ req, res, url, store, version, r
         sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
         return true;
       }
-      sendJson(res, 200, handleDaemonOp(store, { op: 'health' }, { version }));
+      sendJson(res, 200, await handleDaemonOp(store, { op: 'health' }, ctx));
+      return true;
+    }
+
+    if (pathname === '/v1/events') {
+      if (method !== 'GET') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
+        return true;
+      }
+      if (!eventHub) {
+        sendError(res, 503, pathname, { error: 'Event hub unavailable' });
+        return true;
+      }
+      eventHub.attachSseResponse({
+        req,
+        res,
+        conversationId: searchParams.get('conversationId') || undefined,
+        role: searchParams.get('role') || 'ui',
+      });
+      return true;
+    }
+
+    const runMatch = /^\/v1\/sessions\/([^/]+)\/run$/.exec(pathname);
+    if (runMatch) {
+      if (method !== 'POST') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'POST, OPTIONS' });
+        return true;
+      }
+      const conversationId = decodeSegment(runMatch[1]);
+      const parsed = await readBody();
+      if (parsed.handled) return true;
+      const result = await handleDaemonOp(store, { op: 'run', conversationId, ...(parsed.value ?? {}) }, ctx);
+      sendJson(res, 200, result);
+      return true;
+    }
+
+    if (pathname === '/v1/approvals') {
+      if (method !== 'GET') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
+        return true;
+      }
+      sendJson(
+        res,
+        200,
+        await handleDaemonOp(
+          store,
+          { op: 'approval.list', conversationId: searchParams.get('conversationId') || undefined },
+          ctx,
+        ),
+      );
+      return true;
+    }
+
+    const approvalMatch = /^\/v1\/approvals\/([^/]+)$/.exec(pathname);
+    if (approvalMatch) {
+      if (method !== 'POST') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'POST, OPTIONS' });
+        return true;
+      }
+      const id = decodeSegment(approvalMatch[1]);
+      const parsed = await readBody();
+      if (parsed.handled) return true;
+      sendJson(res, 200, await handleDaemonOp(store, { op: 'approval.resolve', id, ...(parsed.value ?? {}) }, ctx));
+      return true;
+    }
+
+    const reverseMatch = /^\/v1\/reverse-calls\/([^/]+)$/.exec(pathname);
+    if (reverseMatch) {
+      if (method !== 'POST') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'POST, OPTIONS' });
+        return true;
+      }
+      const id = decodeSegment(reverseMatch[1]);
+      const parsed = await readBody();
+      if (parsed.handled) return true;
+      sendJson(res, 200, await handleDaemonOp(store, { op: 'reverse.resolve', id, ...(parsed.value ?? {}) }, ctx));
       return true;
     }
 
