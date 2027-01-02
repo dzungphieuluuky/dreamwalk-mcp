@@ -1,8 +1,10 @@
+import { formatKpiTooltip, toolErrorStats } from '../../../../scripts/proxy/dashboard/dashboard-model.mjs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GlassButton } from '@/components/liquid-glass/glass-button';
 import { dashboardUrlFor, metricsOriginFor } from '../../../../packages/shared/lib/dashboard-url';
 import { getConnectionStatus, getServerConfig } from '../../../../pages/options/src/mcp';
 import {
+  applyMetricEvent,
   computeToolShares,
   dedupeActivityText,
   evaluateSidepanelProblems,
@@ -87,53 +89,6 @@ function formatActivityDurationLabel(ev: MetricEvent): string {
     return '<1 ms';
   }
   return ev.durationMs > 0 ? formatCompactMs(ev.durationMs) : ev.kind;
-}
-
-function applyMetricEvent(prev: MetricsSnapshot | null, ev: MetricEvent): MetricsSnapshot | null {
-  if (!prev) return prev;
-  const events = [...prev.events, ev].slice(-200);
-  if (ev.kind === 'tool' || ev.kind === 'rpc') {
-    const isTool = ev.kind === 'tool';
-    const isToolErr = ev.status === 'tool_error';
-    const isRpcErr = ev.status === 'rpc_error';
-    const requests = prev.totals.requests + 1;
-    const errors = prev.totals.errors + (isToolErr || isRpcErr ? 1 : 0);
-    const inputTokensEst = prev.totals.inputTokensEst + (ev.inputTokensEst ?? 0);
-    const outputTokensEst = prev.totals.outputTokensEst + (ev.outputTokensEst ?? 0);
-    return {
-      ...prev,
-      now: ev.ts || Date.now(),
-      totals: {
-        ...prev.totals,
-        requests,
-        toolCalls: prev.totals.toolCalls + (isTool ? 1 : 0),
-        errors,
-        toolErrors: prev.totals.toolErrors + (isToolErr ? 1 : 0),
-        rpcErrors: prev.totals.rpcErrors + (isRpcErr ? 1 : 0),
-        inputTokensEst,
-        outputTokensEst,
-        errorRate: requests > 0 ? Math.min(1, errors / requests) : 0,
-      },
-      events,
-    };
-  }
-  if (ev.kind === 'llm_turn' || ev.kind === 'delivery') {
-    const deliveredTokensEst = (prev.totals.deliveredTokensEst ?? 0) + (ev.deliveredTokensEst ?? 0);
-    const llmOutputTokensEst = (prev.totals.llmOutputTokensEst ?? 0) + (ev.outputTokensEst ?? 0);
-    return {
-      ...prev,
-      now: ev.ts || Date.now(),
-      totals: {
-        ...prev.totals,
-        llmOutputTokensEst,
-        deliveredTokensEst,
-        totalTokensEst: deliveredTokensEst + llmOutputTokensEst,
-        tokensSavedEst: prev.totals.tokensSavedEst + (ev.tokensSavedEst ?? 0),
-      },
-      events,
-    };
-  }
-  return { ...prev, now: ev.ts || Date.now(), events };
 }
 
 export function MetricsPanel() {
@@ -379,7 +334,7 @@ export function MetricsPanel() {
   }, [snapshot, toolFilter, kindFilter]);
 
   const inFlightCount = snapshot?.inFlight?.length ?? 0;
-  const errInfo = totals ? formatHonestPercent(totals.errors, totals.requests) : formatHonestPercent(0, 0);
+  const errInfo = toolErrorStats(totals);
   const llmOut = totals?.llmOutputTokensEst ?? 0;
   const inputTokens = totals?.deliveredTokensEst ?? 0;
   const totalTokens = totals?.totalTokensEst ?? inputTokens + llmOut;
@@ -482,6 +437,7 @@ export function MetricsPanel() {
         <button
           type="button"
           className="mp-kpi mp-kpi-action"
+          title={snapshot ? formatKpiTooltip('errorRate', snapshot, undefined) : undefined}
           data-active={kindFilter === 'errors' ? 'true' : undefined}
           aria-pressed={kindFilter === 'errors'}
           onClick={() => {
@@ -495,10 +451,10 @@ export function MetricsPanel() {
           <span className="mp-kpi-sub">
             {isLoading ? (
               <span className="mp-skel mp-skel-sub" aria-hidden="true" />
-            ) : totals ? (
-              `${totals.toolErrors} tool · ${totals.rpcErrors} rpc · ${totals.policyBlocks} blk`
+            ) : errInfo.calls ? (
+              `${errInfo.failed} of ${errInfo.calls} tool calls failed`
             ) : (
-              '0 errors'
+              'No tool calls'
             )}
           </span>
         </button>

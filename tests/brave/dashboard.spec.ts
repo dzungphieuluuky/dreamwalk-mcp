@@ -131,3 +131,56 @@ test('live proxy dashboard streams metrics, redacts secrets, supports controls, 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
+
+test('tool error rate survives ping traffic, range changes, reload and reset', async ({ lab }, info) => {
+  await lab.connect('streamable-http');
+  const dashboard = await lab.page.context().newPage();
+  const panel = await lab.page.context().newPage();
+  await panel.setViewportSize({ width: 360, height: 780 });
+  const reset = () => dashboard.request.post(new URL('/metrics/reset', lab.origin).href);
+  await reset();
+  await dashboard.goto(new URL('/dashboard', lab.origin).href);
+  await panel.goto(new URL('/options/trace.html', lab.worker.url()).href);
+  const metrics = panel.getByRole('tab', { name: 'Metrics' });
+  await metrics.click();
+  const errorCard = panel.locator('.mp-kpi-action').filter({ hasText: 'Error rate' });
+  const value = errorCard.locator('.mp-kpi-value');
+  let id = 0;
+  const rpc = (method: string, name?: string) =>
+    dashboard.request.post(new URL('/mcp', lab.origin).href, {
+      data: { jsonrpc: '2.0', id: ++id, method, params: name ? { name, arguments: {} } : {} },
+    });
+  await rpc('ping');
+  await rpc('unknown/list');
+  await expect(dashboard.locator('#card-error-rate')).toHaveAttribute('title', /1 rpc/);
+  await panel.screenshot({ path: info.outputPath('panel-empty.png') });
+  await expect(dashboard.locator('#kpi-error-rate')).toHaveText('—');
+  await expect(value).toHaveText('—');
+  await rpc('tools/call', 'sample.echo');
+  await rpc('tools/call', 'missing');
+  await rpc('ping');
+  for (const range of ['1m', '5m', 'session']) {
+    await dashboard.locator('[data-range="' + range + '"]').click();
+    await expect(dashboard.locator('#kpi-error-rate')).toHaveText('1/2 (50.0%)');
+    await expect(dashboard.locator('#card-error-rate')).toHaveAttribute('title', /^1 of 2 tool calls/);
+  }
+  await expect(dashboard.locator('#card-error-rate')).toHaveAccessibleDescription(/^1 of 2 tool calls .*50\.0%/);
+  await expect(value).toHaveText('1/2 (50.0%)');
+  await expect(errorCard).toHaveAttribute('title', /^1 of 2 tool calls .*all requests/);
+  await panel.screenshot({ path: info.outputPath('panel-mixed.png') });
+  await panel.setViewportSize({ width: 640, height: 900 });
+  await panel.evaluate(() => (document.body.style.zoom = '2'));
+  await expect.poll(() => errorCard.evaluate(card => card.scrollWidth <= card.clientWidth)).toBe(true);
+  await panel.screenshot({ path: info.outputPath('panel-zoom.png') });
+  await errorCard.press('Space');
+  await expect(errorCard).toHaveAttribute('aria-pressed', 'true');
+  await errorCard.press('Enter');
+  await expect(errorCard).toHaveAttribute('aria-pressed', 'false');
+  await dashboard.locator('#card-error-rate').screenshot({ path: info.outputPath('rate.png') });
+  await panel.reload();
+  await metrics.click();
+  await expect(value).toHaveText('1/2 (50.0%)');
+  await reset();
+  await expect(value).toHaveText('—');
+  await expect(dashboard.locator('#kpi-error-rate')).toHaveText('—');
+});

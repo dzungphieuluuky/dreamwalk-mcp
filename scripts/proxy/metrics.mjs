@@ -121,6 +121,8 @@ function createEmptyBucket(ts) {
     requests: 0,
     toolCalls: 0,
     errors: 0,
+    toolErrors: 0,
+    toolRpcErrors: 0,
     httpErrors: 0,
     latencySumMs: 0,
     latencyCount: 0,
@@ -295,7 +297,11 @@ export function createMetricsCollector({
 
     const bucket = getBucket(ts);
     bucket.requests += 1;
-    if (isTool) bucket.toolCalls += 1;
+    if (isTool) {
+      bucket.toolCalls += 1;
+      if (status === 'tool_error') bucket.toolErrors += 1;
+      if (status === 'rpc_error') bucket.toolRpcErrors += 1;
+    }
     if (status !== 'ok') bucket.errors += 1;
     bucket.latencySumMs += durationMs;
     bucket.latencyCount += 1;

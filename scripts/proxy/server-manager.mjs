@@ -466,7 +466,12 @@ export class DreamwalkServerManager {
             if (eager === deferred) continue;
             meta['dreamwalk/eager'] = eager;
           }
-          items.push({ ...item, name: key, _meta: meta });
+          const advertised = route.entry.builtin ? { ...item } : item;
+          if (route.entry.builtin) {
+            delete advertised.outputSchema;
+            delete advertised.output_schema;
+          }
+          items.push({ ...advertised, name: key, _meta: meta });
         }
       }
       return {

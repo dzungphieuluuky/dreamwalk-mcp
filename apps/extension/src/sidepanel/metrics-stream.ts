@@ -1,3 +1,9 @@
+import {
+  DEFAULT_THRESHOLDS,
+  formatHonestPercent,
+  toolErrorProblem,
+  toolErrorStats,
+} from '../../../../scripts/proxy/dashboard/dashboard-model.mjs';
 import { metricsOriginFor } from '../../../../packages/shared/lib/dashboard-url';
 
 export interface SseEvent {
@@ -15,6 +21,8 @@ export interface MetricsTotals {
   toolCalls: number;
   errors: number;
   toolErrors: number;
+  toolRpcErrors: number;
+  toolErrorRate: number;
   rpcErrors: number;
   httpErrors: number;
   inputChars: number;
@@ -214,36 +222,7 @@ export function formatHonestMs(ms: number | null | undefined, count: number): st
   return `${Number(ms.toFixed(1))} ms`;
 }
 
-export function formatHonestPercent(errors: number, total: number): HonestPercentResult {
-  const safeTotal = Number.isFinite(total) && total > 0 ? total : 0;
-  const safeErrors = Number.isFinite(errors) && errors > 0 ? Math.min(errors, safeTotal || errors) : 0;
-
-  if (safeTotal === 0) {
-    return { text: '—', compact: '—', rate: null, tone: 'muted', smallBase: false };
-  }
-  if (safeErrors === 0) {
-    return { text: '0%', compact: '0%', rate: 0, tone: 'muted', smallBase: false };
-  }
-
-  const rate = safeErrors / safeTotal;
-  if (safeTotal < 5) {
-    const compact = `${safeErrors}/${safeTotal}`;
-    return {
-      text: `${compact} (${(rate * 100).toFixed(1)}%)`,
-      compact,
-      rate,
-      tone: 'muted',
-      smallBase: true,
-    };
-  }
-  if (rate < 0.001) {
-    return { text: '<0.1%', compact: '<0.1%', rate, tone: 'muted', smallBase: false };
-  }
-
-  const text = `${(rate * 100).toFixed(1)}%`;
-  const tone = rate >= 0.05 ? 'error' : rate >= 0.01 ? 'warn' : 'muted';
-  return { text, compact: text, rate, tone, smallBase: false };
-}
+export { formatHonestPercent };
 
 export function resolveMetricsAuthHeader(
   serverUri: string | null | undefined,
@@ -259,17 +238,7 @@ export function resolveMetricsAuthHeader(
   return { Authorization: `Bearer ${token}` };
 }
 
-export const DEFAULT_SIDEPANEL_THRESHOLDS = {
-  minErrorSample: 5,
-  minSlowSample: 5,
-  minTtftSample: 1,
-  globalErrorWarnRate: 0.01,
-  globalErrorErrorRate: 0.05,
-  toolErrorRate: 0.1,
-  toolSlowP95Ms: 2000,
-  slowTtftMs: 1500,
-  stalledInFlightMs: 10_000,
-};
+export const DEFAULT_SIDEPANEL_THRESHOLDS = DEFAULT_THRESHOLDS;
 
 export interface SidepanelProblemAction {
   label: string;
@@ -320,20 +289,8 @@ export function evaluateSidepanelProblems(
     }
   }
 
-  const totals = snapshot.totals;
-  const totalReq = totals?.requests ?? 0;
-  const totalErr = totals?.errors ?? 0;
-  const globalRate = totalReq > 0 ? totalErr / totalReq : 0;
-  if (totalReq >= t.minErrorSample && globalRate >= t.globalErrorWarnRate) {
-    const pct = formatHonestPercent(totalErr, totalReq);
-    problems.push({
-      id: 'global-error-rate',
-      severity: globalRate >= t.globalErrorErrorRate ? 'error' : 'warn',
-      title: `Global error rate ${pct.text}`,
-      detail: `${totalErr} of ${totalReq} requests failed`,
-      action: { label: 'View errors', filterType: 'errors' },
-    });
-  }
+  const problem = toolErrorProblem(snapshot.totals, t);
+  if (problem) problems.push(problem);
 
   for (const tool of Array.isArray(snapshot.tools) ? snapshot.tools : []) {
     const calls = tool.calls ?? 0;
@@ -449,4 +406,58 @@ export function dedupeActivityText(event: {
   const site = String(event.site ?? '').trim();
   if (site && site.toLowerCase() !== nameLower) return site;
   return '';
+}
+
+export function applyMetricEvent(prev: MetricsSnapshot | null, ev: MetricEvent): MetricsSnapshot | null {
+  if (!prev) return prev;
+  const events = [...prev.events, ev].slice(-200);
+  const isHttpErr = ev.kind === 'http_error';
+  if (ev.kind === 'tool' || ev.kind === 'rpc' || isHttpErr) {
+    const isTool = ev.kind === 'tool';
+    const isToolErr = isTool && ev.status === 'tool_error';
+    const isRpcErr = ev.status === 'rpc_error';
+    const toolCounts = {
+      toolCalls: prev.totals.toolCalls + Number(isTool),
+      toolErrors: prev.totals.toolErrors + Number(isToolErr),
+      toolRpcErrors: (prev.totals.toolRpcErrors ?? 0) + Number(isTool && isRpcErr),
+    };
+    const requests = prev.totals.requests + 1;
+    const errors = prev.totals.errors + (isToolErr || isRpcErr || isHttpErr ? 1 : 0);
+    const inputTokensEst = prev.totals.inputTokensEst + (ev.inputTokensEst ?? 0);
+    const outputTokensEst = prev.totals.outputTokensEst + (ev.outputTokensEst ?? 0);
+    return {
+      ...prev,
+      now: ev.ts || Date.now(),
+      totals: {
+        ...prev.totals,
+        requests,
+        ...toolCounts,
+        toolErrorRate: toolErrorStats(toolCounts).rate ?? 0,
+        errors,
+        httpErrors: prev.totals.httpErrors + Number(isHttpErr),
+        rpcErrors: prev.totals.rpcErrors + (isRpcErr ? 1 : 0),
+        inputTokensEst,
+        outputTokensEst,
+        errorRate: requests > 0 ? Math.min(1, errors / requests) : 0,
+      },
+      events,
+    };
+  }
+  if (ev.kind === 'llm_turn' || ev.kind === 'delivery') {
+    const deliveredTokensEst = (prev.totals.deliveredTokensEst ?? 0) + (ev.deliveredTokensEst ?? 0);
+    const llmOutputTokensEst = (prev.totals.llmOutputTokensEst ?? 0) + (ev.outputTokensEst ?? 0);
+    return {
+      ...prev,
+      now: ev.ts || Date.now(),
+      totals: {
+        ...prev.totals,
+        llmOutputTokensEst,
+        deliveredTokensEst,
+        totalTokensEst: deliveredTokensEst + llmOutputTokensEst,
+        tokensSavedEst: prev.totals.tokensSavedEst + (ev.tokensSavedEst ?? 0),
+      },
+      events,
+    };
+  }
+  return { ...prev, now: ev.ts || Date.now(), events };
 }

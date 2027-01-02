@@ -71,6 +71,24 @@ export function formatHonestPercent(errors, total) {
   return { text, compact: text, rate, tone, smallBase: false };
 }
 
+export function toolErrorStats(totals) {
+  const calls = totals?.toolCalls ?? 0;
+  const failed = (totals?.toolErrors ?? 0) + (totals?.toolRpcErrors ?? 0);
+  return { calls, failed, ...formatHonestPercent(failed, calls) };
+}
+
+export function toolErrorProblem(totals, thresholds = DEFAULT_THRESHOLDS) {
+  const { calls, failed, rate, text } = toolErrorStats(totals);
+  if (rate === null || calls < thresholds.minErrorSample || rate < thresholds.globalErrorWarnRate) return null;
+  return /** @type {const} */ ({
+    id: 'global-error-rate',
+    severity: rate >= thresholds.globalErrorErrorRate ? 'error' : 'warn',
+    title: `Tool error rate ${text}`,
+    detail: `${failed} of ${calls} tool calls failed`,
+    action: { label: 'View errors', filterType: 'errors' },
+  });
+}
+
 export function formatDelta(current, previous, opts = {}) {
   const { lowerIsBetter = false, neutral = false } = opts;
   if (!Number.isFinite(previous) || previous < DEFAULT_THRESHOLDS.smallBaseDenominator) {
@@ -99,6 +117,9 @@ export function formatDelta(current, previous, opts = {}) {
 function sumBuckets(buckets) {
   let requests = 0;
   let errors = 0;
+  let toolCalls = 0;
+  let toolErrors = 0;
+  let toolRpcErrors = 0;
   let inputTokensEst = 0;
   let outputTokensEst = 0;
   let llmOutputTokensEst = 0;
@@ -110,6 +131,9 @@ function sumBuckets(buckets) {
   for (const b of buckets) {
     requests += b.requests ?? 0;
     errors += b.errors ?? 0;
+    toolCalls += b.toolCalls ?? 0;
+    toolErrors += b.toolErrors ?? 0;
+    toolRpcErrors += b.toolRpcErrors ?? 0;
     inputTokensEst += b.inputTokensEst ?? 0;
     outputTokensEst += b.outputTokensEst ?? 0;
     llmOutputTokensEst += b.llmOutputTokensEst ?? 0;
@@ -129,6 +153,9 @@ function sumBuckets(buckets) {
   return {
     requests,
     errors,
+    toolCalls,
+    toolErrors,
+    toolRpcErrors,
     inputTokensEst,
     outputTokensEst,
     llmOutputTokensEst,
@@ -181,6 +208,9 @@ export function selectWindow(snapshot, range = 'session') {
     current: {
       requests: totals.requests ?? 0,
       errors: totals.errors ?? 0,
+      toolCalls: totals.toolCalls ?? 0,
+      toolErrors: totals.toolErrors ?? 0,
+      toolRpcErrors: totals.toolRpcErrors ?? 0,
       inputTokensEst,
       outputTokensEst,
       llmOutputTokensEst,
@@ -218,26 +248,8 @@ export function evaluateProblems(snapshot, thresholds = {}) {
   }
 
   const totals = safeSnap.totals || {};
-  const totalReq = totals.requests ?? 0;
-  const totalErr = totals.errors ?? 0;
-  const toolCalls = totals.toolCalls ?? 0;
-  const toolErrCount = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
-  const denom = toolCalls > 0 ? toolCalls : totalReq;
-  const numer = toolCalls > 0 ? toolErrCount : totalErr;
-  const globalRate = denom > 0 ? numer / denom : 0;
-  if (denom >= t.minErrorSample && globalRate >= t.globalErrorWarnRate) {
-    const pct = formatHonestPercent(numer, denom);
-    problems.push({
-      id: 'global-error-rate',
-      severity: globalRate >= t.globalErrorErrorRate ? 'error' : 'warn',
-      title: `${toolCalls > 0 ? 'Tool' : 'Global'} error rate ${pct.text}`,
-      detail:
-        toolCalls > 0
-          ? `${numer} of ${denom} tool calls failed (${totalErr}/${totalReq} all req)`
-          : `${totalErr} of ${totalReq} requests failed`,
-      action: { label: 'View errors', filterType: 'errors' },
-    });
-  }
+  const problem = toolErrorProblem(totals, t);
+  if (problem) problems.push(problem);
 
   for (const tool of Array.isArray(safeSnap.tools) ? safeSnap.tools : []) {
     const calls = tool.calls ?? 0;
@@ -560,16 +572,16 @@ export function formatKpiTooltip(key, snapshot, windowed) {
   if (key === 'errorRate') {
     const reqs = current.requests ?? totals.requests ?? 0;
     const errs = current.errors ?? totals.errors ?? 0;
-    const toolCalls = totals.toolCalls ?? 0;
-    const toolErrs = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
-    const pct = formatHonestPercent(errs, reqs).text;
-    if (isSession && toolCalls > 0) {
-      const toolPct = formatHonestPercent(toolErrs, toolCalls).text;
-      return `${formatExactInt(toolErrs)} of ${formatExactInt(toolCalls)} tool calls (${toolPct}) · ${formatExactInt(errs)}/${formatExactInt(reqs)} all req (${pct}) · ${formatExactInt(totals.toolErrors ?? 0)} tool, ${formatExactInt(totals.rpcErrors ?? 0)} rpc, ${formatExactInt(totals.httpErrors ?? 0)} http`;
-    }
-    return isSession
-      ? `${formatExactInt(errs)} errors of ${formatExactInt(reqs)} requests (${pct}) · ${formatExactInt(totals.toolErrors ?? 0)} tool, ${formatExactInt(totals.rpcErrors ?? 0)} rpc, ${formatExactInt(totals.httpErrors ?? 0)} http`
-      : `${formatExactInt(errs)} errors of ${formatExactInt(reqs)} requests (${pct}) in ${windowed.window}`;
+    const { calls, failed, text } = toolErrorStats(isSession ? totals : current);
+    const summary = calls
+      ? `${formatExactInt(failed)} of ${formatExactInt(calls)} tool calls (${text})`
+      : 'No tool calls';
+    const range = isSession ? '' : ` in ${windowed.window}`;
+    const allRequests = `${formatExactInt(errs)}/${formatExactInt(reqs)} all requests (${formatHonestPercent(errs, reqs).text})`;
+    if (!isSession) return `${summary}${range} · ${allRequests}`;
+    const breakdown = `${formatExactInt(totals.toolErrors)} tool, ${formatExactInt(totals.rpcErrors)} rpc, ${formatExactInt(totals.httpErrors)} http`;
+    const blocks = totals.policyBlocks > 0 ? ` · ${formatExactInt(totals.policyBlocks)} blocked` : '';
+    return `${summary} · ${allRequests} · ${breakdown}${blocks}`;
   }
 
   if (key === 'latency') {

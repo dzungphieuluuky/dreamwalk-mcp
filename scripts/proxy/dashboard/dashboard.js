@@ -14,6 +14,7 @@ import {
   formatKpiTooltip,
   formatTruncatedCompact,
   selectWindow,
+  toolErrorStats,
 } from './dashboard-model.mjs';
 
 const TOKEN_STORAGE_KEY = 'dreamwalk.dashboard.token';
@@ -417,24 +418,13 @@ function renderKpis(snap, windowed) {
     deltaEl.hidden = true;
   }
 
-  // Error rate (session headline uses toolCalls denominator so pings never dilute it)
-  const toolCallsCount = totals.toolCalls ?? 0;
-  const toolErrCount = (totals.toolErrors ?? 0) + (totals.toolRpcErrors ?? 0);
-  const useToolDenom = isSession && toolCallsCount > 0;
-  const errInfo = useToolDenom
-    ? formatHonestPercent(toolErrCount, toolCallsCount)
-    : formatHonestPercent(current.errors ?? 0, current.requests ?? 0);
+  const errInfo = toolErrorStats(current);
   const errRateEl = el('kpi-error-rate');
   errRateEl.textContent = errInfo.text;
   errRateEl.dataset.tone = errInfo.tone;
-  const policyBlocks = totals.policyBlocks ?? 0;
-  const blockText = policyBlocks > 0 ? ` · ${formatNumber(policyBlocks)} blk` : '';
-  const reqPctText = useToolDenom
-    ? ` (${formatHonestPercent(current.errors ?? 0, current.requests ?? 0).text} req)`
-    : '';
-  el('kpi-error-meta').textContent = isSession
-    ? `${formatNumber(totals.toolErrors ?? 0)} tool · ${formatNumber(totals.rpcErrors ?? 0)} rpc · ${formatNumber(totals.httpErrors ?? 0)} http${blockText}${reqPctText}`
-    : `${formatNumber(current.errors ?? 0)}/${formatNumber(current.requests ?? 0)} failed`;
+  el('kpi-error-meta').textContent = errInfo.calls
+    ? `${formatNumber(errInfo.failed)} of ${formatNumber(errInfo.calls)} tool calls failed`
+    : 'No tool calls';
   const errRatio = errInfo.rate !== null ? Math.min(1, errInfo.rate / 0.1) : 0;
   const errFill =
     errInfo.tone === 'error'

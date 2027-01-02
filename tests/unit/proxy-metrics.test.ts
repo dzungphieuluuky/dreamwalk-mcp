@@ -1,3 +1,4 @@
+import { applyMetricEvent, evaluateSidepanelProblems } from '../../apps/extension/src/sidepanel/metrics-stream';
 import * as fc from 'fast-check';
 import { createMetricsCollector as collect } from '../../scripts/proxy/metrics.mjs';
 import { selectWindow, formatKpiTooltip, evaluateProblems } from '../../scripts/proxy/dashboard/dashboard-model.mjs';
@@ -1346,4 +1347,71 @@ describe('CLI --no-dashboard flag', () => {
     });
     expect(help.stdout + help.stderr).toContain('--no-dashboard');
   });
+});
+
+it('isolates tool errors in current and previous windows and both alert surfaces', () => {
+  let now = 1000;
+  const collector = collect({ now: () => now });
+  const rpc = (method: string, response: object) => collector.onRpcEnd({ method, response });
+  const alerts = (snapshot: ReturnType<typeof collector.snapshot>) =>
+    [evaluateProblems(snapshot), evaluateSidepanelProblems(snapshot)].map(
+      rows => rows.find(row => row.id === 'global-error-rate')?.title,
+    );
+  for (let i = 0; i < 10; i++) rpc('ping', { error: { code: -32601 } });
+  const empty = collector.snapshot();
+  expect.soft(alerts(empty)).toEqual([undefined, undefined]);
+  expect.soft(formatKpiTooltip('errorRate', empty, selectWindow(empty))).toContain('No tool calls');
+  rpc('tools/call', { result: { isError: true } });
+  now += 70000;
+  for (let i = 0; i < 4; i++) rpc('tools/call', { result: {} });
+  rpc('tools/call', { error: { code: -32601 } });
+  rpc('tools/call', { result: { isError: true } });
+  collector.onHttpError({ status: 401, path: '/mcp' });
+  for (let i = 0; i < 1000; i++) rpc('ping', { result: {} });
+  const snap = collector.snapshot();
+  collector.close();
+  const tooltip = formatKpiTooltip('errorRate', snap, selectWindow(snap));
+  expect(tooltip).toContain('14/1,018 all requests');
+  expect(tooltip).toContain('2 tool, 11 rpc, 1 http');
+  expect.soft(alerts(snap)).toEqual(['Tool error rate 42.9%', 'Tool error rate 42.9%']);
+  expect.soft(selectWindow(snap, '1m').previous).toMatchObject({ toolCalls: 1, toolErrors: 1, toolRpcErrors: 0 });
+  for (const range of ['session', '1m', '5m']) {
+    const window = selectWindow(snap, range);
+    const minute = range === '1m';
+    expect
+      .soft(window.current)
+      .toMatchObject({ toolCalls: minute ? 6 : 7, toolErrors: minute ? 1 : 2, toolRpcErrors: 1 });
+    expect
+      .soft(formatKpiTooltip('errorRate', snap, window))
+      .toContain(minute ? '2 of 6 tool calls' : '3 of 7 tool calls');
+  }
+});
+
+it('keeps live side panel totals aligned with the next snapshot after every event', () => {
+  const collector = collect();
+  let panel = collector.snapshot();
+  const rpc = (method: string, response: object) => collector.onRpcEnd({ method, response });
+  for (const send of [
+    () => rpc('ping', { result: {} }),
+    () => rpc('tools/call', { error: { code: -32601 } }),
+    () => rpc('tools/call', { result: { isError: true } }),
+    () => rpc('tools/call', { result: {} }),
+    () => rpc('unknown/list', { error: { code: -32601 } }),
+    () => collector.onHttpError({ status: 401, path: '/mcp' }),
+  ]) {
+    panel = applyMetricEvent(panel, send());
+    const { requests, errors, toolCalls, toolErrors, toolRpcErrors, toolErrorRate, errorRate, httpErrors } =
+      collector.snapshot().totals;
+    expect(panel.totals).toMatchObject({
+      requests,
+      errors,
+      toolCalls,
+      toolErrors,
+      toolRpcErrors,
+      toolErrorRate,
+      errorRate,
+      httpErrors,
+    });
+  }
+  collector.close();
 });
