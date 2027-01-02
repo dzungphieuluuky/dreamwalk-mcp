@@ -15,6 +15,29 @@ async function readInstructionsText(page: import('@playwright/test').Page): Prom
 test.describe('discovery-first prompt, enabled-only lookup, and compact signatures', () => {
   test.use({ automation: { autoExecute: false } });
 
+  test('prompt plugins toggle independently, persist and preserve the live call format', async ({ lab }, info) => {
+    const { page } = lab;
+    await lab.connect();
+    const text = await readInstructionsText(page);
+    expect(text).toContain('# Code principles:');
+    expect(text).toContain('# Anti-slop code:');
+    const panel = page.getByRole('tabpanel', { name: 'Instructions' });
+    const toggle = panel.getByRole('checkbox', { name: 'Anti-slop code' });
+    const preview = panel.locator('pre').last();
+    await toggle.focus();
+    await toggle.press('Space');
+    await expect(toggle).not.toBeChecked();
+    await expect(preview).not.toContainText('# Anti-slop code');
+    await expect(preview).toContainText('# Performance optimization');
+    await expect(preview).toContainText(text.match(/@@DW_CALL \w+/)![0]);
+    await page.screenshot({ path: info.outputPath('plugins.png') });
+    await page.reload();
+    expect(await readInstructionsText(page)).not.toContain('# Anti-slop code');
+    await toggle.check();
+    await expect(preview).toContainText('# Anti-slop code');
+    await expect(preview).toContainText('Here are the user requests:');
+  });
+
   test('advertises tool_lookup and get_tool_schema with shared session token and excludes disabled tools', async ({
     lab,
   }, info) => {

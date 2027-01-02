@@ -576,10 +576,10 @@ describe('P2: compact prompt guidance for base64 encoding and edit/sh caps', () 
 
   it('core suite guides base64, dreamwalk.edit routing, sh line caps, and respects length budgets', () => {
     for (const [label, tools, os, host, rtk, maxLen] of [
-      ['3-tool legacy unix', coreTools3, 'unix', undefined, false, 1750],
-      ['3-tool hashline unix', hashlineTools3, 'unix', undefined, false, 1750],
-      ['4-tool hashline windows+claude', hashlineTools4, 'windows', 'claude.ai', false, 2000],
-      ['4-tool rtk unix', hashlineTools4, 'unix', undefined, true, 2000],
+      ['3-tool legacy unix', coreTools3, 'unix', undefined, false, 3600],
+      ['3-tool hashline unix', hashlineTools3, 'unix', undefined, false, 3600],
+      ['4-tool hashline windows+claude', hashlineTools4, 'windows', 'claude.ai', false, 3800],
+      ['4-tool rtk unix', hashlineTools4, 'unix', undefined, true, 3800],
     ] as const) {
       const prompt = generateInstructionsCompact(tools, undefined, false, os, host, rtk);
       expect(prompt.length, label).toBeLessThanOrEqual(maxLen);
@@ -594,14 +594,14 @@ describe('P2: compact prompt guidance for base64 encoding and edit/sh caps', () 
     }
   });
 
-  it('single-tool guidance includes base64, file write caps, ~~~~text, preserves batch rule, and stays <= 1700', () => {
+  it('single-tool guidance includes base64, file write caps, ~~~~text, preserves batch rule, and stays within budget', () => {
     const startProcessTool = [{ name: 'desktop.start_process', schema: '{}', description: 'Run a command' }];
     const shOnlyTool = [{ name: 'dreamwalk.sh', schema: '{}', description: 'Run a command' }];
 
     for (const tools of [startProcessTool, shOnlyTool]) {
       const prompt = generateInstructionsCompact(tools, undefined, false, 'unix');
       const label = tools[0]!.name;
-      expect(prompt.length, label).toBeLessThanOrEqual(1700);
+      expect(prompt.length, label).toBeLessThanOrEqual(3500);
       expect(prompt, label).toContain('"encoding":"base64"');
       expect(prompt, label).toMatch(/(?:<=|≤)\s*1 file\/call/i);
       expect(prompt, label).toMatch(/<\s*120\s*lines/i);

@@ -810,7 +810,8 @@ describe('5. Rug-pull hash upgrade migration (v1->v3 and v2->v3)', () => {
     return Object.fromEntries(
       tools.map(t => {
         const name = `dreamwalk.${t.name}`;
-        return [name, toolDefinitionHash({ ...t, name })];
+        const { outputSchema: _outputSchema, ...rest } = t as RawToolSchema & { outputSchema?: unknown };
+        return [name, toolDefinitionHash({ ...rest, name })];
       }),
     );
   }

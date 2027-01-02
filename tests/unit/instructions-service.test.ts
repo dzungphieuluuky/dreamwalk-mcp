@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildCompactInstructions,
   buildCurrentInstructions,
   ensureInstructionsSync,
   getCurrentInstructions,
@@ -37,6 +38,31 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     useAppState.setState({
       serverInfo: null,
     });
+  });
+
+  it('composes the system sections once around live tools and updates without a mounted sidebar', () => {
+    useAppState.setState({
+      availableTools: [{ name: 'dreamwalk.sh', description: 'Run a command', input_schema: { type: 'object' } }],
+      enabledTools: new Set(['dreamwalk.sh']),
+    });
+    const prompt = getCurrentInstructions();
+    expect(prompt).toMatch(/^\[Dreamwalk MCP Instructions\]\n\n# How to call the tools/);
+    expect(prompt).toContain('Every bug is a property test.');
+    expect(prompt).toContain('Give every finding to a second agent');
+    expect(prompt).toContain('10x improvement in runtime speed');
+    expect(prompt).not.toContain('desktop-commander');
+    expect(prompt).toMatch(/catalog:[0-9a-f]{8} · 1 tools\nHere are the user requests:\n$/);
+    expect(buildCompactInstructions()).not.toContain('# Anti-slop code');
+    const previous = prompt.match(/catalog:\w+/)?.[0];
+    useAppState.getState().updatePreferences({ disabledPromptPlugins: ['anti-slop'], promptMode: 'full' });
+    const full = getCurrentInstructions();
+    expect(full).not.toContain('# Anti-slop code');
+    expect(full).toContain('# Performance optimization');
+    expect(full).not.toContain(previous!);
+    expect(full.match(/^catalog:/gm)).toHaveLength(1);
+    expect(full.indexOf('## AVAILABLE TOOL')).toBeLessThan(full.indexOf('Here are the user requests:'));
+    useAppState.getState().updatePreferences({ disabledPromptPlugins: [], promptMode: 'compact' });
+    expect(getCurrentInstructions()).toBe(prompt);
   });
 
   it('generates compact instructions without Sidebar or InstructionManager mounted', () => {
@@ -95,7 +121,7 @@ describe('instructionsService (sidebar-independent instructions)', () => {
       ],
       enabledTools: new Set(['other.tool']),
     });
-    expect(instructionsState.instructions).toContain('catalog:9084fbcc · 0 tools');
+    expect(instructionsState.instructions).toMatch(/catalog:[0-9a-f]{8} · 0 tools/);
 
     // Enable start_process
     useAppState.setState({
@@ -309,8 +335,8 @@ describe('instructionsService (sidebar-independent instructions)', () => {
     ];
 
     for (const [label, tools, maxCompactLen] of [
-      ['core', coreTools, 1800],
-      ['legacy', legacyTools, 1850],
+      ['core', coreTools, 3600],
+      ['legacy', legacyTools, 3600],
     ] as const) {
       useAppState.setState({
         availableTools: tools,
@@ -627,85 +653,5 @@ describe('instructionsService (sidebar-independent instructions)', () => {
         }
       }
     }
-  });
-
-  it('opens with the pi-adapted preamble and rules, with conditional shell/read-search rules by variant', () => {
-    const shellSchema = JSON.stringify({ type: 'object', properties: { command: { type: 'string' } } });
-    const coreSuite = [
-      {
-        name: 'dreamwalk.read',
-        description: 'Read a file.',
-        schema: JSON.stringify({
-          type: 'object',
-          properties: { path: { type: 'string' }, hashline: { type: 'boolean' } },
-        }),
-      },
-      {
-        name: 'dreamwalk.edit',
-        description: 'Edit a file.',
-        schema: JSON.stringify({
-          type: 'object',
-          properties: {
-            path: { type: 'string' },
-            mode: { type: 'string', enum: ['replace', 'hashline'] },
-            snapshot: { type: 'string' },
-            patch: { type: 'string' },
-          },
-        }),
-      },
-      { name: 'dreamwalk.sh', description: 'Run a shell command.', schema: shellSchema },
-      {
-        name: 'dreamwalk.search',
-        description: 'Search files.',
-        schema: JSON.stringify({ type: 'object', properties: { query: { type: 'string' } } }),
-      },
-    ];
-
-    const suite = generateInstructionsCompact(coreSuite, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(suite.split('You are a coding assistant.').length - 1).toBe(1);
-    expect(suite.indexOf('You are a coding assistant.')).toBeLessThan(suite.indexOf('# How to call the tools'));
-    expect(suite).toContain('# Rules:');
-    expect(suite).toContain('- Be concise in your responses.');
-    expect(suite).toContain('- Show file paths clearly when working with files.');
-    expect(suite).toContain(
-      '- Use dreamwalk.read and dreamwalk.search to examine files instead of cat, sed, or grep via sh.',
-    );
-    expect(suite).not.toContain('Use dreamwalk.sh for file operations');
-    expect(suite).not.toContain('Pi documentation');
-    expect(suite).not.toContain('<skills>');
-    expect(suite).not.toContain('powered by the model');
-    expect(estimatePromptTokens(suite)).toBeLessThanOrEqual(950);
-
-    const shOnly = generateInstructionsCompact(
-      [{ name: 'dreamwalk.sh', description: 'Run a shell command.', schema: shellSchema }],
-      undefined,
-      false,
-      'unix',
-      'chatgpt.com',
-      false,
-    );
-    expect(shOnly).toContain('- Use dreamwalk.sh for file operations like ls, rg, find.');
-    expect(shOnly).toContain('- Be concise in your responses.');
-
-    const threeTool = generateInstructionsCompact(
-      coreSuite.slice(0, 3),
-      undefined,
-      false,
-      'unix',
-      'chatgpt.com',
-      false,
-    );
-    expect(threeTool).toContain('You are a coding assistant.');
-    expect(threeTool).not.toContain('instead of cat, sed, or grep via sh');
-    expect(threeTool).not.toContain('Use dreamwalk.sh for file operations');
-
-    expect(generateInstructionsCompact([], undefined, false, 'unix', 'chatgpt.com', false)).toBe(
-      '# No tools available\n\nConnect to the MCP server to see available tools.',
-    );
-
-    const full = generateInstructionsJson(coreSuite, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(full).toContain('You are a coding assistant.');
-    expect(full).toContain('- Show file paths clearly when working with files.');
-    expect(full).toContain('## AVAILABLE TOOLS');
   });
 });

@@ -713,7 +713,7 @@ describe('v2 3-tool (read / edit / sh) @@DW_PART envelope and prompts', () => {
     }));
     for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
       const prompt = generate(tools, undefined, false, 'windows', 'claude.ai');
-      if (generate === generateInstructionsCompact) expect(prompt.length).toBeLessThanOrEqual(2000);
+      if (generate === generateInstructionsCompact) expect(prompt.length).toBeLessThanOrEqual(3800);
       expect(prompt).toContain('dreamwalk.search');
       const examples = [...prompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
       expect(examples).toHaveLength(4);
@@ -839,13 +839,13 @@ describe('Phase 5 compact Hashline instructions', () => {
     expect(prompt, label).toMatch(/re-?read.*stale/i);
   }
 
-  it('stays <= 2000 chars and teaches all Hashline ops and rules across all os x host combos', async () => {
+  it('stays within compact budget and teaches all Hashline ops and rules across all os x host combos', async () => {
     const hashlineTools = await loadHashlineTools();
     for (const os of oses) {
       for (const host of hosts) {
         const label = `${os}/${host ?? 'default'}`;
         const prompt = generateInstructionsCompact(hashlineTools, undefined, false, os, host);
-        const examples = expectSharedInvariants(prompt, label, 4, 2000);
+        const examples = expectSharedInvariants(prompt, label, 4, 3800);
         expectHashlineRules(prompt, label);
         expect(extractJSONParameters(examples[0]!)).toMatchObject({ hashline: true });
         expect(extractJSONParameters(examples[1]!)).toMatchObject({

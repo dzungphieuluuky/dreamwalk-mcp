@@ -7,6 +7,7 @@ import {
   generateInstructionsJson,
   resetSessionDelimiterForTests,
 } from './instructionGeneratorCompact';
+import { promptPlugins } from './promptPlugins';
 import { useAppState } from '../../../stores/appState';
 import {
   getSelfReflections,
@@ -101,10 +102,12 @@ export function computeInstructionsInputSignature(): string {
         .join('|')
     : '';
   const reflectionsSig = getSelfReflections().join('\n');
+  const disabledPluginsSig = (preferences.disabledPromptPlugins || []).slice().sort().join(',');
   return [
     preferences.promptMode || 'compact',
     preferences.customInstructionsEnabled ? '1' : '0',
     preferences.customInstructions || '',
+    disabledPluginsSig,
     useAppState.getState().serverInfo?.hostOs ?? '',
     useAppState.getState().serverInfo?.rtkAvailable ? '1' : '0',
     reflectionsSig,
@@ -118,6 +121,7 @@ export function buildCurrentInstructions(): string {
   const { preferences } = useAppState.getState();
   const customInstructions = preferences.customInstructions || '';
   const customInstructionsEnabled = !!preferences.customInstructionsEnabled;
+  const disabledPromptPlugins = preferences.disabledPromptPlugins;
   const hostOs = useAppState.getState().serverInfo?.hostOs;
   const rtkAvailable = Boolean(useAppState.getState().serverInfo?.rtkAvailable);
   const selfReflections = getSelfReflections();
@@ -131,6 +135,7 @@ export function buildCurrentInstructions(): string {
         undefined,
         rtkAvailable,
         selfReflections,
+        disabledPromptPlugins,
       )
     : generateInstructionsCompact(
         enabledTools,
@@ -140,10 +145,11 @@ export function buildCurrentInstructions(): string {
         undefined,
         rtkAvailable,
         selfReflections,
+        disabledPromptPlugins,
       );
 }
 
-// Compact format-only prompt (no custom instructions) for inline parse-error retries.
+// Compact format-only prompt (no custom instructions or prompt plugins) for inline parse-error retries.
 export function buildCompactInstructions(): string {
   const enabledTools = getNormalizedEnabledTools();
   if (!enabledTools.length) return '';
@@ -158,6 +164,7 @@ export function buildCompactInstructions(): string {
     undefined,
     rtkAvailable,
     selfReflections,
+    promptPlugins.map(p => p.id),
   ).trim();
 }
 

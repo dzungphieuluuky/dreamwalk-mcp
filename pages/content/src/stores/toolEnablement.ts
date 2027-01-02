@@ -43,6 +43,10 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['df3e535507b7fe76', '577e768956fa75c5'],
     ['f2587c64479e9678', '577e768956fa75c5'],
     ['1544e02f4fd6fbe6', '577e768956fa75c5'],
+    ['df3e535507b7fe76', '4dea78c84a7d0f6f'],
+    ['f2587c64479e9678', '4dea78c84a7d0f6f'],
+    ['1544e02f4fd6fbe6', '4dea78c84a7d0f6f'],
+    ['577e768956fa75c5', '4dea78c84a7d0f6f'],
   ],
   'dreamwalk.edit': [
     ['5a9d60996e1c9a3a', '392d49bc5ee5f782'],
@@ -60,6 +64,12 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['ee53dd72425e4405', 'ccdbbe22d3df61b5'],
     ['3215414971526188', 'ccdbbe22d3df61b5'],
     ['df10a7b88b4ed1d4', 'ccdbbe22d3df61b5'],
+    ['5a9d60996e1c9a3a', 'b8f9a4be94e2a3c3'],
+    ['392d49bc5ee5f782', 'b8f9a4be94e2a3c3'],
+    ['ee53dd72425e4405', 'b8f9a4be94e2a3c3'],
+    ['3215414971526188', 'b8f9a4be94e2a3c3'],
+    ['df10a7b88b4ed1d4', 'b8f9a4be94e2a3c3'],
+    ['ccdbbe22d3df61b5', 'b8f9a4be94e2a3c3'],
   ],
   'dreamwalk.sh': [
     ['395629d00c413ea6', '67ca99b495227122'],
@@ -77,6 +87,12 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['9a866183855e2536', '770f93d7d491c51a'],
     ['f8312c14e8c1c8bb', '770f93d7d491c51a'],
     ['cad99aca24182e1f', '770f93d7d491c51a'],
+    ['395629d00c413ea6', '1dabf41f8ee84d82'],
+    ['67ca99b495227122', '1dabf41f8ee84d82'],
+    ['9a866183855e2536', '1dabf41f8ee84d82'],
+    ['f8312c14e8c1c8bb', '1dabf41f8ee84d82'],
+    ['cad99aca24182e1f', '1dabf41f8ee84d82'],
+    ['770f93d7d491c51a', '1dabf41f8ee84d82'],
   ],
   'dreamwalk.search': [
     ['bd611ac48779403d', '49f05be2a82c0256'],
@@ -85,6 +101,14 @@ export const APPROVED_BUILTIN_HASH_TRANSITIONS: Readonly<Record<string, Readonly
     ['bd611ac48779403d', '2b8cd0a5eabfd737'],
     ['49f05be2a82c0256', '2b8cd0a5eabfd737'],
     ['07d4e970dcb66f2c', '2b8cd0a5eabfd737'],
+    ['bd611ac48779403d', '4cfd0e19e9c3cd72'],
+    ['49f05be2a82c0256', '4cfd0e19e9c3cd72'],
+    ['07d4e970dcb66f2c', '4cfd0e19e9c3cd72'],
+    ['2b8cd0a5eabfd737', '4cfd0e19e9c3cd72'],
+  ],
+  'dreamwalk.job': [
+    ['1061f2cee21bcf3b', '2cb2c0cfb5779417'],
+    ['3e1e1908a5211dd7', '2cb2c0cfb5779417'],
   ],
 };
 

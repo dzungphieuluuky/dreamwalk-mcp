@@ -439,10 +439,8 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     description:
       `Read a text file with 1-indexed line numbers and optional start/end line range. ` +
       `Use instead of \`sh\` (\`cat\`/\`sed\`/\`head\`) for inspecting files; do not use on directories or binary files (max ${maxReadMiB} MiB). ` +
-      `Defaults: start=1, end=start+${DEFAULT_READ_MAX_LINES - 1} (${DEFAULT_READ_MAX_LINES} lines), hashline=false, max_bytes=${DEFAULT_READ_MAX_BYTES} (max ${MAX_READ_MAX_BYTES}). ` +
       `Set hashline=true before snapshot-based \`edit\` calls. ` +
-      `Returns "[path · lines A-B of N]" (plus "#TAG" when hashline=true) followed by numbered lines and continuation hints if truncated. ` +
-      `Example: {"path":"src/app.ts","start":1,"end":80,"hashline":true}.`,
+      `Returns "[path · lines A-B of N]" (plus "#TAG" when hashline=true) followed by numbered lines and continuation hints if truncated.`,
     parameters: ReadParamsSchema,
     output: { schema: ReadOutputSchema, render: renderReadOutput },
     annotations: { readOnlyHint: true, destructiveHint: false },
@@ -455,8 +453,7 @@ export const BUILTIN_TOOL_DEFINITIONS = [
       `Create, append, or edit a UTF-8 text file using snapshot line ranges (hashline). ` +
       `Use instead of \`sh\` heredocs or \`sed\` for file changes (max ${maxReadMiB} MiB, atomic write). ` +
       `Modes (default "hashline"): "hashline" uses snapshot+patch from a hashline read; "write" creates/overwrites content; "append" appends content. "undo" restores the last hashline edit within 10 seconds using its returned snapshot and path, with no body. ` +
-      `Returns a summary, new "#TAG", and context diff in hashline mode; fails with EDIT_* codes on stale snapshot, overlap, or invalid range without writing. ` +
-      `Example: {"path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402","patch":"PUT 2.=2:\\n+const x = 2;"}.`,
+      `Returns a summary, new "#TAG", and context diff in hashline mode; fails with EDIT_* codes on stale snapshot, overlap, or invalid range without writing.`,
     parameters: EditParamsSchema,
     output: {
       schema: EditOutputSchema,
@@ -471,9 +468,8 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     description:
       `Execute a shell command with bounded stdout/stderr and timeout. ` +
       `Use for builds, tests, git, or system tools; prefer \`read\`, \`edit\`, and \`search\` for file inspection, edits, and text search. ` +
-      `Defaults: timeout_ms=${DEFAULT_SH_TIMEOUT_MS} (min ${MIN_SH_TIMEOUT_MS}, max ${MAX_SH_TIMEOUT_MS}), stall_timeout_ms=30000 (0 disables idle detection), stream cap=${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
-      `Returns "[exit code · duration]" (or timeout header) plus captured stdout and optional "[stderr]" section. ` +
-      `Example: {"command":"git status -s && npm test","timeout_ms":${DEFAULT_SH_TIMEOUT_MS},"cwd":"."}.`,
+      `Stream cap is ${MAX_SH_STREAM_BYTES} bytes each for stdout and stderr; sensitive env keys/tokens are stripped automatically. ` +
+      `Returns "[exit code · duration]" (or timeout header) plus captured stdout and optional "[stderr]" section.`,
     parameters: ShParamsSchema,
     output: { schema: ShOutputSchema, render: renderShOutput },
     annotations: { readOnlyHint: false, destructiveHint: true },
@@ -485,9 +481,7 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     description:
       `Search text files by regex or literal query, returning bounded path:line:snippet hits. ` +
       `Use instead of \`sh\` (\`grep\`/\`rg\`) for codebase search; do not use to read whole files (use \`read\`). ` +
-      `Defaults: path=current working directory, case_sensitive=true, fixed_strings=false, max_results=${DEFAULT_SEARCH_MAX_RESULTS} (max ${MAX_SEARCH_RESULTS}); optional glob supports braces and leading ! negation. ` +
-      `Returns matching "path:line:snippet" lines and a truncation note when hits exceed max_results. ` +
-      `Example: {"query":"formatToolSignature","path":"packages","glob":"*.ts","max_results":${DEFAULT_SEARCH_MAX_RESULTS}}.`,
+      `Returns matching "path:line:snippet" lines and a truncation note when hits exceed max_results.`,
     parameters: SearchParamsSchema,
     output: { schema: SearchOutputSchema, render: renderSearchOutput },
     annotations: { readOnlyHint: true, destructiveHint: false },
@@ -500,8 +494,7 @@ export const BUILTIN_TOOL_DEFINITIONS = [
       `Read output or cancel a background job started by \`sh\` with background=true. ` +
       `Use action="read" with cursor and optional wait_ms (0-5000) to stream stdout/stderr, or action="cancel" to stop a running job. ` +
       `Do not pass PIDs or shell commands; jobs are scoped to the originating session and expire 5 minutes after completion. ` +
-      `Returns job state, ordered stdout/stderr records, nextCursor, hasMore, and exitCode/signal/errorClass on completion. ` +
-      `Example: {"action":"read","job_id":"job_0123456789abcdef","cursor":0,"wait_ms":1000}.`,
+      `Returns job state, ordered stdout/stderr records, nextCursor, hasMore, and exitCode/signal/errorClass on completion.`,
     parameters: JobParamsSchema,
     output: { schema: JobOutputSchema, render: renderJobOutput },
     annotations: { readOnlyHint: false, destructiveHint: false },

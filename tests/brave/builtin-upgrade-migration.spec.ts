@@ -68,8 +68,8 @@ test.describe('Step 4: builtin v1 -> v2 upgrade migration', () => {
     await expect(schemaCard.getByRole('status')).toHaveText('get_tool_schema finished');
     await schemaCard.getByRole('button', { name: 'Show details', exact: true }).click();
     const schemaPre = schemaCard.locator('.result-pre');
-    await expect(schemaPre).toContainText('Example:');
-    await expect(schemaPre).toContainText('Defaults:');
+    await expect(schemaPre).not.toContainText('Example:');
+    await expect(schemaPre).not.toContainText('outputSchema');
     await expect(schemaPre).toContainText('Returns');
     await expect(schemaPre).toContainText('"default": 65536');
     await expect(schemaPre).toContainText('"default": 50');

@@ -26,7 +26,6 @@ const liveV2Hashes: Record<string, string> = Object.fromEntries(
         description: t.description,
         inputSchema: t.inputSchema,
         annotations: t.annotations,
-        ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
       }),
     ];
   }),

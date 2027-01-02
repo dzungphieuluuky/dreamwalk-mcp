@@ -10,6 +10,7 @@ import {
   type ToolIdentity,
 } from '../../../../../../packages/core-protocol/src/tool-identity';
 import { formatToolSignature } from '../../../../../../packages/core-protocol/src/tool-signature';
+import { selectedPlugins } from './promptPlugins';
 
 const oneLiner = (d?: string): string => (d || '').split(/(?<=[.!?])\s/)[0].slice(0, 120);
 
@@ -81,17 +82,7 @@ function primaryTools<T extends PromptTool>(tools: T[]): T[] {
 }
 
 const RTK_INSTRUCTION_LINE = '* RTK: use `rtk` by default.';
-const SESSION_HANDOFF_LINE =
-  'When finishing a task, ask if the user wants a session handoff (env specs & current task state).';
-
-// Adapted from the pi coding agent system prompt structure (MIT, Earendil Inc.).
-const PI_PREAMBLE_LINE =
-  'You are a coding assistant. Help the user inspect files, run commands, and modify code through the Dreamwalk tools below.';
-const ALWAYS_PROMPT_RULES = [
-  'Be concise in your responses.',
-  'Show file paths clearly when working with files.',
-] as const;
-const PROMPT_RULES_HASH_VERSION = '|pi-rules-v1';
+const USER_REQUESTS_TRAILER = 'Here are the user requests:';
 
 export const coreSuiteFormat = (
   suite: { read: string; edit: string; sh: string; search?: string; hashline?: boolean; rtkAvailable?: boolean },
@@ -311,20 +302,24 @@ function fnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
-/** Include Hashline, RTK, and prompt-rules version so capability/text changes refresh inserted instructions. */
+/** Include Hashline, RTK, discovery, and active prompt plugins so capability/text changes refresh inserted instructions. */
 export function catalogHash(
   tools: Array<{ name: string; description: string }>,
   rtkAvailable = false,
   deferred = false,
+  disabledPromptPlugins?: readonly string[],
 ): string {
   const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
+  const activePlugins = selectedPlugins(disabledPromptPlugins)
+    .map(p => p.id)
+    .join(',');
   return fnv1aHex(
     sorted
       .map(tool => `${tool.name}|${oneLiner(tool.description)}${supportsHashline(tool) ? '|hashline' : ''}`)
       .join('\n') +
       (rtkAvailable ? '|rtk' : '') +
       (deferred ? '|discovery' : '') +
-      PROMPT_RULES_HASH_VERSION,
+      `|plugins:${activePlugins}`,
   );
 }
 
@@ -347,9 +342,9 @@ export function insertionTextFor(
   return { text, hash, isDelta: false };
 }
 
-function formatPromptRules(rules: readonly string[]): string {
-  const unique = [...new Set(rules.map(r => r.trim()).filter(Boolean))];
-  return unique.length ? `\n# Rules:\n\n${unique.map(r => `- ${r}`).join('\n')}\n\n` : '';
+function formatPromptPlugins(plugins: ReturnType<typeof selectedPlugins>, mode: 'full' | 'compact' | 'none'): string {
+  if (mode === 'none' || plugins.length === 0) return '';
+  return `\n${plugins.map(p => (mode === 'compact' ? p.compact : p.text)).join('\n\n')}\n`;
 }
 
 function formatCustomInstructions(customInstructions?: string, customInstructionsEnabled?: boolean): string {
@@ -384,11 +379,11 @@ function formatToolSchemas(
 
 type InstructionTool = PromptTool & { schema: string; description: string };
 
-function promptCatalog(tools: InstructionTool[], rtkAvailable: boolean) {
+function promptCatalog(tools: InstructionTool[], rtkAvailable: boolean, disabledPromptPlugins?: readonly string[]) {
   const kept = filterPromptTools(tools);
   const deferred = tools.some(t => t.promptEager === false);
   const managed = deferred || kept.some(t => t.promptEager);
-  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable, deferred)} · ${kept.length} tools`;
+  const catalogFooter = `catalog:${catalogHash(kept, rtkAvailable, deferred, disabledPromptPlugins)} · ${kept.length} tools`;
   return { kept, managed, catalogFooter };
 }
 
@@ -400,12 +395,13 @@ export const generateInstructionsCompact = (
   hostname?: string,
   rtkAvailable = false,
   selfReflections?: readonly string[],
+  disabledPromptPlugins?: readonly string[],
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
-  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable);
+  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable, disabledPromptPlugins);
   if (!managed && !kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
   const primary = managed ? primaryTools(kept) : kept;
@@ -459,44 +455,25 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
   const otherTools = tools.filter(t => !primaryNames.has(t.name));
   const showOtherTools = otherTools.length > 0 && (Boolean(suite) || tools.length > INDEX_NAMES_ONLY_THRESHOLD);
   const reflections = selfReflections && selfReflections.length > 0 ? selfReflections : [];
-  const conditionalRules: string[] = [];
-  if (suite?.search) {
-    conditionalRules.push(
-      `Use ${suite.read.name} and ${suite.search.name} to examine files instead of cat, sed, or grep via sh.`,
-    );
-  } else if (
-    !suite &&
-    primaryName &&
-    !kept.some(t => {
-      const role = promptRole(t);
-      return role === 'read' || role === 'search';
-    })
-  ) {
-    conditionalRules.push(`Use ${primaryName} for file operations like ls, rg, find.`);
-  }
-  const promptRulesForLevel = (level: 0 | 1 | 2): string =>
-    formatPromptRules(
-      level === 0 ? [] : level === 1 ? [...ALWAYS_PROMPT_RULES] : [...conditionalRules, ...ALWAYS_PROMPT_RULES],
-    );
+  const activePlugins = selectedPlugins(disabledPromptPlugins);
+  const footer = `${catalogFooter}\n${USER_REQUESTS_TRAILER}\n`;
   const assemble = (
     otherBlock: string,
     activeReflections: readonly string[] = reflections,
-    rulesLevel: 0 | 1 | 2 = 2,
+    pluginMode: 'full' | 'compact' | 'none' = 'full',
   ) =>
-    `${header}\n\n${PI_PREAMBLE_LINE}\n\n${mechanics}${jobs ? '\n' + jobs : ''}\n${otherBlock}${promptRulesForLevel(rulesLevel)}# Theory of mind:\n\n- Smallest fix, try to think how to improve with less code rather than more.\n- Think from first principles.\n- ${SESSION_HANDOFF_LINE}\n${formatSelfReflections(activeReflections)}${custom}  ${catalogFooter}\n`;
+    `${header}\n\n${mechanics}${jobs ? '\n' + jobs : ''}\n${otherBlock}${formatPromptPlugins(activePlugins, pluginMode)}${formatSelfReflections(activeReflections)}${custom}\n${footer}`;
 
   const fitWithReflectionTrim = (otherBlock: string): string => {
-    const full = assemble(otherBlock, reflections);
+    const full = assemble(otherBlock, reflections, 'full');
     if (estimatePromptTokens(full) <= HARD_PROMPT_TOKEN_BUDGET) return full;
+    const compact = assemble(otherBlock, reflections, 'compact');
+    if (estimatePromptTokens(compact) <= HARD_PROMPT_TOKEN_BUDGET) return compact;
     for (let drop = 1; drop <= reflections.length; drop++) {
-      const candidate = assemble(otherBlock, reflections.slice(drop));
+      const candidate = assemble(otherBlock, reflections.slice(drop), 'compact');
       if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
     }
-    const noReflections = assemble(otherBlock, []);
-    if (estimatePromptTokens(noReflections) <= HARD_PROMPT_TOKEN_BUDGET) return noReflections;
-    const alwaysOnly = assemble(otherBlock, [], 1);
-    if (estimatePromptTokens(alwaysOnly) <= HARD_PROMPT_TOKEN_BUDGET) return alwaysOnly;
-    return assemble(otherBlock, [], 0);
+    return assemble(otherBlock, [], 'none');
   };
 
   if (managed) {
@@ -508,16 +485,23 @@ ${isWin ? 'Edits: use PowerShell/rg/sd/ast-grep; avoid Bash heredocs unless "she
     return fitWithReflectionTrim(discovery + pins.map(t => t.name).join(', '));
   }
   if (!showOtherTools) return fitWithReflectionTrim('');
-  const ladder: Array<{ includeDescriptions: boolean; maxPerProvider: number | null }> = [
-    { includeDescriptions: true, maxPerProvider: null },
-    { includeDescriptions: false, maxPerProvider: null },
-    { includeDescriptions: false, maxPerProvider: 3 },
-    { includeDescriptions: false, maxPerProvider: 2 },
-    { includeDescriptions: false, maxPerProvider: 1 },
-    { includeDescriptions: false, maxPerProvider: 0 },
+  const ladder: Array<{
+    includeDescriptions: boolean;
+    maxPerProvider: number | null;
+    pluginMode: 'full' | 'compact' | 'none';
+  }> = [
+    { includeDescriptions: true, maxPerProvider: null, pluginMode: 'full' },
+    { includeDescriptions: true, maxPerProvider: null, pluginMode: 'compact' },
+    { includeDescriptions: false, maxPerProvider: null, pluginMode: 'full' },
+    { includeDescriptions: false, maxPerProvider: null, pluginMode: 'compact' },
+    { includeDescriptions: false, maxPerProvider: null, pluginMode: 'none' },
+    { includeDescriptions: false, maxPerProvider: 3, pluginMode: 'compact' },
+    { includeDescriptions: false, maxPerProvider: 2, pluginMode: 'compact' },
+    { includeDescriptions: false, maxPerProvider: 1, pluginMode: 'compact' },
+    { includeDescriptions: false, maxPerProvider: 0, pluginMode: 'compact' },
   ];
-  for (const options of ladder) {
-    const candidate = assemble(formatOtherToolsGrouped(otherTools, token, options));
+  for (const { pluginMode, ...options } of ladder) {
+    const candidate = assemble(formatOtherToolsGrouped(otherTools, token, options), reflections, pluginMode);
     if (estimatePromptTokens(candidate) <= HARD_PROMPT_TOKEN_BUDGET) return candidate;
   }
   return fitWithReflectionTrim(
@@ -533,15 +517,17 @@ export const generateInstructionsJson = (
   hostname?: string,
   rtkAvailable = false,
   selfReflections?: readonly string[],
+  disabledPromptPlugins?: readonly string[],
 ): string => {
   if (!tools || tools.length === 0) {
     return '# No tools available\n\nConnect to the MCP server to see available tools.';
   }
 
-  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable);
+  const { kept, managed, catalogFooter } = promptCatalog(tools, rtkAvailable, disabledPromptPlugins);
   if (!managed && !kept.length) return `# No compatible shell tool enabled\n\n${catalogFooter}`;
 
   const suite = resolveCoreSuite(kept);
+  const footer = `${catalogFooter}\n${USER_REQUESTS_TRAILER}\n`;
   const base = generateInstructionsCompact(
     tools,
     customInstructions,
@@ -550,9 +536,10 @@ export const generateInstructionsJson = (
     hostname,
     rtkAvailable,
     selfReflections,
+    disabledPromptPlugins,
   )
     .replace(/^\[Dreamwalk MCP Instructions\]/, '[Dreamwalk Operational Instructions]')
-    .replace(`\n  ${catalogFooter}\n`, '');
+    .replace(`\n${footer}`, '');
   const schemas = kept.length ? formatToolSchemas(kept, Boolean(suite)) : '';
-  return `${base}${schemas}\n${catalogFooter}\n`;
+  return `${base}${schemas}\n${footer}`;
 };

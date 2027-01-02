@@ -74,6 +74,7 @@ export interface UserPreferences {
   isMinimized: boolean;
   customInstructions: string;
   customInstructionsEnabled: boolean;
+  disabledPromptPlugins?: string[];
   promptMode: 'full' | 'compact'; // Instruction generator to use; default 'compact'
   autoDiscovery: boolean; // Auto-run tool_lookup/get_tool_schema even if autoExecute off; default false
 }

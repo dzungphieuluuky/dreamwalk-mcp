@@ -326,7 +326,6 @@ describe('Phase 6 · #9 Provider/endpoint-scoped enablement & rug-pull pinning',
           description: t.description,
           inputSchema: t.inputSchema,
           annotations: t.annotations,
-          ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
         }),
       ]),
     );

@@ -178,6 +178,7 @@ export const initialUserPreferences: UserPreferences = {
   isMinimized: false,
   customInstructions: '',
   customInstructionsEnabled: false,
+  disabledPromptPlugins: [],
   promptMode: 'compact',
   autoDiscovery: false,
   autoInsertDelay: 2,

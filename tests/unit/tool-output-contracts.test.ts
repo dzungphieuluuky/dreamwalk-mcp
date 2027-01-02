@@ -992,7 +992,10 @@ describe('5. Rug-pull hash upgrade migration (v1->v4, v2->v4, v3->v4)', () => {
   const computeLiveBuiltinHashes = (): Record<string, string> => {
     const tools = readJsonArtifact<RawToolSchema[]>(BUILTIN_SCHEMA_JSON_PATH);
     return Object.fromEntries(
-      tools.map(t => [`dreamwalk.${t.name}`, toolDefinitionHash({ ...t, name: `dreamwalk.${t.name}` })]),
+      tools.map(t => {
+        const { outputSchema, ...rest } = t;
+        return [`dreamwalk.${t.name}`, toolDefinitionHash({ ...rest, name: `dreamwalk.${t.name}` })];
+      }),
     );
   };
 

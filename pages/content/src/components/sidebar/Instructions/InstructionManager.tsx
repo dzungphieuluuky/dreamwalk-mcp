@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { generateInstructionsCompact, generateInstructionsJson } from './instructionGeneratorCompact';
+import { promptPlugins } from './promptPlugins';
 import { useUserPreferences, useToolEnablement, useAppState } from '../../../stores/appState';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
@@ -106,12 +107,14 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
       undefined,
       rtkAvailable,
       selfReflections,
+      preferences.disabledPromptPlugins,
     );
   }, [
     enabledTools,
     customInstructions,
     customInstructionsEnabled,
     preferences.promptMode,
+    preferences.disabledPromptPlugins,
     hostOs,
     rtkAvailable,
     selfReflections,
@@ -183,6 +186,23 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
     clearSelfReflections();
   }, []);
 
+  const disabledPlugins = preferences.disabledPromptPlugins || [];
+  const handlePluginToggle = useCallback(
+    (pluginId: string, enabled: boolean) => {
+      const next = enabled
+        ? disabledPlugins.filter(id => id !== pluginId)
+        : disabledPlugins.includes(pluginId)
+          ? disabledPlugins
+          : [...disabledPlugins, pluginId];
+      try {
+        updatePreferences({ disabledPromptPlugins: next });
+      } catch (error) {
+        logMessage(`Error saving prompt plugin toggle: ${error}`);
+      }
+    },
+    [disabledPlugins, updatePreferences],
+  );
+
   return (
     <div className="space-y-3 pt-1">
       <div className={CARD_CLS}>
@@ -234,6 +254,30 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ tools }) => {
               )}
             </div>
           )}
+        </div>
+      </div>
+
+      <div className={CARD_CLS}>
+        <div className={HDR_CLS}>
+          <span className={LBL_CLS}>Prompt Sections</span>
+        </div>
+        <div className={cn(BODY_CLS, 'space-y-1.5')}>
+          {promptPlugins.map(plugin => {
+            const enabled = !disabledPlugins.includes(plugin.id);
+            return (
+              <label
+                key={plugin.id}
+                className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={e => handlePluginToggle(plugin.id, e.target.checked)}
+                  className="h-4 w-4 rounded accent-indigo-600"
+                />
+                <span>{plugin.title}</span>
+              </label>
+            );
+          })}
         </div>
       </div>
 
