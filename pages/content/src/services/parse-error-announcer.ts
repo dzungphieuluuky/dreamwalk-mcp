@@ -23,7 +23,7 @@ export type ParseErrorReason =
   'invalid_header' | 'invalid_jsonl' | 'split_fence' | 'stalled_stream' | 'plain_text_unparsed';
 export type ParseErrorAnnouncementStatus = 'dispatched' | 'capped' | 'duplicate' | 'skipped';
 
-const HEADER_SKELETON = 'Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}';
+const HEADER_SKELETON = 'Use: // @dw:run <TOKEN> #1 (optional {"timeout_ms":60000,"cwd":"/repo"})';
 
 const announcedCards = new Set<string>();
 // Delivery retries may clear announcedCards without a new model response.
@@ -58,13 +58,13 @@ export function getParseErrorAnnouncementCount(): number {
 function getRepairHint(reason: ParseErrorReason): string {
   switch (reason) {
     case 'invalid_header':
-      return `Almost! Fix the @@DW_CALL header JSON (id, tool) and resend—skip apologies, just emit the block.\n${HEADER_SKELETON}`;
+      return `Almost! Fix the // @dw:run header (<TOKEN> #<ID>) and resend—skip apologies, just emit the block.\n${HEADER_SKELETON}`;
     case 'split_fence':
-      return 'Fence split mid-block—wrap the exact same call in ~~~~text (or "encoding":"base64") and send it again. Skip apologies.';
+      return 'Fence split mid-block—wrap the exact same call in ````js ... ```` and send it again. Skip apologies.';
     case 'stalled_stream':
-      return 'Stream ended before the tool call block finished—resend the complete fenced ~~~text @@DW_CALL ... @@DW_END block (or use "encoding":"base64").';
+      return 'Stream ended before the code block finished—resend the complete fenced ```js // @dw:run <TOKEN> #1 ... // @dw:end <TOKEN> #1 block.';
     case 'plain_text_unparsed':
-      return 'Emit one valid fenced ~~~text @@DW_CALL ... @@DW_END block—do not output bare JSON, XML, or partial markers.';
+      return 'Emit one valid fenced ```js // @dw:run <TOKEN> #1 ... // @dw:end <TOKEN> #1 block—do not output bare JSON, XML, or partial markers.';
     case 'invalid_jsonl':
     default:
       return 'Tiny syntax snag in the call block. Fix the JSON and resend—ready to run. Skip apologies.';

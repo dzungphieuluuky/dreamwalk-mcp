@@ -16,8 +16,8 @@
 
   const ATTRIBUTE_PREFIX = 'cm-editor-data-attribute';
 
-  // Function call pattern detection (v2 @@DW_CALL envelope only)
-  const FUNCTION_CALL_PATTERNS = [/@@DW_CALL\b/, /@@DW_END\b/];
+  // Function call pattern detection (V3 // @dw:run Code Mode blocks only)
+  const FUNCTION_CALL_PATTERNS = [/\/\/[ \t]*@dw:run\b/, /\/\/[ \t]*@dw:end\b/];
 
   // Track monitored editors and their data
   const monitoredEditors = new WeakSet();
@@ -151,7 +151,7 @@
       '',
     );
 
-    return cleanedContent.includes('@@DW_CALL') || cleanedContent.includes('@@DW_END');
+    return cleanedContent.includes('@dw:run') || cleanedContent.includes('@dw:end');
   }
 
   function hideEditor(cmEditor) {

@@ -17,15 +17,20 @@ import { literalRows } from '../../pages/content/src/render_prescript/src/parser
 import { GoogleRequest } from '../../pages/content/src/google-request';
 import { incident, literal } from '../google-literal';
 
-it.each([generateInstructionsCompact, generateInstructionsJson])('reinforces the Google stop rule once', generate => {
-  const prompt = generate([{ name: 'sample.start_process', description: 'Fixture', schema: '{}' }]);
-  expect(prompt.match(/Do not append commentary or repeat the call/g)).toHaveLength(1);
-  expect(prompt).toMatch(/^~~~text\n@@DW_CALL [A-HJ-NP-Z2-9]{6} [\s\S]*?\n@@DW_END [A-HJ-NP-Z2-9]{6} 1\n~~~$/m);
-  expect(prompt).not.toContain('````jsonl');
-});
+it.each([generateInstructionsCompact, generateInstructionsJson])(
+  'emits one fenced // @dw:run example with stop rule',
+  generate => {
+    const prompt = generate([{ name: 'sample.start_process', description: 'Fixture', schema: '{}' }]);
+    expect(prompt).toMatch(/stop, wait for `<function_result>`/i);
+    expect(prompt).toMatch(
+      /^```js\n\/\/ @dw:run [A-HJ-NP-Z2-9]{6} #1[\s\S]*?\n\/\/ @dw:end [A-HJ-NP-Z2-9]{6} #1\n```$/m,
+    );
+    expect(prompt).not.toContain('````jsonl');
+  },
+);
 
 it('recognizes only a byte-for-byte repeat after the complete literal body', () => {
-  expect(literalRows(incident()).trailing).toMatchObject({ tool: 'sample.start_process', id: '5', repeated: true });
+  expect(literalRows(incident()).trailing).toMatchObject({ tool: 'dreamwalk.run', id: '5', repeated: true });
   for (const other of [
     literal.replace('script.sh', 'other.sh'),
     literal.replace('5000', '5001'),
@@ -33,7 +38,7 @@ it('recognizes only a byte-for-byte repeat after the complete literal body', () 
   ]) {
     expect(literalRows(incident(other)).trailing?.repeated).toBe(false);
   }
-  expect(literalRows(incident().replace('@@DW_END GGLTST 5', '@@DW_END GGLTST 4')).trailing).toBeUndefined();
+  expect(literalRows(incident().replace('// @dw:end GGLTST #5', '// @dw:end GGLTST #4')).trailing).toBeUndefined();
 });
 
 it('reserves one reminder before sending and stops after a second rejection', async () => {
@@ -69,18 +74,17 @@ it('leaves ambiguous or historical turns for manual review', () => {
 });
 
 it('requires a confirmed send and a single clean replacement with matching identity', async () => {
-  for (const texts of [
-    [literal, literal],
-    [literal.replaceAll('"id":5', '"id":6').replace('GGLTST 5', 'GGLTST 6')],
-    [literal.replace('sample.', 'other.')],
-  ]) {
+  for (const texts of [[literal, literal], [literal.replaceAll('#5', '#6')]]) {
     const request = new GoogleRequest();
-    await request.correct('5', 'sample.start_process', async () => true);
+    await request.correct('5', 'dreamwalk.run', async () => true);
     expect(request.inspect(texts, true).allow).toBe(false);
     expect(request.inspect([literal], true).allow).toBe(false);
   }
+  const wrongTool = new GoogleRequest();
+  await wrongTool.correct('5', 'other.tool', async () => true);
+  expect(wrongTool.inspect([literal], true).allow).toBe(false);
   const failed = new GoogleRequest();
-  await failed.correct('5', 'sample.start_process', async () => false);
+  await failed.correct('5', 'dreamwalk.run', async () => false);
   expect(failed.inspect([literal], true).allow).toBe(false);
 });
 
@@ -89,16 +93,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it('reads highlighted @@DW_CALL spans without including the language label or copy footer', () => {
+it('reads highlighted // @dw:run spans without including the language label or copy footer', () => {
   document.body.innerHTML = `<div class="aiModeUiCodeBlock__Container">
-    <div class="GlO4G">text</div><pre><code><span>@@DW_CALL GGLTST {"id":1,"tool":"sample.echo"}</span>
-<span>{"message":"Hello 🦀"}</span></code></pre>
+    <div class="GlO4G">js</div><pre><code><span>// @dw:run GGLTST #1</span>
+<span>return "Hello 🦀";</span></code></pre>
     <button aria-label="Copy code text to clipboard.">Use code with caution.</button></div>`;
   const block = document.querySelector('pre')!;
   expect(containsJSONFunctionCalls(block).isComplete).toBe(false);
-  block.querySelector('code')!.append('\n@@DW_END GGLTST 1');
-  expect(containsJSONFunctionCalls(block)).toMatchObject({ isComplete: true, invokeName: 'sample.echo' });
-  expect(extractJSONParameters(jsonBlockText(block))).toEqual({ message: 'Hello 🦀' });
+  block.querySelector('code')!.append('\n// @dw:end GGLTST #1');
+  expect(containsJSONFunctionCalls(block)).toMatchObject({ isComplete: true, invokeName: 'dreamwalk.run' });
+  expect(extractJSONParameters(jsonBlockText(block))).toEqual({ code: 'return "Hello 🦀";' });
 });
 
 it('distinguishes the microphone, hidden Stop and disabled or enabled Send controls', async () => {

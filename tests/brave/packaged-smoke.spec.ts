@@ -27,7 +27,7 @@ test('packaged extension stages a result under strict CSP without submitting the
   await turnAndRun(page, call('echo', 1, marker));
   await page.locator('.chip').filter({ hasText: 'Tool result' }).click();
   const receipt = await page.locator('.preview-body').innerText();
-  expect(receipt).toContain('dw-result-001-sample-echo.txt');
+  expect(receipt).toContain('dw-result-001-dreamwalk-run.txt');
   attachmentPrompt(receipt);
   const file = page.locator('input[type=file]');
   expect(await file.evaluate((input: HTMLInputElement) => input.files?.[0]?.text())).toContain(marker);

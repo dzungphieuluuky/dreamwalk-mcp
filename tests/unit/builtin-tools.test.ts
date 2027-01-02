@@ -22,7 +22,7 @@ afterEach(() => {
 
 describe('BUILTIN_TOOLS metadata', () => {
   it('defines read, edit, sh, and search with expected annotations', () => {
-    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
+    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job', 'run']);
     const byName = Object.fromEntries(BUILTIN_TOOLS.map(t => [t.name, t]));
     expect(byName.read.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     expect(byName.edit.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
@@ -696,17 +696,19 @@ describe('DreamwalkServerManager builtinTools integration', () => {
     await manager.close();
   });
 
-  it('registers dreamwalk.read, dreamwalk.edit, dreamwalk.sh, dreamwalk.search and supports prefixed and unprefixed calls', async () => {
+  it('registers dreamwalk.run eagerly and dreamwalk.read, dreamwalk.edit, dreamwalk.sh, dreamwalk.search, dreamwalk.job deferred', async () => {
     const manager = new DreamwalkServerManager({ builtinTools: true });
     const list = (await manager.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' }))!;
-    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual([
-      'dreamwalk.read',
-      'dreamwalk.edit',
-      'dreamwalk.sh',
-      'dreamwalk.search',
-    ]);
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(['dreamwalk.run']);
+    const deferred = (await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+      params: { cursor: list.result.nextCursor },
+    }))!;
+    const allTools = [...list.result.tools, ...deferred.result.tools];
     const byName = Object.fromEntries(
-      list.result.tools.map((t: { name: string; annotations?: unknown }) => [t.name, t]),
+      allTools.map((t: { name: string; inputSchema?: any; annotations?: unknown }) => [t.name, t]),
     );
     expect(byName['dreamwalk.read'].inputSchema.properties.hashline.type).toBe('boolean');
     expect(byName['dreamwalk.read'].annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });

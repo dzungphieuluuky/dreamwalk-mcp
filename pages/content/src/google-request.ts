@@ -16,6 +16,7 @@ export class GoogleRequest {
     let allow = !literals.some(parsed => parsed?.trailing);
     if (this.correction) {
       allow =
+        allow &&
         fresh &&
         this.correction.waiting &&
         single?.call?.tool === this.correction.tool &&

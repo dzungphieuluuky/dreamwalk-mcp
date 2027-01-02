@@ -273,8 +273,8 @@ export const checkForUnprocessedFunctionCalls = (): number => {
   return processedCount;
 };
 
-// @@DW_CALL v2 envelope text. textContent is read once by the caller.
-const hasCallPattern = (text: string, _allowArray = false): boolean => text.includes('@@DW_CALL');
+// V3 // @dw:run Code Mode block text. textContent is read once by the caller.
+const hasCallPattern = (text: string, _allowArray = false): boolean => text.includes('@dw:run');
 
 /**
  * Start direct monitoring of content for function calls

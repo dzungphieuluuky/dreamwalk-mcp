@@ -1,3 +1,3 @@
-// Canonical parser entrypoint: @@DW_CALL v2 envelopes only.
+// Canonical parser entrypoint: // @dw:run Code Mode blocks only.
 export * from './literalCommand';
 export * from './jsonFunctionParser';

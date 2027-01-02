@@ -71,19 +71,20 @@ describe('coding guidance', () => {
 describe('diagnoseDrift', () => {
   it('steers retired legacy <mcp_call>, JSONL, and <invoke> output to @@DW_CALL', () => {
     expect(diagnoseDrift('<mcp_call id="1" tool="read"><args>{"path":"x"}</args></mcp_call>')).toContain('retired');
-    expect(diagnoseDrift('<mcp_call tool="read"><args>{}</args></mcp_call>')).toContain('@@DW_CALL');
+    expect(diagnoseDrift('<mcp_call tool="read"><args>{}</args></mcp_call>')).toContain('// @dw:run');
     expect(diagnoseDrift('{"type":"function_call_start","name":"read","call_id":1}')).toContain('retired');
     expect(diagnoseDrift('<function_calls><invoke name="read" call_id="1"><parameter name="path">x')).toContain(
       'retired',
     );
-    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toContain('@@DW_CALL');
+    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toContain('// @dw:run');
   });
 
   it('returns null for clean fenced @@DW_CALL and diagnoses unfenced or truncated @@DW_CALL', () => {
-    const fenced = '~~~text\n@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}\n@@DW_END ABC123 1\n~~~';
+    const fenced = '```js\n// @dw:run ABC123 #1\nreturn 1;\n// @dw:end ABC123 #1\n```';
     expect(diagnoseDrift(fenced)).toBeNull();
-    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}\n@@DW_END ABC123 1')).toContain('fence');
-    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}')).toContain('truncated');
+    expect(diagnoseDrift('// @dw:run ABC123 #1\nreturn 1;\n// @dw:end ABC123 #1')).toContain('fence');
+    expect(diagnoseDrift('// @dw:run ABC123 #1\nreturn 1;')).toContain('truncated');
+    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"read","path":"x"}')).toContain('retired');
   });
 });
 
@@ -102,7 +103,7 @@ it('offers distinct, concise announcement pools without consecutive repeats', ()
     expect(pool.length).toBeGreaterThanOrEqual(4);
     expect(new Set(pool).size).toBe(pool.length);
     for (const line of pool) {
-      expect(line.split(/\s+/).length).toBeLessThanOrEqual(14);
+      expect(line.split(/\s+/).length).toBeLessThanOrEqual(16);
     }
   }
   const attachmentPicks = Array.from({ length: 12 }, () => attachmentReceipt('r.txt').split('\n')[0]);

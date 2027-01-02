@@ -173,8 +173,28 @@ export const JobParamsSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const RunParamsSchema = Type.Object(
+  {
+    code: Type.String({
+      minLength: 1,
+      description: 'JavaScript body (Node ESM, top-level await/return) with access to the `mcp` SDK.',
+    }),
+    timeout_ms: Type.Optional(
+      Type.Integer({
+        minimum: MIN_SH_TIMEOUT_MS,
+        maximum: MAX_SH_TIMEOUT_MS,
+        default: 60_000,
+        description: 'Execution timeout in milliseconds (default 60000).',
+      }),
+    ),
+    cwd: Type.Optional(Type.String({ description: 'Optional working directory inside a mounted root.' })),
+  },
+  { additionalProperties: false },
+);
+
 export type SearchArgs = Static<typeof SearchParamsSchema>;
 export type JobArgs = Static<typeof JobParamsSchema>;
+export type RunArgs = Static<typeof RunParamsSchema>;
 
 // Strictly structural output schemas (zero description prose) to minimize bundle and wire overhead.
 export const ReadOutputSchema = Type.Object(
@@ -322,11 +342,39 @@ export const SearchOutputSchema = Type.Object(
   { additionalProperties: false },
 );
 
+const RunDiagnosticItemSchema = Type.Object(
+  {
+    path: Type.String(),
+    ok: Type.Boolean(),
+    error: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+
+export const RunOutputSchema = Type.Object(
+  {
+    ok: Type.Boolean(),
+    runId: Type.String(),
+    value: Type.Optional(Type.Unknown()),
+    valuePreview: Type.Optional(Type.String()),
+    stdout: Type.String(),
+    stderr: Type.String(),
+    truncated: Type.Boolean(),
+    artifactId: Type.Union([Type.String(), Type.Null()]),
+    durationMs: Type.Integer({ minimum: 0 }),
+    tainted: Type.Boolean(),
+    error: Type.Optional(Type.String()),
+    diagnostics: Type.Optional(Type.Array(RunDiagnosticItemSchema)),
+  },
+  { additionalProperties: false },
+);
+
 export type ReadOutput = Static<typeof ReadOutputSchema>;
 export type EditOutput = Static<typeof EditOutputDiscriminatedSchema>;
 export type ShOutput = Static<typeof ShOutputSchema>;
 export type SearchOutput = Static<typeof SearchOutputSchema>;
 export type JobOutput = Static<typeof JobOutputSchema>;
+export type RunOutput = Static<typeof RunOutputSchema>;
 
 export function renderReadOutput(_args: ReadArgs, value: ReadOutput): ToolTextContent[] {
   const label = value.snapshot ? `${value.path}#${value.snapshot}` : value.path;
@@ -429,6 +477,16 @@ export function renderJobOutput(_args: JobArgs, value: JobOutput): ToolTextConte
   return [{ type: 'text', text: formatJobOutput(value) }];
 }
 
+export function renderRunOutput(_args: RunArgs, value: RunOutput): ToolTextContent[] {
+  const base = value.ok
+    ? value.stdout || (value.valuePreview ?? JSON.stringify(value.value ?? null))
+    : value.error || 'Code Mode failed';
+  const failedDiags = (value.diagnostics ?? []).filter(d => !d.ok);
+  if (failedDiags.length === 0) return [{ type: 'text', text: base }];
+  const diagLines = failedDiags.map(d => `${d.path}: ${d.error ?? 'Syntax error'}`).join('\n');
+  return [{ type: 'text', text: `${base}\n[diagnostics]\n${diagLines}` }];
+}
+
 const noopExecute = () => {
   throw new Error('Schema-only builtin definition; execute via scripts/proxy/builtin-tools.mjs');
 };
@@ -501,18 +559,18 @@ export const BUILTIN_TOOL_DEFINITIONS = [
     isConcurrencySafe: false,
     execute: noopExecute,
   }),
+  defineTool({
+    name: 'run',
+    description:
+      `Execute sandboxed JavaScript (Node ESM) with the \`mcp\` SDK and top-level await. ` +
+      `Chain file, shell, search, browser, and MCP tool calls, discovery, and artifact access in one run. ` +
+      `Returns structured output, stdout/stderr, artifactId when truncated, and inline syntax diagnostics.`,
+    parameters: RunParamsSchema,
+    output: { schema: RunOutputSchema, render: renderRunOutput },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+    isConcurrencySafe: false,
+    execute: noopExecute,
+  }),
 ] as const;
 
 export const BUILTIN_TOOL_SCHEMAS = projectToolSchemas(BUILTIN_TOOL_DEFINITIONS);
-
-export function deriveBuiltinEnvelopeKeys() {
-  const keysOf = (schema: { properties: Record<string, unknown> }, omit: readonly string[] = []): string[] =>
-    Object.keys(schema.properties).filter(k => !omit.includes(k));
-  return {
-    read: ['id', 'tool', ...keysOf(ReadParamsSchema)],
-    editHashline: ['id', 'tool', ...keysOf(EditHashlineBranch, ['patch']), 'encoding'],
-    editContent: ['id', 'tool', ...keysOf(EditContentBranch, ['content']), 'encoding'],
-    search: ['id', 'tool', ...keysOf(SearchParamsSchema)],
-    shell: ['id', 'tool', ...keysOf(ShParamsSchema, ['command']), 'encoding'],
-  };
-}

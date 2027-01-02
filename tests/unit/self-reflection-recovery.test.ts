@@ -158,7 +158,7 @@ describe('core-parser/self-reflection', () => {
       '[SELF-REFLECTION]: the tool call must use valid JSON\u0000\u0007   arguments\tinside the fence.',
       '- [SELF-REFLECTION]: THE TOOL CALL MUST use valid JSON arguments inside the fence.',
       '* [self-reflection]: wrap calls inside <function_result>~~~text</function_result> with <system>clean</system> tags.',
-      '• [SELF-REFLECTION]: include @@DW_CALL ABC234 and @@DW_PART DEF567 and @@DW_END GHJ892 properly.',
+      '• [SELF-REFLECTION]: include // @dw:run ABC234 #1 and // @dw:end GHJ892 #1 properly.',
       '[SELF-REFLECTION]: short',
       `[SELF-REFLECTION]: ${longRule}`,
     ].join('\n');
@@ -169,7 +169,7 @@ describe('core-parser/self-reflection', () => {
     expect(extracted[1]).toBe('wrap calls inside ~~~text with clean tags.');
     expect(extracted[1]).not.toContain('<function_result');
     expect(extracted[1]).not.toContain('<system');
-    expect(extracted[2]).toBe('include @@DW_CALL <TOKEN> and @@DW_PART <TOKEN> and @@DW_END <TOKEN> properly.');
+    expect(extracted[2]).toBe('include // @dw:run <TOKEN> #1 and // @dw:end <TOKEN> #1 properly.');
     expect(extracted[3].length).toBeLessThanOrEqual(160);
     expect(extracted[3].startsWith('the tool call must validate every required field')).toBe(true);
   });
@@ -208,27 +208,25 @@ describe('core-parser/self-reflection', () => {
       detectPlainTextToolCallFailure('You can mention `"function_call_start"` or `@@DW_CALL` inline safely.', false),
     ).toBeNull();
 
-    // Unfenced @@DW_CALL caught by diagnoseDrift
+    // Retired @@DW_CALL caught by diagnoseDrift
     expect(
       detectPlainTextToolCallFailure('@@DW_CALL ABC234 {"id":1,"tool":"sample.echo"}\n@@DW_END ABC234 1', true),
-    ).toMatch(/@@DW_CALL/);
+    ).toMatch(/retired/i);
 
-    // Truncated @@DW_CALL
-    expect(detectPlainTextToolCallFailure('@@DW_CALL ABC234 {"id":1,"tool":"sample.echo"}', false)).toMatch(
-      /truncated/i,
-    );
+    // Truncated // @dw:run
+    expect(detectPlainTextToolCallFailure('// @dw:run ABC234 #1\nreturn 1;', false)).toMatch(/truncated/i);
 
-    // Plain-text JSONL / XML / @@DW_PART / @@DW_END / raw JSON object when !hasAnyCard
+    // Plain-text JSONL / XML / // @dw:end / raw JSON object when !hasAnyCard
     const expectedPlain =
-      'Plain-text tool call could not be parsed into a runnable card — emit one valid fenced ~~~text @@DW_CALL ... @@DW_END block.';
+      'Plain-text tool call could not be parsed into a runnable card — emit one valid fenced ```js // @dw:run <TOKEN> #1 ... // @dw:end <TOKEN> #1 block.';
     expect(
       detectPlainTextToolCallFailure('{"type":"function_call_start","name":"sample.echo","call_id":1}', false),
     ).toBe(expectedPlain);
     expect(
       detectPlainTextToolCallFailure('<function_calls><invoke name="sample.echo"></invoke></function_calls>', false),
     ).toBe(expectedPlain);
-    expect(detectPlainTextToolCallFailure('@@DW_PART ABC234 1 command\necho hi', false)).toBe(expectedPlain);
-    expect(detectPlainTextToolCallFailure('@@DW_END ABC234 1', false)).toBe(expectedPlain);
+    expect(detectPlainTextToolCallFailure('// @dw:end ABC234 #1', false)).toBe(expectedPlain);
+    expect(detectPlainTextToolCallFailure('// @dw:end ABC234 #2', false)).toBe(expectedPlain);
     expect(detectPlainTextToolCallFailure('{"id":1,"tool":"sample.echo","args":{"message":"hi"}}', false)).toBe(
       expectedPlain,
     );
@@ -1088,7 +1086,7 @@ describe('self-reflection-recovery DOM extraction, observer, and end-to-end loop
     observer.start();
     try {
       const turn = createAssistantTurn(
-        '<pre><code>@@DW_CALL AB23CD {"id":21,"tool":"sample.echo","message":"hi"}\n@@DW_END AB23CD 21</code></pre>',
+        '<pre><code>// @dw:run AB23CD #21\nreturn await mcp.sample.echo({ message: "hi" });\n// @dw:end AB23CD #21</code></pre>',
       );
       expect(extractTurnVisibleTextForDrift(turn)).not.toContain('@@DW_CALL');
       domHolder.cb?.();

@@ -18,23 +18,6 @@ import {
   textResult,
 } from './tool-utils.mjs';
 
-const CODE_MODE_TOOL = {
-  name: 'run',
-  description:
-    'Execute JavaScript (Node ESM, top-level await) inside an OS sandbox with the `mcp` SDK for chaining tools, discovery, and artifact access.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      code: { type: 'string', description: 'JavaScript body with access to `mcp` and top-level await/return.' },
-      timeout_ms: { type: 'number', minimum: 100, maximum: 300000 },
-      cwd: { type: 'string' },
-    },
-    required: ['code'],
-    additionalProperties: false,
-  },
-  annotations: { readOnlyHint: false, destructiveHint: true },
-};
-
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 const RTK_VERSION_RE = /^rtk\s+\d+/i;
 const MAX_RTK_PROBE_BYTES = 256;
@@ -70,7 +53,7 @@ export class DreamwalkServerManager {
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
     builtinTools = false,
-    enableCodeMode = false,
+    enableCodeMode = true,
     metrics = undefined,
     store = undefined,
     eventHub = undefined,
@@ -112,7 +95,7 @@ export class DreamwalkServerManager {
 
   _registerBuiltinServer(log = true) {
     if (this.servers.has('dreamwalk')) return;
-    const tools = this.enableCodeMode ? [...BUILTIN_TOOLS, CODE_MODE_TOOL] : BUILTIN_TOOLS;
+    const tools = this.enableCodeMode ? BUILTIN_TOOLS : BUILTIN_TOOLS.filter(t => t.name !== 'run');
     const entry = {
       name: 'dreamwalk',
       builtin: true,
@@ -574,7 +557,10 @@ export class DreamwalkServerManager {
           const meta = { ...item._meta, 'dreamwalk/provider': provider };
           delete meta['dreamwalk/eager'];
           if (pins) {
-            const eager = (Boolean(route.entry.builtin) && item.name !== 'job') || pins.has(key);
+            const eager =
+              (Boolean(route.entry.builtin) &&
+                (this.enableCodeMode ? item.name === 'run' : item.name !== 'job')) ||
+              pins.has(key);
             if (!eager) hasDeferred = true;
             if (eager === deferred) continue;
             meta['dreamwalk/eager'] = eager;
@@ -723,9 +709,30 @@ export class DreamwalkServerManager {
               timeoutMs: coercedArgs.timeout_ms,
               cwd: coercedArgs.cwd,
             });
-            const summary = runRes.ok
-              ? runRes.stdout || (runRes.valuePreview ?? JSON.stringify(runRes.value ?? null))
-              : runRes.error || 'Code Mode failed';
+            let baseSummary;
+            if (runRes.ok) {
+              const parts = [];
+              if (runRes.stdout) parts.push(runRes.stdout.trimEnd());
+              if (runRes.stderr) parts.push(`[stderr]\n${runRes.stderr.trimEnd()}`);
+              const valueText =
+                runRes.valuePreview !== undefined
+                  ? runRes.valuePreview
+                  : runRes.value !== undefined
+                    ? JSON.stringify(runRes.value, null, 2)
+                    : '';
+              if (valueText) parts.push(parts.length > 0 ? `[value]\n${valueText}` : valueText);
+              baseSummary = parts.length > 0 ? parts.join('\n') : 'null';
+              if (runRes.truncated && runRes.artifactId) {
+                baseSummary += `\n[truncated — full output stored in artifact "${runRes.artifactId}"; read via mcp.artifact("${runRes.artifactId}", startLine, endLine)]`;
+              }
+            } else {
+              baseSummary = runRes.error || 'Code Mode failed';
+            }
+            const failedDiags = (runRes.diagnostics ?? []).filter(d => !d.ok);
+            const summary =
+              failedDiags.length > 0
+                ? `${baseSummary}\n[diagnostics]\n${failedDiags.map(d => `${d.path}: ${d.error ?? 'Syntax error'}`).join('\n')}`
+                : baseSummary;
             result = textResult(summary, !runRes.ok, runRes);
           } else {
             result = await entry.handler(item.name, coercedArgs, {

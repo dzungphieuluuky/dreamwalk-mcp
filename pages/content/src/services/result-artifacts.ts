@@ -96,7 +96,7 @@ export function fetchHintMarkdown(
   return (
     `\n---\n\n_${lead} (${totalLines} lines, ${storedText.length} chars${capNote}).${sectionPart} ` +
     `Fetch more with \`get_tool_result_range(call_id="${callId}", start_line=${start}, end_line=${end})\` ` +
-    `(call via \`@@DW_CALL ${tok} {"id":1,"tool":"get_tool_result_range","call_id":"${callId}","start_line":${start},"end_line":${end}}\`; max ${MAX_RANGE_LINES} lines per call). ` +
+    `(call via \`// @dw:run ${tok} #1\\nreturn await mcp.artifact("${callId}", ${start}, ${end});\\n// @dw:end ${tok} #1\`; max ${MAX_RANGE_LINES} lines per call). ` +
     `File: ${fileName}._\n`
   );
 }

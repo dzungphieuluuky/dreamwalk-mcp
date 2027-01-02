@@ -13,9 +13,9 @@ import {
 import { renderFunctionCall } from '../../pages/content/src/render_prescript/src/renderer/functionBlock';
 import { destroyAllCardHosts, getCardHost } from '../../packages/ui-cards/src/card-host';
 
-const INCOMPLETE_JSONL = ['@@DW_CALL STLCLN {"id":1,"tool":"sample.echo"}', '{"message":"hello"}'].join('\n');
+const INCOMPLETE_JSONL = ['// @dw:run STLCLN #1', 'return await mcp.sample.echo({ message: "hello" });'].join('\n');
 
-const END_LINE = '@@DW_END STLCLN 1';
+const END_LINE = '// @dw:end STLCLN #1';
 
 function makeAssistantPre(text: string): HTMLPreElement {
   const assistant = document.createElement('div');

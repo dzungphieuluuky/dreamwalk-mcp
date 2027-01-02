@@ -104,6 +104,7 @@ export async function createCodeModeIpc({
   const token = randomBytes(32).toString('hex');
   const tokenHash = sha256(token);
   const calls = [];
+  const editedFiles = new Set();
   let guestResult = null;
   let subcallCount = 0;
   let closed = false;
@@ -187,6 +188,15 @@ export async function createCodeModeIpc({
       }
       const ms = Math.round(performance.now() - start);
       const ok = result?.isError !== true;
+      if (ok && tool === 'dreamwalk.edit') {
+        const editedPath =
+          typeof result?.structuredContent?.path === 'string'
+            ? result.structuredContent.path
+            : typeof args?.path === 'string'
+              ? args.path
+              : null;
+        if (editedPath) editedFiles.add(editedPath);
+      }
       calls.push({ tool, ms, ok });
       eventHub.emit('subcall_end', { runId, tool, ms, ok }, conversationId);
       return result;
@@ -303,6 +313,7 @@ export async function createCodeModeIpc({
     ipcSocketPath: socketPath,
     ipcToken: token,
     calls,
+    editedFiles,
     getResult: () => guestResult,
     async close() {
       if (closed) return;

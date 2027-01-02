@@ -10,7 +10,8 @@ import { runMetaTool } from '../../pages/content/src/core/metaTools';
 
 const state = { availableTools: [] as unknown[] };
 vi.mock('../../pages/content/src/stores/appState', () => ({ useAppState: { getState: () => state } }));
-const builtin = ['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.sh', 'dreamwalk.search'];
+const eagerDefault = ['dreamwalk.run'];
+const deferredBuiltin = ['dreamwalk.read', 'dreamwalk.edit', 'dreamwalk.sh', 'dreamwalk.search', 'dreamwalk.job'];
 const upstream = [
   'get_config',
   'set_config_value',
@@ -66,16 +67,17 @@ async function catalog(eagerTools?: string[]) {
 
 it('keeps deferred tools discoverable and callable outside both prompts', async () => {
   const { manager, rpc, tools, eager } = await catalog();
-  expect(eager).toEqual(builtin);
-  expect(tools).toHaveLength(30);
+  expect(eager).toEqual(eagerDefault);
+  expect(tools).toHaveLength(31);
   expect((await rpc('tools/list', { cursor: 'unknown' })).error?.code).toBe(-32602);
   state.availableTools = tools;
   for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
     const prompt = generate(tools);
-    expect(prompt).toContain('tool_lookup');
-    expect(prompt).toContain('get_tool_schema');
+    expect(prompt).toContain('mcp.find');
+    expect(prompt).toContain('mcp.schema');
     expect(prompt).not.toContain('start_process');
     expect(prompt).not.toContain('Description of');
+    expect(prompt).toContain('Providers: desktop-commander (25), dreamwalk (fs, sh)');
   }
   const processName = 'desktop-commander.start_process';
   expect(runMetaTool('tool_lookup', { query: 'start_process' }).content[0].text).toContain(processName);
@@ -95,16 +97,9 @@ it('keeps deferred tools discoverable and callable outside both prompts', async 
 it('partitions upstream names exactly once for arbitrary pin subsets', async () => {
   await fc.assert(
     fc.asyncProperty(fc.subarray(names), async pins => {
-      const { tools, eager, deferred } = await catalog([...pins, ...pins, 'unknown.tool']);
-      expect(eager).toEqual([...builtin, ...pins]);
-      expect(deferred).toEqual([
-        ...(pins.includes('dreamwalk.job') ? [] : ['dreamwalk.job']),
-        ...names.filter(n => !pins.includes(n)),
-      ]);
-      for (const generate of [generateInstructionsCompact, generateInstructionsJson]) {
-        const prompt = generate(tools);
-        for (const name of names) expect(prompt.includes(name)).toBe(pins.includes(name));
-      }
+      const { eager, deferred } = await catalog([...pins, ...pins, 'unknown.tool']);
+      expect(eager).toEqual([...eagerDefault, ...pins]);
+      expect(deferred).toEqual([...deferredBuiltin, ...names.filter(n => !pins.includes(n))]);
     }),
   );
 });

@@ -275,7 +275,7 @@ describe('1. TypeBox output schemas, static types, pure renderers, and projectio
       expect(typeof mod[rendererName], `builtin-tools missing renderer ${rendererName}`).toBe('function');
     }
 
-    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(5);
+    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(6);
     for (const tool of mod.BUILTIN_TOOL_SCHEMAS as RawToolSchema[]) {
       const outputSchema = requireOutputSchema(tool);
       expect(outputSchema.type).toBe('object');
@@ -286,7 +286,7 @@ describe('1. TypeBox output schemas, static types, pure renderers, and projectio
 
     const { tools, warnings } = sanitizeTools(mod.BUILTIN_TOOL_SCHEMAS);
     expect(warnings).toEqual([]);
-    expect(tools).toHaveLength(5);
+    expect(tools).toHaveLength(6);
     for (const tool of tools) {
       expect(tool.outputSchema).toBeDefined();
     }
@@ -1070,7 +1070,7 @@ describe('6. Single-source schema sync', () => {
     const result = runSchemaSyncCheck();
     expect(result.ok).toBe(true);
     expect(result.errors).toEqual([]);
-    expect(result.files).toHaveLength(6);
+    expect(result.files).toHaveLength(5);
     expect(existsSync(META_SCHEMA_JSON_PATH)).toBe(true);
   });
 });

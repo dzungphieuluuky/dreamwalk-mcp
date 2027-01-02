@@ -724,9 +724,11 @@ export const test = base.extend<
 });
 
 export function call(name: string, id: number, message: string) {
-  return [`@@DW_CALL BRVTST ${JSON.stringify({ id, tool: 'sample.' + name, message })}`, '@@DW_END BRVTST ' + id].join(
-    '\n',
-  );
+  return [
+    `// @dw:run BRVTST #${id}`,
+    `return await mcp.sample.${name}({ message: ${JSON.stringify(message)} });`,
+    `// @dw:end BRVTST #${id}`,
+  ].join('\n');
 }
 
 export async function turn(page: Page, text: string | string[]) {

@@ -309,9 +309,8 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     expect(timeoutRes.error).toMatch(/timed? ?out/i);
   });
 
-  it('registers dreamwalk.run only when enableCodeMode=true and exposes POST /v1/sessions/:id/run + dreamwalk/daemon run', async () => {
+  it('exposes dreamwalk.run as the default eager builtin tool and exposes POST /v1/sessions/:id/run + dreamwalk/daemon run', async () => {
     const root = makeTempDir('dw-cm-api-');
-    // Default manager keeps exact 5 builtin tools
     const defaultMgr = new DreamwalkServerManager({ builtinTools: true, metrics: false });
     cleanups.push(() => defaultMgr.close());
     const defaultList = await defaultMgr.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
@@ -323,14 +322,22 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
           params: { cursor: defaultList.result.nextCursor },
         })
       : { result: { tools: [] } };
+    expect(defaultList?.result?.tools?.map((t: { name: string }) => t.name)).toEqual(['dreamwalk.run']);
     const allDefaultTools = [...(defaultList?.result?.tools ?? []), ...(deferredList?.result?.tools ?? [])];
     expect(allDefaultTools.map((t: { name: string }) => t.name).sort()).toEqual([
       'dreamwalk.edit',
       'dreamwalk.job',
       'dreamwalk.read',
+      'dreamwalk.run',
       'dreamwalk.search',
       'dreamwalk.sh',
     ]);
+
+    // Explicitly disabling enableCodeMode hides dreamwalk.run
+    const noCmMgr = new DreamwalkServerManager({ builtinTools: true, enableCodeMode: false, metrics: false });
+    cleanups.push(() => noCmMgr.close());
+    const noCmList = await noCmMgr.handleRequest({ jsonrpc: '2.0', id: 12, method: 'tools/list' });
+    expect(noCmList?.result?.tools?.some((t: { name: string }) => t.name === 'dreamwalk.run')).toBe(false);
 
     // Code-mode enabled manager registers dreamwalk.run + HTTP /v1/sessions/:id/run + RPC op:'run'
     const { store, manager } = await setupManager({ enableCodeMode: true });
@@ -568,5 +575,107 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     } finally {
       unsub();
     }
+  });
+
+  it('runs inline post-edit syntax diagnostics for .json and .mjs files edited via mcp.fs.edit', async () => {
+    const root = makeTempDir('dw-cm-diag-');
+    const badJson = join(root, 'broken.json');
+    const goodJson = join(root, 'good.json');
+    const badMjs = join(root, 'broken.mjs');
+    const goodMjs = join(root, 'good.mjs');
+    const { store, eventHub, manager } = await setupManager();
+    store.setMountedRoots('conv-diag', [root]);
+
+    const res = await runCodeMode({
+      conversationId: 'conv-diag',
+      code: `
+        await mcp.fs.edit({ mode: 'write', path: ${JSON.stringify(badJson)}, content: '{ invalid json' });
+        await mcp.fs.edit({ mode: 'write', path: ${JSON.stringify(goodJson)}, content: '{"ok":true}' });
+        await mcp.fs.edit({ mode: 'write', path: ${JSON.stringify(badMjs)}, content: 'export const x = (;' });
+        await mcp.fs.edit({ mode: 'write', path: ${JSON.stringify(goodMjs)}, content: 'export const x = 1;\\n' });
+        return 'edited';
+      `,
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+
+    expect(res.ok, res.error).toBe(true);
+    expect(Array.isArray(res.diagnostics)).toBe(true);
+    const byPath = new Map<string, { path: string; ok: boolean; error?: string }>(
+      res.diagnostics!.map((d: { path: string; ok: boolean; error?: string }) => [d.path, d]),
+    );
+    expect(byPath.get(badJson)?.ok).toBe(false);
+    expect(byPath.get(badJson)?.error).toBeTruthy();
+    expect(byPath.get(goodJson)?.ok).toBe(true);
+    expect(byPath.get(badMjs)?.ok).toBe(false);
+    expect(byPath.get(badMjs)?.error).toBeTruthy();
+    expect(byPath.get(goodMjs)?.ok).toBe(true);
+  });
+
+  it('delivers both stdout and return value, plus artifactId hint on truncation, from dreamwalk.run tools/call', async () => {
+    const { manager } = await setupManager({ enableCodeMode: true });
+
+    const bothRes = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: {
+          code: "console.log('step 1'); return { answer: 42 };",
+        },
+      },
+    });
+    const bothText = bothRes!.result.content[0].text as string;
+    expect(bothText).toContain('step 1');
+    expect(bothText).toContain('"answer": 42');
+
+    const truncRes = await manager.handleRequest({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.run',
+        arguments: {
+          code: "console.log('Z'.repeat(25_000)); return { big: 'A'.repeat(25_000) };",
+        },
+      },
+    });
+    const truncText = truncRes!.result.content[0].text as string;
+    const truncMeta = truncRes!.result.structuredContent as { truncated?: boolean; artifactId?: string };
+    expect(truncMeta.truncated).toBe(true);
+    expect(truncMeta.artifactId).toBeTruthy();
+    expect(truncText).toContain(truncMeta.artifactId!);
+    expect(truncText).toContain('mcp.artifact(');
+  });
+
+  it('caps inline post-edit syntax diagnostics at 20 files per run', async () => {
+    const root = makeTempDir('dw-cm-diag-cap-');
+    const { store, eventHub, manager } = await setupManager();
+    store.setMountedRoots('conv-diag-cap', [root]);
+    const files = Array.from({ length: 25 }, (_, i) => join(root, `f-${i}.json`));
+
+    const res = await runCodeMode({
+      conversationId: 'conv-diag-cap',
+      code: `
+        const files = ${JSON.stringify(files)};
+        for (let i = 0; i < files.length; i++) {
+          await mcp.fs.edit({ mode: 'write', path: files[i], content: '{"i":' + i + '}' });
+        }
+        return files.length;
+      `,
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+
+    expect(res.ok, res.error).toBe(true);
+    expect(res.value).toBe(25);
+    expect(res.diagnostics).toHaveLength(20);
   });
 });

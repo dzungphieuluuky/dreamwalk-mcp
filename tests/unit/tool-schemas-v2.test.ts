@@ -185,22 +185,14 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
     expect(mod.ShParamsSchema).toBeDefined();
     expect(mod.SearchParamsSchema).toBeDefined();
 
-    expect(mod.BUILTIN_TOOL_DEFINITIONS).toHaveLength(5);
-    expect(mod.BUILTIN_TOOL_DEFINITIONS.map(d => d.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
-    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(5);
-    expect(mod.BUILTIN_TOOL_SCHEMAS.map(s => s.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
+    expect(mod.BUILTIN_TOOL_DEFINITIONS).toHaveLength(6);
+    expect(mod.BUILTIN_TOOL_DEFINITIONS.map(d => d.name)).toEqual(['read', 'edit', 'sh', 'search', 'job', 'run']);
+    expect(mod.BUILTIN_TOOL_SCHEMAS).toHaveLength(6);
+    expect(mod.BUILTIN_TOOL_SCHEMAS.map(s => s.name)).toEqual(['read', 'edit', 'sh', 'search', 'job', 'run']);
 
     const { tools, warnings } = sanitizeTools(mod.BUILTIN_TOOL_SCHEMAS);
     expect(warnings).toEqual([]);
-    expect(tools).toHaveLength(5);
-
-    expect(mod.deriveBuiltinEnvelopeKeys()).toEqual({
-      read: ['id', 'tool', 'path', 'start', 'end', 'hashline', 'max_bytes'],
-      editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
-      editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
-      search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'background', 'encoding'],
-    });
+    expect(tools).toHaveLength(6);
 
     // Compile-time type checks (verified by tsc; erased at runtime).
     expectTypeOf<BuiltinToolsModule.ReadArgs>().toMatchTypeOf<{
@@ -300,7 +292,7 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
 describe('2. Draft 2020-12 strict schema validation (@cfworker/json-schema)', () => {
   it('scripts/proxy/builtin-schemas.json validates edit discriminated branches and read/sh/search bounds', () => {
     const tools = readJsonArtifact<RawToolSchema[]>(BUILTIN_SCHEMA_JSON_PATH);
-    expect(tools.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
+    expect(tools.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job', 'run']);
 
     const readV = makeValidator(getToolByName(tools, 'read'));
     const editV = makeValidator(getToolByName(tools, 'edit'));
@@ -538,7 +530,7 @@ describe('3. Single-source sync & parity invariants', () => {
     expect(rendered).toContain('builtin-schemas.json');
     expect(rendered).toContain('browser-schemas.json');
     expect(rendered).toContain('meta-schemas.json');
-    expect(rendered).toContain('envelope-keys.json');
+    expect(rendered).not.toContain('envelope-keys.json');
   });
 
   it('proxy BUILTIN_TOOLS equals builtin-schemas.json and BUILTIN_TOOL_SCHEMAS, and supportsHashline is true', async () => {
@@ -554,22 +546,10 @@ describe('3. Single-source sync & parity invariants', () => {
     expect(supportsHashline({ ...editTool, name: 'dreamwalk.edit', providerId: 'dreamwalk' } as never)).toBe(true);
   });
 
-  it('envelope-keys.json matches deriveBuiltinEnvelopeKeys() and literalCommand.ts drops hardcoded duplicate Sets', async () => {
-    const builtinMod = await loadBuiltinModule();
-    const envelopeKeys = readJsonArtifact<Record<string, string[]>>(ENVELOPE_KEYS_JSON_PATH);
-    const expected = {
-      read: ['id', 'tool', 'path', 'start', 'end', 'hashline', 'max_bytes'],
-      editHashline: ['id', 'tool', 'path', 'mode', 'snapshot', 'encoding'],
-      editContent: ['id', 'tool', 'path', 'mode', 'encoding'],
-      search: ['id', 'tool', 'query', 'path', 'glob', 'case_sensitive', 'fixed_strings', 'max_results'],
-      shell: ['id', 'tool', 'timeout_ms', 'stall_timeout_ms', 'cwd', 'shell', 'background', 'encoding'],
-    };
-
-    expect(envelopeKeys).toEqual(expected);
-    expect(envelopeKeys).toEqual(builtinMod.deriveBuiltinEnvelopeKeys());
-
+  it('V3 literalCommand.ts drops legacy envelope-keys.json and hardcoded duplicate Sets', () => {
+    expect(existsSync(ENVELOPE_KEYS_JSON_PATH)).toBe(false);
     const literalSrc = readFileSync(LITERAL_COMMAND_PATH, 'utf8');
-    expect(literalSrc).toContain('envelope-keys.json');
+    expect(literalSrc).not.toContain('envelope-keys.json');
     expect(literalSrc).not.toContain('READ_ALLOWED_KEYS = new Set([');
     expect(literalSrc).not.toContain('EDIT_HASHLINE_ALLOWED_KEYS = new Set([');
     expect(literalSrc).not.toContain('EDIT_CONTENT_ALLOWED_KEYS = new Set([');

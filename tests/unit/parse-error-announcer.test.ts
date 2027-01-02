@@ -65,8 +65,8 @@ describe('parse-error-announcer', () => {
     expect(detail.callId).toBe('42');
     expect(detail.diagnosis).toBe('invalid_header');
     expect(detail.result).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 1/3]');
-    expect(detail.result).toContain('Almost! Fix the @@DW_CALL header JSON');
-    expect(detail.result).toContain('Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}');
+    expect(detail.result).toContain('Almost! Fix the // @dw:run header');
+    expect(detail.result).toContain('Use: // @dw:run <TOKEN> #1');
     expect(detail.result).toContain('[SELF-REFLECTION]: the tool call must');
     expect(detail.result).toMatch(/regenerat|emit.*corrected/i);
     expect(detail.result).toContain('Detail: Not runnable. Invalid @@DW_CALL header fields.');
@@ -84,8 +84,8 @@ describe('parse-error-announcer', () => {
     expect(received).toHaveLength(1);
     expect(received[0].detail.diagnosis).toBe('split_fence');
     expect(received[0].detail.result).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 1/3]');
-    expect(received[0].detail.result).toContain('~~~~text');
-    expect(received[0].detail.result).toContain('base64');
+    expect(received[0].detail.result).toContain('````js');
+    expect(received[0].detail.result).toContain('````js');
     expect(received[0].detail.result).toContain('[SELF-REFLECTION]: the tool call must');
   });
 
@@ -123,8 +123,8 @@ describe('parse-error-announcer', () => {
 
     expect(r2.status).toBe('dispatched');
     expect(r2.text).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 2/3]');
-    expect(r2.text).toContain('Almost! Fix the @@DW_CALL header JSON');
-    expect(r2.text).toContain('Use: @@DW_CALL <TOKEN> {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000}');
+    expect(r2.text).toContain('Almost! Fix the // @dw:run header');
+    expect(r2.text).toContain('Use: // @dw:run <TOKEN> #1');
 
     expect(r3.status).toBe('dispatched');
     expect(r3.text).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 3/3]');
@@ -171,7 +171,7 @@ describe('parse-error-announcer', () => {
     });
     expect(afterReset.status).toBe('dispatched');
     expect(afterReset.text).toContain('[TOOL CALL FAILURE — AUTO RECOVERY 1/3]');
-    expect(afterReset.text).toContain('Almost! Fix the @@DW_CALL header JSON');
+    expect(afterReset.text).toContain('Almost! Fix the // @dw:run header');
     expect(received).toHaveLength(4);
   });
 
@@ -265,7 +265,7 @@ describe('parse-error-announcer', () => {
       expect(r2.status).toBe('dispatched');
       for (const res of [r1, r2]) {
         expect(res.text).toContain('# How to call the tools');
-        expect(res.text).toContain('@@DW_CALL');
+        expect(res.text).toContain('// @dw:run');
         expect(res.text).toContain('[SELF-REFLECTION]: the tool call must');
         expect(res.text).not.toContain('SECRET_CUSTOM');
       }

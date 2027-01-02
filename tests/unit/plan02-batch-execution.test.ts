@@ -140,20 +140,14 @@ describe('Plan 2: batch_call concurrency, barriers, job isolation, cancellation,
       { name: 'dreamwalk.job', description: 'jobs', schema: '{}', promptEager: false },
     ];
     const jobPrompt = generateInstructionsCompact(withJob);
-    expect(jobPrompt).toContain('background');
-    expect(jobPrompt).toContain('dreamwalk.job');
-    expect(jobPrompt).toContain('cursor');
-    expect(generateInstructionsCompact(coreTools)).toContain('independent reads/searches');
-    const shOnly = coreTools.filter(t => t.name === 'dreamwalk.sh');
-    for (const prompt of [generateInstructionsCompact(coreTools), generateInstructionsJson(coreTools)]) {
-      expect(prompt).toContain('batch_call');
-    }
-    expect(generateInstructionsCompact(shOnly)).toContain('batch_call');
+    expect(jobPrompt).toContain('// @dw:run');
+    expect(jobPrompt).toContain('chain/filter/aggregate locally');
+    expect(generateInstructionsJson(coreTools)).toContain('// @dw:run');
     const parsed = parseLiteralDirect(
-      `@@DW_CALL ABC234 {"id":1,"tool":"batch_call","calls":[{"name":"dreamwalk.read","arguments":{"path":"a.ts","start":1,"end":20}},{"name":"dreamwalk.read","arguments":{"path":"b.ts","start":1,"end":20}}]}\n@@DW_END ABC234 1`,
+      '```js\n// @dw:run ABC234 #1\nconst [a, b] = await Promise.all([mcp.fs.read({ path: "a.ts", start: 1, end: 20 }), mcp.fs.read({ path: "b.ts", start: 1, end: 20 })]);\nreturn { a, b };\n// @dw:end ABC234 #1\n```',
     );
     expect(parsed.error).toBeFalsy();
-    expect(parsed.tool).toBe('batch_call');
+    expect(parsed.tool).toBe('dreamwalk.run');
   });
 });
 

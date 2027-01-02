@@ -181,7 +181,7 @@ describe('lineIndex and fetchHintMarkdown', () => {
     expect(defaultLong).not.toContain('end_line=M');
     expect(defaultLong).toContain(
       'Fetch more with `get_tool_result_range(call_id="104", start_line=1, end_line=200)` ' +
-        '(call via `@@DW_CALL <token> {"id":1,"tool":"get_tool_result_range","call_id":"104","start_line":1,"end_line":200}`; max 200 lines per call).',
+        '(call via `// @dw:run <token> #1\\nreturn await mcp.artifact("104", 1, 200);\\n// @dw:end <token> #1`; max 200 lines per call).',
     );
 
     const defaultShort = hintFn('105', 'mcp-105.md', SECTIONED);
@@ -190,18 +190,18 @@ describe('lineIndex and fetchHintMarkdown', () => {
     const clampedSpan = hintFn('104', 'mcp-104.md', TEXT, true, undefined, { startLine: 120, endLine: 400 }, 'AB23CD');
     expect(clampedSpan).toContain(
       'Fetch more with `get_tool_result_range(call_id="104", start_line=120, end_line=319)` ' +
-        '(call via `@@DW_CALL AB23CD {"id":1,"tool":"get_tool_result_range","call_id":"104","start_line":120,"end_line":319}`; max 200 lines per call).',
+        '(call via `// @dw:run AB23CD #1\\nreturn await mcp.artifact("104", 120, 319);\\n// @dw:end AB23CD #1`; max 200 lines per call).',
     );
 
     const clampedEnd = hintFn('104', 'mcp-104.md', TEXT, true, undefined, { startLine: 450, endLine: 999 }, 'AB23CD');
     expect(clampedEnd).toContain('get_tool_result_range(call_id="104", start_line=450, end_line=500)');
 
-    const snippetMatch = /`((?:@@DW_CALL) [^`]+)`/.exec(clampedSpan);
+    const snippetMatch = /`(\/\/ @dw:run [^`]+)`/.exec(clampedSpan);
     expect(snippetMatch).not.toBeNull();
-    const parsed = parseLiteralDirect(`~~~text\n${snippetMatch![1]}\n@@DW_END AB23CD 1\n~~~`);
+    const parsed = parseLiteralDirect(`\`\`\`js\n${snippetMatch![1].replace(/\\n/g, '\n')}\n\`\`\``);
     expect(parsed.complete).toBe(true);
-    expect(parsed.tool).toBe('get_tool_result_range');
-    expect(parsed.args).toMatchObject({ call_id: '104', start_line: 120, end_line: 319 });
+    expect(parsed.tool).toBe('dreamwalk.run');
+    expect(parsed.args.code).toContain('mcp.artifact("104", 120, 319)');
   });
 });
 
@@ -291,12 +291,12 @@ describe('Phase 7 — semantic hashline edit compression and exact recovery', ()
     expect(res.payload).toContain('Diff omitted');
 
     // Emits a valid parseable get_tool_result_range call referencing the original call ID
-    const snippetMatch = /`((?:@@DW_CALL) [^`]+)`/.exec(res.payload);
+    const snippetMatch = /`(\/\/ @dw:run [^`]+)`/.exec(res.payload);
     expect(snippetMatch).not.toBeNull();
-    const parsed = parseLiteralDirect(`~~~text\n${snippetMatch![1]}\n@@DW_END AB23CD 1\n~~~`);
+    const parsed = parseLiteralDirect(`\`\`\`js\n${snippetMatch![1].replace(/\\n/g, '\n')}\n\`\`\``);
     expect(parsed.complete).toBe(true);
-    expect(parsed.tool).toBe('get_tool_result_range');
-    expect(parsed.args).toMatchObject({ call_id: '901', start_line: 2, end_line: 51 });
+    expect(parsed.tool).toBe('dreamwalk.run');
+    expect(parsed.args.code).toContain('mcp.artifact("901", 2, 51)');
   });
 
   it('counts CRLF and trailing blank lines without repeatedly splitting large edits', () => {
@@ -318,7 +318,7 @@ describe('Phase 7 — semantic hashline edit compression and exact recovery', ()
       });
       const largeSplits = split.mock.contexts.filter(text => text === fx.body || text === fx.diff);
       expect(result.payload).toContain('Diff omitted (101 lines, lines 3-103)');
-      expect(result.payload).toContain('"start_line":3,"end_line":103');
+      expect(result.payload).toContain('mcp.artifact("912", 3, 103)');
       // One split is sufficient to index Markdown headings for the fetch hint.
       expect(largeSplits.length).toBeLessThanOrEqual(1);
     } finally {

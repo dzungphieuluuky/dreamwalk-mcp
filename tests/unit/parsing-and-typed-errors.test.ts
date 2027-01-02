@@ -10,25 +10,26 @@ describe('Phase 7 · #19 Literal text vs. syntax boundary (diagnoseDrift)', () =
     expect(diagnoseDrift('Do not use `<mcp_call>` or `<invoke>` tags here.')).toBeNull();
   });
 
-  it('returns null for a complete v2 @@DW_CALL envelope inside ~~~text whose body mentions tags', () => {
+  it('returns null for a complete V3 // @dw:run block inside ```js whose body mentions tags', () => {
     const envelope = [
-      '~~~text',
-      '@@DW_CALL v=2 id="c1" tool="sample.echo"',
-      '{"message":"mentions <mcp_call> and \\"function_call_start\\""}',
-      '@@END_DW_CALL',
-      '~~~',
+      '```js',
+      '// @dw:run ABC123 #1',
+      'return "mentions <mcp_call> and \\"function_call_start\\"";',
+      '// @dw:end ABC123 #1',
+      '```',
     ].join('\n');
 
     expect(diagnoseDrift(envelope)).toBeNull();
   });
 
-  it('steers retired legacy tags and diagnoses truncated @@DW_CALL', () => {
-    expect(diagnoseDrift('<mcp_call name="x">{}</mcp_call>')).toMatch(/<mcp_call> is retired.*@@DW_CALL/i);
-    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toMatch(/<invoke> XML is retired.*@@DW_CALL/i);
+  it('steers retired legacy tags and @@DW_CALL to fenced // @dw:run', () => {
+    expect(diagnoseDrift('<mcp_call name="x">{}</mcp_call>')).toMatch(/<mcp_call> is retired.*Code Mode/i);
+    expect(diagnoseDrift('<invoke call_id="1"></invoke>')).toMatch(/<invoke> XML is retired.*Code Mode/i);
     expect(diagnoseDrift('{"type":"function_call_start","name":"echo","call_id":1}')).toMatch(
-      /function_call_start is retired.*@@DW_CALL/i,
+      /function_call_start is retired.*Code Mode/i,
     );
-    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"echo"}\nbody')).toMatch(/truncated.*@@DW_END/i);
+    expect(diagnoseDrift('@@DW_CALL ABC123 {"id":1,"tool":"echo"}\nbody')).toMatch(/@@DW_CALL is retired.*Code Mode/i);
+    expect(diagnoseDrift('// @dw:run ABC123 #1\nreturn 1;')).toMatch(/truncated.*@dw:end/i);
   });
 });
 

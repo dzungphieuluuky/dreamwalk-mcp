@@ -222,7 +222,7 @@ describe('Step 2 regressions: native-host proxy & Gemini prompt rules', () => {
       'unix',
       'gemini.google.com',
     );
-    expect(prompt).toMatch(/batch all necessary terminal commands.*ONE desktop\.start_process call/i);
+    expect(prompt).toMatch(/chain\/filter\/aggregate locally/i);
     expect(prompt).toMatch(/No native tools\/python\/canvas/i);
   });
 });

@@ -8,7 +8,7 @@ test('1. worker restart + page reload does not re-execute a completed call', asy
   const { page, worker } = lab;
   await lab.connect();
   const card = await turnAndRun(page, call('echo', 1, 'persist-once'));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(1);
 
   const ext = await page.context().newPage();
@@ -39,7 +39,7 @@ test('2. DOM rerender + reconnect + replay preserves draft and never duplicates 
   await draft.fill('keep my draft');
   const text = call('echo', 2, 'replay-safe');
   const card = await turnAndRun(page, text);
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(1);
 
   await page.getByTitle('Server settings', { exact: true }).click();
@@ -71,12 +71,12 @@ test('3. repeated model-generated mutating command with new call_id requires man
 
   const cmd = (id: number) =>
     [
-      `@@DW_CALL DEDUPE ${JSON.stringify({ id, tool: 'sample.start_process', timeout_ms: 30000 })}`,
-      'rm temp-demo',
-      `@@DW_END DEDUPE ${id}`,
+      `// @dw:run DEDUPE #${id}`,
+      "return await mcp.sample.start_process({ command: 'rm temp-demo', timeout_ms: 30000 });",
+      `// @dw:end DEDUPE #${id}`,
     ].join('\n');
   const first = await turnAndRun(page, cmd(1));
-  await expect(first.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(first.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(1);
 
   const second = await turn(page, cmd(2));
@@ -85,7 +85,7 @@ test('3. repeated model-generated mutating command with new call_id requires man
   expect(lab.calls()).toHaveLength(1);
 
   await second.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(second.getByRole('status')).toHaveText('sample.start_process finished');
+  await expect(second.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(2);
 });
 
@@ -122,7 +122,7 @@ test('4. unknown outcome after proxy disconnect blocks auto-retry and requires t
   expect(lab.calls()).toHaveLength(1);
 
   await confirmBtn.click();
-  await expect(replayed.getByRole('status')).toHaveText('sample.slow finished');
+  await expect(replayed.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(2);
 });
 
@@ -155,7 +155,7 @@ test('6. intentional manual rerun via Run again executes cleanly', async ({ lab 
   const { page } = lab;
   await lab.connect();
   const card = await turnAndRun(page, call('echo', 15, 'run-twice'));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
   expect(lab.calls()).toHaveLength(1);
 
   await card.locator('.function-name').click();
@@ -168,7 +168,7 @@ test('7. privacy check keeps secrets out of execution ledger and session trace',
   await lab.connect();
   const sentinel = 'SECRET_LEDGER_SENTINEL';
   const card = await turnAndRun(page, call('echo', 21, sentinel));
-  await expect(card.getByRole('status')).toHaveText('sample.echo finished');
+  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
 
   // Clean cutover: no legacy ledger persisted in chrome.storage.local
   const localLedger = await worker.evaluate(() => chrome.storage.local.get('mcp_execution_ledger_v1'));
@@ -182,6 +182,7 @@ test('7. privacy check keeps secrets out of execution ledger and session trace',
   expect(rows.length).toBeGreaterThan(0);
   expect(ledgerDump).toContain('scope_hash');
   expect(ledgerDump).not.toContain(sentinel);
+  expect(ledgerDump).not.toContain('dreamwalk.run');
   expect(ledgerDump).not.toContain('sample.echo');
   expect(ledgerDump).not.toContain('chatgpt.com');
 

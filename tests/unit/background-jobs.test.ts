@@ -62,19 +62,16 @@ describe('Plan 1 Stage 1: schema, literal header, and guardrail/policy parity', 
     expect(byName.job.inputSchema.properties.command).toBeUndefined();
   });
 
-  it('parses background flag on dreamwalk.sh literal headers and rejects invalid values', () => {
-    const fence = '~'.repeat(3) + 'text';
-    const close = '~'.repeat(3);
-    const good = parseLiteralDirect(
+  it('parses V3 // @dw:run background dreamwalk.sh script and rejects retired @@DW_CALL', () => {
+    const legacy = parseLiteralDirect(
       `@@DW_CALL ABC123 {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000,"background":true}\necho hi\n@@DW_END ABC123 1`,
     );
-    expect(good.error).toBeFalsy();
-    expect(good.args?.background).toBe(true);
-
-    const bad = parseLiteralDirect(
-      `@@DW_CALL ABC123 {"id":1,"tool":"dreamwalk.sh","timeout_ms":30000,"background":"yes"}\necho hi\n@@DW_END ABC123 1`,
+    expect(legacy.finalError).toBe(true);
+    const good = parseLiteralDirect(
+      `\`\`\`js\n// @dw:run ABC123 #1\nreturn await mcp.sh({ command: 'echo hi', timeout_ms: 30000, background: true });\n// @dw:end ABC123 #1\n\`\`\``,
     );
-    expect(bad.error).toContain('"background"');
+    expect(good.error).toBeFalsy();
+    expect(good.tool).toBe('dreamwalk.run');
   });
 
   it('applies identical callGate and command guardrail checks to background dreamwalk.sh', () => {
@@ -514,13 +511,10 @@ describe('Commander regression cases', () => {
   it.each(['read', 'cancel'])('accepts a job %s header without a command body', action => {
     const args = { action, job_id: 'job_example' };
     const call = parseLiteralDirect(
-      '@@DW_CALL ABC123 ' +
-        JSON.stringify({ tool: 'dreamwalk.job', id: 1, ...args }) +
-        `
-@@DW_END ABC123 1`,
+      `\`\`\`js\n// @dw:run ABC123 #1\nreturn await mcp.job(${JSON.stringify(args)});\n// @dw:end ABC123 #1\n\`\`\``,
     );
     expect(call.error).toBeFalsy();
-    expect(call.args).toEqual(args);
+    expect(call.tool).toBe('dreamwalk.run');
   });
 
   it('reserves execution keys and capacity before concurrent starts', async () => {

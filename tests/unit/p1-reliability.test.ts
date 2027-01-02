@@ -29,7 +29,7 @@ describe('P1 Flaw 3: session delimiter stability and token redaction', () => {
   it('redacts DW_END_ sentinels and variable-length envelope tokens in self-reflections', () => {
     const text = [
       '[SELF-REFLECTION]: the tool call must close with DW_END_AB23CD instead of plain text.',
-      '[SELF-REFLECTION]: the tool call must match @@DW_CALL AB23CD_1 header syntax.',
+      '[SELF-REFLECTION]: the tool call must match // @dw:run AB23CD_1 #1 header syntax.',
     ].join('\n');
 
     const extracted = extractSelfReflections(text);
@@ -37,22 +37,22 @@ describe('P1 Flaw 3: session delimiter stability and token redaction', () => {
     expect(extracted[0]).not.toContain('AB23CD');
     expect(extracted[0]).toContain('DW_END_<TOKEN>');
     expect(extracted[1]).not.toContain('AB23CD_1');
-    expect(extracted[1]).toContain('@@DW_CALL <TOKEN>');
+    expect(extracted[1]).toContain('// @dw:run <TOKEN>');
   });
 });
 
-describe('P1 Flaw 4: envelope header finality on terminated malformed/multi-line headers', () => {
-  it('marks a multi-line @@DW_CALL header as finalError once the line terminates', () => {
-    const raw = ['@@DW_CALL AB23CD {', '  "id": 1,', '  "tool": "dreamwalk.read"', '}', '@@DW_END AB23CD 1'].join('\n');
+describe('P1 Flaw 4: // @dw:run header finality on terminated malformed/multi-line headers', () => {
+  it('marks a multi-line // @dw:run header as finalError once the line terminates', () => {
+    const raw = ['// @dw:run AB23CD #1 {', '  "timeout_ms": 5000', '}', '// @dw:end AB23CD #1'].join('\n');
 
     const parsed = parseLiteralDirect(raw);
     expect(parsed.complete).toBe(false);
-    expect(parsed.error).toBe('Expected @@DW_CALL <token> <json> header.');
+    expect(parsed.error).toContain('Invalid // @dw:run header');
     expect(parsed.finalError).toBe(true);
   });
 
   it('keeps an unterminated streaming header partial as non-final', () => {
-    const parsed = parseLiteralDirect('@@DW_CALL AB23CD {"id": 1');
+    const parsed = parseLiteralDirect('// @dw:run AB23CD #1 {"timeout_ms": 500');
     expect(parsed.complete).toBe(false);
     expect(parsed.finalError).toBe(false);
   });

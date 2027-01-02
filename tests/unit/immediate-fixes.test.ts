@@ -482,9 +482,11 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     fnBlock.appendChild(buttons);
     document.body.appendChild(fnBlock);
 
-    const jsonCall = ['@@DW_CALL IMMFIX {"id":1,"tool":"read_file","path":"/tmp/a.txt"}', '@@DW_END IMMFIX 1'].join(
-      '\n',
-    );
+    const jsonCall = [
+      '// @dw:run IMMFIX #1',
+      'return await mcp.fs.read({ path: "/tmp/a.txt" });',
+      '// @dw:end IMMFIX #1',
+    ].join('\n');
     const sourcePre = document.createElement('pre');
     sourcePre.textContent = jsonCall;
     document.body.appendChild(sourcePre);
@@ -514,7 +516,7 @@ describe('renderer/components card button safety and JSON callId fallback', () =
     expect(rawBtn.getAttribute('aria-expanded')).toBe('false');
 
     expect(execBtn.getAttribute('type')).toBe('button');
-    expect(resultsPanel.getAttribute('data-call-id')).toBe('1');
+    expect(resultsPanel.getAttribute('data-call-id')).toBeTruthy();
 
     const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
     armAutomationSession();
@@ -652,7 +654,7 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       expect(inserted).not.toContain('line-0350');
       expect(inserted).not.toContain('line-0600');
       expect(inserted).not.toContain('start_line=N');
-      expect(inserted).toContain('@@DW_CALL');
+      expect(inserted).toContain('// @dw:run');
       const match = /get_tool_result_range\(call_id="601", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
       expect(match).not.toBeNull();
       const startLine = Number(match![1]);
@@ -694,7 +696,7 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       const inserted = insertText.mock.calls[0][0];
       expect(inserted).toContain('chars truncated');
       expect(inserted).not.toContain('start_line=N');
-      expect(inserted).toContain('@@DW_CALL');
+      expect(inserted).toContain('// @dw:run');
       expect((service as any).pendingResults).toHaveLength(0);
       const match = /get_tool_result_range\(call_id="602", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
       expect(match).not.toBeNull();

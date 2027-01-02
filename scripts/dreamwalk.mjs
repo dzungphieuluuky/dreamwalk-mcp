@@ -16,7 +16,7 @@ const verbose = args.includes('--verbose');
 const noBuiltin = args.includes('--no-builtin');
 const noRtk = args.includes('--no-rtk');
 const noDashboard = args.includes('--no-dashboard');
-const enableCodeMode = args.includes('--code-mode');
+const enableCodeMode = !args.includes('--no-code-mode');
 
 if (quiet && verbose) {
   console.error('Choose either --quiet or --verbose.');
@@ -36,7 +36,7 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
       '  --no-dashboard             Disable the local observability dashboard and metrics endpoints\n' +
-      '  --code-mode                Register dreamwalk.run Code Mode tool in tools/list\n' +
+      '  --no-code-mode             Disable dreamwalk.run Code Mode tool in tools/list\n' +
       '  --log-calls [path]         Log tool calls (site, preview, RL/SFT JSONL; default dir: ./log_calls)\n' +
       '  --log-calls-max-chars <n>  Max observation chars per logged call (default: 8192)\n' +
       '  --verbose                  Show proxy settings, request timings and list counts\n' +

@@ -99,12 +99,12 @@ const formatBytes = (bytes: number): string => {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
-const stripTrailingEnvelopeEnd = (lines: string[], isComplete: boolean): string[] => {
+const stripTrailingRunEnd = (lines: string[], isComplete: boolean): string[] => {
   if (!isComplete || lines.length === 0) return lines;
   let end = lines.length;
   while (end > 0 && lines[end - 1].trim() === '') end--;
-  if (end > 0 && /^~{3,}\s*$/.test(lines[end - 1].trim())) end--;
-  if (end > 0 && /^@@DW_END\s+/.test(lines[end - 1].trim())) end--;
+  if (end > 0 && /^(?:`{3,}|~{3,})\s*$/.test(lines[end - 1].trim())) end--;
+  if (end > 0 && /^\/\/[ \t]*@dw:end\b/.test(lines[end - 1].trim())) end--;
   return lines.slice(0, end);
 };
 
@@ -121,7 +121,7 @@ export const extractPreviewViews = (
   const lines = rawContent.split(/\r?\n/);
   let callIdx = -1;
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith('@@DW_CALL ')) {
+    if (/^[ \t]*\/\/[ \t]*@dw:run\b/.test(lines[i])) {
       callIdx = i;
       break;
     }
@@ -130,53 +130,9 @@ export const extractPreviewViews = (
     return { raw: rawContent, code: null, args: argsText, filePath: null };
   }
 
-  const headerLine = lines[callIdx];
-  const jsonStart = headerLine.indexOf('{');
-  if (jsonStart === -1) {
-    return { raw: rawContent, code: null, args: argsText, filePath: null };
-  }
-
-  let header: Record<string, unknown> | null = null;
-  try {
-    const parsed = JSON.parse(headerLine.slice(jsonStart));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      header = parsed as Record<string, unknown>;
-    }
-  } catch {
-    return { raw: rawContent, code: null, args: argsText, filePath: null };
-  }
-  if (!header) {
-    return { raw: rawContent, code: null, args: argsText, filePath: null };
-  }
-
-  const rawPath = typeof header.path === 'string' ? sanitizeDisplayLabel(header.path) : '';
-  const filePath = rawPath.length > 0 ? rawPath : null;
-  const tool = typeof header.tool === 'string' ? header.tool : '';
-  const isBase64 = header.encoding === 'base64';
-
-  let code: string | null = null;
-  if (!isBase64 || isComplete) {
-    if (tool === 'dreamwalk.sh' || tool === 'sh') {
-      const bodyLines = stripTrailingEnvelopeEnd(lines.slice(callIdx + 1), isComplete);
-      const joined = bodyLines.join('\n');
-      if (joined.length > 0) code = joined;
-    } else if (tool === 'dreamwalk.edit' || tool === 'edit') {
-      let partIdx = -1;
-      for (let i = callIdx + 1; i < lines.length; i++) {
-        if (/^@@DW_PART\s+\S+\s+(patch|content)\s*$/.test(lines[i])) {
-          partIdx = i;
-          break;
-        }
-      }
-      if (partIdx !== -1) {
-        const bodyLines = stripTrailingEnvelopeEnd(lines.slice(partIdx + 1), isComplete);
-        const joined = bodyLines.join('\n');
-        if (joined.length > 0) code = joined;
-      }
-    }
-  }
-
-  return { raw: rawContent, code, args: argsText, filePath };
+  const bodyLines = stripTrailingRunEnd(lines.slice(callIdx + 1), isComplete);
+  const code = bodyLines.length > 0 ? bodyLines.join('\n') : null;
+  return { raw: rawContent, code, args: argsText, filePath: null };
 };
 
 const getActiveSelection = (viewport: HTMLElement): Selection | null => {

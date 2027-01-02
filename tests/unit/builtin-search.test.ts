@@ -66,7 +66,7 @@ describe('BUILTIN_TOOLS search metadata & CLI help', () => {
   it('exports search constants, metadata, annotations, and schema properties', () => {
     expect(DEFAULT_SEARCH_MAX_RESULTS).toBe(50);
     expect(MAX_SEARCH_RESULTS).toBe(200);
-    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job']);
+    expect(BUILTIN_TOOLS.map(t => t.name)).toEqual(['read', 'edit', 'sh', 'search', 'job', 'run']);
 
     const searchTool = BUILTIN_TOOLS.find(t => t.name === 'search')!;
     expect(searchTool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
@@ -358,112 +358,36 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
     expect(codingNudge('dreamwalk.search', { query: 'foo' }, true)).toBeUndefined();
   });
 
-  it('parses valid @@DW_CALL search blocks and rejects invalid headers/bodies', () => {
-    const token = 'ABCDEF';
-    const valid = [
-      '~~~text',
-      `@@DW_CALL ${token} ${JSON.stringify({
-        id: 4,
-        tool: 'dreamwalk.search',
-        query: 'needle$',
-        path: 'src',
-        glob: '*.ts',
-        case_sensitive: false,
-        fixed_strings: true,
-        max_results: 25,
-      })}`,
-      `@@DW_END ${token} 4`,
-      '~~~',
-    ].join('\n');
+  it('rejects retired @@DW_CALL search blocks and parses V3 // @dw:run search scripts', () => {
+    const token = 'SRCH01';
+    const legacy = `~~~text\n@@DW_CALL ${token} {"id":4,"tool":"dreamwalk.search","query":"needle$"}\n@@DW_END ${token} 4\n~~~`;
+    expect(literalRows(legacy).error).toBeTruthy();
+    expect(complete(legacy)).toBe(false);
 
-    expect(literalRows(valid).error).toBeUndefined();
-    expect(complete(valid)).toBe(true);
-    expect(extractJSONParameters(valid)).toEqual({
-      query: 'needle$',
-      path: 'src',
-      glob: '*.ts',
-      case_sensitive: false,
-      fixed_strings: true,
-      max_results: 25,
+    const v3 = `\`\`\`js\n// @dw:run ${token} #4\nreturn await mcp.fs.search({ query: "needle$", path: "src", glob: "*.ts", case_sensitive: false, fixed_strings: true, max_results: 25 });\n// @dw:end ${token} #4\n\`\`\``;
+    expect(literalRows(v3).error).toBeUndefined();
+    expect(complete(v3)).toBe(true);
+    expect(extractJSONParameters(v3)).toMatchObject({
+      code: expect.stringContaining('mcp.fs.search'),
     });
-
-    const invalidCases: Array<{ label: string; block: string }> = [
-      {
-        label: 'missing query',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search"}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'empty query',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":""}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'unexpected body line',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x"}\nstray body\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'unknown header field',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","extra":1}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'max_results 0',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","max_results":0}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'max_results -1',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","max_results":-1}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'max_results 1.5',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","max_results":1.5}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'non-boolean fixed_strings',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","fixed_strings":"yes"}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'non-boolean case_sensitive',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","case_sensitive":0}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'empty path',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","path":""}\n@@DW_END ${token} 1\n~~~`,
-      },
-      {
-        label: 'whitespace glob',
-        block: `~~~text\n@@DW_CALL ${token} {"id":1,"tool":"dreamwalk.search","query":"x","glob":"   "}\n@@DW_END ${token} 1\n~~~`,
-      },
-    ];
-    for (const { label, block } of invalidCases) {
-      expect(literalRows(block).error, label).toBeTruthy();
-      expect(complete(block), label).toBe(false);
-    }
   });
 
-  it('generates 4-tool compact & json instructions within budget and preserves 3-tool legacy suite', () => {
-    const fourTools = BUILTIN_TOOLS.filter(t => t.name !== 'job').map(tool => ({
+  it('generates compact Code-Mode-first instructions within budget', () => {
+    const allBuiltins = BUILTIN_TOOLS.map(tool => ({
       name: `dreamwalk.${tool.name}`,
       description: tool.description,
       schema: JSON.stringify(tool.inputSchema),
     }));
-    const threeTools = fourTools.filter(t => t.name !== 'dreamwalk.search');
-
-    const compact = generateInstructionsCompact(fourTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(compact).toContain('dreamwalk.search');
-    expect(compact).toContain('4) Search');
+    const compact = generateInstructionsCompact(allBuiltins, undefined, false, 'unix', 'chatgpt.com', false);
+    expect(compact).toContain('mcp.fs.search');
+    expect(compact).toContain('// @dw:run');
     expect(compact.length).toBeLessThanOrEqual(3800);
-    const examples = [...compact.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)].map(m => m[0]);
-    expect(examples).toHaveLength(4);
-    for (const example of examples) expect(complete(example)).toBe(true);
-    expect(extractJSONParameters(examples[3]!)).toEqual({ query: 'foo', path: 'src' });
+    const jsonPrompt = generateInstructionsJson(allBuiltins, undefined, false, 'unix', 'chatgpt.com', false);
+    expect(jsonPrompt).toContain('mcp.fs.search');
+    expect(jsonPrompt).toContain('// @dw:run');
 
-    const compactRtk = generateInstructionsCompact(fourTools, undefined, false, 'unix', 'chatgpt.com', true);
-    expect(compactRtk.length).toBeLessThanOrEqual(3800);
-
-    const jsonPrompt = generateInstructionsJson(fourTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(jsonPrompt).toContain('dreamwalk.search');
-    expect(jsonPrompt).toContain('4) Search');
-
-    // Unrelated other.search without a query property must be skipped.
+    const fourTools = allBuiltins.filter(t => t.name !== 'dreamwalk.job' && t.name !== 'dreamwalk.run');
+    const threeTools = fourTools.filter(t => t.name !== 'dreamwalk.search');
     const unrelated = [
       ...threeTools.map(t => ({ ...t, name: t.name.replace('dreamwalk.', 'other.') })),
       {
@@ -472,21 +396,9 @@ describe('search protocol, policy, nudges, parser, and compact instructions', ()
         schema: JSON.stringify({ type: 'object', properties: { term: { type: 'string' } } }),
       },
     ];
-    const unrelatedSuite = resolveCoreSuite(unrelated)!;
-    expect('search' in unrelatedSuite).toBe(false);
+    expect('search' in resolveCoreSuite(unrelated)!).toBe(false);
     expect(filterPromptTools(unrelated).map(t => t.name)).toEqual(['other.read', 'other.edit', 'other.sh']);
-
-    // Toggling dreamwalk.search updates catalogHash.
     expect(catalogHash(fourTools)).not.toBe(catalogHash(threeTools));
-
-    // Legacy 3-tool suite stays strictly 3 tools within the compact budget.
-    const legacySuite = resolveCoreSuite(threeTools)!;
-    expect('search' in legacySuite).toBe(false);
-    const legacyPrompt = generateInstructionsCompact(threeTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(legacyPrompt.length).toBeLessThanOrEqual(3600);
-    expect(legacyPrompt).not.toContain('dreamwalk.search');
-    expect(legacyPrompt).not.toContain('4) Search');
-    expect([...legacyPrompt.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(3);
   });
 });
 

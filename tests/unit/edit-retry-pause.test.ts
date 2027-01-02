@@ -255,11 +255,9 @@ describe('consecutive per-file edit retry limit pause', () => {
     document.body.appendChild(block);
 
     const jsonCall = [
-      '@@DW_CALL ERPTST {"id":1,"tool":"dreamwalk.edit","path":"src/app.ts","mode":"hashline","snapshot":"A7F29C81D402"}',
-      '@@DW_PART ERPTST patch',
-      'PUT 1.=1:',
-      '+b',
-      '@@DW_END ERPTST 1',
+      '// @dw:run ERPTST #1',
+      'return await mcp.fs.edit({ path: "src/app.ts", mode: "hashline", snapshot: "A7F29C81D402", patch: "PUT 1.=1:\\n+b" });',
+      '// @dw:end ERPTST #1',
     ].join('\n');
     const sourcePre = document.createElement('pre');
     sourcePre.textContent = jsonCall;

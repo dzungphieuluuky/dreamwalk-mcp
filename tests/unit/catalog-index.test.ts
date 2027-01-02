@@ -31,11 +31,11 @@ const sampleTools = [
   },
 ];
 
-describe('start_process-only instruction prompt (Compact)', () => {
-  it('keeps only start_process and strips all other MCP tool descriptions', () => {
+describe('Code-Mode-first instruction prompt (Compact)', () => {
+  it('summarizes providers without dumping individual tool descriptions', () => {
     const text = generateInstructionsCompact(sampleTools);
-    expect(text).toContain('desktop-commander.start_process');
-    expect(text).toContain('batch all necessary terminal commands');
+    expect(text).toContain('// @dw:run');
+    expect(text).toContain('Providers: desktop-commander (3)');
     expect(text).not.toContain('desktop-commander.read_file');
     expect(text).not.toContain('desktop-commander.write_file');
     expect(text).not.toContain('Read a file from disk');
@@ -45,28 +45,35 @@ describe('start_process-only instruction prompt (Compact)', () => {
     const a = generateInstructionsCompact(sampleTools);
     const b = generateInstructionsCompact([...sampleTools].reverse());
     const kept = filterPromptTools(sampleTools);
-    expect(/catalog:([0-9a-f]{8})/.exec(a)?.[1]).toBe(catalogHash(kept));
-    expect(/catalog:([0-9a-f]{8})/.exec(b)?.[1]).toBe(catalogHash(kept));
+    const expected = catalogHash(kept, false, false, undefined, 'Providers: desktop-commander (3)');
+    expect(/catalog:([0-9a-f]{8})/.exec(a)?.[1]).toBe(expected);
+    expect(/catalog:([0-9a-f]{8})/.exec(b)?.[1]).toBe(expected);
     expect(a).toContain('· 1 tools');
   });
 });
 
-describe('start_process-only instruction prompt (Json full mode)', () => {
-  it('keeps only start_process, strips other tools, and appends the same catalog hash', () => {
+describe('Code-Mode-first instruction prompt (Json full mode)', () => {
+  it('summarizes providers and appends the same catalog hash', () => {
     const text = generateInstructionsJson(sampleTools);
     const kept = filterPromptTools(sampleTools);
-    expect(text).toContain('desktop-commander.start_process');
-    expect(text).toContain('batch all necessary terminal commands');
+    const expected = catalogHash(kept, false, false, undefined, 'Providers: desktop-commander (3)');
+    expect(text).toContain('[Dreamwalk Operational Instructions]');
+    expect(text).toContain('Providers: desktop-commander (3)');
     expect(text).not.toContain('desktop-commander.read_file');
-    expect(text).not.toContain('desktop-commander.write_file');
-    expect(/catalog:([0-9a-f]{8})/.exec(text)?.[1]).toBe(catalogHash(kept));
+    expect(/catalog:([0-9a-f]{8})/.exec(text)?.[1]).toBe(expected);
   });
 });
 
 describe('insertionTextFor delta gate', () => {
   it('returns full text first, then a stub while the catalog is unchanged', () => {
     const text = generateInstructionsCompact(sampleTools);
-    const hash = catalogHash(filterPromptTools(sampleTools));
+    const hash = catalogHash(
+      filterPromptTools(sampleTools),
+      false,
+      false,
+      undefined,
+      'Providers: desktop-commander (3)',
+    );
 
     const first = insertionTextFor(text, null);
     expect(first.isDelta).toBe(false);

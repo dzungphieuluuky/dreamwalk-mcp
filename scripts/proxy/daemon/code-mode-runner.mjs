@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, safeTerminate } from '../tool-utils.mjs';
 import { createCodeModeIpc } from './code-mode-ipc.mjs';
@@ -10,7 +11,43 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 300_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
+const MAX_DIAG_JSON_BYTES = 2 * 1024 * 1024;
+const MAX_DIAG_FILES = 20;
 const SANDBOX_RANK = { unsandboxed: 0, strict: 1, readonly: 2 };
+
+async function runPostEditDiagnostics(editedFiles, conversationId, store) {
+  const results = [];
+  for (const rawPath of editedFiles) {
+    if (results.length >= MAX_DIAG_FILES) break;
+    const ext = extname(rawPath).toLowerCase();
+    if (ext !== '.json' && ext !== '.js' && ext !== '.mjs') continue;
+    let safePath;
+    try {
+      safePath = store.assertPathInMountedRoots(conversationId, rawPath);
+    } catch {
+      continue;
+    }
+    if (ext === '.json') {
+      try {
+        const raw = readFileSync(safePath, 'utf8');
+        if (Buffer.byteLength(raw, 'utf8') > MAX_DIAG_JSON_BYTES) continue;
+        JSON.parse(raw);
+        results.push({ path: safePath, ok: true });
+      } catch (err) {
+        results.push({ path: safePath, ok: false, error: errMsg(err) });
+      }
+      continue;
+    }
+    const check = await new Promise(resolveDiag => {
+      execFile(process.execPath, ['--check', safePath], { timeout: 3000 }, (err, _stdout, stderr) => {
+        if (!err) resolveDiag({ path: safePath, ok: true });
+        else resolveDiag({ path: safePath, ok: false, error: String(stderr || errMsg(err)).trim() });
+      });
+    });
+    results.push(check);
+  }
+  return results;
+}
 
 function resolveGuestScriptPath() {
   if (import.meta.dirname) return resolve(import.meta.dirname, 'code-mode-guest.mjs');
@@ -249,6 +286,11 @@ export async function runCodeMode({
   else if (!guest) error = stderr.trim() || `Code Mode guest exited unexpectedly (code ${exitCode}).`;
   else if (!guest.ok) error = guest.error || 'Code Mode execution failed.';
 
+  const diagnostics =
+    ok && ipc.editedFiles.size > 0
+      ? await runPostEditDiagnostics(ipc.editedFiles, conversationId, store)
+      : [];
+
   const tainted = Boolean(store.getSession(conversationId)?.tainted);
   const summary = {
     ok,
@@ -263,6 +305,7 @@ export async function runCodeMode({
     calls: ipc.calls,
     sandbox: sandboxInfo,
     tainted,
+    ...(diagnostics.length > 0 ? { diagnostics } : {}),
     ...(error ? { error } : {}),
   };
   eventHub.emit('run_end', { runId, ok, durationMs, callCount: ipc.calls.length, truncated, artifactId, tainted }, conversationId);

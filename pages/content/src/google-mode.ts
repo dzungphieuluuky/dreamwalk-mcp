@@ -43,10 +43,11 @@ import { initializeAllServices, cleanupAllServices } from './services';
 
 const excluded = 'aside, .AdmSkc, .sUKAcb, .function-block, [role="complementary"], [data-message-author-role="user"]';
 const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'SECTION', 'ARTICLE', 'TR']);
-const UNFENCED_HEADER_RE = /^[ \t]*@@DW_CALL[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+(\{.*\})[ \t]*$/;
+const UNFENCED_HEADER_RE =
+  /^[ \t]*\/\/[ \t]*@dw:run[ \t]+([A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?)[ \t]+#(\d+)(?:[ \t]+\{.*\})?[ \t]*$/;
 
 export function extractUnfencedEnvelope(turn?: Element): string | null {
-  if (!turn || !turn.textContent?.includes('@@DW_CALL')) return null;
+  if (!turn || !turn.textContent?.includes('@dw:run')) return null;
   const unfencedExcluded = `${excluded}, blockquote, .aiModeUiCodeBlock__Container, pre, code`;
   let buf = '';
   const breakLine = () => {
@@ -77,19 +78,14 @@ export function extractUnfencedEnvelope(turn?: Element): string | null {
   let endIdx = -1;
   const headerMatch = UNFENCED_HEADER_RE.exec(lines[startIdx]!);
   if (headerMatch) {
-    try {
-      const header = JSON.parse(headerMatch[2]!) as { id?: unknown };
-      if (Number.isSafeInteger(header.id) && (header.id as number) >= 1) {
-        const endRe = new RegExp(`^[ \\t]*@@DW_END[ \\t]+${headerMatch[1]}[ \\t]+${header.id}[.,;:\`~\\s]*$`);
-        for (let i = startIdx + 1; i < lines.length; i++) {
-          if (endRe.test(lines[i]!)) {
-            endIdx = i;
-            break;
-          }
-        }
+    const endRe = new RegExp(
+      `^[ \\t]*\\/\\/[ \\t]*@dw:end[ \\t]+${headerMatch[1]}[ \\t]+#${headerMatch[2]}[.,;:\`~\\s]*$`,
+    );
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (endRe.test(lines[i]!)) {
+        endIdx = i;
+        break;
       }
-    } catch {
-      // Truncated header — keep through end of extracted lines.
     }
   }
   const sliced = (endIdx >= 0 ? lines.slice(startIdx, endIdx + 1) : lines.slice(startIdx)).join('\n').trim();

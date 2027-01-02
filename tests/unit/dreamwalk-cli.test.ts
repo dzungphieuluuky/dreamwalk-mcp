@@ -30,7 +30,7 @@ it('serves built-ins while a slow upstream starts, then exposes its tools', asyn
       return (await res.json()).result;
     };
     const early = await list();
-    expect(early.tools).toContainEqual(expect.objectContaining({ name: 'dreamwalk.read' }));
+    expect(early.tools).toContainEqual(expect.objectContaining({ name: 'dreamwalk.run' }));
     expect(performance.now() - start).toBeLessThan(2000);
     await vi.waitFor(
       async () => {

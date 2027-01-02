@@ -238,7 +238,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
     const currentLength = currentContent.length;
 
     if (currentLength !== lastContentLength || currentLength !== lastEvaluatedLength) {
-      lastDetectedIncomplete = currentContent.includes('@@DW_CALL') && isJSONFunctionStreaming(currentContent);
+      lastDetectedIncomplete = currentContent.includes('@dw:run') && isJSONFunctionStreaming(currentContent);
       lastEvaluatedLength = currentLength;
     }
 
@@ -314,7 +314,7 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
           const textContent = targetNode.textContent || '';
 
           if (!functionCallPattern) {
-            functionCallPattern = textContent.includes('@@DW_CALL');
+            functionCallPattern = textContent.includes('@dw:run');
           }
 
           if (mutation.type === 'characterData') {

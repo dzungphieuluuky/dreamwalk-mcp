@@ -86,7 +86,7 @@ export const detectPreExistingIncompleteBlocks = (): void => {
   const functionBlocks = document.querySelectorAll('.function-block.function-loading');
   const potentialFunctionCalls = Array.from(document.querySelectorAll('pre, code')).filter(el => {
     const content = el.textContent || '';
-    return content.includes('@@DW_CALL') && !content.includes('@@DW_END');
+    return content.includes('@dw:run') && !content.includes('@dw:end');
   });
   const elementsToProcess = new Set([...shadowLoading, ...Array.from(functionBlocks), ...potentialFunctionCalls]);
 

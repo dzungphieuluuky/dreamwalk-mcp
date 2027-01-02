@@ -650,10 +650,11 @@ describe('Google AI Mode auto-execute lifecycle', () => {
     document.body.appendChild(fnBlock1);
 
     const raw = [
-      '~~~text',
-      '@@DW_CALL GMOD50 {"id":50,"tool":"sample.echo","message":"hi"}',
-      '@@DW_END GMOD50 50',
-      '~~~',
+      '```js',
+      '// @dw:run GMOD50 #50',
+      'return await mcp.sample.echo({ message: "hi" });',
+      '// @dw:end GMOD50 #50',
+      '```',
     ].join('\n');
     addExecuteButton(btnWrap, raw);
 

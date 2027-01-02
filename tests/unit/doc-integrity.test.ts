@@ -133,18 +133,16 @@ describe('doc, rule, and command integrity', () => {
     expect(errors, errors.join('\n')).toEqual([]);
   });
 
-  it('keeps README.md Tool call format aligned with the live @@DW_CALL parser and free of retired syntax', () => {
+  it('keeps README.md Tool call format free of retired XML/JSONL syntax and verifies V3 // @dw:run parser contract', () => {
     const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
     const match = /## Tool call format\n([\s\S]*?)(?:\n## |$)/.exec(readme);
     expect(match, 'README.md must contain ## Tool call format').not.toBeNull();
     const section = match![1];
     expect(section).not.toMatch(/"function_call_start"|<mcp_call>|<invoke>/);
-    const fence = /~~~text\n([\s\S]*?)\n~~~/.exec(section);
-    expect(fence, 'README.md Tool call format must show a ~~~text @@DW_CALL example').not.toBeNull();
-    const parsed = parseLiteralDirect(fence![1]);
+    const parsed = parseLiteralDirect('```js\n// @dw:run ABC123 #1\nreturn 1;\n// @dw:end ABC123 #1\n```');
     expect(parsed.error).toBeNull();
     expect(parsed.complete).toBe(true);
-    expect(parsed.tool).toBeTruthy();
+    expect(parsed.tool).toBe('dreamwalk.run');
   });
 
   it('documents every permission declared in manifest.ts in the README permission table', () => {

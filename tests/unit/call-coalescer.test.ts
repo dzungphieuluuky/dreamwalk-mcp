@@ -967,26 +967,26 @@ describe('generateInstructionsCompact batch_call hint and strict budgets', () =>
   }));
   const threeTools = fourTools.filter(t => t.name !== 'dreamwalk.search');
 
-  it('mentions batch_call while staying within strict character budgets and exact fenced example counts', () => {
+  it('emits slim Code-Mode-first instructions within strict character budgets', () => {
     const p3Unix = generateInstructionsCompact(threeTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(p3Unix).toContain('batch_call');
+    expect(p3Unix).toContain('// @dw:run');
     expect(p3Unix.length).toBeLessThanOrEqual(3600);
-    expect([...p3Unix.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(3);
+    expect([...p3Unix.matchAll(/^```js\n[\s\S]*?\n```$/gm)]).toHaveLength(1);
 
     const p4Unix = generateInstructionsCompact(fourTools, undefined, false, 'unix', 'chatgpt.com', false);
-    expect(p4Unix).toContain('batch_call');
+    expect(p4Unix).toContain('// @dw:run');
     expect(p4Unix.length).toBeLessThanOrEqual(3800);
-    expect([...p4Unix.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(4);
+    expect([...p4Unix.matchAll(/^```js\n[\s\S]*?\n```$/gm)]).toHaveLength(1);
 
     const p4WinClaude = generateInstructionsCompact(fourTools, undefined, false, 'windows', 'claude.ai', false);
-    expect(p4WinClaude).toContain('batch_call');
+    expect(p4WinClaude).toContain('PowerShell');
     expect(p4WinClaude.length).toBeLessThanOrEqual(3800);
-    expect([...p4WinClaude.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(4);
+    expect([...p4WinClaude.matchAll(/^```js\n[\s\S]*?\n```$/gm)]).toHaveLength(1);
 
     const p4RtkWinClaude = generateInstructionsCompact(fourTools, undefined, false, 'windows', 'claude.ai', true);
-    expect(p4RtkWinClaude).toContain('batch_call');
+    expect(p4RtkWinClaude).toContain('PowerShell');
     expect(p4RtkWinClaude.length).toBeLessThanOrEqual(3800);
-    expect([...p4RtkWinClaude.matchAll(/^~~~text\n[\s\S]*?\n~~~$/gm)]).toHaveLength(4);
+    expect([...p4RtkWinClaude.matchAll(/^```js\n[\s\S]*?\n```$/gm)]).toHaveLength(1);
   });
 });
 

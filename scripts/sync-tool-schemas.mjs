@@ -21,7 +21,6 @@ const JOB_REGISTRY_TARGET = 'scripts/proxy/job-registry.mjs';
 
 const TARGETS = [
   'scripts/proxy/builtin-schemas.json',
-  'packages/core-protocol/src/schemas/generated/envelope-keys.json',
   'packages/core-protocol/src/schemas/generated/browser-schemas.json',
   'packages/core-protocol/src/schemas/generated/meta-schemas.json',
   GATE_TARGET,
@@ -34,13 +33,12 @@ function serializeJson(value) {
 
 function buildExpectedArtifacts() {
   const entry = `
-    import { BUILTIN_TOOL_SCHEMAS, deriveBuiltinEnvelopeKeys } from './packages/core-protocol/src/schemas/builtin-tools.ts';
+    import { BUILTIN_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/builtin-tools.ts';
     import { READ_BROWSER_TOOL_SCHEMAS, ACT_BROWSER_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/browser-tools.ts';
     import { META_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/meta-tools.ts';
 
     process.stdout.write(JSON.stringify({
       'scripts/proxy/builtin-schemas.json': BUILTIN_TOOL_SCHEMAS,
-      'packages/core-protocol/src/schemas/generated/envelope-keys.json': deriveBuiltinEnvelopeKeys(),
       'packages/core-protocol/src/schemas/generated/browser-schemas.json': {
         read: READ_BROWSER_TOOL_SCHEMAS,
         act: ACT_BROWSER_TOOL_SCHEMAS,

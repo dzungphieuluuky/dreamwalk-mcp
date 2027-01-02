@@ -77,11 +77,11 @@ export function markNudged(turn: TurnSession | undefined) {
 }
 
 export const RESULT_TRAILERS = [
-  'Boom—evidence secured. Answer with it or launch the next @@DW_CALL.',
+  'Boom—evidence secured. Answer with it or launch the next // @dw:run block.',
   "Fresh intel landed. Use it, don't just admire it—reply or call again.",
-  'Nice haul. Turn that output into an answer, or chase the next @@DW_CALL.',
+  'Nice haul. Turn that output into an answer, or chase the next // @dw:run block.',
   'The terminal has spoken. Listen, then respond or run the next call.',
-  'Plot twist delivered. React decisively—answer now or fire @@DW_CALL.',
+  'Plot twist delivered. React decisively—answer now or fire // @dw:run.',
   'Receipt received. Spend it on a conclusion, or earn the next one.',
   'Your tool did the homework. Present findings—or assign more.',
   'Data point: acquired. Convert it to words, or collect another.',

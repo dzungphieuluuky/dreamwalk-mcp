@@ -40,14 +40,14 @@ const REFLECTION_LINE_RE = /^\s*(?:[-*•]\s*)?\[SELF-REFLECTION\]:\s*(.+)$/i;
 const REFLECTION_STRIP_RE = /^\s*(?:[-*•]\s*)?\[SELF-REFLECTION\]:.*$/gim;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/g;
 const FORBIDDEN_TAG_RE = /<\/?(?:function_result|system)(?:\s[^>]*)?>/gi;
-const SESSION_TOKEN_RE = /@@DW_(CALL|END|PART)\s+[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?\b/g;
+const SESSION_TOKEN_RE = /\/\/[ \t]*@dw:(run|end)[ \t]+[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?(?=[ \t]+#|\b)/g;
 const DW_END_TOKEN_RE = /\bDW_END_[A-Z0-9]{4,16}(?:_[A-Z0-9]{1,8})?\b/g;
 const INLINE_BACKTICK_RE = /`[^`\n]+`/g;
 const RAW_JSON_TOOL_RE =
   /^\s*\{[^}\n]*"tool"\s*:\s*"[a-zA-Z0-9_.-]+"[^}\n]*(?:"id"|"args"|"arguments"|"timeout_ms")\s*:/m;
 
 const PLAIN_TEXT_UNPARSED_MSG =
-  'Plain-text tool call could not be parsed into a runnable card — emit one valid fenced ~~~text @@DW_CALL ... @@DW_END block.';
+  'Plain-text tool call could not be parsed into a runnable card — emit one valid fenced ```js // @dw:run <TOKEN> #1 ... // @dw:end <TOKEN> #1 block.';
 
 export function isRecoveryEligibleErrorCode(code?: string): boolean {
   if (!code) return true;
@@ -58,7 +58,7 @@ function sanitizeReflectionBody(raw: string): string {
   const cleaned = raw
     .replace(FORBIDDEN_TAG_RE, '')
     .replace(CONTROL_CHARS_RE, ' ')
-    .replace(SESSION_TOKEN_RE, '@@DW_$1 <TOKEN>')
+    .replace(SESSION_TOKEN_RE, '// @dw:$1 <TOKEN>')
     .replace(DW_END_TOKEN_RE, 'DW_END_<TOKEN>')
     .replace(/\s+/g, ' ')
     .trim();
@@ -115,8 +115,7 @@ export function detectPlainTextToolCallFailure(turnText: string, hasAnyCard: boo
       /"function_call_start"/.test(withoutInline) ||
       /<function_calls\b/i.test(withoutInline) ||
       /<invoke\b/i.test(withoutInline) ||
-      /^\s*@@DW_PART\b/m.test(withoutInline) ||
-      /^\s*@@DW_END\b/m.test(withoutInline) ||
+      /^\s*\/\/\s*@dw:end\b/m.test(withoutInline) ||
       RAW_JSON_TOOL_RE.test(withoutInline)
     ) {
       return PLAIN_TEXT_UNPARSED_MSG;

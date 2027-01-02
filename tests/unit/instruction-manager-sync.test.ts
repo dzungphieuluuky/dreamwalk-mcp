@@ -125,8 +125,7 @@ describe('InstructionManager sync', () => {
     });
 
     expect(instructionsState.instructions).toContain('PowerShell');
-    expect(instructionsState.instructions).toContain('Windows PowerShell');
-    expect(instructionsState.instructions).not.toContain('Write raw Bash');
+    expect(instructionsState.instructions).not.toContain('Bash');
 
     // Switch to full mode and verify hostOs is still passed through
     await act(async () => {
@@ -137,8 +136,7 @@ describe('InstructionManager sync', () => {
 
     expect(instructionsState.instructions).toContain('[Dreamwalk Operational Instructions]');
     expect(instructionsState.instructions).toContain('PowerShell');
-    expect(instructionsState.instructions).toContain('Windows PowerShell');
-    expect(instructionsState.instructions).not.toContain('Write raw Bash');
+    expect(instructionsState.instructions).not.toContain('Bash');
   });
 
   it('does not broadcast half-typed edits to instructionsState while editing until Save is clicked', async () => {
@@ -166,7 +164,7 @@ describe('InstructionManager sync', () => {
     });
 
     const initialGlobal = instructionsState.instructions;
-    expect(initialGlobal).toContain('start_process');
+    expect(initialGlobal).toContain('// @dw:run');
 
     const listener = vi.fn();
     instructionsState.subscribe(listener);
