@@ -187,8 +187,11 @@ export async function createCodeModeIpc({
         result = await executeTool(tool, args, {
           conversationId,
           runId,
-          assertPathAllowed: (targetPath, opts) =>
-            store.assertPathInMountedRoots(conversationId, targetPath, { ...opts, roots: mountedRoots }),
+          assertPathAllowed:
+            sandboxMode === 'unsandboxed'
+              ? undefined
+              : (targetPath, opts) =>
+                  store.assertPathInMountedRoots(conversationId, targetPath, { ...opts, roots: mountedRoots }),
           sandbox: { mode: sandboxMode, mountedRoots, binary: sandboxBinary },
         });
       }

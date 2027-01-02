@@ -559,7 +559,7 @@ async function runSh(args = {}, options = {}) {
     try {
       launcher = spawnManaged(shellCmd, shellArgs, {
         env,
-        cwd,
+        cwd: cwd ?? defaultCwd,
         detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
       });

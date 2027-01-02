@@ -1,8 +1,8 @@
 import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 it('serves built-ins while a slow upstream starts, then exposes its tools', async () => {
@@ -186,6 +186,99 @@ it('supports repeatable --root flags and config.json mountedRoots / sandboxMode'
     rmSync(base, { recursive: true, force: true });
   }
 }, 12000);
+
+it('defaults sandboxMode to unsandboxed and mountedRoots to process.cwd() when omitted', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'dreamwalk-default-cli-'));
+  const tempCwd = join(base, 'work');
+  const siblingDir = join(base, 'sibling');
+  mkdirSync(tempCwd);
+  mkdirSync(siblingDir);
+  const siblingFile = join(siblingDir, 'outside.txt');
+  writeFileSync(siblingFile, 'outside-visible-in-unsandboxed');
+  const config = join(base, 'config.json');
+  writeFileSync(config, JSON.stringify({ builtinTools: true, mcpServers: {} }));
+  const scriptPath = resolve('scripts/dreamwalk.mjs');
+  const realTempCwd = realpathSync(tempCwd);
+  const realSiblingDir = realpathSync(siblingDir);
+
+  const child = spawn(
+    process.execPath,
+    [scriptPath, '--config', config, '--state-db', join(base, 'state.db'), '--no-rtk', '--port', '0'],
+    {
+      cwd: tempCwd,
+      env: { ...process.env, DREAMWALK_TOKEN: '', NO_COLOR: '1' },
+    },
+  );
+  const closed = once(child, 'close');
+  let logs = '';
+  child.stderr.on('data', chunk => {
+    logs += chunk;
+  });
+  try {
+    await vi.waitFor(() => expect(logs).toContain('Listening on'), { timeout: 5000 });
+    const origin = logs.match(/Listening on (http:\/\/127\.0\.0\.1:\d+)/)![1];
+    expect(logs).toContain(`mountedRoots: ${realTempCwd}`);
+    expect(logs).toMatch(/Sandbox\s+unsandboxed/);
+
+    const health = (await (await fetch(`${origin}/v1/health`)).json()) as {
+      defaultMountedRoots: string[];
+      defaultSandboxMode: string | null;
+    };
+    expect(health.defaultSandboxMode).toBe('unsandboxed');
+    expect(health.defaultMountedRoots).toEqual([realTempCwd]);
+
+    const sess = (await (await fetch(`${origin}/v1/sessions/default-cli`)).json()) as {
+      effectiveRoots: string[];
+    };
+    expect(sess.effectiveRoots).toEqual([realTempCwd]);
+
+    const rpcRes = await fetch(`${origin}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'dreamwalk.run',
+          arguments: {
+            code: [
+              `const cwdRes = await mcp.sh({ command: 'pwd' });`,
+              `const sibRead = await mcp.fs.read({ path: ${JSON.stringify(siblingFile)} });`,
+              `const sibSh = await mcp.sh({ cwd: ${JSON.stringify(siblingDir)}, command: 'pwd' });`,
+              `return {`,
+              `  cwdText: cwdRes.content?.[0]?.text ?? '',`,
+              `  sibReadError: Boolean(sibRead.isError),`,
+              `  sibReadText: sibRead.content?.[0]?.text ?? '',`,
+              `  sibShError: Boolean(sibSh.isError),`,
+              `  sibShText: sibSh.content?.[0]?.text ?? '',`,
+              `};`,
+            ].join('\n'),
+          },
+          _meta: { 'dreamwalk/conversationScope': 'default-cli' },
+        },
+      }),
+    });
+    const rpcBody = (await rpcRes.json()) as {
+      result?: {
+        isError?: boolean;
+        structuredContent?: { ok?: boolean; error?: string; value?: Record<string, unknown> };
+      };
+    };
+    expect(rpcBody.result?.isError).toBeFalsy();
+    const run = rpcBody.result?.structuredContent;
+    expect(run?.ok, run?.error).toBe(true);
+    expect(String(run?.value?.cwdText)).toContain(realTempCwd);
+    expect(run?.value?.sibReadError).toBe(false);
+    expect(String(run?.value?.sibReadText)).toContain('outside-visible-in-unsandboxed');
+    expect(run?.value?.sibShError).toBe(false);
+    expect(String(run?.value?.sibShText)).toContain(realSiblingDir);
+  } finally {
+    child.kill();
+    await closed;
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 15000);
 
 it('keeps terminal modes separate and hides malformed config content', () => {
   const home = mkdtempSync(join(tmpdir(), 'dreamwalk-logs-'));

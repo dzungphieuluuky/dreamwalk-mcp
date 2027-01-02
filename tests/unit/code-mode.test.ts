@@ -1069,4 +1069,77 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     expect(allowed?.result?.isError).toBeFalsy();
     expect(allowed?.result?.content?.[0]?.text).toContain('visible-from-default-root');
   });
+
+  it('defaults mcp.sh cwd to defaultMountedRoots[0] and allows full host access in unsandboxed mode, while strict blocks rootB', async () => {
+    const rootA = makeTempDir('dw-unsbx-a-');
+    const rootB = makeTempDir('dw-unsbx-b-');
+    const fileB = join(rootB, 'sibling.txt');
+    writeFileSync(fileB, 'sibling-content');
+
+    const { manager: unsbxManager } = await setupManager({ enableCodeMode: true });
+    (unsbxManager as any).setDefaultMountedRoots([rootA]);
+    (unsbxManager as any).setDefaultSandboxMode('unsandboxed');
+
+    const unsbxRes = await unsbxManager.runCodeMode({
+      conversationId: 'conv-unsbx-default',
+      code: [
+        `const pwdA = await mcp.sh({ command: 'pwd' });`,
+        `const readB = await mcp.fs.read({ path: ${JSON.stringify(fileB)} });`,
+        `const pwdB = await mcp.sh({ cwd: ${JSON.stringify(rootB)}, command: 'pwd' });`,
+        `return {`,
+        `  pwdA: pwdA.content?.[0]?.text ?? '',`,
+        `  readBError: Boolean(readB.isError),`,
+        `  readBText: readB.content?.[0]?.text ?? '',`,
+        `  pwdBError: Boolean(pwdB.isError),`,
+        `  pwdBText: pwdB.content?.[0]?.text ?? '',`,
+        `};`,
+      ].join('\n'),
+    });
+    expect(unsbxRes.ok, unsbxRes.error).toBe(true);
+    expect(unsbxRes.sandbox.mode).toBe('unsandboxed');
+    expect(unsbxRes.value.pwdA).toContain(rootA);
+    expect(unsbxRes.value.readBError).toBe(false);
+    expect(unsbxRes.value.readBText).toContain('sibling-content');
+    expect(unsbxRes.value.pwdBError).toBe(false);
+    expect(unsbxRes.value.pwdBText).toContain(rootB);
+
+    // Direct non-Code-Mode built-in tools also allow rootB when effective sandboxMode is unsandboxed.
+    const directReadB = await unsbxManager.handleRequest({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dreamwalk.read',
+        arguments: { path: fileB },
+        _meta: { 'dreamwalk/conversationScope': 'conv-unsbx-default' },
+      },
+    });
+    expect(directReadB?.result?.isError).toBeFalsy();
+    expect(directReadB?.result?.content?.[0]?.text).toContain('sibling-content');
+
+    // In strict mode, rootB must be blocked.
+    const { manager: strictManager } = await setupManager({ enableCodeMode: true });
+    (strictManager as any).setDefaultMountedRoots([rootA]);
+    (strictManager as any).setDefaultSandboxMode('strict');
+
+    const strictRes = await strictManager.runCodeMode({
+      conversationId: 'conv-strict-default',
+      code: [
+        `const readB = await mcp.fs.read({ path: ${JSON.stringify(fileB)} });`,
+        `const pwdB = await mcp.sh({ cwd: ${JSON.stringify(rootB)}, command: 'pwd' });`,
+        `return {`,
+        `  readBError: Boolean(readB.isError),`,
+        `  readBCode: readB.structuredContent?.errorClass ?? null,`,
+        `  pwdBError: Boolean(pwdB.isError),`,
+        `  pwdBCode: pwdB.structuredContent?.errorClass ?? null,`,
+        `};`,
+      ].join('\n'),
+    });
+    expect(strictRes.ok, strictRes.error).toBe(true);
+    expect(strictRes.sandbox.mode).toBe('strict');
+    expect(strictRes.value.readBError).toBe(true);
+    expect(strictRes.value.readBCode).toBe('root_denied');
+    expect(strictRes.value.pwdBError).toBe(true);
+    expect(strictRes.value.pwdBCode).toBe('root_denied');
+  });
 });

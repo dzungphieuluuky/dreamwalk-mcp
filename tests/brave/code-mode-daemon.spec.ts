@@ -270,10 +270,11 @@ test('shows tool_unavailable proxy upgrade guidance (not tool_disabled or self-r
   }
 });
 
-test('Sidebar Settings → Mounted Roots mounts a folder, persists across reload, and exposes it to bwrap mcp.sh', async ({
+test('Sidebar Settings → Mounted Roots shows default cwd root in unsandboxed mode, mounts a folder persistently, and honors strict policy via bwrap', async ({
   lab,
 }, info) => {
   const { page, origin } = lab;
+  const scopeUrl = 'https://chatgpt.com/c/dreamwalk-local';
   const baseDir = mkdtempSync(join(tmpdir(), 'dw-brave-root-ui-'));
   tempDirs.push(baseDir);
   const projectDir = join(baseDir, 'workspaces', 'dreamwalk-mounted-roots-demo-project');
@@ -288,10 +289,19 @@ test('Sidebar Settings → Mounted Roots mounts a folder, persists across reload
   await page.getByRole('radio', { name: /^Tools/ }).click();
   await lab.connect();
   const health = (await (await fetch(`${origin}/v1/health`)).json()) as {
+    defaultMountedRoots: string[];
+    defaultSandboxMode: string | null;
     sandbox: { available: boolean; kind: string };
   };
+  expect(health.defaultSandboxMode).toBe('unsandboxed');
+  expect(health.defaultMountedRoots).toContain(process.cwd());
 
   await page.getByRole('radio', { name: 'Settings', exact: true }).click();
+  const defaultList = page.getByRole('list', { name: 'Default workspace roots' });
+  await expect(defaultList).toBeVisible();
+  await expect(defaultList).toContainText(process.cwd());
+  await expect(defaultList).toContainText('default');
+
   const rootInput = page.getByRole('textbox', { name: 'Workspace root path' });
   const mountBtn = page.getByRole('button', { name: 'Mount', exact: true });
   await expect(rootInput).toBeVisible();
@@ -318,29 +328,63 @@ test('Sidebar Settings → Mounted Roots mounts a folder, persists across reload
   await page.getByRole('radio', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('list', { name: 'Mounted workspace roots' })).toContainText(projectDir);
 
-  // Execute // @dw:run calling mcp.sh: pwd must match mounted dir, workspace-marker.txt must be visible,
-  // and /etc/passwd must still be blocked by bwrap on Linux.
-  const card = await turn(
+  // Execute // @dw:run in default unsandboxed mode: pwd must match mounted dir and see workspace-marker.txt.
+  const unsbxCard = await turn(
     page,
     [
       '```js',
       '// @dw:run BRVRT1 #1',
       `const ok = await mcp.sh({ command: 'pwd && ls' });`,
-      `const blocked = await mcp.sh({ command: 'cat /etc/passwd' });`,
-      `return { okText: ok.content[0].text, passwdIsError: Boolean(blocked.isError), passwdText: blocked.content[0].text };`,
+      `return { okText: ok.content[0].text };`,
       '// @dw:end BRVRT1 #1',
       '```',
     ].join('\n'),
   );
-  await card.getByRole('button', { name: 'Run', exact: true }).click();
-  await expect(card.getByRole('status')).toHaveText('dreamwalk.run finished');
-  await card.getByRole('button', { name: 'Show details', exact: true }).click();
-  const resultText = (await card.locator('.result-pre').textContent()) ?? '';
-  expect(resultText).toContain(projectDir);
-  expect(resultText).toContain('workspace-marker.txt');
-  if (health.sandbox.available && process.platform === 'linux') {
-    expect(resultText).toContain('"passwdIsError": true');
-    expect(resultText).not.toContain('root:x:0:0');
+  await unsbxCard.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(unsbxCard.getByRole('status')).toHaveText('dreamwalk.run finished');
+  await unsbxCard.getByRole('button', { name: 'Show details', exact: true }).click();
+  const unsbxText = (await unsbxCard.locator('.result-pre').textContent()) ?? '';
+  expect(unsbxText).toContain(projectDir);
+  expect(unsbxText).toContain('workspace-marker.txt');
+
+  // Enable strict mode via daemon policy API and verify subsequent dreamwalk.run still sees projectDir
+  // AND blocks /etc/passwd via real bwrap on Linux.
+  try {
+    const policyRes = await fetch(`${origin}/v1/policies/${encodeURIComponent(scopeUrl)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sandboxMode: 'strict' }),
+    });
+    expect(policyRes.status).toBe(200);
+
+    const strictCard = await turn(
+      page,
+      [
+        '```js',
+        '// @dw:run BRVRT1 #2',
+        `const ok = await mcp.sh({ command: 'pwd && ls' });`,
+        `const blocked = await mcp.sh({ command: 'cat /etc/passwd' });`,
+        `return { okText: ok.content[0].text, passwdIsError: Boolean(blocked.isError), passwdText: blocked.content[0].text };`,
+        '// @dw:end BRVRT1 #2',
+        '```',
+      ].join('\n'),
+    );
+    await strictCard.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(strictCard.getByRole('status')).toHaveText('dreamwalk.run finished');
+    await strictCard.getByRole('button', { name: 'Show details', exact: true }).click();
+    const resultText = (await strictCard.locator('.result-pre').textContent()) ?? '';
+    expect(resultText).toContain(projectDir);
+    expect(resultText).toContain('workspace-marker.txt');
+    if (health.sandbox.available && process.platform === 'linux') {
+      expect(resultText).toContain('"passwdIsError": true');
+      expect(resultText).not.toContain('root:x:0:0');
+    }
+    await page.screenshot({ path: info.outputPath('mounted-roots-executed.png') });
+  } finally {
+    await fetch(`${origin}/v1/policies/${encodeURIComponent(scopeUrl)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sandboxMode: null }),
+    }).catch(() => {});
   }
-  await page.screenshot({ path: info.outputPath('mounted-roots-executed.png') });
 });

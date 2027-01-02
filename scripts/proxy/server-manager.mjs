@@ -819,6 +819,11 @@ export class DreamwalkServerManager {
             const hasSessionRoots = rootScopeKeys.some(
               scopeKey => (this.store.getSession(scopeKey)?.mountedRoots?.length ?? 0) > 0,
             );
+            const policySandboxMode =
+              rootScopeKeys.map(scopeKey => this.store.getPolicy(scopeKey)?.sandboxMode).find(Boolean) ??
+              this.store.getPolicy('global')?.sandboxMode ??
+              null;
+            const effectiveDirectSandboxMode = policySandboxMode ?? this.defaultSandboxMode ?? 'strict';
             result = await entry.handler(item.name, coercedArgs, {
               loopScope: metaObj['dreamwalk/loopScope'],
               manual: metaObj['dreamwalk/manual'] === true,
@@ -835,7 +840,7 @@ export class DreamwalkServerManager {
                       this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
                     }
                   }
-                : this.defaultMountedRoots.length > 0
+                : this.defaultMountedRoots.length > 0 && effectiveDirectSandboxMode !== 'unsandboxed'
                   ? (targetPath, opts) => {
                       this.store.assertPathInMountedRoots(null, targetPath, {
                         ...opts,

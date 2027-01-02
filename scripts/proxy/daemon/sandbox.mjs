@@ -198,9 +198,11 @@ export function buildSandboxSpawn({
   const canonicalRoots = [...new Set(mountedRoots.map(r => safeRealpath(r)))];
   const resolvedCwd = cwd ? safeRealpath(cwd) : undefined;
   const safeCwd =
-    resolvedCwd && canonicalRoots.some(r => isWithinRoot(resolvedCwd, r))
-      ? resolvedCwd
-      : (canonicalRoots[0] ?? (platform === 'win32' ? process.cwd() : '/tmp'));
+    sandboxMode === 'unsandboxed'
+      ? (resolvedCwd ?? canonicalRoots[0] ?? process.cwd())
+      : resolvedCwd && canonicalRoots.some(r => isWithinRoot(resolvedCwd, r))
+        ? resolvedCwd
+        : (canonicalRoots[0] ?? (platform === 'win32' ? process.cwd() : '/tmp'));
 
   const guestEnv = scrubGuestEnv({
     extra: env,

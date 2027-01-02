@@ -33,8 +33,8 @@ if (args.includes('--help') || args.includes('-h')) {
       '  --outputTransport <type>   streamableHttp (default: streamableHttp; sse/ws retired)\n' +
       '  --cors <origin-or-regex>   Allowed Origin string or /regex/\n' +
       '  --token <token>            Require Bearer token (or DREAMWALK_TOKEN env var)\n' +
-      '  --root <dir>               Default sandbox mounted root (repeatable)\n' +
-      '  --sandbox-mode <mode>      Default sandbox mode: strict, readonly, or unsandboxed\n' +
+      '  --root <dir>               Default workspace root (repeatable; default: current working directory)\n' +
+      '  --sandbox-mode <mode>      Default sandbox mode: unsandboxed (default), strict, or readonly\n' +
       '  --no-builtin               Disable built-in read, edit, search, and sh tools\n' +
       '  --no-rtk                   Disable RTK command instructions even if rtk is installed\n' +
       '  --no-dashboard             Disable the local observability dashboard and metrics endpoints\n' +
@@ -188,14 +188,13 @@ const manager = new DreamwalkServerManager({
 
 try {
   await manager.loadConfig(configPath);
-  const configuredRoots = [...(manager.config.mountedRoots ?? []), ...cliRoots];
+  const hasExplicitRoots = cliRoots.length > 0 || manager.config.mountedRoots !== undefined;
+  const configuredRoots = hasExplicitRoots ? [...(manager.config.mountedRoots ?? []), ...cliRoots] : [process.cwd()];
   if (configuredRoots.length > 0) {
     manager.setDefaultMountedRoots(configuredRoots);
   }
-  const configuredSandboxMode = cliSandboxMode ?? manager.config.sandboxMode;
-  if (configuredSandboxMode !== undefined) {
-    manager.setDefaultSandboxMode(configuredSandboxMode);
-  }
+  const configuredSandboxMode = cliSandboxMode ?? manager.config.sandboxMode ?? 'unsandboxed';
+  manager.setDefaultSandboxMode(configuredSandboxMode);
 } catch (error) {
   logger.error(`Failed to load config: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
