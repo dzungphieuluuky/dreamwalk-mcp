@@ -15,10 +15,30 @@ import { useAppState, type ConnectionSnapshot } from '../stores/appState';
 import { resolveToolName as resolveStoredToolName } from '../stores/toolEnablement';
 import type { ConnectionStatus, ServerConfig } from '../types/stores';
 import { ToolResultError } from '../types/mcp';
+import { formatToolSignature } from '../../../../packages/core-protocol/src/tool-signature';
 import { reportModelCall } from '../services/client-metric';
-import { formatToolSignature, getMetaToolSchema, META_TOOLS, runMetaTool, toolResultText } from './metaTools';
 import { logMessage } from '../utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
+
+function toolResultText(result: unknown): string {
+  if (typeof result === 'string') return result;
+  if (result && typeof result === 'object') {
+    if ('content' in result && Array.isArray(result.content)) {
+      const parts: string[] = [];
+      for (const item of result.content) {
+        if (!item || typeof item !== 'object') continue;
+        const type: unknown = 'type' in item ? item.type : undefined;
+        const text: unknown = 'text' in item ? item.text : undefined;
+        if (type === 'text' && typeof text === 'string') parts.push(text);
+      }
+      if (parts.length) return parts.join('\n');
+    }
+    if ('structuredContent' in result && result.structuredContent !== undefined) {
+      return JSON.stringify(result.structuredContent);
+    }
+  }
+  return JSON.stringify(result) ?? String(result);
+}
 
 const logger = createLogger('RuntimeBridge');
 const SCHEMA_HINT_TRIGGER = /invalid|requir|schema|argument|parameter|missing|must be|expected/i;
@@ -514,8 +534,8 @@ export class RuntimeBridge implements RuntimeBridgeContract {
   resolveToolName(name: string, trace?: Context): string {
     const tools = useAppState.getState().availableTools;
     try {
-      const resolved = META_TOOLS.has(name) ? name : resolveStoredToolName(name, tools);
-      const exact = tools.some(t => t.name === name) || META_TOOLS.has(name) || isLocalBrowserTool(name);
+      const resolved = resolveStoredToolName(name, tools);
+      const exact = tools.some(t => t.name === name) || isLocalBrowserTool(name);
       record(trace, resolved !== name ? 'short' : exact ? 'exact' : 'missing');
       return resolved;
     } catch (error) {
@@ -525,7 +545,6 @@ export class RuntimeBridge implements RuntimeBridgeContract {
   }
 
   prepareToolArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
-    if (META_TOOLS.has(toolName)) return args ?? {};
     const tools = useAppState.getState().availableTools;
     let resolved = toolName;
     try {
@@ -551,44 +570,6 @@ export class RuntimeBridge implements RuntimeBridgeContract {
       options?.modelBatchItem ??
       (options?.executionMode === 'manual' || (automated && options?.executionMode !== 'rerun'));
     const manualApprovalToken = !automated ? options?.manualApprovalToken : undefined;
-
-    if (META_TOOLS.has(toolName)) {
-      record(trace, 'local');
-      const start = performance.now();
-      try {
-        const metaTool = getMetaToolSchema(toolName);
-        const coercedMetaArgs = metaTool ? coerceToolArgs(metaTool, args) : (args ?? {});
-        if (metaTool) {
-          const issues = validateToolArgs(metaTool, coercedMetaArgs);
-          if (issues.length > 0) {
-            if (modelCall) reportModelCall('invalid_args');
-            record(trace, 'invalid');
-            throw new McpCallError('validation_error', formatValidationError(metaTool, issues));
-          }
-        }
-        if (modelCall) reportModelCall('valid');
-        const result = await runMetaTool(
-          toolName,
-          coercedMetaArgs,
-          (name, subArgs, subCallId) => {
-            let child: Context | undefined;
-            if (trace) {
-              child = { ...trace, attemptId: crypto.randomUUID() };
-              record(child, 'candidate');
-              record(child, 'parsed');
-            }
-            return this.callTool(name, subArgs, subCallId, { automated, trace: child, modelBatchItem: modelCall });
-          },
-          { parentCallId: callId, signal: options?.signal },
-        );
-        if (result?.isError === true) throw new ToolResultError(toolResultText(result), result.structuredContent);
-        record(trace, 'localOk', start);
-        return result;
-      } catch (error) {
-        record(trace, 'localError', start);
-        throw error;
-      }
-    }
 
     toolName = this.resolveToolName(toolName, automated || !manualApprovalToken ? trace : undefined);
     const state = useAppState.getState();

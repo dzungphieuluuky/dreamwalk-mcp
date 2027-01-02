@@ -13,7 +13,6 @@ import { MAX_SELF_REFLECTIONS } from '../../../../packages/core-parser/src/self-
 import { subscribeDomHub } from '@src/core/dom-hub';
 import { openTraceViewer } from '@src/render_prescript/src/renderer/cardTransparency';
 import { AutomationService } from '@src/services/automation.service';
-import { META_TOOLS } from '@src/core/metaTools';
 import { isLocalBrowserTool, toolParts } from '../../../../packages/core-protocol/src/tool-identity';
 import { telemetry } from '@src/utils/telemetry';
 import { logMessage } from '@src/utils/helpers';
@@ -47,7 +46,6 @@ export function ensureUiDeps(extra?: Record<string, unknown>): Record<string, un
     domHub: { subscribeDomHub },
     cardTransparency: { openTraceViewer },
     automationService: { AutomationService },
-    metaTools: { META_TOOLS },
     toolIdentity: { isLocalBrowserTool, toolParts },
     telemetry: { telemetry },
     helpers: { logMessage },

@@ -1,11 +1,6 @@
 import { toolHints } from '../../../../../../chrome-extension/src/background/processCommand';
 import { useAppState } from '../../../stores/appState';
 import { resolveToolName } from '../../../stores/toolEnablement';
-import {
-  isCallConcurrencySafe,
-  isRemoteMcpTool,
-  resourceLaneKey,
-} from '../../../../../../packages/core-protocol/src/call-coalescer';
 import { coerceToolArgs } from '../../../../../../packages/core-protocol/src/tool-args';
 import { cardTrace, record, type Context } from '../../../services/diagnostics';
 const autoRun = (name: string | null | undefined, execute?: boolean, discovery?: boolean) => {
@@ -294,11 +289,9 @@ const scheduleAutoExecution = (
     // Keep raw name on ambiguity; execution will handle it.
   }
   const toolInfo = catalog.find(t => t.name === resolvedName);
-  const isSafe = isCallConcurrencySafe(resolvedName, args, toolInfo);
-  const concurrent =
-    isSafe &&
-    !((state.serverConfig?.connectionType as string | undefined) === 'native' && isRemoteMcpTool(resolvedName));
-  const laneKey = concurrent ? resourceLaneKey(resolvedName, args) : null;
+  const effect = toolHints(toolInfo ?? {});
+  const concurrent = effect.readOnly === true && effect.destructive !== true;
+  const laneKey = null;
 
   batch.scheduleExecution({ concurrent, maxConcurrency: 4, laneKey }, async () => {
     try {

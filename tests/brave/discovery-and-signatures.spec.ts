@@ -83,6 +83,36 @@ test.describe('Code-Mode-first prompt, discovery via mcp.find/mcp.schema, and he
     await page.screenshot({ path: info.outputPath('deferred-call.png') });
 
     expect(lab.calls().map(call => call.name)).toEqual(['echo']);
+
+    // Disable sample.echo in the sidebar Tools tab and confirm daemon policy hides & blocks it live.
+    await page
+      .getByRole('radio', { name: /^Tools/ })
+      .or(page.getByRole('tab', { name: /^Tools/ }))
+      .click();
+    await page.getByPlaceholder('Search tools...').fill('echo');
+    const echoCheckbox = page.getByRole('checkbox', { name: 'Enable echo' }).first();
+    await expect(echoCheckbox).toBeChecked();
+    await echoCheckbox.uncheck();
+    await expect(echoCheckbox).not.toBeChecked();
+
+    const blockedBlock = [
+      '```js',
+      `// @dw:run ${token} #8`,
+      `const found = await mcp.find('echo');`,
+      `let blockedErr = '';`,
+      `try { await mcp.sample.echo({ message: 'blocked' }); } catch (e) { blockedErr = String(e?.message || e); }`,
+      `return { found, blockedErr };`,
+      `// @dw:end ${token} #8`,
+      '```',
+    ].join('\n');
+    const blockedCard = await turnAndRun(page, blockedBlock);
+    await expect(blockedCard.getByRole('status')).toHaveText('dreamwalk.run finished');
+    await blockedCard.getByRole('button', { name: 'Show details', exact: true }).click();
+    const blockedText = (await blockedCard.locator('.result-pre').textContent()) ?? '';
+    const blockedJson = JSON.parse(blockedText) as { found: unknown[]; blockedErr: string };
+    expect(blockedJson.found).toEqual([]);
+    expect(blockedJson.blockedErr).toContain('Tool "sample.echo" is disabled by policy.');
+    expect(lab.calls().map(call => call.name)).toEqual(['echo']);
   });
 
   test.describe('explicit pins', () => {

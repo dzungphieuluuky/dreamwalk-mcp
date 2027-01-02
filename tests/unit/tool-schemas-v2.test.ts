@@ -7,13 +7,11 @@ import { sanitizeTools, supportsHashline, toolDefinitionHash } from '../../packa
 import { applyRugPullPinning } from '../../pages/content/src/stores/toolEnablement';
 import type * as BuiltinToolsModule from '../../packages/core-protocol/src/schemas/builtin-tools';
 import type * as BrowserToolsModule from '../../packages/core-protocol/src/schemas/browser-tools';
-import type * as MetaToolsModule from '../../packages/core-protocol/src/schemas/meta-tools';
 
 const REPO_ROOT = resolve(__dirname, '../..');
 
 const BUILTIN_SCHEMA_JSON_PATH = join(REPO_ROOT, 'scripts/proxy/builtin-schemas.json');
 const BROWSER_SCHEMA_JSON_PATH = join(REPO_ROOT, 'packages/core-protocol/src/schemas/generated/browser-schemas.json');
-const META_SCHEMA_JSON_PATH = join(REPO_ROOT, 'packages/core-protocol/src/schemas/generated/meta-schemas.json');
 const ENVELOPE_KEYS_JSON_PATH = join(REPO_ROOT, 'packages/core-protocol/src/schemas/generated/envelope-keys.json');
 const LITERAL_COMMAND_PATH = join(REPO_ROOT, 'pages/content/src/render_prescript/src/parser/literalCommand.ts');
 
@@ -67,11 +65,6 @@ const loadBuiltinModule = async (): Promise<typeof BuiltinToolsModule> => {
 const loadBrowserModule = async (): Promise<typeof BrowserToolsModule> => {
   const modPath = '../../packages/core-protocol/src/schemas/browser-tools';
   return (await import(/* @vite-ignore */ modPath)) as typeof BrowserToolsModule;
-};
-
-const loadMetaModule = async (): Promise<typeof MetaToolsModule> => {
-  const modPath = '../../packages/core-protocol/src/schemas/meta-tools';
-  return (await import(/* @vite-ignore */ modPath)) as typeof MetaToolsModule;
 };
 
 const loadSyncModule = async (): Promise<SyncToolSchemasModule> => {
@@ -267,26 +260,6 @@ describe('1. TypeBox authoring modules & compile-time inference', () => {
     expectTypeOf<BrowserToolsModule.BrowserInteractTabArgs>().toMatchTypeOf<{ tabId: number }>();
     expectTypeOf<BrowserToolsModule.BrowserInteractStep>().toMatchTypeOf<{ action: string }>();
   });
-
-  it('meta-tools exports 4 definitions and projected schemas', async () => {
-    const mod = await loadMetaModule();
-
-    expect(mod.META_TOOL_DEFINITIONS).toHaveLength(4);
-    expect(mod.META_TOOL_SCHEMAS).toHaveLength(4);
-    expect(mod.META_TOOL_SCHEMAS.map(t => t.name)).toEqual([
-      'tool_lookup',
-      'get_tool_schema',
-      'get_tool_result_range',
-      'batch_call',
-    ]);
-
-    expectTypeOf<MetaToolsModule.ToolLookupArgs>().toMatchTypeOf<{ query: string }>();
-    expectTypeOf<MetaToolsModule.GetToolSchemaArgs>().toBeObject();
-    expectTypeOf<MetaToolsModule.GetToolResultRangeArgs>().toBeObject();
-    expectTypeOf<MetaToolsModule.BatchCallArgs>().toMatchTypeOf<{
-      calls: Array<{ name: string; arguments?: Record<string, unknown> }>;
-    }>();
-  });
 });
 
 describe('2. Draft 2020-12 strict schema validation (@cfworker/json-schema)', () => {
@@ -476,42 +449,6 @@ describe('2. Draft 2020-12 strict schema validation (@cfworker/json-schema)', ()
     expect(closeV.validate({}).valid).toBe(false);
     expect(closeV.validate({ tabId: 1, extra: 1 }).valid).toBe(false);
   });
-
-  it('meta-schemas.json validates all 4 meta-tools including alias branches and bounds', () => {
-    const tools = readJsonArtifact<RawToolSchema[]>(META_SCHEMA_JSON_PATH);
-    expect(tools.map(t => t.name)).toEqual(['tool_lookup', 'get_tool_schema', 'get_tool_result_range', 'batch_call']);
-
-    const lookupV = makeValidator(getToolByName(tools, 'tool_lookup'));
-    expect(lookupV.validate({ query: 'read file' }).valid).toBe(true);
-    expect(lookupV.validate({ query: 'read', limit: 5 }).valid).toBe(true);
-    expect(lookupV.validate({}).valid).toBe(false);
-    expect(lookupV.validate({ query: 'read', extra: true }).valid).toBe(false);
-
-    const getSchemaV = makeValidator(getToolByName(tools, 'get_tool_schema'));
-    expect(getSchemaV.validate({ name: 'sample.echo' }).valid).toBe(true);
-    expect(getSchemaV.validate({ names: ['sample.echo'] }).valid).toBe(true);
-    expect(getSchemaV.validate({}).valid).toBe(false);
-    expect(getSchemaV.validate({ names: [] }).valid).toBe(false);
-    expect(getSchemaV.validate({ names: ['sample.echo'], extra: 1 }).valid).toBe(false);
-
-    const rangeV = makeValidator(getToolByName(tools, 'get_tool_result_range'));
-    expect(rangeV.validate({ call_id: '104', start_line: 1, end_line: 10 }).valid).toBe(true);
-    expect(rangeV.validate({ callId: '104' }).valid).toBe(true);
-    expect(rangeV.validate({}).valid).toBe(false);
-    expect(rangeV.validate({ call_id: '104', extra: 1 }).valid).toBe(false);
-
-    const batchV = makeValidator(getToolByName(tools, 'batch_call'));
-    expect(batchV.validate({ calls: [{ name: 'sample.echo', arguments: { message: 'hi' } }] }).valid).toBe(true);
-    expect(batchV.validate({ calls: [{ name: 'sample.echo' }] }).valid).toBe(true);
-    expect(batchV.validate({}).valid).toBe(false);
-    expect(batchV.validate({ calls: [] }).valid).toBe(false);
-    expect(
-      batchV.validate({
-        calls: Array.from({ length: 11 }, (_, i) => ({ name: `t.${i}` })),
-      }).valid,
-    ).toBe(false);
-    expect(batchV.validate({ calls: [{ name: 'a' }], extra: true }).valid).toBe(false);
-  });
 });
 
 describe('3. Single-source sync & parity invariants', () => {
@@ -529,7 +466,7 @@ describe('3. Single-source sync & parity invariants', () => {
     const rendered = JSON.stringify(result);
     expect(rendered).toContain('builtin-schemas.json');
     expect(rendered).toContain('browser-schemas.json');
-    expect(rendered).toContain('meta-schemas.json');
+    expect(rendered).not.toContain('meta-schemas.json');
     expect(rendered).not.toContain('envelope-keys.json');
   });
 
@@ -598,189 +535,6 @@ describe('3. Single-source sync & parity invariants', () => {
         expect(liveTools[i].annotations).toEqual(expected[i].annotations);
       }
     }
-  });
-
-  it('metaTools.ts exports META_TOOL_SCHEMAS and getMetaToolSchema() matching meta-schemas.json', async () => {
-    const expected = readJsonArtifact<RawToolSchema[]>(META_SCHEMA_JSON_PATH);
-    const metaMod = (await import('../../pages/content/src/core/metaTools')) as {
-      META_TOOL_SCHEMAS?: RawToolSchema[];
-      getMetaToolSchema?: (name: string) => RawToolSchema | undefined;
-    };
-
-    expect(metaMod.META_TOOL_SCHEMAS).toEqual(expected);
-    expect(typeof metaMod.getMetaToolSchema).toBe('function');
-    for (const tool of expected) {
-      expect(metaMod.getMetaToolSchema!(tool.name)).toEqual(tool);
-    }
-    expect(metaMod.getMetaToolSchema!('unknown')).toBeUndefined();
-  });
-});
-
-describe('4. Meta-tool validation & coercion via runtimeBridge.callTool', () => {
-  async function withRuntimeBridge(
-    run: (ctx: {
-      runtimeBridge: {
-        isInitialized: boolean;
-        prepareToolArgs: (toolName: string, args: Record<string, unknown>) => Record<string, unknown>;
-        callTool: (
-          name: string,
-          args: Record<string, unknown>,
-          callId?: string,
-          options?: Record<string, unknown>,
-        ) => Promise<{ isError?: boolean; content: Array<{ type: string; text: string }> }>;
-        cleanup?: () => void;
-      };
-      McpCallErrorCtor: typeof import('../../packages/core-protocol/src/call-error').McpCallError;
-      artifacts: typeof import('../../pages/content/src/services/result-artifacts').resultArtifacts;
-    }) => Promise<void>,
-  ): Promise<void> {
-    const globals = globalThis as Record<string, unknown>;
-    const prevWindow = globals.window;
-    const prevLocation = globals.location;
-    const prevDocument = globals.document;
-    const prevChrome = globals.chrome;
-    const prevMutationObserver = globals.MutationObserver;
-    const fakeLocation = { href: 'https://chatgpt.com/c/test-tool-schemas-v2', hostname: 'chatgpt.com' };
-
-    globals.MutationObserver = class {
-      observe() {}
-      disconnect() {}
-    };
-    globals.chrome = {
-      runtime: {
-        id: 'test-ext',
-        getManifest: () => ({ version: '0.10.3' }),
-        onMessage: { addListener: () => {} },
-        sendMessage: () => {},
-      },
-      storage: {
-        local: { get: async () => ({}), set: async () => {}, remove: async () => {} },
-        onChanged: { addListener: () => {} },
-      },
-    };
-    globals.location = fakeLocation;
-    globals.window = {
-      location: fakeLocation,
-      setInterval,
-      clearInterval,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    };
-    globals.document = {
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      querySelector: () => null,
-      querySelectorAll: () => [],
-    };
-
-    try {
-      const [{ runtimeBridge }, { useAppState }, { McpCallError: McpCallErrorCtor }, { resultArtifacts: artifacts }] =
-        await Promise.all([
-          import('../../pages/content/src/core/runtime-bridge'),
-          import('../../pages/content/src/stores/appState'),
-          import('../../packages/core-protocol/src/call-error'),
-          import('../../pages/content/src/services/result-artifacts'),
-        ]);
-      const client = runtimeBridge as unknown as {
-        isInitialized: boolean;
-        prepareToolArgs: (toolName: string, args: Record<string, unknown>) => Record<string, unknown>;
-        callTool: (
-          name: string,
-          args: Record<string, unknown>,
-          callId?: string,
-          options?: Record<string, unknown>,
-        ) => Promise<{ isError?: boolean; content: Array<{ type: string; text: string }> }>;
-        cleanup?: () => void;
-      };
-      client.isInitialized = true;
-      useAppState.getState().setConnected(Date.now());
-      useAppState.setState({
-        isLoadingEnablement: true,
-        availableTools: [
-          {
-            name: 'sample.echo',
-            providerId: 'sample',
-            description: 'Echo a message',
-            input_schema: {
-              type: 'object',
-              properties: {
-                message: { type: 'string' },
-              },
-            },
-          },
-        ],
-      } as never);
-
-      try {
-        await run({ runtimeBridge: client, McpCallErrorCtor, artifacts });
-      } finally {
-        artifacts.clear();
-        client.cleanup?.();
-      }
-    } finally {
-      if (prevChrome === undefined) delete globals.chrome;
-      else globals.chrome = prevChrome;
-      if (prevWindow === undefined) delete globals.window;
-      else globals.window = prevWindow;
-      if (prevLocation === undefined) delete globals.location;
-      else globals.location = prevLocation;
-      if (prevDocument === undefined) delete globals.document;
-      else globals.document = prevDocument;
-      if (prevMutationObserver === undefined) delete globals.MutationObserver;
-      else globals.MutationObserver = prevMutationObserver;
-    }
-  }
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('rejects invalid tool_lookup and batch_call locally with McpCallError(validation_error) and signature hint', async () => {
-    await withRuntimeBridge(async ({ runtimeBridge, McpCallErrorCtor }) => {
-      let lookupErr: unknown;
-      try {
-        await runtimeBridge.callTool('tool_lookup', {});
-      } catch (err) {
-        lookupErr = err;
-      }
-      expect(lookupErr).toBeInstanceOf(McpCallErrorCtor);
-      expect((lookupErr as { code: string }).code).toBe('validation_error');
-      expect((lookupErr as Error).message).toContain('Expected signature: tool_lookup(');
-
-      let batchErr: unknown;
-      try {
-        await runtimeBridge.callTool('batch_call', {});
-      } catch (err) {
-        batchErr = err;
-      }
-      expect(batchErr).toBeInstanceOf(McpCallErrorCtor);
-      expect((batchErr as { code: string }).code).toBe('validation_error');
-      expect((batchErr as Error).message).toContain('Expected signature: batch_call(');
-    });
-  });
-
-  it('coerces get_tool_schema scalar names and get_tool_result_range string line numbers, while prepareToolArgs stays raw', async () => {
-    await withRuntimeBridge(async ({ runtimeBridge, artifacts }) => {
-      artifacts.clear();
-      artifacts.register('104', 'mcp-104.md', 'line one\nline two\nline three');
-
-      const schemaRes = await runtimeBridge.callTool('get_tool_schema', { names: 'sample.echo' });
-      expect(schemaRes.isError).not.toBe(true);
-      expect(schemaRes.content[0].text).toContain('sample.echo');
-
-      const rangeRes = await runtimeBridge.callTool('get_tool_result_range', {
-        call_id: '104',
-        start_line: '1',
-        end_line: '2',
-      });
-      expect(rangeRes.isError).not.toBe(true);
-      expect(rangeRes.content[0].text).toContain('lines 1-2 of 3');
-      expect(rangeRes.content[0].text).toContain('line one');
-      expect(rangeRes.content[0].text).toContain('line two');
-
-      const rawMetaArgs = { query: 'echo', limit: '5' };
-      expect(runtimeBridge.prepareToolArgs('tool_lookup', rawMetaArgs)).toEqual(rawMetaArgs);
-    });
   });
 });
 

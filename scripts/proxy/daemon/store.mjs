@@ -313,6 +313,16 @@ export class DaemonStore {
           allow_net_hosts_json TEXT,
           updated_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS checkpoints (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL,
+          run_id TEXT,
+          files_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_conv ON checkpoints(conversation_id, created_at);
       `);
       this.db
         .prepare(
@@ -905,6 +915,76 @@ export class DaemonStore {
         now,
       );
     return this.getPolicy(scopeKey);
+  }
+
+  // ── Checkpoints ────────────────────────────────────────────────────────
+
+  /** @param {{ id?: string; conversationId: string; runId?: string | null; files?: Array<{ path: string; existed: boolean; contentBase64?: string; mode?: number }>; now?: number }} input */
+  putCheckpoint({ id = randomUUID(), conversationId, runId = null, files = [], now = Date.now() }) {
+    const convId = assertValidConvId(conversationId);
+    if (!Array.isArray(files)) throw new Error('files must be an array');
+    const maxPerConv = 20;
+    this._inTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO checkpoints (id, conversation_id, run_id, files_json, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(id, convId, runId, JSON.stringify(files), now);
+      const stale = this.db
+        .prepare(
+          `SELECT id FROM checkpoints WHERE conversation_id = ?
+           ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?`,
+        )
+        .all(convId, maxPerConv);
+      if (stale.length > 0) {
+        const del = this.db.prepare('DELETE FROM checkpoints WHERE id = ?');
+        for (const row of stale) del.run(row.id);
+      }
+    }, true);
+    return {
+      id,
+      conversationId: convId,
+      runId,
+      fileCount: files.length,
+      paths: files.map(f => f.path),
+      createdAt: now,
+    };
+  }
+
+  getCheckpoint(id) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    const row = this.db.prepare('SELECT * FROM checkpoints WHERE id = ?').get(id);
+    if (!row) return null;
+    return {
+      id: row.id,
+      conversationId: row.conversation_id,
+      runId: row.run_id ?? null,
+      files: parseJsonArray(row.files_json, []),
+      createdAt: row.created_at,
+    };
+  }
+
+  listCheckpoints(conversationId) {
+    const convId = assertValidConvId(conversationId);
+    const rows = this.db
+      .prepare(
+        `SELECT id, conversation_id, run_id, files_json, created_at
+         FROM checkpoints WHERE conversation_id = ?
+         ORDER BY created_at DESC, rowid DESC`,
+      )
+      .all(convId);
+    return rows.map(row => {
+      const files = parseJsonArray(row.files_json, []);
+      return {
+        id: row.id,
+        conversationId: row.conversation_id,
+        runId: row.run_id ?? null,
+        fileCount: files.length,
+        paths: files.map(f => f.path),
+        createdAt: row.created_at,
+      };
+    });
   }
 
   close() {

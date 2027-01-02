@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
-import { canAutoRunProcess, toolHints } from '../../chrome-extension/src/background/processCommand';
+import { callEffect, toolHints } from '../../chrome-extension/src/background/processCommand';
 import { classifyCallRisk } from '../../pages/content/src/render_prescript/src/renderer/cardTransparency';
 import {
   filterPromptTools,
@@ -17,10 +17,11 @@ it.each([
   'make',
   'go test ./...',
   'cd /tmp/evil && make',
-])('fails closed on project command %s and classifies it as shell', command => {
+])('classifies project command %s as shell', command => {
   const args = { command };
-  expect(canAutoRunProcess(args)).toBe(false);
   for (const toolName of ['sample.start_process', 'dreamwalk.sh']) {
+    expect(callEffect(toolName, args)).toBe('shell');
+    expect(classifyCallRisk(toolName, args, { readOnly: true }).level).toBe('shell');
     const input = {
       toolName,
       args,
@@ -29,25 +30,10 @@ it.each([
       storedEnablement: [toolName],
       readOnly: true,
     };
-    expect(evaluateCallGate({ ...input, bridgeMode: 'sse' }).ok).toBe(false);
-    expect(classifyCallRisk(toolName, args, { readOnly: true }).level).toBe('shell');
-    expect(evaluateCallGate({ ...input, bridgeMode: 'native', trustedBridges: ['native'] }).ok).toBe(false);
     const bridgePolicies = { loopback: { trusted: true, allowedTools: [] } };
     expect(evaluateCallGate({ ...input, bridgeMode: 'loopback', bridgePolicies }).ok).toBe(false);
-    expect(
-      evaluateCallGate({
-        ...input,
-        bridgeMode: 'native',
-        bridgePolicies: { native: { trusted: false, allowedTools: [toolName] } },
-      }).ok,
-    ).toBe(false);
     expect(evaluateCallGate({ ...input, automated: false, bridgeMode: 'sse' }).ok).toBe(true);
   }
-});
-
-it('keeps quoted project command text separate from an executable stage', () => {
-  expect(classifyCallRisk('sample.start_process', { command: 'echo "npm test" | head -1' }).level).toBe('readonly');
-  expect(classifyCallRisk('dreamwalk.sh', { command: 'git status && pwd' }).level).toBe('readonly');
 });
 
 it('requires effect evidence, even for familiar names, and handles conflicting hints conservatively', () => {
@@ -71,22 +57,6 @@ it('does not turn an unrelated suffix into a shell privilege', () => {
   expect(classifyCallRisk(toolName, input.args, { destructive: true }).level).toBe('mutating');
 });
 
-it.each(['sample.publish_sh', 'other_start_process', 'SAMPLE.SH'])(
-  'keeps command validation for legacy spelling %s even when allowlisted',
-  toolName => {
-    expect(
-      evaluateCallGate({
-        toolName,
-        automated: true,
-        commandGuardrail: true,
-        storedEnablement: [toolName],
-        allowedTools: [toolName],
-        args: { command: 'bash script.sh' },
-      }).ok,
-    ).toBe(false);
-  },
-);
-
 it('requires positive non-conflicting discovery hints on trusted bridges', () => {
   const toolName = 'lab.sh';
   const input = {
@@ -101,7 +71,7 @@ it('requires positive non-conflicting discovery hints on trusted bridges', () =>
   };
   expect(evaluateCallGate(input).ok).toBe(false);
   expect(evaluateCallGate({ ...input, readOnly: true, destructive: true }).ok).toBe(false);
-  expect(evaluateCallGate({ ...input, readOnly: true, destructive: false }).ok).toBe(true);
+  expect(evaluateCallGate({ ...input, readOnly: true, destructive: false }).ok).toBe(false);
 });
 
 it.each(['inputSchema', 'input_schema'])('checks the discovered %s before applying shell conventions', key => {

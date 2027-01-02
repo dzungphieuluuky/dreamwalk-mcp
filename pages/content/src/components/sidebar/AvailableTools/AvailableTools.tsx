@@ -5,7 +5,6 @@ import type { Tool } from '@src/types/mcp';
 import { useAvailableTools, useToolEnablement } from '../../../stores/appState';
 import { Icon } from '../ui';
 import { cn } from '@src/lib/utils';
-import { META_TOOLS } from '@src/core/metaTools';
 import { loadChromeJson, saveChromeJson } from '@src/stores/chromeStateStorage';
 
 interface ExtendedTool extends Omit<Tool, 'schema'> {
@@ -86,12 +85,8 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onRefresh, isRef
     const grouped: Record<string, ExtendedTool[]> = Object.create(null);
     for (const tool of effectiveTools || []) {
       const { provider, member } = toolParts(tool);
-      const isSpecial = META_TOOLS.has(tool.name) || isLocalBrowserTool(tool.name);
-      const groupName = META_TOOLS.has(tool.name)
-        ? 'Discovery'
-        : isLocalBrowserTool(tool.name)
-          ? 'Browser'
-          : provider || 'Server';
+      const isSpecial = isLocalBrowserTool(tool.name);
+      const groupName = isLocalBrowserTool(tool.name) ? 'Browser' : provider || 'Server';
       const displayName = !isSpecial && provider ? member : tool.name;
       if (
         term &&

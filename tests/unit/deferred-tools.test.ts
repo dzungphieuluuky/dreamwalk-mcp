@@ -6,7 +6,6 @@ import {
   generateInstructionsCompact,
   generateInstructionsJson,
 } from '../../pages/content/src/components/sidebar/Instructions/instructionGeneratorCompact';
-import { runMetaTool } from '../../pages/content/src/core/metaTools';
 
 const state = { availableTools: [] as unknown[] };
 vi.mock('../../pages/content/src/stores/appState', () => ({ useAppState: { getState: () => state } }));
@@ -80,10 +79,6 @@ it('keeps deferred tools discoverable and callable outside both prompts', async 
     expect(prompt).toContain('Providers: desktop-commander (25), dreamwalk (fs, sh)');
   }
   const processName = 'desktop-commander.start_process';
-  expect(runMetaTool('tool_lookup', { query: 'start_process' }).content[0].text).toContain(processName);
-  expect(runMetaTool('get_tool_schema', { names: [processName] }).content[0].text).toContain(
-    'Description of start_process',
-  );
   const send = vi.spyOn(manager, '_send').mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] });
   expect(
     (await rpc('tools/call', { name: processName, arguments: { command: 'echo ok' } })).result.content[0].text,

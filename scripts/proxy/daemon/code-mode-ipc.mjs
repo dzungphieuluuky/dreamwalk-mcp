@@ -99,6 +99,7 @@ export async function createCodeModeIpc({
   requireApprovalForMutations = false,
   maxSubcalls = 100,
   onApprovalPause = undefined,
+  checkpointRecorder = null,
   signal = undefined,
 }) {
   const token = randomBytes(32).toString('hex');
@@ -179,6 +180,9 @@ export async function createCodeModeIpc({
           eventHub.emit('session_tainted', { runId, reason: `browser_read:${tool}` }, conversationId);
         }
       } else {
+        if (tool === 'dreamwalk.edit' && checkpointRecorder && typeof args?.path === 'string') {
+          checkpointRecorder.captureBeforeEdit(args.path);
+        }
         result = await executeTool(tool, args, {
           conversationId,
           runId,

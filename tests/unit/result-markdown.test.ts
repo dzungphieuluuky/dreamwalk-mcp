@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import * as resultMarkdown from '../../pages/content/src/services/result-markdown';
 import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
-import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
+const sliceText = (text: string, start: number, end: number) =>
+  text
+    .split('\n')
+    .slice(start - 1, end)
+    .join('\n');
 
 type HashlineResultMarkdownModule = typeof resultMarkdown & {
   HASHLINE_READ_HEADER_RE?: RegExp;
@@ -494,10 +498,8 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
         `\\n… \\d+ chars truncated \\(lines ${c.startLine}-${c.omittedEndLine}; call get_tool_result_range\\(call_id="401", start_line=${c.startLine}, end_line=${c.endLine}\\)\\) …\\n`,
       ),
     );
-    const store = new ResultArtifactStore();
-    store.register('401', 'mcp-401.md', fullWrapped);
     const firstOmitted = fullWrapped.split('\n')[c.startLine - 1];
-    expect(store.getRange('401', c.startLine, c.endLine)?.text).toContain(firstOmitted);
+    expect(sliceText(fullWrapped, c.startLine, c.endLine)).toContain(firstOmitted);
 
     const viaOpt = metaModule.toResultMarkdownWithMeta!(rawBody, { callId: '401' });
     const fullPlain = toResultMarkdown(rawBody, { applyCaps: false });
@@ -507,13 +509,11 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
     expect(viaOpt.markdown).toContain(
       `call get_tool_result_range(call_id="401", start_line=${c2.startLine}, end_line=${c2.endLine})`,
     );
-    store.register('401', 'mcp-401.md', fullPlain);
-    expect(store.getRange('401', c2.startLine, c2.endLine)?.text).toContain(fullPlain.split('\n')[c2.startLine - 1]);
+    expect(sliceText(fullPlain, c2.startLine, c2.endLine)).toContain(fullPlain.split('\n')[c2.startLine - 1]);
   });
 
   it('emits exact continuation params for oversized error bodies with and without middle error clusters', () => {
     expect(typeof metaModule.toResultMarkdownWithMeta).toBe('function');
-    const store = new ResultArtifactStore();
 
     // Without middle error clusters
     const quietLines = Array.from(
@@ -532,8 +532,7 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
         `\\d+ chars removed \\(lines ${q.startLine}-${q.omittedEndLine}; call get_tool_result_range\\(call_id="501", start_line=${q.startLine}, end_line=${q.endLine}\\)\\)`,
       ),
     );
-    store.register('501', 'mcp-501.md', quietFull);
-    expect(store.getRange('501', q.startLine, q.endLine)?.text).toContain(quietFull.split('\n')[q.startLine - 1]);
+    expect(sliceText(quietFull, q.startLine, q.endLine)).toContain(quietFull.split('\n')[q.startLine - 1]);
 
     // With middle error clusters
     const head = 'setup '.repeat(400);
@@ -560,8 +559,7 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
         `\\d+ chars removed \\(lines ${k.startLine}-${k.omittedEndLine}; call get_tool_result_range\\(call_id="502", start_line=${k.startLine}, end_line=${k.endLine}\\)\\)`,
       ),
     );
-    store.register('502', 'mcp-502.md', clusterFull);
-    expect(store.getRange('502', k.startLine, k.endLine)?.text).toContain(clusterFull.split('\n')[k.startLine - 1]);
+    expect(sliceText(clusterFull, k.startLine, k.endLine)).toContain(clusterFull.split('\n')[k.startLine - 1]);
   });
 
   it('strips snapshot tag and emits continuation params when Hashline read exceeds maxHashlineChars with callId', () => {
@@ -582,9 +580,7 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
     expect(res.markdown).toContain(
       `lines ${c.startLine}-${c.omittedEndLine}; call get_tool_result_range(call_id="601", start_line=${c.startLine}, end_line=${c.endLine})`,
     );
-    const store = new ResultArtifactStore();
-    store.register('601', 'mcp-601.md', full);
-    expect(store.getRange('601', c.startLine, c.endLine)?.text).toContain(full.split('\n')[c.startLine - 1]);
+    expect(sliceText(full, c.startLine, c.endLine)).toContain(full.split('\n')[c.startLine - 1]);
   });
 
   it('accounts for all prior section lines when a later section is truncated in multi-section output', () => {
@@ -606,9 +602,7 @@ describe('Step 5 toResultMarkdownWithMeta and exact continuation markers', () =>
     );
     const fullLine = full.split('\n')[c.startLine - 1];
     expect(fullLine).toContain('src/module-');
-    const store = new ResultArtifactStore();
-    store.register('701', 'mcp-701.md', full);
-    expect(store.getRange('701', c.startLine, c.endLine)?.text).toContain(fullLine);
+    expect(sliceText(full, c.startLine, c.endLine)).toContain(fullLine);
   });
 
   it('keeps truncation markers plain when neither options.callId nor envelope call_id is present', () => {

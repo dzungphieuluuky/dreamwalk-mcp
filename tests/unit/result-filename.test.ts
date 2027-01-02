@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import { resultFilename } from '../../pages/content/src/services/result-filename';
-import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
 
 it.each([
   ['pnpm build 2>&1 | tail -30', 'dw-result-013-pnpm-build.txt'],
@@ -33,11 +32,4 @@ it('pads numeric IDs only and keeps failure labels visible on long names', () =>
   const name = resultFilename('sample.echo', '../' + 'x'.repeat(100), {}, true);
   expect(name).toMatch(/^dw-result-x+-FAILED-[a-z]+\.txt$/);
   expect(name.length).toBeLessThanOrEqual(64);
-});
-
-it('resolves a named attachment by filename or call ID', () => {
-  const store = new ResultArtifactStore();
-  store.register('13', 'dw-result-013-pnpm-build.txt', 'output');
-  expect(store.getRange('dw-result-013-pnpm-build.txt')?.callId).toBe('13');
-  expect(store.getRange('13')?.text).toBe('output');
 });

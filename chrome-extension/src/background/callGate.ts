@@ -1,12 +1,7 @@
 import type { CallErrorCode } from '../../../packages/core-protocol/src/call-error';
 import { approvalPolicy } from '../../../packages/core-automation/src/approval-policy';
-import {
-  isLocalBrowserTool,
-  isProcessTool,
-  needsCommandGuard,
-  toolCapability,
-} from '../../../packages/core-protocol/src/tool-identity';
-import { callEffect, canAutoRunProcess, type ToolHints } from './processCommand';
+import { isLocalBrowserTool, isProcessTool, toolCapability } from '../../../packages/core-protocol/src/tool-identity';
+import { callEffect, type ToolHints } from './processCommand';
 
 export type BridgePolicyState = 'explicit_policy' | 'legacy_policy' | 'local_default_deny' | 'no_policy';
 
@@ -225,14 +220,6 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
           ? 'legacy_policy'
           : 'no_policy';
     const processTool = input.commandCompatible !== false && isProcessTool(toolName, input.providerId);
-    if (needsCommandGuard(toolName) && !canAutoRunProcess(input.args, true)) {
-      return {
-        ok: false,
-        code: 'approval_required',
-        reason:
-          'This command requires manual approval. Review the full block for destructive or unsupported operations.',
-      };
-    }
 
     if (policyState === 'local_default_deny') {
       return {

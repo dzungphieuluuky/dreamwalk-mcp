@@ -236,10 +236,6 @@ const SHIM_MODULES: Record<string, string> = {
     const m = () => globalThis.__DW_SIDEBAR_DEPS__.automationService;
     export const AutomationService = new Proxy({}, { get: (_, k) => { const v = m().AutomationService[k]; return typeof v === 'function' ? v.bind(m().AutomationService) : v; } });
   `,
-  metaTools: `
-    const m = () => globalThis.__DW_SIDEBAR_DEPS__.metaTools;
-    export const META_TOOLS = new Proxy(new Set(), { get: (_, k) => { const t = m().META_TOOLS; const v = t[k]; return typeof v === 'function' ? v.bind(t) : v; } });
-  `,
   toolIdentity: `
     const m = () => globalThis.__DW_SIDEBAR_DEPS__.toolIdentity;
     export const isLocalBrowserTool = (...a) => m().isLocalBrowserTool(...a);
@@ -281,7 +277,6 @@ const matchShimKey = (source: string): string | null => {
   if (s === '@src/core/dom-hub' || s.endsWith('/core/dom-hub')) return 'domHub';
   if (s.endsWith('/renderer/cardTransparency')) return 'cardTransparency';
   if (s.endsWith('/services/automation.service')) return 'automationService';
-  if (s === '@src/core/metaTools' || s.endsWith('/core/metaTools')) return 'metaTools';
   if (s.endsWith('/core-protocol/src/tool-identity')) return 'toolIdentity';
   if (s === '@src/utils/telemetry' || s.endsWith('/utils/telemetry')) return 'telemetry';
   if (s === '@src/utils/helpers' || s.endsWith('/utils/helpers')) return 'helpers';

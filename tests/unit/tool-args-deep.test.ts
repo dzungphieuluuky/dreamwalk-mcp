@@ -11,7 +11,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { defineTool, projectToolSchema } from '../../packages/core-protocol/src/define-tool';
 import { EditDiscriminatedSchema } from '../../packages/core-protocol/src/schemas/builtin-tools';
 import browserSchemasRaw from '../../packages/core-protocol/src/schemas/generated/browser-schemas.json';
-import metaSchemasRaw from '../../packages/core-protocol/src/schemas/generated/meta-schemas.json';
 import {
   coerceToolArgs,
   formatValidationError,
@@ -36,7 +35,6 @@ const browserTools = [
   ...(browserSchemasRaw as { read: RawSchemaTool[]; act: RawSchemaTool[] }).read,
   ...(browserSchemasRaw as { read: RawSchemaTool[]; act: RawSchemaTool[] }).act,
 ];
-const metaTools = metaSchemasRaw as RawSchemaTool[];
 
 function getTool(list: RawSchemaTool[], name: string): ArgToolLike {
   const found = list.find(t => t.name === name);
@@ -51,10 +49,6 @@ const searchTool = getTool(builtinTools, 'search');
 const browserNavigateTool = getTool(browserTools, 'browser_navigate');
 const browserWaitTool = getTool(browserTools, 'browser_wait');
 const browserInteractTool = getTool(browserTools, 'browser_interact_tab');
-const toolLookupTool = getTool(metaTools, 'tool_lookup');
-const getToolSchemaTool = getTool(metaTools, 'get_tool_schema');
-const getToolResultRangeTool = getTool(metaTools, 'get_tool_result_range');
-const batchCallTool = getTool(metaTools, 'batch_call');
 
 function projectedEditUnionTool(): ArgToolLike {
   const def = defineTool({
@@ -538,29 +532,6 @@ describe('deep recursive validation (validateToolArgs)', () => {
 
     expect(validateToolArgs(browserWaitTool, { tabId: 1, wait: 'ms' })).toEqual([]);
 
-    const schemaEmpty = validateToolArgs(getToolSchemaTool, {});
-    expect(schemaEmpty.some(i => i.message.includes('names') && i.message.includes('name'))).toBe(true);
-
-    const schemaConflict = validateToolArgs(getToolSchemaTool, { names: ['a'], name: 'a' });
-    expect(schemaConflict.length).toBeGreaterThan(0);
-
-    const schemaEmptyArr = validateToolArgs(getToolSchemaTool, { names: [] });
-    expect(schemaEmptyArr.some(i => i.key === 'names')).toBe(true);
-
-    const rangeEmpty = validateToolArgs(getToolResultRangeTool, {});
-    expect(rangeEmpty.some(i => i.message.includes('call_id') && i.message.includes('callId'))).toBe(true);
-
-    const batchEmpty = validateToolArgs(batchCallTool, { calls: [] });
-    expect(batchEmpty.some(i => i.key === 'calls')).toBe(true);
-
-    const batchBadItem = validateToolArgs(batchCallTool, { calls: [{ name: '' }] });
-    expect(batchBadItem.some(i => i.key === 'calls[0].name')).toBe(true);
-
-    const batchTooMany = validateToolArgs(batchCallTool, {
-      calls: Array.from({ length: 11 }, () => ({ name: 'read' })),
-    });
-    expect(batchTooMany.some(i => i.key === 'calls')).toBe(true);
-
     const propUnionTool: ArgToolLike = {
       name: 't.prop_union',
       input_schema: {
@@ -807,59 +778,6 @@ describe('property-based differential oracle (fast-check + @cfworker/json-schema
           { requiredKeys: ['tabId', 'action'] },
         ),
       ),
-    },
-    {
-      tool: toolLookupTool,
-      validArb: fc.record(
-        {
-          query: fc.string({ minLength: 1, maxLength: 24 }),
-          limit: fc.integer({ min: 1, max: 20 }),
-        },
-        { requiredKeys: ['query'] },
-      ),
-    },
-    {
-      tool: getToolSchemaTool,
-      validArb: fc.oneof(
-        fc.record({ name: fc.string({ minLength: 1, maxLength: 24 }) }),
-        fc.record({ names: fc.array(fc.string({ minLength: 1, maxLength: 24 }), { minLength: 1, maxLength: 4 }) }),
-      ),
-    },
-    {
-      tool: getToolResultRangeTool,
-      validArb: fc.oneof(
-        fc.record(
-          {
-            call_id: fc.string({ minLength: 1, maxLength: 24 }),
-            start_line: fc.integer({ min: 1, max: 200 }),
-            end_line: fc.integer({ min: 1, max: 200 }),
-          },
-          { requiredKeys: ['call_id'] },
-        ),
-        fc.record(
-          {
-            callId: fc.string({ minLength: 1, maxLength: 24 }),
-            start_line: fc.integer({ min: 1, max: 200 }),
-            end_line: fc.integer({ min: 1, max: 200 }),
-          },
-          { requiredKeys: ['callId'] },
-        ),
-      ),
-    },
-    {
-      tool: batchCallTool,
-      validArb: fc.record({
-        calls: fc.array(
-          fc.record(
-            {
-              name: fc.string({ minLength: 1, maxLength: 20 }),
-              arguments: fc.dictionary(fc.string({ minLength: 1, maxLength: 8 }), fc.oneof(fc.string(), fc.integer())),
-            },
-            { requiredKeys: ['name'] },
-          ),
-          { minLength: 1, maxLength: 10 },
-        ),
-      }),
     },
   ];
 

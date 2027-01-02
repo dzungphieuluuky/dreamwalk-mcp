@@ -123,104 +123,19 @@ describe('start_process command approval', () => {
     ).toBe(true);
   });
 
-  it('guardrail off auto-runs commands; guardrail on and enablement still block', () => {
-    const call = { ...input, commandGuardrail: false, args: { command: 'rm example' } };
-    expect(evaluateCallGate(call).ok).toBe(true);
-    expect(evaluateCallGate({ ...call, commandGuardrail: true }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, args: undefined }).ok).toBe(true);
-    expect(evaluateCallGate({ ...call, allowedTools: [] }).ok).toBe(true);
-    expect(evaluateCallGate({ ...call, storedEnablement: [] }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, toolName: 'write', storedEnablement: ['write'] }).ok).toBe(true);
-  });
-
-  it.each([
-    'pwd',
-    'cd "/my project" && ls -la | head -10',
-    'echo "rm -rf example" # ignored',
-    "printf '%s\\n' 'Project files'\ngit status --short",
-    'rg -n TODO src | wc -l',
-    'find . -type f -name "*.ts"',
-    "sed -n '10,25p' file",
-    'git diff --stat',
-  ])('auto-runs %s despite the tool hint', command => {
-    expect(evaluateCallGate({ ...input, args: { command, shell: '/bin/bash' } }).ok).toBe(true);
-  });
-
-  it.each([
-    undefined,
-    42,
-    '',
-    '   ',
-    'ls; rm file',
-    'pwd\n/bin/rm -rf dir',
-    'cat file > other',
-    'echo x >> file',
-    'ls | xargs rm',
-    'sudo rm file',
-    'git reset --hard',
-    'git clean -fd',
-    'git diff --output=file',
-    'sed -i s/a/b/ file',
-    'find . -delete',
-    'find . -exec rm {} +',
-    'dd if=image of=disk',
-    'chmod 777 file',
-    'echo "$(rm file)"',
-    'echo `rm file`',
-    'bash -c "rm file"',
-    'bash script.sh',
-    'python script.py',
-    'python -m custom_module',
-    'printf -v variable 1',
-    'pnpm build 2>&1 | tail -30',
-    'npm test',
-    'npm run build',
-    'cargo test --workspace',
-    'node --test',
-    'python3 -m pytest -q',
-    'make',
-    'cd /tmp/evil && make',
-    'npm run clean',
-    'npm test && rm file',
-    'echo "unterminated',
-    'echo foo\\\nrm file',
-    'echo ""#; rm file',
-  ])('requires manual approval for %s even without a destructive hint', command => {
-    const call = { ...input, destructive: false, args: { command }, allowedTools: [toolName] };
-    expect(evaluateCallGate(call).reason).toContain('requires manual approval');
-    expect(evaluateCallGate({ ...call, automated: false }).ok).toBe(true);
-  });
-
-  it('preserves enablement, bridge restrictions and shell checks', () => {
+  it('enforces enablement and bridge restrictions without legacy Bash regex heuristics', () => {
     const call = { ...input, args: { command: 'pwd' } };
     expect(evaluateCallGate({ ...call, storedEnablement: [] }).ok).toBe(false);
-    expect(evaluateCallGate({ ...call, trustedBridges: [] }).ok).toBe(false);
     expect(evaluateCallGate({ ...call, bridgeMode: 'native' }).ok).toBe(false);
-    expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell: '/tmp/custom' } }).ok).toBe(false);
+    expect(evaluateCallGate({ ...call, commandGuardrail: false }).ok).toBe(true);
     expect(
-      evaluateCallGate({ ...input, args: { command: 'pwd', shell: 'C:\\Temp\\evil.exe' }, commandGuardrail: false }).ok,
+      evaluateCallGate({ ...call, toolName: 'write', storedEnablement: ['write'], destructive: false, readOnly: true })
+        .ok,
     ).toBe(true);
-    for (const shell of ['zsh', '/bin/zsh', '/usr/bin/zsh']) {
-      expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
-    }
-    for (const shell of [
-      'powershell',
-      'pwsh',
-      'powershell.exe',
-      'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    ]) {
-      expect(evaluateCallGate({ ...input, args: { command: 'git status', shell } }).ok).toBe(true);
-      expect(evaluateCallGate({ ...input, args: { command: 'pwd', shell } }).ok).toBe(true);
-      expect(evaluateCallGate({ ...input, args: { command: 'npm test', shell } }).ok).toBe(false);
-      expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"', shell } }).ok).toBe(false);
-    }
-    expect(evaluateCallGate({ ...input, args: { command: 'echo "a\\" ; rm file"' } }).ok).toBe(false);
-    expect(evaluateCallGate({ ...input, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(false);
-    expect(evaluateCallGate({ ...input, commandGuardrail: false, args: { command: 'dir', shell: 'cmd.exe' } }).ok).toBe(
-      true,
-    );
     for (const name of ['start_process', 'mcp__desktop__start_process', 'server-start_process']) {
-      expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name] }).ok).toBe(true);
+      expect(evaluateCallGate({ ...call, toolName: name, storedEnablement: [name], commandGuardrail: false }).ok).toBe(
+        true,
+      );
     }
   });
 });
@@ -439,7 +354,7 @@ describe('scoped bridgePolicies and legacy migration', () => {
 });
 
 describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
-  it('enforces the Command Guardrail identically on dreamwalk.sh and sh', () => {
+  it('relies on enablement and bridge policy instead of legacy Bash regex heuristics on dreamwalk.sh and sh', () => {
     for (const toolName of ['dreamwalk.sh', 'sh']) {
       const base = {
         toolName,
@@ -450,10 +365,8 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
         bridgeMode: 'sse',
       };
       expect(evaluateCallGate({ ...base, args: { command: 'git status --short' } }).ok).toBe(true);
-      expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x' }, allowedTools: [toolName] }).ok).toBe(
-        false,
-      );
-      expect(evaluateCallGate({ ...base, commandGuardrail: false, args: { command: 'rm -rf /tmp/x' } }).ok).toBe(true);
+      expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x' }, allowedTools: [toolName] }).ok).toBe(true);
+      expect(evaluateCallGate({ ...base, storedEnablement: [], args: { command: 'rm -rf /tmp/x' } }).ok).toBe(false);
     }
   });
 

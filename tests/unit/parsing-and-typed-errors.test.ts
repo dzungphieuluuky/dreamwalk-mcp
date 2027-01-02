@@ -63,11 +63,11 @@ describe('Phase 7 · #23 Typed error/control codes', () => {
     expect(disabled).toMatchObject({ ok: false, code: 'tool_disabled' });
 
     const approval = evaluateCallGate({
-      toolName: 'sample.start_process',
-      args: { command: 'rm -rf example-dir' },
+      toolName: 'sample.wipe',
+      destructive: true,
       automated: true,
       commandGuardrail: true,
-      storedEnablement: ['sample.start_process'],
+      storedEnablement: ['sample.wipe'],
     });
     expect(approval).toMatchObject({ ok: false, code: 'approval_required' });
 

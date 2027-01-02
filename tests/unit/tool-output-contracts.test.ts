@@ -16,7 +16,6 @@ import {
 import type * as ToolArgsModule from '../../packages/core-protocol/src/tool-args';
 import type * as BrowserToolsSchemaModule from '../../packages/core-protocol/src/schemas/browser-tools';
 import type * as BuiltinToolsSchemaModule from '../../packages/core-protocol/src/schemas/builtin-tools';
-import type * as MetaToolsSchemaModule from '../../packages/core-protocol/src/schemas/meta-tools';
 import { applyRugPullPinning } from '../../pages/content/src/stores/toolEnablement';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 import { runSchemaSyncCheck } from '../../scripts/sync-tool-schemas.mjs';
@@ -25,7 +24,6 @@ const REPO_ROOT = resolve(__dirname, '../..');
 
 const BUILTIN_SCHEMA_JSON_PATH = join(REPO_ROOT, 'scripts/proxy/builtin-schemas.json');
 const BROWSER_SCHEMA_JSON_PATH = join(REPO_ROOT, 'packages/core-protocol/src/schemas/generated/browser-schemas.json');
-const META_SCHEMA_JSON_PATH = join(REPO_ROOT, 'packages/core-protocol/src/schemas/generated/meta-schemas.json');
 
 const V1_BUILTIN_HASHES = {
   'dreamwalk.read': 'df3e535507b7fe76',
@@ -92,11 +90,6 @@ const loadBuiltinSchemaMod = async (): Promise<typeof BuiltinToolsSchemaModule &
 const loadBrowserSchemaMod = async (): Promise<typeof BrowserToolsSchemaModule & Record<string, unknown>> => {
   const modPath = '../../packages/core-protocol/src/schemas/browser-tools';
   return (await import(/* @vite-ignore */ modPath)) as typeof BrowserToolsSchemaModule & Record<string, unknown>;
-};
-
-const loadMetaSchemaMod = async (): Promise<typeof MetaToolsSchemaModule & Record<string, unknown>> => {
-  const modPath = '../../packages/core-protocol/src/schemas/meta-tools';
-  return (await import(/* @vite-ignore */ modPath)) as typeof MetaToolsSchemaModule & Record<string, unknown>;
 };
 
 const loadToolArgsMod = async (): Promise<typeof ToolArgsModule & { validateToolOutput?: ValidateToolOutputFn }> => {
@@ -357,23 +350,6 @@ describe('1. TypeBox output schemas, static types, pure renderers, and projectio
     expectTypeOf<BrowserToolsSchemaModule.BrowserFocusTabOutput>().toBeObject();
     expectTypeOf<BrowserToolsSchemaModule.BrowserCloseTabOutput>().toBeObject();
     expectTypeOf<BrowserToolsSchemaModule.BrowserInteractTabOutput>().toBeObject();
-  });
-
-  it('meta-tools exports BatchCallOutputSchema, BatchCallOutput, renderBatchCallOutput, and batch_call outputSchema', async () => {
-    const mod = await loadMetaSchemaMod();
-
-    expect(mod.BatchCallOutputSchema, 'meta-tools missing BatchCallOutputSchema').toBeDefined();
-    expect(typeof mod.renderBatchCallOutput, 'meta-tools missing renderBatchCallOutput').toBe('function');
-
-    const batchCall = (mod.META_TOOL_SCHEMAS as RawToolSchema[]).find(t => t.name === 'batch_call');
-    expect(batchCall).toBeDefined();
-    const outputSchema = requireOutputSchema(batchCall!);
-    expect(outputSchema.type).toBe('object');
-
-    const normalized = normalizeToolRecord(batchCall!);
-    expect(normalized?.outputSchema).toEqual(outputSchema);
-
-    expectTypeOf<MetaToolsSchemaModule.BatchCallOutput>().toBeObject();
   });
 
   it('executeDefinedTool integrates with output contracts returning { content, structuredContent }', async () => {
@@ -1066,11 +1042,10 @@ describe('5. Rug-pull hash upgrade migration (v1->v4, v2->v4, v3->v4)', () => {
 });
 
 describe('6. Single-source schema sync', () => {
-  it('runSchemaSyncCheck() returns ok: true with zero errors across all 5 artifacts', () => {
+  it('runSchemaSyncCheck() returns ok: true with zero errors across all 4 artifacts', () => {
     const result = runSchemaSyncCheck();
     expect(result.ok).toBe(true);
     expect(result.errors).toEqual([]);
-    expect(result.files).toHaveLength(5);
-    expect(existsSync(META_SCHEMA_JSON_PATH)).toBe(true);
+    expect(result.files).toHaveLength(4);
   });
 });

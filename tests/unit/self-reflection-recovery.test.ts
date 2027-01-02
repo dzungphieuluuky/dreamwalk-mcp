@@ -90,7 +90,6 @@ import {
   createStalledIndicator,
 } from '../../pages/content/src/render_prescript/src/observer/stalledStreamHandler';
 import { ResultDedup } from '../../pages/content/src/services/result-markdown';
-import { resultArtifacts } from '../../pages/content/src/services/result-artifacts';
 import { initialUserPreferences, useAppState } from '../../pages/content/src/stores/appState';
 
 const STORAGE_KEY = 'dreamwalk_self_reflections_v1';
@@ -587,7 +586,6 @@ describe('self-reflection-recovery DOM extraction, observer, and end-to-end loop
     resetRecoveryState();
     resetParseErrorState();
     resetSelfReflectionStoreForTests();
-    resultArtifacts.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

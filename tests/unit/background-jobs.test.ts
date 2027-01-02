@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_TOOLS } from '../../scripts/proxy/builtin-tools.mjs';
 import { DreamwalkServerManager } from '../../scripts/proxy/server-manager.mjs';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
-import { callEffect, canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
+import { callEffect } from '../../chrome-extension/src/background/processCommand';
 import { parseLiteralDirect } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import { toolCapability } from '../../packages/core-protocol/src/tool-identity';
 
@@ -84,10 +84,8 @@ describe('Plan 1 Stage 1: schema, literal header, and guardrail/policy parity', 
       destructive: true,
       bridgeMode: 'streamable-http' as const,
     };
-    expect(canAutoRunProcess({ command: 'rm -rf /tmp/x', background: true } as any, true)).toBe(false);
-    expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x', background: true } as any }).ok).toBe(false);
-    expect(canAutoRunProcess({ command: 'git status', background: true } as any, true)).toBe(true);
-    expect(evaluateCallGate({ ...base, args: { command: 'git status', background: true } as any }).ok).toBe(true);
+    expect(evaluateCallGate({ ...base, args: { command: 'rm -rf /tmp/x', background: true } as any }).ok).toBe(true);
+    expect(evaluateCallGate({ ...base, storedEnablement: [] }).ok).toBe(false);
   });
 
   it('classifies dreamwalk.job read as readonly and cancel as mutating', () => {

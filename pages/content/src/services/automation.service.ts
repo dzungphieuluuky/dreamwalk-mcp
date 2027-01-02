@@ -14,19 +14,6 @@ import { useAppState } from '../stores/appState';
 import type { AdapterHealthReport } from '../../../../packages/host-adapters/src/health';
 import { attachmentOutcomes } from '../../../../packages/host-adapters/src/result-attachments';
 import { fitsAdaptiveInlineLimit, ResultDedup, toResultMarkdown, toResultMarkdownWithMeta } from './result-markdown';
-import {
-  cappedArtifactText,
-  compressHashlineEditInline,
-  compressRepeatedShellInline,
-  fetchHintMarkdown,
-  MAX_ARTIFACT_TOTAL_BYTES,
-  MAX_ARTIFACTS,
-  normalizeArtifactCallId,
-  resultArtifacts,
-} from './result-artifacts';
-import { GET_TOOL_RESULT_RANGE, getMetaToolSchema, META_TOOLS } from '../core/metaTools';
-import { getSessionToken } from '../components/sidebar/Instructions/instructionGeneratorCompact';
-import { ResultDeltaTracker } from './result-delta';
 import type { ResultUsage } from '../types/plugins';
 import { resultUsage, tokenLedger } from './token-ledger';
 import { metricsObserver } from './metrics-observer';
@@ -151,7 +138,6 @@ export class AutomationService {
   private conversationKey = normalizeConversationKey(globalThis.location?.href ?? '');
   private pendingResults: Array<{ callId: string; fileName: string; markdown: string; capped: boolean }> = [];
   private resultDedup = new ResultDedup();
-  private resultDelta = new ResultDeltaTracker();
   private unsubscribePreferences: (() => void) | null = null;
   private unsubscribeSnapshot: (() => void) | null = null;
   private unregisterDeliveryPending: (() => void) | null = null;
@@ -351,9 +337,7 @@ export class AutomationService {
   private clearResults(): void {
     this.pendingResults = [];
     this.resultDedup = new ResultDedup();
-    this.resultDelta = new ResultDeltaTracker();
     this.machine.breaker.clearEditLoop();
-    resultArtifacts.clear();
   }
 
   private clearPendingSubmit(): void {
@@ -689,16 +673,12 @@ export class AutomationService {
       trace: Context | undefined;
       callId: string;
       full: string;
-      controlPayload: string;
       payload: string;
       fileName: string;
       capped: boolean;
-      semanticArtifact?: string;
       nudgeKind?: ToolExecutionCompleteDetail['nudge'];
     }> = [];
 
-    const lookupAvailable = META_TOOLS.has(GET_TOOL_RESULT_RANGE) && Boolean(getMetaToolSchema(GET_TOOL_RESULT_RANGE));
-    const sessionToken = getSessionToken();
     tokenLedger.trackConversation(globalThis.location?.href ?? '');
     for (const m of members) {
       const d = m.event.detail;
@@ -719,90 +699,26 @@ export class AutomationService {
           ? d.fileName
           : resultFilename(d.functionName ?? 'mcp', callId);
       const full = toResultMarkdown(d.result!, { applyCaps: false, isError: false });
-      const { markdown, continuation } = toResultMarkdownWithMeta(d.result!, {
+      const { markdown } = toResultMarkdownWithMeta(d.result!, {
         capScale: tokenLedger.capScale(),
         isError: false,
         callId,
       });
       const capped = full !== markdown;
-      const controlPayload = capped
-        ? markdown +
-          fetchHintMarkdown(callId, fileName, cappedArtifactText(full), true, full.length, continuation, sessionToken)
-        : markdown;
       preparedMembers.push({
         detail: d,
         trace: deliveries.get(d),
         callId,
         full,
-        controlPayload,
-        payload: controlPayload,
+        payload: markdown,
         fileName,
         capped,
         nudgeKind: memberEditLoop ? 'editLoop' : d.nudge,
       });
     }
 
-    // Phase 7: semantic compression for verified built-in hashline edits in automatic inline batches.
-    const claimedArtifactIds = new Set<string>();
-    let batchArtifactCount = 0;
-    let batchArtifactBytes = 0;
-    for (const pm of preparedMembers) {
-      if (pm.capped) {
-        claimedArtifactIds.add(normalizeArtifactCallId(pm.callId));
-        batchArtifactCount++;
-        batchArtifactBytes += cappedArtifactText(pm.full).length * 2;
-      }
-    }
-    const registeredSemanticKeys: string[] = [];
-    for (const pm of preparedMembers) {
-      const editBoundary = pm.detail.editSummaryBoundary;
-      const shellBoundary = !editBoundary ? pm.detail.shellSummaryBoundary : undefined;
-      const explicitCallId = pm.detail.callId?.trim();
-      if ((!editBoundary && !shellBoundary) || !explicitCallId || pm.detail.forceManualInsert || pm.detail.isError)
-        continue;
-      const normId = normalizeArtifactCallId(explicitCallId);
-      if (claimedArtifactIds.has(normId) || resultArtifacts.has(explicitCallId)) continue;
-      const res = editBoundary
-        ? compressHashlineEditInline(pm.detail.result!, {
-            callId: explicitCallId,
-            fileName: pm.fileName,
-            boundary: editBoundary,
-            sessionToken,
-            lookupAvailable,
-            controlPayload: pm.controlPayload,
-          })
-        : compressRepeatedShellInline(pm.detail.result!, {
-            callId: explicitCallId,
-            fileName: pm.fileName,
-            boundary: shellBoundary!,
-            sessionToken,
-            lookupAvailable,
-            controlPayload: pm.controlPayload,
-          });
-      if (!res.compressed) continue;
-      const artifactBytes = res.originalBody.length * 2;
-      if (batchArtifactCount + 1 > MAX_ARTIFACTS || batchArtifactBytes + artifactBytes > MAX_ARTIFACT_TOTAL_BYTES) {
-        continue;
-      }
-      resultArtifacts.register(explicitCallId, pm.fileName, res.originalBody);
-      registeredSemanticKeys.push(explicitCallId);
-      claimedArtifactIds.add(normId);
-      batchArtifactCount++;
-      batchArtifactBytes += artifactBytes;
-      pm.semanticArtifact = res.originalBody;
-      pm.payload = res.payload;
-    }
-    // Verify every promised artifact is retained intact before exposing hints.
-    for (const pm of preparedMembers) {
-      if (pm.semanticArtifact && !resultArtifacts.hasExact(pm.callId, pm.semanticArtifact)) {
-        pm.semanticArtifact = undefined;
-        pm.payload = pm.controlPayload;
-      }
-    }
-
     await this.exposeAutomationStateToWindow();
     if (stale()) {
-      for (const key of registeredSemanticKeys) resultArtifacts.delete(key);
       return members.length - 1;
     }
 
@@ -829,7 +745,6 @@ export class AutomationService {
     if (inserted && !stale()) {
       if (nudge) markNudged(turn);
       for (const pm of preparedMembers) {
-        if (!pm.semanticArtifact && pm.capped) resultArtifacts.register(pm.callId, pm.fileName, pm.full);
         record(pm.trace, 'inserted', undefined, { deliveryMode: 'inline', payloadChars: pm.payload.length });
       }
       this.machine.advanceDelivery('verified');
@@ -844,7 +759,6 @@ export class AutomationService {
         record(traces[traces.length - 1], 'noSubmit');
       }
     } else {
-      for (const key of registeredSemanticKeys) resultArtifacts.delete(key);
       if (!inserted) {
         this.probeAdapterHealth();
         for (const pm of preparedMembers) {
@@ -1111,26 +1025,12 @@ export class AutomationService {
             const isError = detail.isError === true;
             tokenLedger.trackConversation(globalThis.location?.href ?? '');
             const full = toResultMarkdown(text, { applyCaps: false, isError });
-            const { markdown, continuation } = toResultMarkdownWithMeta(text, {
+            const { markdown } = toResultMarkdownWithMeta(text, {
               capScale: tokenLedger.capScale(),
               isError,
               callId,
             });
-            const capped = full !== markdown;
-            const payload = capped
-              ? markdown +
-                fetchHintMarkdown(
-                  callId,
-                  fileName,
-                  cappedArtifactText(full),
-                  true,
-                  full.length,
-                  continuation,
-                  getSessionToken(),
-                )
-              : markdown;
-            if ((await insertInline(payload, 'inline_fallback', full)) && !stale()) {
-              if (capped) resultArtifacts.register(callId, fileName, full);
+            if ((await insertInline(markdown, 'inline_fallback', full)) && !stale()) {
               this.machine.advanceDelivery('verified');
               return true;
             }
@@ -1191,20 +1091,7 @@ export class AutomationService {
         const prep = getPrepared()!;
         const stub =
           prep.capped || detail.isError ? null : this.resultDedup.peekStubFor(callId, fileName, prep.markdown);
-        const delta = stub || detail.isError ? null : this.resultDelta.deltaFor(callId, fileName, prep.markdown);
-        const body =
-          (stub ?? delta?.markdown ?? prep.markdown) +
-          (delta || prep.capped
-            ? fetchHintMarkdown(
-                callId,
-                fileName,
-                cappedArtifactText(prep.full),
-                prep.capped,
-                prep.full.length,
-                prep.continuation,
-                getSessionToken(),
-              )
-            : '');
+        const body = stub ?? prep.markdown;
         const file = new File([body], fileName, { type: 'text/plain' });
         const outcome = await this.attachFileWithTimeout(effectiveAttachFile, file, callKey, trace, turn.turnId);
         if (outcome === 'failed' || outcome === 'unknown') this.probeAdapterHealth();
@@ -1213,8 +1100,7 @@ export class AutomationService {
           return false;
         }
         if (outcome === 'attached') {
-          if (delta || prep.capped) resultArtifacts.register(callId, fileName, prep.full);
-          const mode = stub ? 'stub' : delta ? 'delta' : 'file';
+          const mode = stub ? 'stub' : 'file';
           if (
             insertText &&
             !(await insertReceipt(file.name, mode, resultUsage(prep.full, body, mode))) &&
@@ -1242,65 +1128,10 @@ export class AutomationService {
           }
         } else {
           const prep = getPrepared()!;
-          const sessionToken = getSessionToken();
-          const controlPayload = prep.capped
-            ? prep.markdown +
-              fetchHintMarkdown(
-                callId,
-                fileName,
-                cappedArtifactText(prep.full),
-                true,
-                prep.full.length,
-                prep.continuation,
-                sessionToken,
-              )
-            : prep.markdown;
-          let payload = controlPayload;
-          let registeredSemanticKey: string | undefined;
-          const explicitCallId = detail.callId?.trim();
-          if (
-            mode === 'inline' &&
-            !detail.forceManualInsert &&
-            !isError &&
-            (detail.editSummaryBoundary || detail.shellSummaryBoundary) &&
-            explicitCallId &&
-            !resultArtifacts.has(explicitCallId)
-          ) {
-            const lookupAvailable =
-              META_TOOLS.has(GET_TOOL_RESULT_RANGE) && Boolean(getMetaToolSchema(GET_TOOL_RESULT_RANGE));
-            const res = detail.editSummaryBoundary
-              ? compressHashlineEditInline(detail.result, {
-                  callId: explicitCallId,
-                  fileName,
-                  boundary: detail.editSummaryBoundary,
-                  sessionToken,
-                  lookupAvailable,
-                  controlPayload,
-                })
-              : compressRepeatedShellInline(detail.result, {
-                  callId: explicitCallId,
-                  fileName,
-                  boundary: detail.shellSummaryBoundary!,
-                  sessionToken,
-                  lookupAvailable,
-                  controlPayload,
-                });
-            if (res.compressed) {
-              resultArtifacts.register(explicitCallId, fileName, res.originalBody);
-              if (resultArtifacts.hasExact(explicitCallId, res.originalBody)) {
-                payload = res.payload;
-                registeredSemanticKey = explicitCallId;
-              } else {
-                resultArtifacts.delete(explicitCallId);
-              }
-            }
-          }
-          if ((await insertInline(payload, mode, prep.full)) && !stale()) {
-            if (!registeredSemanticKey && prep.capped) resultArtifacts.register(callId, fileName, prep.full);
+          if ((await insertInline(prep.markdown, mode, prep.full)) && !stale()) {
             this.machine.advanceDelivery('verified');
             return true;
           }
-          if (registeredSemanticKey) resultArtifacts.delete(registeredSemanticKey);
         }
         if (!stale()) {
           useAppState.getState().addNotification({
@@ -1688,7 +1519,6 @@ export class AutomationService {
         record(trace, 'submitConfirmed', start);
         for (const { callId, fileName, markdown, capped } of this.pendingResults) {
           if (!capped) this.resultDedup.record(callId, fileName, markdown);
-          this.resultDelta.record(callId, fileName, markdown);
         }
       } else record(trace, 'unchecked', start, { subReason: 'receipt_unconfirmed' });
       this.machine.advanceDelivery('completed');

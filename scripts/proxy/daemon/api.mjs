@@ -1,4 +1,5 @@
 import { errMsg } from '../tool-utils.mjs';
+import { diffCheckpoint, rollbackCheckpoint } from './checkpoints.mjs';
 import { probeSandbox } from './sandbox.mjs';
 import { SCHEMA_VERSION } from './store.mjs';
 
@@ -131,6 +132,28 @@ export function handleDaemonOp(store, params = {}, { version = '0.0.0', eventHub
     case 'artifact.clear':
       asBadRequest(() => store.clearArtifacts(params.conversationId));
       return { ok: true };
+    case 'checkpoint.list':
+      return asBadRequest(() => ({ checkpoints: store.listCheckpoints(params.conversationId) }));
+    case 'checkpoint.diff': {
+      if (typeof params.id !== 'string' || !params.id) {
+        throw new DaemonApiError(400, -32602, 'checkpoint id is required');
+      }
+      const diff = diffCheckpoint(store, params.id);
+      if (!diff) throw new DaemonApiError(404, -32004, `Checkpoint not found: ${params.id}`);
+      return diff;
+    }
+    case 'checkpoint.rollback': {
+      if (typeof params.id !== 'string' || !params.id) {
+        throw new DaemonApiError(400, -32602, 'checkpoint id is required');
+      }
+      try {
+        return rollbackCheckpoint(store, params.id);
+      } catch (err) {
+        if (err?.code === 'not_found') throw new DaemonApiError(404, -32004, errMsg(err));
+        if (err?.code === 'root_denied') throw err;
+        throw new DaemonApiError(400, -32602, errMsg(err));
+      }
+    }
     case 'run': {
       if (typeof runCodeMode !== 'function') {
         throw new DaemonApiError(503, -32603, 'Code Mode runner is unavailable');
@@ -205,8 +228,8 @@ export async function handleDaemonHttpRequest({
       sendError(res, err.status, pathname, { error: errMsg(err) });
       return;
     }
-    if (err?.code === 'policy_denied') {
-      sendError(res, 403, pathname, { error: errMsg(err), code: 'policy_denied' });
+    if (err?.code === 'policy_denied' || err?.code === 'root_denied') {
+      sendError(res, 403, pathname, { error: errMsg(err), code: err.code });
       return;
     }
     if (err?.code === 'sandbox_unavailable') {
@@ -422,6 +445,39 @@ export async function handleDaemonHttpRequest({
         return true;
       }
       sendJson(res, 200, found);
+      return true;
+    }
+
+    const sessionCheckpointsMatch = /^\/v1\/sessions\/([^/]+)\/checkpoints$/.exec(pathname);
+    if (sessionCheckpointsMatch) {
+      if (method !== 'GET') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
+        return true;
+      }
+      const conversationId = decodeSegment(sessionCheckpointsMatch[1]);
+      sendJson(res, 200, handleDaemonOp(store, { op: 'checkpoint.list', conversationId }, { version }));
+      return true;
+    }
+
+    const checkpointDiffMatch = /^\/v1\/checkpoints\/([^/]+)\/diff$/.exec(pathname);
+    if (checkpointDiffMatch) {
+      if (method !== 'GET') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'GET, OPTIONS' });
+        return true;
+      }
+      const id = decodeSegment(checkpointDiffMatch[1]);
+      sendJson(res, 200, handleDaemonOp(store, { op: 'checkpoint.diff', id }, { version }));
+      return true;
+    }
+
+    const checkpointRollbackMatch = /^\/v1\/checkpoints\/([^/]+)\/rollback$/.exec(pathname);
+    if (checkpointRollbackMatch) {
+      if (method !== 'POST') {
+        sendError(res, 405, pathname, { error: 'Method Not Allowed' }, { Allow: 'POST, OPTIONS' });
+        return true;
+      }
+      const id = decodeSegment(checkpointRollbackMatch[1]);
+      sendJson(res, 200, handleDaemonOp(store, { op: 'checkpoint.rollback', id }, { version }));
       return true;
     }
 

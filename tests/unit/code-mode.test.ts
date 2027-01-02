@@ -678,4 +678,47 @@ describe('Code Mode runtime (real Node ESM guest + IPC + bwrap sandbox)', () => 
     expect(res.value).toBe(25);
     expect(res.diagnostics).toHaveLength(20);
   });
+
+  it('enforces global policy.set enabledTools immediately across mcp.find, mcp.schema, and mcp.call', async () => {
+    const { store, eventHub, manager } = await setupManager({ enableCodeMode: true });
+    // Register a fake upstream tool alongside builtins
+    manager.servers.set('sample', {
+      connected: true,
+      builtin: false,
+      pending: new Map(),
+      tools: [
+        {
+          name: 'echo',
+          description: 'Echo helper tool',
+          inputSchema: { type: 'object', properties: { message: { type: 'string' } } },
+        },
+      ],
+    });
+    store.setPolicy('global', { enabledTools: ['dreamwalk.run', 'dreamwalk.read'] });
+
+    const res = await runCodeMode({
+      conversationId: 'conv-global-policy',
+      code: `
+        const found = await mcp.find('echo');
+        const schemas = await mcp.schema(['sample.echo']);
+        let blockedErr = '';
+        try {
+          await mcp.call('sample.echo', { message: 'nope' });
+        } catch (err) {
+          blockedErr = String(err?.message || err);
+        }
+        return { found, schemas, blockedErr };
+      `,
+      store,
+      eventHub,
+      tools: manager.getCodeModeToolCatalog(),
+      executeTool: (tool, args, ctx) => manager.executeCodeModeSubcall(tool, args, ctx),
+      sandboxMode: linuxProbe.available ? 'strict' : 'unsandboxed',
+    });
+
+    expect(res.ok, res.error).toBe(true);
+    expect(res.value.found).toEqual([]);
+    expect(res.value.schemas).toEqual([]);
+    expect(res.value.blockedErr).toMatch(/disabled/i);
+  });
 });

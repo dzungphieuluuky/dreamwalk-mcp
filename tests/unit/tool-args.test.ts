@@ -547,22 +547,6 @@ describe('runtimeBridge and invokeToolCall coercion/validation integration', () 
     });
   });
 
-  it('reports model validation consistently for manually started and automatic batches', async () => {
-    await withRuntimeBridge(async ({ runtimeBridge }) => {
-      const metrics = vi.spyOn(chrome.runtime, 'sendMessage');
-      const batch = { calls: [{ name: 'dreamwalk.edit', arguments: {} }] };
-      for (const options of [{ executionMode: 'manual' }, { automated: true }]) {
-        await runtimeBridge.callTool('batch_call', batch, crypto.randomUUID(), options).catch(() => {});
-      }
-      expect(metrics.mock.calls.map(([msg]) => msg)).toEqual(
-        ['valid', 'invalid_args', 'valid', 'invalid_args'].map(outcome => ({
-          type: 'mcp:metrics',
-          event: { kind: 'model_call', outcome },
-        })),
-      );
-    });
-  });
-
   it('reports model validation once before execution, excluding reruns and sidebar calls', async () => {
     await withRuntimeBridge(async ({ runtimeBridge, sendSpy }) => {
       const metrics = vi.spyOn(chrome.runtime, 'sendMessage');
@@ -679,35 +663,5 @@ describe('runtimeBridge and invokeToolCall coercion/validation integration', () 
       if (prevChrome === undefined) delete globals.chrome;
       else globals.chrome = prevChrome;
     }
-  });
-
-  it('batch_call subcalls through runtimeBridge.callTool coerce valid calls and reject invalid calls locally', async () => {
-    await withRuntimeBridge(async ({ runtimeBridge, sendSpy }) => {
-      sendSpy.mockResolvedValueOnce({ content: [{ type: 'text', text: '42' }] });
-
-      let caught: unknown;
-      try {
-        await runtimeBridge.callTool('batch_call', {
-          calls: [
-            { name: 'sample.echo', arguments: { message: 42, timeout_ms: '1500', command: null } },
-            { name: 'dreamwalk.edit', arguments: { path: '/tmp/a.txt', mode: 'SECRET_BAD_BATCH_999' } },
-          ],
-        });
-      } catch (err) {
-        caught = err;
-      }
-
-      expect(sendSpy).toHaveBeenCalledTimes(1);
-      const sentPayload = sendSpy.mock.calls[0]?.[2] as { toolName: string; args: Record<string, unknown> };
-      expect(sentPayload.toolName).toBe('sample.echo');
-      expect(sentPayload.args).toEqual({ message: '42', timeout_ms: 1500 });
-      expect('command' in sentPayload.args).toBe(false);
-
-      expect(caught).toBeInstanceOf(Error);
-      const text = (caught as Error).message;
-      expect(text).toContain('Set "mode" to one of:');
-      expect(text).toContain('Expected signature: dreamwalk.edit(');
-      expect(text).not.toContain('SECRET_BAD_BATCH_999');
-    });
   });
 });

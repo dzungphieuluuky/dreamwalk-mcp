@@ -10,7 +10,6 @@ import { logMessage } from '@src/utils/helpers';
 import { runtimeBridge } from './core/runtime-bridge';
 import { subscribeDomHub } from './core/dom-hub';
 import { useAppState } from './stores/appState';
-import { META_TOOLS } from './core/metaTools';
 import { initializeLogger } from '@extension/shared/lib/logger';
 import { applicationInit, applicationCleanup, initializationUtils } from './core';
 
@@ -404,10 +403,10 @@ function startChat() {
       // Handle MCP tool call requests from popup
       const { toolName, args } = message;
       if (toolName && args) {
-        // Honor the user's per-tool enablement (meta-tools always allowed).
+        // Honor the user's per-tool enablement.
         const toolState = useAppState.getState();
         const knownTool = toolState.availableTools?.some(t => t.name === toolName);
-        if (knownTool && !toolState.enabledTools.has(toolName) && !META_TOOLS.has(toolName)) {
+        if (knownTool && !toolState.enabledTools.has(toolName)) {
           sendResponse({ success: false, error: `Tool ${toolName} is disabled` });
           return true;
         }

@@ -22,7 +22,6 @@ const JOB_REGISTRY_TARGET = 'scripts/proxy/job-registry.mjs';
 const TARGETS = [
   'scripts/proxy/builtin-schemas.json',
   'packages/core-protocol/src/schemas/generated/browser-schemas.json',
-  'packages/core-protocol/src/schemas/generated/meta-schemas.json',
   GATE_TARGET,
   JOB_REGISTRY_TARGET,
 ];
@@ -35,7 +34,6 @@ function buildExpectedArtifacts() {
   const entry = `
     import { BUILTIN_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/builtin-tools.ts';
     import { READ_BROWSER_TOOL_SCHEMAS, ACT_BROWSER_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/browser-tools.ts';
-    import { META_TOOL_SCHEMAS } from './packages/core-protocol/src/schemas/meta-tools.ts';
 
     process.stdout.write(JSON.stringify({
       'scripts/proxy/builtin-schemas.json': BUILTIN_TOOL_SCHEMAS,
@@ -43,7 +41,6 @@ function buildExpectedArtifacts() {
         read: READ_BROWSER_TOOL_SCHEMAS,
         act: ACT_BROWSER_TOOL_SCHEMAS,
       },
-      'packages/core-protocol/src/schemas/generated/meta-schemas.json': META_TOOL_SCHEMAS,
     }));
   `;
 

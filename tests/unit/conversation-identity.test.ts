@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStateMachine } from '../../packages/core-automation/src/automation-machine';
 import * as diagnosticsMod from '../../packages/core-automation/src/diagnostics';
 import { DaemonStore, computeExecutionKeys } from '../../scripts/proxy/daemon/store.mjs';
-import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
 import { TokenLedger } from '../../pages/content/src/services/token-ledger';
 import { inputChips } from '../../pages/content/src/services/input-chips';
 import {
@@ -106,22 +105,6 @@ describe('Phase 4 conversation, call, and attempt identity', () => {
       expect(ledger.totalChars).toBe(0);
     });
 
-    it('ResultArtifactStore treats ?utm=1#top as same conversation and Google AI Mode q changes as different conversations', () => {
-      const store = new ResultArtifactStore();
-      setHref('https://chatgpt.com/c/one');
-      store.register('1', 'mcp-1.md', 'chat one');
-      setHref('https://chatgpt.com/c/one?utm=1#top');
-      expect(store.has('1')).toBe(true);
-
-      setHref('https://www.google.com/search?q=one&udm=50');
-      store.register('2', 'mcp-2.md', 'search one');
-      setHref('https://www.google.com/search?q=one&udm=50&utm=1#top');
-      expect(store.has('2')).toBe(true);
-
-      setHref('https://www.google.com/search?q=two&udm=50');
-      expect(store.has('2')).toBe(false);
-    });
-
     it('mcpexecute storage treats ?utm=1#top as same conversation and Google AI Mode q changes as different conversations', () => {
       setHref('https://chatgpt.com/c/one');
       storeExecutedFunction('sample.echo', 'c1', { message: 'hello' }, 'sig-1');
@@ -177,20 +160,6 @@ describe('Phase 4 conversation, call, and attempt identity', () => {
       machine.beginTurn('https://chatgpt.com/new');
       expect(machine.onConversationChange('https://gemini.google.com/app/chat-1')).toBe(true);
       expect(machine.activeTurn?.reason).toBe('navigation');
-    });
-
-    it('ResultArtifactStore preserves artifacts across /new -> /c/chat-1 and clears on /c/chat-1 -> /c/chat-2', () => {
-      const store = new ResultArtifactStore();
-      setHref('https://chatgpt.com/new');
-      store.register('10', 'mcp-10.md', 'promoted artifact');
-
-      setHref('https://chatgpt.com/c/chat-1');
-      expect(store.has('10')).toBe(true);
-      expect(store.getRange('10')?.text).toBe('promoted artifact');
-
-      setHref('https://chatgpt.com/c/chat-2');
-      expect(store.has('10')).toBe(false);
-      expect(store.size).toBe(0);
     });
 
     it('TokenLedger preserves chars across /new -> /c/chat-1 and resets on /c/chat-1 -> /c/chat-2 or AI Mode query switch', () => {

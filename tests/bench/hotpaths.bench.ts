@@ -2,8 +2,6 @@ import { bench, describe } from 'vitest';
 import { canonicalJson } from '../../scripts/proxy/canonical-json.mjs';
 import { DaemonStore, computeExecutionKeys } from '../../scripts/proxy/daemon/store.mjs';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
-import { canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
-import { fetchHintMarkdown } from '../../pages/content/src/services/result-artifacts';
 import { parseLiteralDirect } from '../../pages/content/src/render_prescript/src/parser/literalCommand';
 import { buildStaleSnapshotPreview, applyHashline } from '../../scripts/proxy/hashline.mjs';
 import { createMetricsCollector } from '../../scripts/proxy/metrics.mjs';
@@ -101,7 +99,7 @@ describe('Dreamwalk Phase 0 baseline hot-path benchmarks', () => {
     ledger.findLatestByCallKey(targetCallKey);
   });
 
-  bench('evaluateCallGate + canAutoRunProcess (safe pipeline)', () => {
+  bench('evaluateCallGate (safe pipeline)', () => {
     evaluateCallGate({
       toolName: 'dreamwalk.sh',
       args: { command: 'git status --short && rg foo src' },
@@ -110,10 +108,6 @@ describe('Dreamwalk Phase 0 baseline hot-path benchmarks', () => {
       bridgeMode: 'streamable-http',
       storedEnablement: ['dreamwalk.sh'],
     });
-  });
-
-  bench('canAutoRunProcess (rejected pipeline)', () => {
-    canAutoRunProcess({ command: 'cd /tmp/evil && git status && $(id)' }, true);
   });
 
   bench('applyHashline (500-line file, 2 edits)', () => {
@@ -161,10 +155,6 @@ describe('Phase 4 additional hot-path benchmarks', () => {
 
   bench('ExecutionLedger findRecentBySemanticKey (500 records)', () => {
     ledger.findRecentBySemanticKey(targetSemanticKey);
-  });
-
-  bench('fetchHintMarkdown (5000 lines)', () => {
-    fetchHintMarkdown('1', 'large.txt', file5000);
   });
 
   bench('buildStaleSnapshotPreview (500 disjoint ranges)', () => {

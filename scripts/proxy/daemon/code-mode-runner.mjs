@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errMsg, safeTerminate } from '../tool-utils.mjs';
+import { createCheckpointRecorder } from './checkpoints.mjs';
 import { createCodeModeIpc } from './code-mode-ipc.mjs';
 import { buildSandboxSpawn } from './sandbox.mjs';
 
@@ -163,6 +164,7 @@ export async function runCodeMode({
 
   eventHub.emit('run_start', { runId, sandboxMode: effectiveSandboxMode }, conversationId);
 
+  const checkpointRecorder = createCheckpointRecorder({ conversationId, store });
   const ipc = await createCodeModeIpc({
     runId,
     conversationId,
@@ -177,6 +179,7 @@ export async function runCodeMode({
     requireApprovalForMutations,
     maxSubcalls,
     onApprovalPause: handleApprovalPause,
+    checkpointRecorder,
     signal: abortController.signal,
   });
 
@@ -286,6 +289,10 @@ export async function runCodeMode({
   else if (!guest) error = stderr.trim() || `Code Mode guest exited unexpectedly (code ${exitCode}).`;
   else if (!guest.ok) error = guest.error || 'Code Mode execution failed.';
 
+  const savedCheckpoint =
+    ipc.editedFiles.size > 0 ? checkpointRecorder.commit(runId, ipc.editedFiles) : null;
+  const checkpointId = savedCheckpoint?.id ?? null;
+
   const diagnostics =
     ok && ipc.editedFiles.size > 0
       ? await runPostEditDiagnostics(ipc.editedFiles, conversationId, store)
@@ -301,6 +308,7 @@ export async function runCodeMode({
     stderr: outStderr,
     truncated,
     artifactId,
+    checkpointId,
     durationMs,
     calls: ipc.calls,
     sandbox: sandboxInfo,

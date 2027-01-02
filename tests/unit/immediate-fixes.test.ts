@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { File as NodeFile } from 'node:buffer';
-import { resultArtifacts } from '../../pages/content/src/services/result-artifacts';
 import { ResultDedup, toResultMarkdown } from '../../pages/content/src/services/result-markdown';
 import { ATTACHMENT_PROMPTS } from '../../pages/content/src/services/result-trailer';
 import { isDeniedHostname, normalizeHostname } from '../../packages/storage/lib/impl/browserBridgeStorage';
@@ -141,14 +140,11 @@ describe('AutomationService deferred dedup commit, user-edit grace abort, and cl
       deliver('202', bodies[1]);
       await vi.advanceTimersByTimeAsync(500);
       expect(attachFile).toHaveBeenCalledTimes(2);
-      for (const [i, id] of ['201', '202'].entries()) {
+      for (const [i] of ['201', '202'].entries()) {
         const text = await attachFile.mock.calls[i][0].text();
         expect(text.includes('Duplicate of')).toBe(false);
-        expect(text).toContain(`get_tool_result_range(call_id="${id}"`);
-        expect(resultArtifacts.getRange(id)?.text).toContain(i ? 'marker-B' : 'marker-A');
       }
     } finally {
-      resultArtifacts.clear();
       service.cleanup();
     }
   });
@@ -623,7 +619,6 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
     const service = AutomationService.getInstance();
     service.cleanup();
     (service as any).resultDedup = new ResultDedup();
-    resultArtifacts.clear();
     await service.initialize();
     const { armAutomationSession } = await import('../../pages/content/src/services/automation-batch');
     armAutomationSession();
@@ -654,18 +649,8 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       expect(inserted).not.toContain('line-0350');
       expect(inserted).not.toContain('line-0600');
       expect(inserted).not.toContain('start_line=N');
-      expect(inserted).toContain('// @dw:run');
-      const match = /get_tool_result_range\(call_id="601", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
-      expect(match).not.toBeNull();
-      const startLine = Number(match![1]);
-      const endLine = Number(match![2]);
-      expect(resultArtifacts.has('601')).toBe(true);
-      const slice = resultArtifacts.getRange('601', startLine, endLine);
-      expect(slice).not.toBeNull();
-      expect(slice!.text).toContain('line-0350');
       expect((service as any).pendingResults).toHaveLength(0);
     } finally {
-      resultArtifacts.clear();
       service.cleanup();
     }
   });
@@ -696,11 +681,9 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       const inserted = insertText.mock.calls[0][0];
       expect(inserted).toContain('chars truncated');
       expect(inserted).not.toContain('start_line=N');
-      expect(inserted).toContain('// @dw:run');
       expect((service as any).pendingResults).toHaveLength(0);
       const match = /get_tool_result_range\(call_id="602", start_line=(\d+), end_line=(\d+)\)/.exec(inserted);
       expect(match).not.toBeNull();
-      expect(resultArtifacts.getRange('602', Number(match![1]), Number(match![2]))?.text).toContain('line-0350');
 
       // 2. Short inline_fallback must not push to pendingResults or poison ResultDedup after confirmed submit
       document.dispatchEvent(
@@ -723,7 +706,6 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       expect(attachedText).toContain('short-repeat-payload');
       expect(attachedText).not.toContain('Duplicate of');
     } finally {
-      resultArtifacts.clear();
       document.body.innerHTML = '';
       service.cleanup();
     }
@@ -745,9 +727,7 @@ describe('Step 5 inline artifact gap and fallback dedup isolation', () => {
       expect(inserted).toContain(raw);
       expect(inserted).not.toContain('# Tool result');
       expect(inserted).not.toContain('chars truncated');
-      expect(resultArtifacts.has('605')).toBe(false);
     } finally {
-      resultArtifacts.clear();
       service.cleanup();
     }
   });

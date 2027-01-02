@@ -5,7 +5,7 @@ import {
   migrateLegacyBridgePolicies,
   type CallGateInput,
 } from '../../chrome-extension/src/background/callGate';
-import { callEffect, canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
+import { callEffect } from '../../chrome-extension/src/background/processCommand';
 
 const SEED = Number(process.env.FC_SEED ?? 20261229);
 const RUNS = Number(process.env.FC_RUNS ?? 120);
@@ -50,41 +50,13 @@ const dangerousFragmentArb = fc.constantFrom(
 );
 
 describe('CallGate & shell guardrail properties', () => {
-  it('canAutoRunProcess fails closed on every unsafe fragment, cd+git, cwd+git, and cmd.exe', async () => {
+  it('callEffect classifies shell tools conservatively as shell', async () => {
     await fc.assert(
       fc.property(safeStageArb, dangerousFragmentArb, fc.constantFrom('&&', ';', '|', '\n'), (safe, danger, sep) => {
         const cmd = `${safe} ${sep} ${danger}`;
-        expect(canAutoRunProcess({ command: cmd }, true)).toBe(false);
         expect(callEffect('dreamwalk.sh', { command: cmd })).toBe('shell');
       }),
       { seed: SEED, numRuns: RUNS },
-    );
-
-    await fc.assert(
-      fc.property(
-        fc.constantFrom('/tmp/evil', 'sub', '.'),
-        fc.constantFrom('git status', 'git diff', 'rtk diff a.ts'),
-        (dir, gitCmd) => {
-          expect(canAutoRunProcess({ command: `cd ${dir} && ${gitCmd}` }, true)).toBe(false);
-          expect(canAutoRunProcess({ command: gitCmd, cwd: dir }, true)).toBe(false);
-          expect(canAutoRunProcess({ command: 'ls', shell: 'cmd.exe' }, true)).toBe(false);
-          expect(canAutoRunProcess({ command: 'ls', shell: 'C:\\Windows\\System32\\cmd.exe' }, true)).toBe(false);
-        },
-      ),
-      { seed: SEED, numRuns: 40 },
-    );
-  });
-
-  it('canAutoRunProcess rejects double-quoted backslash, dollar-subst, and backtick escapes', async () => {
-    await fc.assert(
-      fc.property(
-        fc.constantFrom('\\"', '$x', '$(id)', '`id`', '${HOME}'),
-        fc.string({ maxLength: 10 }).filter(s => !s.includes('"') && !s.includes('\0')),
-        (bad, pad) => {
-          expect(canAutoRunProcess({ command: `echo "${pad}${bad}"` }, true)).toBe(false);
-        },
-      ),
-      { seed: SEED, numRuns: 60 },
     );
   });
 

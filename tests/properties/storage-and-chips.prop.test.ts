@@ -2,7 +2,6 @@
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ResultDedup } from '../../pages/content/src/services/result-markdown';
-import { ResultDeltaTracker } from '../../pages/content/src/services/result-delta';
 import { LEDGER_BUDGET_TOKENS, TokenLedger } from '../../pages/content/src/services/token-ledger';
 
 const SEED = Number(process.env.FC_SEED ?? 20261229);
@@ -137,25 +136,6 @@ describe('storage, dedup, delta, and token-ledger properties', () => {
         expect(second).toContain('Duplicate of `f1.md`');
       }),
       { seed: SEED, numRuns: RUNS },
-    );
-  });
-
-  it('ResultDeltaTracker bounds recent buffer and exempts errors/hashline reads', async () => {
-    await fc.assert(
-      fc.property(fc.array(fc.string({ minLength: 1, maxLength: 40 }), { minLength: 20, maxLength: 30 }), items => {
-        const tracker = new ResultDeltaTracker();
-        for (let i = 0; i < items.length; i++) {
-          const body = `line-${i}\n`.repeat(80) + items[i];
-          tracker.record(String(i), `f-${i}.md`, body, false);
-        }
-        // Oldest item (index 0) must have been evicted beyond MAX_RECENT=16.
-        const evicted = `line-0\n`.repeat(80) + items[0];
-        expect(tracker.deltaFor('x', 'fx.md', evicted, false)).toBeNull();
-        // Error results never trigger delta.
-        const recent = `line-${items.length - 1}\n`.repeat(80) + items[items.length - 1];
-        expect(tracker.deltaFor('y', 'fy.md', recent, true)).toBeNull();
-      }),
-      { seed: SEED, numRuns: 30 },
     );
   });
 

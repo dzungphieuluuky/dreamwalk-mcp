@@ -31,6 +31,7 @@ import {
   executeGatedToolCall,
   getJobOwner,
   normalizeExecutionScope,
+  resolveScopedEnablement,
   sha256Hex,
   type ExecutionMode,
   type ExecutionStatusEntry,
@@ -170,10 +171,39 @@ const broadcastConnectionStatus = (isConnected: boolean, error?: string) => {
   broadcast('connection:status-changed', buildConnectionSnapshot(isConnected, error, true));
 };
 
+async function syncEnabledToolsToDaemon(enabledTools: string[]) {
+  if (!isMcpServerConnected() || !Array.isArray(enabledTools)) return;
+  try {
+    await getMcpSession().daemon('policy.set', {
+      scopeKey: 'global',
+      patch: { enabledTools },
+    });
+  } catch {
+    // Best-effort: non-Dreamwalk servers do not expose dreamwalk/daemon.
+  }
+}
+
 async function broadcastToolsUpdate(mcpTools: any[]) {
   mcpToolCount = mcpTools.length;
   recordToolAnnotations(mcpTools);
-  if (getConnectionStatus()) void telemetry.toolsListed(getConnectionType(), mcpTools.length);
+  if (getConnectionStatus()) {
+    void telemetry.toolsListed(getConnectionType(), mcpTools.length);
+    void chrome.storage.local
+      .get(['mcp_tool_enablement', 'mcp_tool_preferences_by_scope'])
+      .then(data => {
+        const scopeKey = activeRemoteScopeKey();
+        const scoped = resolveScopedEnablement(data, scopeKey);
+        const byScope = data.mcp_tool_preferences_by_scope as Record<string, unknown> | undefined;
+        const initialized = Boolean(byScope && scopeKey && Object.prototype.hasOwnProperty.call(byScope, scopeKey));
+        if (Array.isArray(scoped) && (scoped.length > 0 || initialized)) {
+          const local = resolveScopedEnablement(data, 'local:browser');
+          const merged = Array.isArray(local) ? [...new Set([...scoped, ...local])] : scoped;
+          return syncEnabledToolsToDaemon(merged);
+        }
+        return undefined;
+      })
+      .catch(() => {});
+  }
   if (getConnectionStatus() && getPendingConnectReport()) {
     setPendingConnectReport(false);
     const d = getMcpDiagnostics();
@@ -624,6 +654,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return false;
     void waitForInitialization()
       .then(() => updateToolEnablement(message.change, activeRemoteScopeKey()))
+      .then(async enabled => {
+        await syncEnabledToolsToDaemon(enabled);
+        return enabled;
+      })
       .then(
         enabled => sendResponse({ enabled }),
         error => sendResponse({ error: String(error) }),
