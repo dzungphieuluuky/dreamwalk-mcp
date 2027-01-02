@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseTabId } from '../../chrome-extension/src/background/browser-tools/index';
-import { canonicalJson as ledgerCanonicalJson } from '../../chrome-extension/src/background/executionLedger';
+import { canonicalJson as ledgerCanonicalJson } from '../../scripts/proxy/canonical-json.mjs';
 import { ProtocolError } from '../../packages/core-protocol/src/client';
 import { canonicalJson as protocolCanonicalJson } from '../../packages/core-protocol/src/schema-sanitizer';
 import { StreamableHttpTransport } from '../../packages/core-protocol/src/streamable-http';

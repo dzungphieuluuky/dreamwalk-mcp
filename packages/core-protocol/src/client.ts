@@ -18,6 +18,7 @@ export class ProtocolError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly data?: unknown,
   ) {
     super(message);
   }
@@ -164,7 +165,9 @@ export class McpClient {
     trace?.('response', reply);
     if (!isRecord(reply) || reply.jsonrpc !== '2.0' || reply.id !== id)
       throw new ProtocolError('Mismatched JSON-RPC response');
-    if (isRecord(reply.error)) throw new ProtocolError(String(reply.error.message), Number(reply.error.code));
+    if (isRecord(reply.error)) {
+      throw new ProtocolError(String(reply.error.message), Number(reply.error.code), reply.error.data);
+    }
     if (!isRecord(reply.result)) throw new ProtocolError('Missing result object');
     return reply.result;
   }
@@ -206,6 +209,11 @@ export class McpClient {
 
   async ping(timeoutMs = 8000): Promise<void> {
     await this.request('ping', {}, this.trace, timeoutMs);
+  }
+
+  async daemon(op: string, params: Record<string, unknown> = {}, timeoutMs = 15_000): Promise<Record<string, unknown>> {
+    if (!this.connected) throw new ProtocolError('Connect before calling daemon API');
+    return this.request('dreamwalk/daemon', { op, ...params }, this.trace, timeoutMs);
   }
 
   async notify(method: string, params: Record<string, unknown> = {}): Promise<void> {

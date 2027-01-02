@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DaemonStore } from './proxy/daemon/store.mjs';
 import { DreamwalkServerManager, probeRtkAvailable } from './proxy/server-manager.mjs';
 import { createProxyServer, isLoopbackHost } from './proxy/transports.mjs';
 import { createTerminal } from './terminal.mjs';
@@ -25,6 +26,7 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log(
     `Dreamwalk MCP v${pkg.version}\n` +
       '  --config <path>            Path to MCP server config JSON (default: ~/.dreamwalk/config.json)\n' +
+      '  --state-db <path>          Path to SQLite daemon state DB (default: ~/.dreamwalk/state.db)\n' +
       '  --host <host>              Bind host (default: 127.0.0.1)\n' +
       '  --port <port>              Bind port (default: 3006)\n' +
       '  --outputTransport <type>   streamableHttp (default: streamableHttp; sse/ws retired)\n' +
@@ -89,6 +91,7 @@ if (!Number.isInteger(maxLogChars) || maxLogChars < 0) {
 const cors = getFlagValue(args, 'cors');
 const authToken = getFlagValue(args, 'token') ?? process.env.DREAMWALK_TOKEN;
 let configPath = getFlagValue(args, 'config');
+const stateDbPath = getFlagValue(args, 'state-db') ?? join(homedir(), '.dreamwalk', 'state.db');
 
 if (!configPath) {
   const dir = join(homedir(), '.dreamwalk');
@@ -146,10 +149,12 @@ if (cors !== undefined) logger.info(`  - CORS: ${cors}`);
 if (authToken) logger.info('  - auth: bearer token required');
 if (callLog) logger.info(`  - callLog: ${callLog.filePath}`);
 
+const store = new DaemonStore(stateDbPath);
 const manager = new DreamwalkServerManager({
   logger,
   version: pkg.version,
   metrics: noDashboard ? false : undefined,
+  store,
 });
 
 try {

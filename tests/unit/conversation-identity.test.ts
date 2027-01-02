@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationStateMachine } from '../../packages/core-automation/src/automation-machine';
 import * as diagnosticsMod from '../../packages/core-automation/src/diagnostics';
-import * as executionLedgerMod from '../../chrome-extension/src/background/executionLedger';
+import { DaemonStore, computeExecutionKeys } from '../../scripts/proxy/daemon/store.mjs';
 import { ResultArtifactStore } from '../../pages/content/src/services/result-artifacts';
 import { TokenLedger } from '../../pages/content/src/services/token-ledger';
 import { inputChips } from '../../pages/content/src/services/input-chips';
@@ -236,23 +236,23 @@ describe('Phase 4 conversation, call, and attempt identity', () => {
   });
 
   describe('#16 Provider-scoped ledger keys & shared dedupe', () => {
-    it('computeExecutionKeys scopes fingerprint, callKey, and semanticKey by providerKey', async () => {
+    it('computeExecutionKeys scopes fingerprint, callKey, and semanticKey by providerKey', () => {
       const base = {
         scopeUrl: 'https://chatgpt.com/c/provider-test',
         callId: 'call-1',
         toolName: 'sample.write',
         args: { message: 'hello' },
       };
-      const k1 = await executionLedgerMod.computeExecutionKeys({
+      const k1 = computeExecutionKeys({
         ...base,
         providerKey: 'sse:http://127.0.0.1:3006/sse',
-      } as Parameters<typeof executionLedgerMod.computeExecutionKeys>[0]);
-      const k2 = await executionLedgerMod.computeExecutionKeys({
+      });
+      const k2 = computeExecutionKeys({
         ...base,
         providerKey: 'sse:http://127.0.0.1:4000/sse',
-      } as Parameters<typeof executionLedgerMod.computeExecutionKeys>[0]);
-      const kOmitA = await executionLedgerMod.computeExecutionKeys(base);
-      const kOmitB = await executionLedgerMod.computeExecutionKeys(base);
+      });
+      const kOmitA = computeExecutionKeys(base);
+      const kOmitB = computeExecutionKeys(base);
 
       expect(kOmitA).toEqual(kOmitB);
       expect(k1.fingerprint).not.toBe(k2.fingerprint);
@@ -260,70 +260,60 @@ describe('Phase 4 conversation, call, and attempt identity', () => {
       expect(k1.semanticKey).not.toBe(k2.semanticKey);
     });
 
-    it('checkExecutionDuplicate returns consistent verdicts and enforces durable unknown protection on manual clicks', async () => {
-      const checkExecutionDuplicate = (
-        executionLedgerMod as unknown as {
-          checkExecutionDuplicate?: (
-            ledger: executionLedgerMod.ExecutionLedger,
-            keys: executionLedgerMod.ExecutionKeys,
-            opts: { mutating: boolean; mode: 'automatic' | 'manual' | 'rerun'; confirmUnknown?: boolean },
-          ) => string;
+    it('checkDuplicate returns consistent verdicts and enforces durable unknown protection on manual clicks', () => {
+      const store = new DaemonStore(':memory:');
+      try {
+        const kDone = computeExecutionKeys({
+          scopeUrl: 'https://chatgpt.com/c/dedupe',
+          callId: 'done-1',
+          toolName: 'sample.write',
+          args: { message: 'done' },
+        });
+        const kDoneRepeat = computeExecutionKeys({
+          scopeUrl: 'https://chatgpt.com/c/dedupe',
+          callId: 'done-2',
+          toolName: 'sample.write',
+          args: { message: 'done' },
+        });
+        const rDone = store.claimExecution({ ...kDone, mutating: true, mode: 'automatic' });
+        expect(rDone.allowed).toBe(true);
+        if (rDone.allowed) {
+          store.markDispatched(rDone.record.recordId);
+          store.markSettled(rDone.record.recordId, 'succeeded');
         }
-      ).checkExecutionDuplicate;
-      expect(typeof checkExecutionDuplicate).toBe('function');
 
-      const storage = createMemoryStorage();
-      const ledger = new executionLedgerMod.ExecutionLedger(storage);
-      await ledger.ready;
+        expect(store.checkDuplicate(kDone, { mutating: true, mode: 'automatic' })).toBe('duplicate_completed');
+        expect(store.checkDuplicate(kDoneRepeat, { mutating: true, mode: 'automatic' })).toBe('duplicate_repeat');
 
-      const kDone = await executionLedgerMod.computeExecutionKeys({
-        scopeUrl: 'https://chatgpt.com/c/dedupe',
-        callId: 'done-1',
-        toolName: 'sample.write',
-        args: { message: 'done' },
-      });
-      const kDoneRepeat = await executionLedgerMod.computeExecutionKeys({
-        scopeUrl: 'https://chatgpt.com/c/dedupe',
-        callId: 'done-2',
-        toolName: 'sample.write',
-        args: { message: 'done' },
-      });
-      const rDone = ledger.claim({ ...kDone, mutating: true, mode: 'automatic', tabId: 1, callId: 'done-1' });
-      await ledger.markDispatched(rDone.recordId);
-      await ledger.markSettled(rDone.recordId, 'succeeded');
+        const kUnk = computeExecutionKeys({
+          scopeUrl: 'https://chatgpt.com/c/dedupe',
+          callId: 'unk-1',
+          toolName: 'sample.write',
+          args: { message: 'unk' },
+        });
+        const rUnk = store.claimExecution({ ...kUnk, mutating: true, mode: 'automatic' });
+        expect(rUnk.allowed).toBe(true);
+        if (rUnk.allowed) {
+          store.markDispatched(rUnk.record.recordId);
+          store.markUnknown(rUnk.record.recordId, 'timeout');
+        }
 
-      expect(checkExecutionDuplicate!(ledger, kDone, { mutating: true, mode: 'automatic' })).toBe(
-        'duplicate_completed',
-      );
-      expect(checkExecutionDuplicate!(ledger, kDoneRepeat, { mutating: true, mode: 'automatic' })).toBe(
-        'duplicate_repeat',
-      );
+        expect(store.checkDuplicate(kUnk, { mutating: true, mode: 'automatic' })).toBe('duplicate_unknown');
+        expect(store.checkDuplicate(kUnk, { mutating: true, mode: 'manual', confirmUnknown: false })).toBe(
+          'duplicate_unknown',
+        );
+        expect(store.checkDuplicate(kUnk, { mutating: true, mode: 'manual', confirmUnknown: true })).toBe('allow');
 
-      const kUnk = await executionLedgerMod.computeExecutionKeys({
-        scopeUrl: 'https://chatgpt.com/c/dedupe',
-        callId: 'unk-1',
-        toolName: 'sample.write',
-        args: { message: 'unk' },
-      });
-      const rUnk = ledger.claim({ ...kUnk, mutating: true, mode: 'automatic', tabId: 1, callId: 'unk-1' });
-      await ledger.markDispatched(rUnk.recordId);
-      await ledger.markUnknown(rUnk.recordId, 'timeout');
-
-      expect(checkExecutionDuplicate!(ledger, kUnk, { mutating: true, mode: 'automatic' })).toBe('duplicate_unknown');
-      expect(checkExecutionDuplicate!(ledger, kUnk, { mutating: true, mode: 'manual', confirmUnknown: false })).toBe(
-        'duplicate_unknown',
-      );
-      expect(checkExecutionDuplicate!(ledger, kUnk, { mutating: true, mode: 'manual', confirmUnknown: true })).toBe(
-        'allow',
-      );
-
-      const kFresh = await executionLedgerMod.computeExecutionKeys({
-        scopeUrl: 'https://chatgpt.com/c/dedupe',
-        callId: 'fresh-1',
-        toolName: 'sample.write',
-        args: { message: 'fresh' },
-      });
-      expect(checkExecutionDuplicate!(ledger, kFresh, { mutating: true, mode: 'automatic' })).toBe('allow');
+        const kFresh = computeExecutionKeys({
+          scopeUrl: 'https://chatgpt.com/c/dedupe',
+          callId: 'fresh-1',
+          toolName: 'sample.write',
+          args: { message: 'fresh' },
+        });
+        expect(store.checkDuplicate(kFresh, { mutating: true, mode: 'automatic' })).toBe('allow');
+      } finally {
+        store.close();
+      }
     });
   });
 

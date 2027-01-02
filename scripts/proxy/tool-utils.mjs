@@ -19,7 +19,11 @@ export const isPlainObject = value => Boolean(value && typeof value === 'object'
 
 export const errMsg = err => err?.message ?? String(err);
 
-export const jsonRpcError = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+export const jsonRpcError = (id, code, message, data = undefined) => ({
+  jsonrpc: '2.0',
+  id,
+  error: data !== undefined ? { code, message, data } : { code, message },
+});
 
 export function safeTerminate(child, opts) {
   try {

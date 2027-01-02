@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
+import { handleDaemonHttpRequest } from './daemon/api.mjs';
 import { jsonRpcError } from './tool-utils.mjs';
 
 const DASHBOARD_PATHS = new Set([
@@ -116,7 +117,7 @@ function setCorsHeaders(res, origin, req) {
   if (!origin) return;
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Vary', 'Origin');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
     'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID',
@@ -199,19 +200,20 @@ function readJsonBody(req, res, bodyTimeoutMs = 30_000, onError) {
   });
 }
 
+/** @param {{ manager: any; host?: string; port?: number; cors?: string | RegExp | Array<string | RegExp>; authToken?: string; maxHttpSessions?: number; bodyTimeoutMs?: number; httpSessionTtlMs?: number; metrics?: any; dashboard?: boolean; maxDashboardStreams?: number; logger?: any }} options */
 export function createProxyServer({
   manager,
   host = '127.0.0.1',
   port = 3006,
-  cors,
-  authToken,
+  cors = undefined,
+  authToken = undefined,
   maxHttpSessions = 1024,
   bodyTimeoutMs = 30_000,
   httpSessionTtlMs = 24 * 60 * 60 * 1000,
   metrics = manager?.metrics ?? null,
   dashboard = true,
   maxDashboardStreams = 16,
-  logger,
+  logger = undefined,
 }) {
   if (!isLoopbackHost(host) && !(typeof authToken === 'string' && authToken.trim())) {
     throw new Error(`Refusing to bind non-loopback host "${host}" without --token (or DREAMWALK_TOKEN).`);
@@ -420,6 +422,20 @@ export function createProxyServer({
     if (!isAuthorized(req, authTokenHash)) {
       sendError(res, 401, url.pathname, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
       return;
+    }
+
+    if (url.pathname.startsWith('/v1/')) {
+      const handled = await handleDaemonHttpRequest({
+        req,
+        res,
+        url,
+        store: manager?.store,
+        version: manager?.version,
+        readJsonBody: (r, rs) => readJsonBody(r, rs, bodyTimeoutMs, (s, reason) => recordHttpError(s, url.pathname, reason)),
+        sendJson,
+        sendError,
+      });
+      if (handled) return;
     }
 
     if (url.pathname === '/mcp') {

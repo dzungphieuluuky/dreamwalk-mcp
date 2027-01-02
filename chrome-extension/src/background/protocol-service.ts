@@ -3,7 +3,7 @@ import { McpClient, ProtocolError } from '../../../packages/core-protocol/src/cl
 import { StreamableHttpTransport } from '../../../packages/core-protocol/src/streamable-http';
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 import { evaluateCallGate } from './callGate';
-import { executeGatedToolCall, resolveScopedEnablement, type ExecutionMode } from './executionLedger';
+import { executeGatedToolCall, resolveScopedEnablement, type ExecutionMode } from './daemon-ledger';
 import { NativeMessagingTransport, installationToken } from './native-transport';
 import { toolHints } from './processCommand';
 
@@ -194,7 +194,7 @@ export async function bridgeRequest(
           : undefined,
         isStale: () => modeGeneration !== generation,
         staleMessage: 'Bridge mode changed before tool call; please retry',
-        dispatch: () => client.callTool(desc.name, message.args || {}),
+        dispatch: executionMeta => client.callTool(desc.name, message.args || {}, undefined, executionMeta),
         isToolError: out => Boolean(out?.isToolError),
         onError: error => {
           if (error instanceof ProtocolError && error.code === -32001) return;

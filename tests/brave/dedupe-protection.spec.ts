@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { expect } from '@playwright/test';
 import { call, restartWorker, test, turn, turnAndRun } from './fixture';
 
@@ -169,11 +170,21 @@ test('7. privacy check keeps secrets out of execution ledger and session trace',
   const card = await turnAndRun(page, call('echo', 21, sentinel));
   await expect(card.getByRole('status')).toHaveText('sample.echo finished');
 
-  const localDump = JSON.stringify(await worker.evaluate(() => chrome.storage.local.get('mcp_execution_ledger_v1')));
+  // Clean cutover: no legacy ledger persisted in chrome.storage.local
+  const localLedger = await worker.evaluate(() => chrome.storage.local.get('mcp_execution_ledger_v1'));
+  expect(localLedger).toEqual({});
+
+  // Daemon SQLite ledger stores only SHA-256 hashes (no raw secrets, tool names, or chat URLs)
+  const db = new DatabaseSync(lab.stateDbPath(), { readOnly: true });
+  const rows = db.prepare('SELECT * FROM execution_ledger').all();
+  db.close();
+  const ledgerDump = JSON.stringify(rows);
+  expect(rows.length).toBeGreaterThan(0);
+  expect(ledgerDump).toContain('scope_hash');
+  expect(ledgerDump).not.toContain(sentinel);
+  expect(ledgerDump).not.toContain('sample.echo');
+  expect(ledgerDump).not.toContain('chatgpt.com');
+
   const sessionDump = JSON.stringify(await worker.evaluate(() => chrome.storage.session.get('automationTrace')));
-  expect(localDump).toContain('scopeHash');
-  expect(localDump).not.toContain(sentinel);
-  expect(localDump).not.toContain('sample.echo');
-  expect(localDump).not.toContain('chatgpt.com');
   expect(sessionDump).not.toContain(sentinel);
 });

@@ -433,6 +433,11 @@ describe('Phase 8 · #36 Local bridge dispatch consistency', () => {
 
     const called = await bridgeRequest({ op: 'call', name: 'sample.echo', args: {} }, sender);
     expect(called).toMatchObject({ isToolError: false });
-    expect(callToolSpy).toHaveBeenCalledWith('sample.echo', {});
+    expect(callToolSpy).toHaveBeenCalledWith('sample.echo', {}, undefined, {
+      'dreamwalk/confirmUnknown': true,
+      'dreamwalk/executionMode': 'manual',
+      'dreamwalk/providerKey': 'bridge:loopback',
+      'dreamwalk/scopeUrl': 'chrome-extension://ext-id/options/index.html',
+    });
   });
 });

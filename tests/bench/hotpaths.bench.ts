@@ -1,9 +1,6 @@
 import { bench, describe } from 'vitest';
-import {
-  ExecutionLedger,
-  canonicalJson,
-  computeExecutionKeys,
-} from '../../chrome-extension/src/background/executionLedger';
+import { canonicalJson } from '../../scripts/proxy/canonical-json.mjs';
+import { DaemonStore, computeExecutionKeys } from '../../scripts/proxy/daemon/store.mjs';
 import { evaluateCallGate } from '../../chrome-extension/src/background/callGate';
 import { canAutoRunProcess } from '../../chrome-extension/src/background/processCommand';
 import { fetchHintMarkdown } from '../../pages/content/src/services/result-artifacts';
@@ -49,13 +46,10 @@ const sampleObj = {
   a: 'start',
 };
 
-const ledger = new ExecutionLedger({
-  get: async () => ({}),
-  set: async () => {},
-});
+const ledger = new DaemonStore(':memory:');
 const hex = (n: number) => n.toString(16).padStart(64, '0');
 for (let i = 0; i < 500; i++) {
-  const rec = ledger.claim({
+  ledger.claimExecution({
     scopeHash: hex(1),
     fingerprint: hex(100 + i),
     callKey: hex(1000 + i),
@@ -63,7 +57,6 @@ for (let i = 0; i < 500; i++) {
     mutating: i % 2 === 0,
     mode: 'automatic',
   });
-  void rec;
 }
 const targetCallKey = hex(1450);
 
@@ -178,15 +171,15 @@ describe('Phase 4 additional hot-path benchmarks', () => {
     buildStaleSnapshotPreview(file5000, stalePatch);
   });
 
-  bench('ExecutionLedger warm status persist (500 records)', async () => {
-    await ledger.markDispatched(targetRecordId);
+  bench('DaemonStore warm status update (500 records)', () => {
+    ledger.markDispatched(targetRecordId);
   });
 
-  bench('ExecutionLedger claim + prune (520 records)', async () => {
-    const tmp = new ExecutionLedger({ get: async () => ({}), set: async () => {} });
-    await tmp.ready;
-    for (let i = 0; i < pruneSeed.length; i++) tmp.claim(pruneSeed[i]!);
-    await tmp.markDispatched(tmp.findLatestByCallKey(hex(4000))!.recordId);
+  bench('DaemonStore claim + prune (520 records)', () => {
+    const tmp = new DaemonStore(':memory:');
+    for (let i = 0; i < pruneSeed.length; i++) tmp.claimExecution(pruneSeed[i]!);
+    tmp.markDispatched(tmp.findLatestByCallKey(hex(4000))!.recordId);
+    tmp.close();
   });
 
   bench('metrics.onRpcEnd (warm 1000-sample ring)', () => {

@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { BUILTIN_TOOLS, executeBuiltinTool } from './builtin-tools.mjs';
+import { DaemonApiError, handleDaemonOp } from './daemon/api.mjs';
+import { DaemonStore, normalizeConversationKey } from './daemon/store.mjs';
 import { createJobRegistry } from './job-registry.mjs';
 import { createMetricsCollector } from './metrics.mjs';
 import { coerceToolArgs, formatValidationError, validateToolArgs } from './tool-args-gate.mjs';
@@ -38,8 +40,9 @@ export function probeRtkAvailable({ timeoutMs = 1500, env = process.env, platfor
 }
 
 export class DreamwalkServerManager {
+  /** @param {{ logger?: any; version?: string; hostOs?: string; rtkAvailable?: boolean; requestTimeoutMs?: number; reconnectDelayMs?: number; maxReconnectAttempts?: number; builtinTools?: boolean; metrics?: any; store?: DaemonStore }} [options] */
   constructor({
-    logger,
+    logger = undefined,
     version = '0.9.4',
     hostOs = process.platform === 'win32' ? 'windows' : 'unix',
     rtkAvailable = false,
@@ -47,7 +50,8 @@ export class DreamwalkServerManager {
     reconnectDelayMs = 2000,
     maxReconnectAttempts = 5,
     builtinTools = false,
-    metrics,
+    metrics = undefined,
+    store = undefined,
   } = {}) {
     Object.assign(this, {
       logger,
@@ -61,6 +65,7 @@ export class DreamwalkServerManager {
     });
     this.metrics =
       metrics === false ? null : metrics && typeof metrics === 'object' ? metrics : createMetricsCollector();
+    this.store = store instanceof DaemonStore ? store : new DaemonStore(':memory:');
     this.servers = new Map();
     this.config = null;
     this._closed = false;
@@ -359,7 +364,7 @@ export class DreamwalkServerManager {
     return routes;
   }
 
-  /** @returns {Promise<{ jsonrpc: string; id: any; result?: any; error?: { code: number; message: string } } | undefined>} */
+  /** @returns {Promise<{ jsonrpc: string; id: any; result?: any; error?: { code: number; message: string; data?: any } } | undefined>} */
   async handleRequest(request, transportContext = {}) {
     if (!request || typeof request !== 'object') return jsonRpcError(null, -32600, 'Invalid Request');
     const { id, method, params } = request;
@@ -442,6 +447,15 @@ export class DreamwalkServerManager {
       };
     }
     if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
+    if (method === 'dreamwalk/daemon') {
+      try {
+        const result = handleDaemonOp(this.store, params ?? {}, { version: this.version });
+        return { jsonrpc: '2.0', id, result };
+      } catch (err) {
+        const code = err instanceof DaemonApiError ? err.rpcCode : -32603;
+        return jsonRpcError(id, code, errMsg(err));
+      }
+    }
 
     const [kind] = method.split('/');
     if (method === 'tools/list' || method === 'prompts/list' || method === 'resources/list') {
@@ -507,21 +521,88 @@ export class DreamwalkServerManager {
       callCtx.provider = provider;
       callCtx.builtin = Boolean(entry.builtin);
     }
+    let ledgerRecordId = null;
     try {
       let result;
       if (kind === 'tools') {
         if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
           return jsonRpcError(id, -32602, 'Tool arguments must be a JSON object');
         }
+        const metaObj = isPlainObject(params._meta) ? params._meta : {};
+        const coercedArgs = entry.builtin
+          ? coerceToolArgs({ name: `${provider}.${item.name}`, inputSchema: item.inputSchema }, params.arguments ?? {})
+          : (params.arguments ?? {});
         if (entry.builtin) {
           const builtinTool = { name: `${provider}.${item.name}`, inputSchema: item.inputSchema };
-          const coercedArgs = coerceToolArgs(builtinTool, params.arguments ?? {});
           const issues = validateToolArgs(builtinTool, coercedArgs);
           if (issues.length > 0) {
             return jsonRpcError(id, -32602, formatValidationError(builtinTool, issues));
           }
-          const owner = params._meta?.['dreamwalk/jobOwner'];
-          const rawConv = params._meta?.['dreamwalk/conversationScope'];
+        }
+
+        // Durable SQLite ledger gating when execution identity metadata is supplied.
+        const rawScopeUrl = metaObj['dreamwalk/scopeUrl'];
+        const normalizedScopeUrl =
+          typeof rawScopeUrl === 'string' && rawScopeUrl.length > 0 ? normalizeConversationKey(rawScopeUrl) : undefined;
+        if (typeof rawScopeUrl === 'string' && rawScopeUrl.length > 0) {
+          const idempotencyKey =
+            typeof metaObj['dreamwalk/idempotencyKey'] === 'string' && metaObj['dreamwalk/idempotencyKey']
+              ? metaObj['dreamwalk/idempotencyKey']
+              : undefined;
+          const rawMode = metaObj['dreamwalk/executionMode'];
+          const mode = rawMode === 'manual' || rawMode === 'rerun' ? rawMode : 'automatic';
+          const confirmUnknown = metaObj['dreamwalk/confirmUnknown'] === true;
+          const providerKey =
+            typeof metaObj['dreamwalk/providerKey'] === 'string' && metaObj['dreamwalk/providerKey']
+              ? metaObj['dreamwalk/providerKey']
+              : provider;
+          const isReadOnlyJobPoll = entry.builtin && item.name === 'job' && coercedArgs?.action === 'read';
+          const readOnlyHint =
+            item.annotations?.readOnlyHint === true && item.annotations?.destructiveHint !== true;
+          const mutating = isReadOnlyJobPoll ? false : !readOnlyHint || metaObj['dreamwalk/mutating'] === true;
+          const canonicalToolName = `${provider}.${item.name}`;
+          const claim = this.store.claimExecution({
+            scopeUrl: rawScopeUrl,
+            callId: idempotencyKey,
+            hasExact: Boolean(idempotencyKey),
+            toolName: canonicalToolName,
+            args: params.arguments ?? {},
+            providerKey,
+            mutating,
+            mode,
+            confirmUnknown,
+          });
+          if (!claim.allowed) {
+            const codeMap = {
+              duplicate_completed: -32010,
+              duplicate_unknown: -32011,
+              duplicate_repeat: -32012,
+            };
+            const msgMap = {
+              duplicate_completed: 'Already executed: this call already completed. Use Run again to execute intentionally.',
+              duplicate_unknown:
+                'Execution outcome unknown: this call may already have run. Check side effects before rerunning manually.',
+              duplicate_repeat: `Repeated model command blocked — identical command already ran (${claim.priorRecord?.status ?? 'unknown'}). This call requires manual approval.`,
+            };
+            return jsonRpcError(
+              id,
+              codeMap[claim.verdict] ?? -32012,
+              msgMap[claim.verdict] ?? 'Duplicate execution blocked.',
+              {
+                code: claim.verdict,
+                verdict: claim.verdict,
+                status: claim.priorRecord?.status,
+                ...(claim.priorRecord?.unknownReason ? { unknownReason: claim.priorRecord.unknownReason } : {}),
+              },
+            );
+          }
+          ledgerRecordId = claim.record.recordId;
+          this.store.markDispatched(ledgerRecordId);
+        }
+
+        if (entry.builtin) {
+          const owner = metaObj['dreamwalk/jobOwner'];
+          const rawConv = metaObj['dreamwalk/conversationScope'];
           const session = typeof transportContext?.clientId === 'string' ? transportContext.clientId.trim() : '';
           const jobClientId = !session
             ? undefined
@@ -534,17 +615,24 @@ export class DreamwalkServerManager {
             typeof rawConv === 'string' && rawConv.length > 0 && rawConv.length <= 256 && !/[\x00-\x1f\x7f]/.test(rawConv)
               ? rawConv
               : undefined;
+          const rootScopeKeys = [...new Set([jobConversationScope, normalizedScopeUrl].filter(Boolean))];
           result = await entry.handler(item.name, coercedArgs, {
-            loopScope: params._meta?.['dreamwalk/loopScope'],
-            manual: params._meta?.['dreamwalk/manual'] === true,
+            loopScope: metaObj['dreamwalk/loopScope'],
+            manual: metaObj['dreamwalk/manual'] === true,
             jobRegistry: this.jobRegistry,
             jobScope: {
               clientId: jobClientId,
               conversationScope: jobConversationScope,
             },
             executionKey:
-              typeof params._meta?.['dreamwalk/executionKey'] === 'string'
-                ? params._meta['dreamwalk/executionKey']
+              typeof metaObj['dreamwalk/executionKey'] === 'string' ? metaObj['dreamwalk/executionKey'] : undefined,
+            assertPathAllowed:
+              rootScopeKeys.length > 0
+                ? (targetPath, opts) => {
+                    for (const scopeKey of rootScopeKeys) {
+                      this.store.assertPathInMountedRoots(scopeKey, targetPath, opts);
+                    }
+                  }
                 : undefined,
             onFirstOutput: () => {
               if (callCtx && callCtx.ttfbMs === null) callCtx.ttfbMs = performance.now() - callCtx.start;
@@ -553,11 +641,18 @@ export class DreamwalkServerManager {
         } else {
           result = await this._send(entry, method, { name: item.name, arguments: params.arguments ?? {} });
         }
+        if (ledgerRecordId) {
+          this.store.markSettled(ledgerRecordId, result?.isError === true ? 'tool_error' : 'succeeded');
+        }
       } else {
         result = await this._send(entry, method, kind === 'resources' ? params : { ...params, name: item.name });
       }
       return { jsonrpc: '2.0', id, result };
     } catch (err) {
+      if (ledgerRecordId) {
+        const msg = errMsg(err);
+        this.store.markUnknown(ledgerRecordId, /timed? ?out/i.test(msg) ? 'timeout' : 'transport_lost');
+      }
       return jsonRpcError(id, typeof err?.code === 'number' ? err.code : -32603, errMsg(err));
     }
   }
@@ -597,5 +692,6 @@ export class DreamwalkServerManager {
       );
     }
     await Promise.all(exits);
+    this.store?.close?.();
   }
 }

@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, readFileSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
+import { canonicalJson } from './canonical-json.mjs';
 import {
   applyHashline,
   buildContextDiff,
@@ -134,9 +135,24 @@ async function loadTextFile(resolved, mode) {
   }
 }
 
-async function runRead(args = {}) {
+function checkRootAllowed(rawPath, options, allowMissingLeaf = false) {
+  if (typeof options?.assertPathAllowed !== 'function') return null;
+  try {
+    options.assertPathAllowed(rawPath, { allowMissingLeaf });
+    return null;
+  } catch (err) {
+    return textResult(errMsg(err), true, {
+      errorClass: 'root_denied',
+      path: err?.targetPath ?? rawPath,
+    });
+  }
+}
+
+async function runRead(args = {}, options = {}) {
   const { error, resolved } = validatePathArg(args.path);
   if (error) return textResult(error, true);
+  const rootErr = checkRootAllowed(resolved, options, false);
+  if (rootErr) return rootErr;
 
   const { start = 1, end, hashline = false, max_bytes: rawMaxBytes = DEFAULT_READ_MAX_BYTES } = args;
   const argErr = !isPositiveInt(start)
@@ -250,9 +266,12 @@ function clearUndo() {
   lastEditUndo = null;
 }
 
-async function runEdit(args = {}) {
+async function runEdit(args = {}, options = {}) {
   const { error, resolved } = validatePathArg(args.path);
   if (error) return textResult(error, true);
+  const allowMissingLeaf = args.mode === 'write' || args.mode === 'append';
+  const rootErr = checkRootAllowed(resolved, options, allowMissingLeaf);
+  if (rootErr) return rootErr;
   const target = await realpath(resolved).catch(() => null);
   if (!target && args.mode === 'hashline') return editFailure(fileChanged('The file is no longer available.'));
   const key = target ?? resolved;
@@ -493,6 +512,8 @@ async function runSh(args = {}, options = {}) {
     return textResult('stall_timeout_ms must be a non-negative integer.', true);
   }
   const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd : undefined;
+  const rootErr = checkRootAllowed(cwd ?? process.cwd(), options, false);
+  if (rootErr) return rootErr;
   const [shellCmd, shellArgs] = chooseShell(args.command, args.shell);
   const env = sanitizeShellEnv(process.env);
   let launcher;
@@ -659,30 +680,7 @@ async function runJob(args = {}, options = {}) {
   }
 }
 
-export function canonicalJson(value) {
-  const seen = new Set();
-  const serialize = (val, inArray) => {
-    if (val !== null && typeof val === 'object' && typeof val.toJSON === 'function') val = val.toJSON();
-    if (val === null) return 'null';
-    const t = typeof val;
-    if (t === 'undefined' || t === 'function' || t === 'symbol') return inArray ? 'null' : undefined;
-    if (t !== 'object') return JSON.stringify(val);
-    if (seen.has(val)) throw new TypeError('Converting circular structure to canonical JSON');
-    seen.add(val);
-    try {
-      if (Array.isArray(val)) return `[${val.map(v => serialize(v, true)).join(',')}]`;
-      const parts = [];
-      for (const k of Object.keys(val).sort()) {
-        const v = serialize(val[k], false);
-        if (v !== undefined) parts.push(`${JSON.stringify(k)}:${v}`);
-      }
-      return `{${parts.join(',')}}`;
-    } finally {
-      seen.delete(val);
-    }
-  };
-  return serialize(value, false) ?? 'null';
-}
+export { canonicalJson };
 
 export function resetLoopBreaker() {
   failures.clear();
@@ -712,8 +710,9 @@ export async function executeBuiltinTool(name, args = {}, options = {}) {
     );
   }
   let result;
-  if (name === 'read') result = await runRead(args);
-  else if (name === 'edit') result = await (args.mode === 'undo' ? undoLastEdit(args) : runEdit(args));
+  if (name === 'read') result = await runRead(args, options);
+  else if (name === 'edit')
+    result = await (args.mode === 'undo' ? undoLastEdit(args, { assertPathAllowed: options.assertPathAllowed }) : runEdit(args, options));
   else if (name === 'sh') result = await runSh(args, options);
   else if (name === 'job') result = await runJob(args, options);
   else result = await runSearch(args, { ...options, sanitizeEnv: sanitizeShellEnv });
@@ -731,12 +730,14 @@ export async function executeBuiltinTool(name, args = {}, options = {}) {
   return result;
 }
 
-export async function undoLastEdit(args = {}, { now } = {}) {
+export async function undoLastEdit(args = {}, { now, assertPathAllowed } = {}) {
   if (Object.keys(args).some(k => !['mode', 'path', 'snapshot'].includes(k))) {
     return editFailure(new HashlineError('EDIT_INVALID_PATCH', 'Undo accepts only path, mode and snapshot.'));
   }
   const { error, resolved } = validatePathArg(args.path);
   if (error) return textResult(error, true);
+  const rootErr = checkRootAllowed(resolved, { assertPathAllowed }, false);
+  if (rootErr) return rootErr;
   const target = await realpath(resolved).catch(() => null);
   if (!target) return editFailure(fileChanged('The file is no longer available.'));
   const run = async () => {

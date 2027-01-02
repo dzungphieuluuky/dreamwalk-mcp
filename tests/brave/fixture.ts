@@ -46,6 +46,7 @@ type Lab = {
   origin: string;
   calls(): Call[];
   note(): string | undefined;
+  stateDbPath(): string;
   startProxy(transport?: ProxyTransport, token?: string): Promise<string>;
   stopProxy(): Promise<void>;
   connect(transport?: ProxyTransport): Promise<void>;
@@ -495,6 +496,7 @@ export const test = base.extend<
       if (isDefaultConfig) {
         await workerLab.ensureWarmProxy();
         resetWorkspaceFiles(activeRoot);
+        await fetch(workerLab.origin + '/v1/ledger', { method: 'DELETE' }).catch(() => {});
         activeRouting.allowedPorts.add(workerLab.port);
       } else {
         dedicatedRoot = mkdtempSync(join(tmpdir(), 'dreamwalk-brave-'));
@@ -639,6 +641,7 @@ export const test = base.extend<
                   .map(line => JSON.parse(line))
               : [],
           note: () => (existsSync(note) ? readFileSync(note, 'utf8') : undefined),
+          stateDbPath: () => join(activeRoot, '.dreamwalk', 'state.db'),
         });
       } finally {
         if (info.status !== info.expectedStatus) {

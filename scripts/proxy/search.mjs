@@ -584,6 +584,16 @@ export async function runSearch(args = {}, options = {}) {
   }
   const { error, resolved } = validatePathArg(args.path === undefined ? process.cwd() : args.path);
   if (error) return textResult(error, true);
+  if (typeof options?.assertPathAllowed === 'function') {
+    try {
+      options.assertPathAllowed(resolved, { allowMissingLeaf: false });
+    } catch (err) {
+      return textResult(errMsg(err), true, {
+        errorClass: 'root_denied',
+        path: err?.targetPath ?? resolved,
+      });
+    }
+  }
 
   let targetStat;
   try {

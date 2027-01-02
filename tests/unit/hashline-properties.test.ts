@@ -2,11 +2,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  ExecutionLedger,
-  checkExecutionDuplicate,
-  computeExecutionKeys,
-} from '../../chrome-extension/src/background/executionLedger';
+import { DaemonStore, computeExecutionKeys } from '../../scripts/proxy/daemon/store.mjs';
 import { executeBuiltinTool } from '../../scripts/proxy/builtin-tools.mjs';
 import { buildStaleSnapshotPreview, applyHashline } from '../../scripts/proxy/hashline.mjs';
 
@@ -620,53 +616,51 @@ describe('Hashline property invariants (real FS)', () => {
     }
   });
 
-  it('13. execution replay: ExecutionLedger blocks duplicate Hashline dreamwalk.edit before and after reload', async () => {
-    const storage = createMemoryStorage();
-    const ledger = new ExecutionLedger(storage);
-    await ledger.ready;
+  it('13. execution replay: DaemonStore blocks duplicate Hashline dreamwalk.edit before and after reopen', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dw-hl-replay-'));
+    const dbPath = join(dir, 'state.db');
+    try {
+      const store = new DaemonStore(dbPath);
+      const callInput = {
+        scopeUrl: 'https://chatgpt.com/c/hashline-replay-1',
+        providerKey: 'http://127.0.0.1:3006/mcp',
+        toolName: 'dreamwalk.edit',
+        callId: 'call-hashline-42',
+        args: {
+          path: '/tmp/demo.ts',
+          mode: 'hashline',
+          snapshot: 'ABCDEF012345',
+          patch: 'PUT 2.=2:\n+updated',
+        },
+      };
+      const keys = computeExecutionKeys(callInput);
+      const claimed = store.claimExecution({ ...keys, mutating: true, mode: 'automatic' });
+      expect(claimed.allowed).toBe(true);
+      if (claimed.allowed) {
+        store.markDispatched(claimed.record.recordId);
+        store.markSettled(claimed.record.recordId, 'succeeded');
+      }
 
-    const callInput = {
-      scopeUrl: 'https://chatgpt.com/c/hashline-replay-1',
-      providerKey: 'http://127.0.0.1:3006/sse',
-      toolName: 'dreamwalk.edit',
-      callId: 'call-hashline-42',
-      args: {
-        path: '/tmp/demo.ts',
-        mode: 'hashline',
-        snapshot: 'ABCDEF012345',
-        patch: 'PUT 2.=2:\n+updated',
-      },
-    };
-    const keys = await computeExecutionKeys(callInput);
-    const claimed = ledger.claim({
-      ...keys,
-      mutating: true,
-      mode: 'automatic',
-      tabId: 1,
-      callId: callInput.callId,
-    });
-    await ledger.markDispatched(claimed.recordId);
-    await ledger.markSettled(claimed.recordId, 'succeeded');
+      expect(store.checkDuplicate(keys, { mutating: true, mode: 'automatic' })).toBe('duplicate_completed');
+      store.close();
 
-    // Same session replay is blocked.
-    expect(checkExecutionDuplicate(ledger, keys, { mutating: true, mode: 'automatic' })).toBe('duplicate_completed');
-
-    // Reload fresh ExecutionLedger instance from persisted storage; replay remains blocked.
-    const reloaded = new ExecutionLedger(storage);
-    await reloaded.ready;
-    const replayedKeys = await computeExecutionKeys({
-      ...callInput,
-      args: {
-        patch: 'PUT 2.=2:\n+updated',
-        snapshot: 'ABCDEF012345',
-        mode: 'hashline',
-        path: '/tmp/demo.ts',
-      },
-    });
-    expect(replayedKeys.callKey).toBe(keys.callKey);
-    expect(checkExecutionDuplicate(reloaded, replayedKeys, { mutating: true, mode: 'automatic' })).toBe(
-      'duplicate_completed',
-    );
+      // Reopen fresh DaemonStore from SQLite file; replay remains blocked.
+      const reloaded = new DaemonStore(dbPath);
+      const replayedKeys = computeExecutionKeys({
+        ...callInput,
+        args: {
+          patch: 'PUT 2.=2:\n+updated',
+          snapshot: 'ABCDEF012345',
+          mode: 'hashline',
+          path: '/tmp/demo.ts',
+        },
+      });
+      expect(replayedKeys.callKey).toBe(keys.callKey);
+      expect(reloaded.checkDuplicate(replayedKeys, { mutating: true, mode: 'automatic' })).toBe('duplicate_completed');
+      reloaded.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

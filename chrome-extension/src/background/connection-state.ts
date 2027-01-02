@@ -9,7 +9,7 @@ import {
   defaultServerUrlFor,
   resolveServerConfig,
 } from './connectionLifecycle';
-import { normalizeExecutionScope } from './executionLedger';
+import { normalizeConversationKey as normalizeExecutionScope } from '../../../packages/core-automation/src/conversation-scope';
 import { invalidateToolContext } from './tool-registry';
 
 export type ConnectionType = TransportType;

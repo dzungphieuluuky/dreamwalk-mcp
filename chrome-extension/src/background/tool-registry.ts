@@ -1,7 +1,7 @@
 import { isLocalBrowserTool } from '../../../packages/core-protocol/src/tool-identity';
 import { getMcpSession, resolveTransportType, type TransportType } from '../mcpclient/index';
 import { getBrowserToolAnnotations } from './browser-tools';
-import { canonicalJson } from './executionLedger';
+import { canonicalJson } from '../../../packages/core-protocol/src/schema-sanitizer';
 import { toolHints, type ToolHints } from './processCommand';
 
 export interface ManualApprovalEntry {

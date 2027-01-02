@@ -240,11 +240,22 @@ export class McpSession {
           : undefined;
       return await this.coreClient.callToolRaw(toolName, args, undefined, callMeta);
     } catch (error) {
-      await this.handleFailureIfUnhealthy('Connection lost during tool call');
+      const code = (error as { code?: unknown })?.code;
+      const isDaemonReject = code === -32010 || code === -32011 || code === -32012;
+      if (!isDaemonReject) {
+        await this.handleFailureIfUnhealthy('Connection lost during tool call');
+      }
       throw error instanceof Error ? error : new Error(String(error));
     } finally {
       this.inflightToolCalls--;
     }
+  }
+
+  async daemon(op: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (!this.isConnectedFlag || !this.coreClient || !this.activeTransport) {
+      throw new Error('Not connected to any MCP server');
+    }
+    return this.coreClient.daemon(op, params);
   }
 
   async sendMetrics(payload: Record<string, unknown>): Promise<boolean> {

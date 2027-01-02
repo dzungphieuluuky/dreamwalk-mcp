@@ -27,14 +27,13 @@ import { updateToolEnablement } from './tool-enablement';
 import { callEffect } from './processCommand';
 import {
   canonicalJson,
-  computeExecutionKeys,
   executeGatedToolCall,
-  executionLedger,
+  getJobOwner,
   normalizeExecutionScope,
   sha256Hex,
   type ExecutionMode,
   type ExecutionStatusEntry,
-} from './executionLedger';
+} from './daemon-ledger';
 import { isAllowedSidebarHostUrl, resolveServerConfig, validateProxyTokenUpdate } from './connectionLifecycle';
 import {
   MAX_CONNECTION_ATTEMPTS,
@@ -843,7 +842,7 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         dispatchStart = performance.now();
         observe(isBrowserTool ? 'local' : 'dispatch', undefined, { toolKind, transport, revision });
       },
-      dispatch: async recordId => {
+      dispatch: async executionMeta => {
         if (isBrowserTool) return executeBrowserTool(toolName, args || {}, sender);
         let site: string | undefined;
         try {
@@ -854,16 +853,14 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
         const serverUrl = getServerUrl();
         const callMeta: Record<string, unknown> = {
           ...(site ? { 'dreamwalk/site': site } : {}),
-          ...(recordId ? { 'dreamwalk/turn': recordId.slice(0, 12) } : {}),
+          ...executionMeta,
         };
         if (isLoopback(new URL(serverUrl))) {
           const normalizedScope = normalizeExecutionScope(effectiveScopeUrl);
           callMeta['dreamwalk/loopScope'] = await sha256Hex(loopSession + ':' + senderKey + ':' + normalizedScope);
           callMeta['dreamwalk/conversationScope'] = await sha256Hex(senderKey + ':' + normalizedScope);
           if (toolName === 'dreamwalk.job' || (toolName === 'dreamwalk.sh' && args?.background === true)) {
-            callMeta['dreamwalk/jobOwner'] = await executionLedger.jobOwner(
-              JSON.stringify([serverUrl, senderKey, normalizedScope]),
-            );
+            callMeta['dreamwalk/jobOwner'] = await getJobOwner(JSON.stringify([serverUrl, senderKey, normalizedScope]));
           }
           if (idempotencyKey) {
             callMeta['dreamwalk/executionKey'] = await sha256Hex(
@@ -880,7 +877,6 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
           adapterName,
           () => {
             observe('lost', dispatchStart, { toolKind, transport, errorCode: 'TRANSPORT_LOST', revision });
-            void executionLedger.markUnknown(recordId, 'transport_lost');
           },
           callMeta,
         );
@@ -970,45 +966,49 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     };
     const effectiveScopeUrl =
       typeof scopeUrl === 'string' && scopeUrl ? scopeUrl : (sender.url ?? sender.tab?.url ?? 'extension://internal');
-    await executionLedger.ready;
-    const entries: ExecutionStatusEntry[] = [];
-    for (const item of Array.isArray(calls) ? calls.slice(0, 50) : []) {
-      if (!item || typeof item.callId !== 'string' || typeof item.toolName !== 'string') continue;
-      const providerKey = isLocalBrowserTool(item.toolName)
-        ? 'local:browser'
-        : `${getConnectionType()}:${normalizeExecutionScope(getServerUrl())}`;
-      const keys = await computeExecutionKeys({
+    const validCalls = (Array.isArray(calls) ? calls.slice(0, 50) : []).filter(
+      (item): item is { callId: string; toolName: string; args?: Record<string, unknown> } =>
+        Boolean(item && typeof item.callId === 'string' && typeof item.toolName === 'string'),
+    );
+    if (validCalls.length === 0) return { statuses: [] };
+
+    const emptyStatuses = (): ExecutionStatusEntry[] =>
+      validCalls.map(item => ({
+        callId: item.callId,
+        status: 'none',
+        mutatingRepeat: false,
+        mutatingUnknown: false,
+      }));
+
+    try {
+      const serverUrl = getServerUrl();
+      const connType = getConnectionType();
+      const session = getMcpSession();
+      if (!isMcpServerConnected()) {
+        await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, connType) });
+      }
+      const remoteProviderKey = `${connType}:${normalizeExecutionScope(serverUrl)}`;
+      const res = await session.daemon('ledger.status', {
         scopeUrl: effectiveScopeUrl,
-        callId: item.callId,
-        toolName: item.toolName,
-        args: item.args || {},
-        providerKey,
+        defaultProviderKey: remoteProviderKey,
+        calls: validCalls.map(item => ({
+          callId: item.callId,
+          toolName: item.toolName,
+          args: item.args || {},
+          providerKey: isLocalBrowserTool(item.toolName) ? 'local:browser' : remoteProviderKey,
+          mutating: callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly',
+        })),
       });
-      const priorExact = executionLedger.findExact(keys);
-      const priorSemantic =
-        callEffect(item.toolName, item.args, hintsFor(item.toolName)) !== 'readonly'
-          ? executionLedger.findRecentBySemanticKey(keys.semanticKey)
-          : undefined;
-      entries.push({
-        callId: item.callId,
-        status:
-          priorExact && priorExact.status !== 'claimed' && priorExact.status !== 'failed_before_dispatch'
-            ? priorExact.status
-            : 'none',
-        ...(priorExact?.unknownReason ? { unknownReason: priorExact.unknownReason } : {}),
-        mutatingRepeat: Boolean(priorSemantic),
-        mutatingUnknown: priorSemantic?.status === 'unknown',
-      });
+      return { statuses: Array.isArray(res?.statuses) ? (res.statuses as ExecutionStatusEntry[]) : emptyStatuses() };
+    } catch {
+      return { statuses: emptyStatuses() };
     }
-    return { statuses: entries };
   },
 
-  'mcp:promote-execution-scope': async (payload, sender) => {
+  'mcp:promote-execution-scope': async (_payload, sender) => {
     if (sender.id !== chrome.runtime.id || sender.tab?.id == null)
       throw new Error('Unauthorized execution scope promotion');
-    const { oldUrl, newUrl } = payload as { oldUrl?: string; newUrl?: string };
-    if (typeof oldUrl !== 'string' || typeof newUrl !== 'string') throw new Error('oldUrl and newUrl are required');
-    return { promoted: await executionLedger.promoteScope(oldUrl, newUrl, sender.tab.id) };
+    return { promoted: 0 };
   },
 
   'mcp:clear-execution-ledger': async (_payload, sender) => {
@@ -1019,7 +1019,12 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
     ) {
       throw new Error('Unauthorized execution ledger clear request');
     }
-    await executionLedger.clear();
+    const serverUrl = getServerUrl();
+    const session = getMcpSession();
+    if (!isMcpServerConnected()) {
+      await session.connect({ uri: serverUrl, type: resolveTransportType(serverUrl, getConnectionType()) });
+    }
+    await session.daemon('ledger.clear');
     return { ok: true };
   },
 
