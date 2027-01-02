@@ -116,7 +116,11 @@ export interface GatedToolCallOptions<T> {
   confirmUnknown?: boolean;
   bridgeMode: string;
   tabId?: number;
-  resolveHints: () => Promise<{ hints: ToolHints; gateArgs: Record<string, unknown> | undefined }>;
+  resolveHints: () => Promise<{
+    hints: ToolHints;
+    gateArgs: Record<string, unknown> | undefined;
+    availableTools?: string[];
+  }>;
   commandGuardrail?: () => Promise<boolean>;
   isStale?: () => boolean;
   staleMessage?: string;
@@ -135,7 +139,7 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
     throw new McpCallError(code, msg);
   };
 
-  const { hints, gateArgs } = await opts.resolveHints();
+  const { hints, gateArgs, availableTools } = await opts.resolveHints();
   const mutating = callEffect(toolName, args, hints) !== 'readonly';
 
   const gateStorage = await chrome.storage.local.get([
@@ -153,6 +157,7 @@ export async function executeGatedToolCall<T>(opts: GatedToolCallOptions<T>): Pr
     bridgeMode: opts.bridgeMode,
     ...hints,
     storedEnablement: resolveScopedEnablement(gateStorage, providerKey),
+    availableTools,
     bridgePolicies: gateStorage.mcpBridgePolicies,
     trustedBridges: gateStorage.mcpTrustedBridges,
     allowedTools: gateStorage.mcpAllowedTools,

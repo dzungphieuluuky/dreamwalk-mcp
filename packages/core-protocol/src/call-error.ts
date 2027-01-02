@@ -1,6 +1,7 @@
 export type CallErrorCode =
   | 'validation_error'
   | 'tool_disabled'
+  | 'tool_unavailable'
   | 'approval_required'
   | 'policy_denied'
   | 'invalid_manual_approval'
@@ -15,6 +16,7 @@ export type CallErrorCode =
 const CALL_ERROR_CODES: ReadonlySet<string> = new Set<CallErrorCode>([
   'validation_error',
   'tool_disabled',
+  'tool_unavailable',
   'approval_required',
   'policy_denied',
   'invalid_manual_approval',

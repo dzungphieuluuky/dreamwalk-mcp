@@ -453,4 +453,64 @@ describe('dreamwalk built-in tools (read / edit / sh) approval policy', () => {
       }),
     ).toMatchObject({ ok: false, code: 'policy_denied' });
   });
+
+  it('returns tool_unavailable when a non-browser tool is missing from availableTools, and tool_disabled when present but unchecked', () => {
+    const outdatedProxyTools = [
+      'dreamwalk.read',
+      'dreamwalk.edit',
+      'dreamwalk.search',
+      'dreamwalk.sh',
+      'dreamwalk.job',
+    ];
+
+    const missingRun = evaluateCallGate({
+      toolName: 'dreamwalk.run',
+      storedEnablement: outdatedProxyTools,
+      availableTools: outdatedProxyTools,
+    });
+    expect(missingRun).toEqual({
+      ok: false,
+      code: 'tool_unavailable',
+      reason:
+        'Tool "dreamwalk.run" is not exposed by the connected MCP proxy. Upgrade or restart your local Dreamwalk proxy (and ensure --no-code-mode is not set).',
+    });
+
+    const missingOther = evaluateCallGate({
+      toolName: 'sample.nonexistent',
+      storedEnablement: outdatedProxyTools,
+      availableTools: outdatedProxyTools,
+    });
+    expect(missingOther).toEqual({
+      ok: false,
+      code: 'tool_unavailable',
+      reason: 'Tool "sample.nonexistent" is not exposed by the connected MCP server.',
+    });
+
+    const disabledButPresent = evaluateCallGate({
+      toolName: 'dreamwalk.sh',
+      storedEnablement: ['dreamwalk.read'],
+      availableTools: outdatedProxyTools,
+    });
+    expect(disabledButPresent).toEqual({
+      ok: false,
+      code: 'tool_disabled',
+      reason: 'Tool "dreamwalk.sh" is disabled. Enable it in the Dreamwalk sidebar before calling.',
+    });
+
+    // Local browser tools are virtual and bypass availableTools check.
+    const virtualBrowser = evaluateCallGate({
+      toolName: 'browser_list_tabs',
+      storedEnablement: ['browser_list_tabs'],
+      availableTools: outdatedProxyTools,
+    });
+    expect(virtualBrowser.ok).toBe(true);
+
+    // Empty/omitted availableTools falls back to tool_disabled (no false unavailable).
+    const emptyAvailable = evaluateCallGate({
+      toolName: 'dreamwalk.run',
+      storedEnablement: [],
+      availableTools: [],
+    });
+    expect(emptyAvailable.code).toBe('tool_disabled');
+  });
 });

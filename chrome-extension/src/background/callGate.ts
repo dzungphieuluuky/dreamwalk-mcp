@@ -23,6 +23,8 @@ export interface CallGateInput extends ToolHints {
   bridgeMode?: string;
   /** Stored `mcp_tool_enablement` list from `chrome.storage.local` (undefined if never initialized). */
   storedEnablement?: unknown;
+  /** Tool names currently exposed by the connected MCP server/proxy (omitted when unknown). */
+  availableTools?: readonly string[];
   /** Explicit per-bridge policies (`mcpBridgePolicies`) from `chrome.storage.local`. */
   bridgePolicies?: unknown;
   /** Legacy stored `mcpTrustedBridges` list from `chrome.storage.local`. */
@@ -187,6 +189,23 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
     return { ok: false, code: 'validation_error', reason: 'Tool name is required.' };
   }
 
+  const isBrowserTool = isLocalBrowserTool(toolName);
+  if (
+    !isBrowserTool &&
+    Array.isArray(input.availableTools) &&
+    input.availableTools.length > 0 &&
+    !input.availableTools.includes(toolName)
+  ) {
+    return {
+      ok: false,
+      code: 'tool_unavailable',
+      reason:
+        toolName === 'dreamwalk.run'
+          ? 'Tool "dreamwalk.run" is not exposed by the connected MCP proxy. Upgrade or restart your local Dreamwalk proxy (and ensure --no-code-mode is not set).'
+          : `Tool "${toolName}" is not exposed by the connected MCP server.`,
+    };
+  }
+
   // Fail-closed: treat a missing or non-array enablement list as empty (nothing enabled).
   const enabledList = Array.isArray(input.storedEnablement) ? input.storedEnablement : [];
   if (!enabledList.includes(toolName)) {
@@ -204,7 +223,6 @@ export function evaluateCallGate(input: CallGateInput): CallGateDecision {
   // - Standard proxy transports ('sse' / 'websocket' / 'streamable-http') enforce the trust/allowlist
   //   policy whenever configured in storage; when no trust policy exists (fresh install), explicitly
   //   destructive automated calls are still blocked while enabled non-destructive tools may auto-run.
-  const isBrowserTool = isLocalBrowserTool(toolName);
   // Manual approval is opt-in through Command Guardrail and defaults off: with the
   // guardrail off (or unset), automated calls need no approval. Enablement above still applies.
   if (!isBrowserTool && input.automated === true && input.commandGuardrail === true) {

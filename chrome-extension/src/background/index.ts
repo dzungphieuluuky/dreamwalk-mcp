@@ -863,7 +863,11 @@ const MCP_ROUTES: Record<string, McpRouteHandler> = {
             /* fail closed */
           }
         }
-        return { hints: hintsFor(toolName), gateArgs: cachedToolAnnotations.has(toolName) ? args : undefined };
+        return {
+          hints: hintsFor(toolName),
+          gateArgs: cachedToolAnnotations.has(toolName) ? args : undefined,
+          availableTools: isBrowserTool ? undefined : [...cachedToolAnnotations.keys()],
+        };
       },
       commandGuardrail: derivedAutomated ? () => commandGuardrail(sender) : undefined,
       isStale: isBrowserTool ? undefined : () => revision !== getConnectionRevision(),

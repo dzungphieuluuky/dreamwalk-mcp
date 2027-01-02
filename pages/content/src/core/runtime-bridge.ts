@@ -90,6 +90,7 @@ const CONNECTION_ERROR_PATTERNS = [
 const NON_RETRYABLE_CODES = new Set([
   'validation_error',
   'tool_disabled',
+  'tool_unavailable',
   'approval_required',
   'policy_denied',
   'invalid_manual_approval',
@@ -577,6 +578,15 @@ export class RuntimeBridge implements RuntimeBridgeContract {
     const unknown = !tool && !isLocalBrowserTool(toolName);
     if (modelCall && unknown && state.status === 'connected' && state.availableTools.length) {
       reportModelCall('unknown_tool');
+    }
+    if (unknown && !state.isLoadingEnablement && state.availableTools.length > 0 && state.status === 'connected') {
+      record(trace, 'disabled');
+      throw new McpCallError(
+        'tool_unavailable',
+        toolName === 'dreamwalk.run'
+          ? 'Tool "dreamwalk.run" is not exposed by the connected MCP proxy. Upgrade or restart your local Dreamwalk proxy (and ensure --no-code-mode is not set).'
+          : `Tool "${toolName}" is not exposed by the connected MCP server.`,
+      );
     }
     if (!state.isLoadingEnablement && state.availableTools.length > 0 && !state.isToolEnabled(toolName)) {
       record(trace, 'disabled');

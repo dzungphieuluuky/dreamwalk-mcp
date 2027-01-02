@@ -1,9 +1,11 @@
 import { expect } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from './fixture';
+import { join, resolve } from 'node:path';
+import { call, test, turn } from './fixture';
 
 const tempDirs: string[] = [];
 
@@ -191,5 +193,79 @@ test('Code Mode daemon: reverse browser_* RPC, multi-root bwrap sandbox, and tai
     expect(readFileSync(outputPath, 'utf8')).toBe('after-approval:true');
   } finally {
     await new Promise<void>(resolve => tcpServer.close(() => resolve()));
+  }
+});
+
+test('shows tool_unavailable proxy upgrade guidance (not tool_disabled or self-reflection) when proxy omits dreamwalk.run', async ({
+  lab,
+}, info) => {
+  const { page } = lab;
+  const sock = createServer(conn => conn.destroy());
+  sock.listen(0, '127.0.0.1');
+  await once(sock, 'listening');
+  const port = (sock.address() as AddressInfo).port;
+  await new Promise<void>(done => sock.close(() => done()));
+
+  const homeRoot = mkdtempSync(join(tmpdir(), 'dw-brave-nocm-'));
+  tempDirs.push(homeRoot);
+  mkdirSync(join(homeRoot, '.dreamwalk'), { recursive: true });
+  writeFileSync(
+    join(homeRoot, '.dreamwalk', 'config.json'),
+    JSON.stringify({
+      mcpServers: {
+        sample: { command: process.execPath, args: [resolve('tests/brave/server.mjs'), homeRoot, 'sample'] },
+      },
+    }),
+  );
+
+  let log = '';
+  const proxy = spawn(
+    process.execPath,
+    ['scripts/dreamwalk.mjs', '--host', '127.0.0.1', '--port', String(port), '--no-code-mode'],
+    { env: { HOME: homeRoot, USERPROFILE: homeRoot, PATH: process.env.PATH } },
+  );
+  proxy.stdout?.on('data', d => (log += d.toString()));
+  proxy.stderr?.on('data', d => (log += d.toString()));
+
+  await page.context().route(`http://127.0.0.1:${port}/**`, route => route.continue());
+
+  try {
+    await expect.poll(() => log.includes('Listening on'), { timeout: 15_000 }).toBe(true);
+
+    const endpoint = `http://127.0.0.1:${port}/mcp`;
+    await page.getByTitle('Server settings', { exact: true }).click();
+    await page.getByRole('textbox', { name: 'Server URI' }).fill(endpoint);
+    await page.getByRole('button', { name: 'Save & Reconnect' }).click();
+    await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 15_000 });
+
+    // Confirm dreamwalk.run is NOT exposed on the --no-code-mode proxy.
+    const toolsRes = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    const toolsBody = await toolsRes.text();
+    expect(toolsBody).not.toContain('"dreamwalk.run"');
+
+    // Run a // @dw:run card and verify clear proxy-upgrade guidance instead of tool_disabled.
+    const card = await turn(page, call('echo', 1, 'should-not-run'));
+    await card.getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(card.getByRole('status')).toHaveText('dreamwalk.run failed');
+    await expect(card).toContainText('not exposed by the connected MCP proxy');
+    await expect(card).toContainText('Upgrade or restart your local Dreamwalk proxy');
+    await expect(card).toContainText('--no-code-mode');
+    await expect(card).not.toContainText('Enable it in the Dreamwalk sidebar');
+    await expect(card).not.toContainText('SELF-REFLECTION');
+    await page.waitForTimeout(800);
+    expect(await page.evaluate(() => window.submissions)).toEqual([]);
+    await page.screenshot({ path: info.outputPath('tool-unavailable-no-code-mode.png') });
+  } finally {
+    if (proxy.exitCode === null && proxy.signalCode === null) {
+      const closed = once(proxy, 'close');
+      proxy.kill();
+      const force = setTimeout(() => proxy.kill('SIGKILL'), 2000);
+      await closed;
+      clearTimeout(force);
+    }
   }
 });

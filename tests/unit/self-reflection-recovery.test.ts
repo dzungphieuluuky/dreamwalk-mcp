@@ -126,6 +126,7 @@ describe('core-parser/self-reflection', () => {
       'auto_run_denied',
       'awaiting_manual_start',
       'duplicate_repeat',
+      'tool_unavailable',
     ]) {
       expect(isRecoveryEligibleErrorCode(excluded), excluded).toBe(false);
     }

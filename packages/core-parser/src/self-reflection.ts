@@ -17,7 +17,12 @@ export type RecoveryFailureKind =
   | 'plain_text_unparsed';
 
 export type ExcludedFailureKind =
-  'approval_required' | 'policy_denied' | 'auto_run_denied' | 'awaiting_manual_start' | 'duplicate_repeat';
+  | 'approval_required'
+  | 'policy_denied'
+  | 'auto_run_denied'
+  | 'awaiting_manual_start'
+  | 'duplicate_repeat'
+  | 'tool_unavailable';
 
 export interface RecoveryFailureItem {
   id: string;
@@ -33,6 +38,7 @@ const EXCLUDED_ERROR_CODES = new Set<string>([
   'auto_run_denied',
   'awaiting_manual_start',
   'duplicate_repeat',
+  'tool_unavailable',
 ]);
 
 const FENCED_CODE_BLOCK_RE = /(?:^|\n)[ \t]*(~{3,}|`{3,})[^\n]*\n[\s\S]*?\n[ \t]*\1[ \t]*(?=\n|$)/g;
