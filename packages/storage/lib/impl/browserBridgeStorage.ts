@@ -4,6 +4,8 @@ import { createStorage, StorageEnum } from '../base/index.js';
 export type AiPlatformId =
   | 'gemini'
   | 'chatgpt'
+  | 'claude'
+  | 'copilot'
   | 'perplexity'
   | 'grok'
   | 'aistudio'
@@ -22,6 +24,8 @@ export interface AiPlatformDef {
   newChatUrl: string;
   /** A tab belongs to this platform when its hostname equals or ends with one of these */
   hostPatterns: string[];
+  /** Optional path-scoped hosts (e.g. github.com/copilot, x.com/i/grok) */
+  pathPatterns?: Array<{ host: string; pathPrefix: string }>;
 }
 
 export const AI_PLATFORMS: Record<AiPlatformId, AiPlatformDef> = {
@@ -37,6 +41,19 @@ export const AI_PLATFORMS: Record<AiPlatformId, AiPlatformDef> = {
     newChatUrl: 'https://chatgpt.com/',
     hostPatterns: ['chatgpt.com', 'chat.openai.com'],
   },
+  claude: {
+    id: 'claude',
+    label: 'Claude',
+    newChatUrl: 'https://claude.ai/',
+    hostPatterns: ['claude.ai'],
+  },
+  copilot: {
+    id: 'copilot',
+    label: 'GitHub Copilot',
+    newChatUrl: 'https://github.com/copilot',
+    hostPatterns: [],
+    pathPatterns: [{ host: 'github.com', pathPrefix: '/copilot' }],
+  },
   perplexity: {
     id: 'perplexity',
     label: 'Perplexity',
@@ -48,6 +65,10 @@ export const AI_PLATFORMS: Record<AiPlatformId, AiPlatformDef> = {
     label: 'Grok',
     newChatUrl: 'https://grok.com/',
     hostPatterns: ['grok.com'],
+    pathPatterns: [
+      { host: 'x.com', pathPrefix: '/i/grok' },
+      { host: 'twitter.com', pathPrefix: '/i/grok' },
+    ],
   },
   aistudio: {
     id: 'aistudio',
@@ -71,7 +92,7 @@ export const AI_PLATFORMS: Record<AiPlatformId, AiPlatformDef> = {
     id: 'kimi',
     label: 'Kimi',
     newChatUrl: 'https://www.kimi.com/',
-    hostPatterns: ['kimi.com'],
+    hostPatterns: ['kimi.com', 'kimi.ai'],
   },
   qwen: {
     id: 'qwen',
@@ -166,7 +187,10 @@ export const normalizeHostname = (host: string): string => {
       return '';
     }
   }
-  raw = raw.replace(/^(?:\*\.)+/, '').replace(/^\.+/, '').replace(/\.+$/, '');
+  raw = raw
+    .replace(/^(?:\*\.)+/, '')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '');
   if (!raw || /[\s*]/.test(raw)) return '';
   return raw;
 };
@@ -185,13 +209,23 @@ export const isDeniedHostname = (hostname: string, denylist: string[]): boolean 
 
 /** Resolve which AI platform (if any) a URL belongs to. */
 export const platformForUrl = (url: string): AiPlatformDef | undefined => {
-  let hostname: string;
+  let parsed: URL;
   try {
-    hostname = new URL(url).hostname.toLowerCase();
+    parsed = new URL(url);
   } catch {
     return undefined;
   }
-  return Object.values(AI_PLATFORMS).find(p =>
-    p.hostPatterns.some(pattern => hostname === pattern || hostname.endsWith(`.${pattern}`)),
+  const hostname = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname.toLowerCase();
+  return Object.values(AI_PLATFORMS).find(
+    p =>
+      p.hostPatterns.some(pattern => hostname === pattern || hostname.endsWith(`.${pattern}`)) ||
+      Boolean(
+        p.pathPatterns?.some(
+          ({ host, pathPrefix }) =>
+            (hostname === host || hostname.endsWith(`.${host}`)) &&
+            (pathname === pathPrefix || pathname.startsWith(`${pathPrefix}/`)),
+        ),
+      ),
   );
 };

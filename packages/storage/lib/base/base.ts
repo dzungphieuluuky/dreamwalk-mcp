@@ -72,7 +72,15 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
   };
 
   let writeChain: Promise<void> = Promise.resolve();
-  const emitChange = () => listeners.forEach(listener => listener());
+  let lastEmittedJson: string | undefined;
+  const emitChange = () => {
+    try {
+      lastEmittedJson = JSON.stringify(cache);
+    } catch {
+      lastEmittedJson = undefined;
+    }
+    listeners.forEach(listener => listener());
+  };
 
   const get = async (): Promise<D> => {
     checkStoragePermission(storageEnum);
@@ -111,10 +119,12 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
 
   const getSnapshot = () => cache;
 
-  get().then(data => {
-    cache = data;
-    emitChange();
-  });
+  get()
+    .then(data => {
+      cache = data;
+      emitChange();
+    })
+    .catch(() => {});
 
   if (liveUpdate) {
     chrome?.storage[storageEnum].onChanged.addListener(
@@ -122,6 +132,14 @@ export function createStorage<D = string>(key: string, fallback: D, config?: Sto
         if (changes[key] === undefined) return;
         const nextValue = mergeWithFallback(deserialize(changes[key].newValue as string));
         if (cache === nextValue) return;
+        try {
+          if (lastEmittedJson !== undefined && JSON.stringify(nextValue) === lastEmittedJson) {
+            cache = nextValue;
+            return;
+          }
+        } catch {
+          // Fall through to emit on non-serializable custom values.
+        }
         cache = await updateCache(nextValue, cache);
         emitChange();
       },

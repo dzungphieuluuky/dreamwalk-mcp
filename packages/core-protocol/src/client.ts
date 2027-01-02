@@ -11,7 +11,7 @@ export interface RpcRequest {
   params: Record<string, unknown>;
 }
 export interface Transport {
-  exchange(request: RpcRequest, version: Version): Promise<unknown>;
+  exchange(request: RpcRequest, version: Version, signal?: AbortSignal): Promise<unknown>;
 }
 
 export class ProtocolError extends Error {
@@ -59,17 +59,24 @@ const REQUEST_TIMEOUT_MS = 300_000;
 const MAX_PAGINATION_PAGES = 100;
 
 /** Bound every exchange: a hanging transport must not poison the shared
- * connection promise forever. Loser's late settlement is ignored by race. */
-async function exchangeWithTimeout(promise: Promise<unknown>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
+ * connection promise forever. Aborts the underlying transport signal on timeout. */
+async function exchangeWithTimeout(
+  run: (signal: AbortSignal) => Promise<unknown>,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<unknown> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const exchangePromise = run(controller.signal);
+  // Suppress unhandled late rejection if timeout rejects first.
+  exchangePromise.catch(() => {});
   try {
     return await Promise.race([
-      promise,
+      exchangePromise,
       new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new ProtocolError(`MCP request timed out after ${timeoutMs}ms`, -32001)),
-          timeoutMs,
-        );
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new ProtocolError(`MCP request timed out after ${timeoutMs}ms`, -32001));
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -128,21 +135,20 @@ export class McpClient {
     const id = ++this.sequence;
     const message: RpcRequest = { jsonrpc: '2.0', id, method, params };
     if (this.version === MODERN) {
+      const existingMeta = isRecord(params._meta) ? params._meta : {};
       message.params = {
         ...params,
         _meta: {
+          ...existingMeta,
           'io.modelcontextprotocol/protocolVersion': MODERN,
           'io.modelcontextprotocol/clientCapabilities': {},
         },
       };
     }
     trace?.('request', message);
-    const exchangePromise = this.transport.exchange(message, this.version);
-    // Suppress unhandled late rejection if exchangeWithTimeout rejects first.
-    exchangePromise.catch(() => {});
     let reply: unknown;
     try {
-      reply = await exchangeWithTimeout(exchangePromise, timeoutMs);
+      reply = await exchangeWithTimeout(signal => this.transport.exchange(message, this.version, signal), timeoutMs);
     } catch (error) {
       if (error instanceof ProtocolError && error.code === -32001 && method !== 'notifications/cancelled') {
         try {

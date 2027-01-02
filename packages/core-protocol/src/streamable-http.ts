@@ -1,10 +1,10 @@
 import { MODERN, ProtocolError, type RpcRequest, type Transport, type Version } from './client';
 import { isRecord } from './schema-sanitizer';
+import { DEFAULT_MAX_SSE_BUFFER_CHARS, readSseStream } from './sse';
 
 export const isLoopback = (url: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 
 const REQUEST_TIMEOUT_MS = 300_000;
-const MAX_SSE_BUFFER_CHARS = 8 * 1024 * 1024;
 
 export function assertTransportUrl(url: URL) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url))) {
@@ -12,40 +12,34 @@ export function assertTransportUrl(url: URL) {
   }
 }
 
-async function readEventStream(response: Response, id: number) {
-  const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
-  if (!reader) throw new ProtocolError('Missing SSE response stream');
-  let buffer = '';
+async function readEventStream(response: Response, id: number, signal?: AbortSignal) {
+  let matched: unknown;
+  let found = false;
   try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) throw new ProtocolError('Stream closed before JSON-RPC reply');
-      buffer += chunk.value;
-      for (;;) {
-        const separator = /\r?\n\r?\n/.exec(buffer);
-        if (!separator) break;
-        const lines = buffer.slice(0, separator.index).split(/\r?\n/);
-        buffer = buffer.slice(separator.index + separator[0].length);
-        const data = lines
-          .filter(line => line.startsWith('data:'))
-          .map(line => line.slice(5).trimStart())
-          .join('\n');
-        if (!data) continue;
+    await readSseStream(
+      response,
+      ev => {
         let message: unknown;
         try {
-          message = JSON.parse(data);
+          message = JSON.parse(ev.data);
         } catch {
-          continue;
+          return undefined;
         }
-        if (isRecord(message) && message.id === id) return message;
-      }
-      if (buffer.length > MAX_SSE_BUFFER_CHARS) {
-        throw new ProtocolError('SSE response buffer exceeded limit');
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
+        if (isRecord(message) && message.id === id) {
+          matched = message;
+          found = true;
+          return false;
+        }
+        return undefined;
+      },
+      { signal, maxBufferChars: DEFAULT_MAX_SSE_BUFFER_CHARS },
+    );
+  } catch (err) {
+    if (err instanceof ProtocolError) throw err;
+    throw new ProtocolError(err instanceof Error ? err.message : String(err));
   }
+  if (!found) throw new ProtocolError('Stream closed before JSON-RPC reply');
+  return matched;
 }
 
 export class StreamableHttpTransport implements Transport {
@@ -69,8 +63,11 @@ export class StreamableHttpTransport implements Transport {
     this.connected = false;
   }
 
-  async exchange(message: RpcRequest, version: Version) {
+  async exchange(message: RpcRequest, version: Version, externalSignal?: AbortSignal) {
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal?.aborted) controller.abort();
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
       const headers = new Headers({
@@ -117,7 +114,7 @@ export class StreamableHttpTransport implements Transport {
         return;
       }
       if (response.headers.get('Content-Type')?.includes('text/event-stream'))
-        return await readEventStream(response, message.id);
+        return await readEventStream(response, message.id, controller.signal);
       return await response.json();
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
@@ -127,6 +124,7 @@ export class StreamableHttpTransport implements Transport {
       throw error;
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   }
 }
